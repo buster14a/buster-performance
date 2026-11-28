@@ -1,0 +1,92 @@
+diff --git a/src/buster/compiler/ir.c b/src/buster/compiler/ir.c
+index 0198ca83f..23d976c6c 100644
+--- a/src/buster/compiler/ir.c
++++ b/src/buster/compiler/ir.c
+@@ -2733,20 +2733,17 @@ static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high,
+     {
+         const __mmask16 early = outside & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32(64));
+         result = _mm512_mask_mov_epi32(result, early, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_zextsi128_si512(_mm512_cvtepi32_epi8(value)), head))));
+-        uint32_t far = outside & ~early;
++        const __mmask16 far = outside & ~early;
+         if (far != 0)
+         {
+-            uint32_t values[BUSTER_IR_VECTOR_COUNT];
+-            uint32_t types[BUSTER_IR_VECTOR_COUNT];
+-            _mm512_storeu_si512(values, value);
+-            const __mmask16 loaded = (__mmask16)far;
+-            while (far != 0)
+-            {
+-                const uint32_t lane = (uint32_t)__builtin_ctz(far);
+-                far &= far - 1;
+-                types[lane] = f->type[values[lane]];
+-            }
+-            result = _mm512_mask_loadu_epi32(result, loaded, types);
++            // Align the four-byte groups to the end of the type column. Every far index is at least 64,
++            // and every gathered group ends within the allocation, including the last partial cache line.
++            // Dividing the unsigned byte offset by four also keeps the gather's signed indexes in range.
++            const uint32_t skip = f->instruction_count & 3;
++            const __m512i offset = _mm512_sub_epi32(value, _mm512_set1_epi32((int)skip));
++            const __m512i word = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), far, _mm512_srli_epi32(offset, 2), f->type + skip, 4);
++            const __m512i shift = _mm512_slli_epi32(_mm512_and_si512(offset, _mm512_set1_epi32(3)), 3);
++            result = _mm512_mask_mov_epi32(result, far, _mm512_and_si512(_mm512_srlv_epi32(word, shift), _mm512_set1_epi32(255)));
+         }
+     }
+     return result;
+@@ -2811,7 +2808,7 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, uint32_t firs
+     const __m512i types_high = _mm512_maskz_loadu_epi8(high_types, f->type + base + (window < 64 ? window : 64));
+     const __m512i ta = ir_operand_types(f, types_low, types_high, head, base, a, valid_a);
+     const __m512i tb = ir_operand_types(f, types_low, types_high, head, base, b, valid_b);
+-    const __m512i tc = ir_operand_types(f, types_low, types_high, head, base, c, valid_c);
++    const __m512i tc = valid_c != 0 ? ir_operand_types(f, types_low, types_high, head, base, c, valid_c) : _mm512_setzero_si512();
+     bad |= use_a & (_mm512_cmpeq_epi32_mask(ta, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(ta, _mm512_set1_epi32(IR_TYPE_COUNT)));
+     bad |= use_b & (_mm512_cmpeq_epi32_mask(tb, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tb, _mm512_set1_epi32(IR_TYPE_COUNT)));
+     bad |= use_c & (_mm512_cmpeq_epi32_mask(tc, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tc, _mm512_set1_epi32(IR_TYPE_COUNT)));
+diff --git a/src/buster/compiler/ir_test.c b/src/buster/compiler/ir_test.c
+index d91a47f8b..0ef37d1d3 100644
+--- a/src/buster/compiler/ir_test.c
++++ b/src/buster/compiler/ir_test.c
+@@ -2011,6 +2011,36 @@ static void ir_test_operand_windows(IrTestTally* tally, Arena* memory, Arena* sc
+     arena_pop_to(memory, mark);
+ }
+ 
++// Distant operand types at every byte of the final dword, immediately before a protected page.
++static void ir_test_operand_type_tail(IrTestTally* tally)
++{
++    const long page = sysconf(_SC_PAGESIZE);
++    uint8_t* mapping = page >= 4096 ? mmap(NULL, (size_t)page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
++    const bool ready = mapping != MAP_FAILED && mprotect(mapping + page, (size_t)page, PROT_NONE) == 0;
++    ir_test_expect(tally, ready, "a protected page follows the operand type column");
++    for (uint32_t count = 300; ready && count < 304; count += 1)
++    {
++        uint8_t* types = mapping + page - count;
++        const IrFunction f = { .instruction_count = count, .type = types };
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            types[i] = (uint8_t)(i * 17 + 3);
++        }
++        const uint32_t indexes[16] = { 0, 1, 63, 64, 65, 127, 128, 191, 255, 256, count - 4, count - 3, count - 2, count - 1, count, UINT32_MAX };
++        uint32_t result[16];
++        _mm512_storeu_si512(result, ir_operand_types(&f, _mm512_loadu_si512(types + 128), _mm512_loadu_si512(types + 192), _mm512_loadu_si512(types),
++                                                     128, _mm512_loadu_si512(indexes), 0x3fff));
++        for (uint32_t lane = 0; lane < 16; lane += 1)
++        {
++            ir_test_expect(tally, result[lane] == (lane < 14 ? types[indexes[lane]] : 0), "distant type and masked invalid indexes at a protected tail");
++        }
++    }
++    if (mapping != MAP_FAILED)
++    {
++        munmap(mapping, (size_t)page * 2);
++    }
++}
++
+ // A generated value of `type` for an operand of instruction `use` in the block starting at `start`: mostly an earlier
+ // value of the block, then any earlier value, then, in `forward` samples, any value at all.
+ static uint32_t ir_test_value(uint64_t* state, const uint32_t* values, uint32_t count, uint32_t start, uint32_t use, bool forward)
+@@ -2898,6 +2928,7 @@ static int run_ir_tests(int argc, char** argv)
+             ir_test_generated(&tally, &memory, &scratch, count);
+             ir_test_dominance_generated(&tally, &memory, &scratch, count);
+             ir_test_operand_windows(&tally, &memory, &scratch);
++            ir_test_operand_type_tail(&tally);
+             ir_test_asm_bodies(&tally, &memory, &scratch);
+             bool preserved = scratch.length == 19;
+             for (uint32_t byte = 0; byte < 19; byte += 1)
