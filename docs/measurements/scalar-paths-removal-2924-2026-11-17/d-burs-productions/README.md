@@ -487,3 +487,15 @@ The production `benchmark-tier1-select-source` command ran on Lua, SQLite and mu
 | musl | 2,756 | 235,335 | 0.9977 | 0.9976 | 0.9970 |
 
 [Inputs, native commands and all paired samples](product-source-selection.tar.xz)
+
+## Source selection with signed bitwise and chained widening productions
+
+The production `benchmark-tier1-select-source` command ran on Lua, SQLite and musl with the Release compilers on the 9700X. Each ratio divides the candidate’s measurement per IR instruction by the parent’s, then takes the median of three paired rounds. Both compiled the same set of functions. The bottom-up rewrite checks reported zero mismatches and zero uncovered nodes.
+
+| Corpus | Selected functions | Instructions | Wall time | Core cycles | Retired instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lua | 1,096 | 97,441 | 0.9872 | 0.9868 | 0.9917 |
+| sqlite | 2,666 | 448,699 | 0.9902 | 0.9902 | 1.0007 |
+| musl | 2,756 | 235,335 | 0.9911 | 0.9909 | 0.9980 |
+
+[Inputs, native commands and all paired samples](widen-source-selection.tar.xz)
