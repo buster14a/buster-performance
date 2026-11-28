@@ -156,3 +156,20 @@ The microbenchmark times the complete tree rebuild on already prepared padded vi
 | statement | 1024 | 2,055 | 0.3057 | 0.1227 |
 
 [Exact fixture sources, compiler patch, correctness and counter logs](complete-vector-repair-sizes.tar.xz)
+
+## Constructing simple structure-repair trees in token packets
+
+At compiler `c098353b6` the checker builds complete repair trees directly for function bodies with declarations and literal statements, including nested braces, and for named structures with ordinary integer members. The native diagnostic suites took this route on 668 of 1,018 actual repair calls. The remaining 350 retained the original parser. Through the normal compiler, all 25 malformed translation units reproduced their exit status, stdout and diagnostics. Three checker-driver suites with Clang passed 31,899 checks on the 9700X. The full checker passed 838,262 checks on the development host using Clang 23.1.4.
+
+Each of 2,533 generated token sequences ran under GNU17, C23 and C89. The result flags, name meanings, diagnostics, roles, parents and depths matched the original recovery parser on every input, including partial trees on errors. Three faults changed an item parent, the enclosing block, or acceptance of a literal as a structure member. The differential fixture detected all three.
+
+On the locked 9700X the benchmark compares complete calls into the repair parser, including preparing name meanings on both sides. The results give the median paired ratio of cycles per token in three rounds of 21 interleaved passes at each size.
+
+| Family | Sizes at parity or faster | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| declaration | 24/24 | 0.0235 | 0.0589 | 0.2876 |
+| record | 24/24 | 0.0272 | 0.0658 | 0.3400 |
+| scopes | 24/24 | 0.0102 | 0.0610 | 0.2853 |
+| statement | 24/24 | 0.0180 | 0.0705 | 0.2887 |
+
+[Patches, original and repaired outputs, corpus measurements and fixtures](direct-structure-repair-trees.tar.xz)
