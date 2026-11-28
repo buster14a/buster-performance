@@ -712,3 +712,20 @@ The production benchmark generated each shape at fifteen step counts on the lock
 | 8192 | -4.269% | -2.133% | -2.336% | -1.901% | -3.898% | -2.671% |
 
 [Native paired measurements and commands](simdmemory-widths.tar.xz)
+
+## Shifts whose count is defined in a later-numbered block
+
+An integer shift has one selected candidate whether its count is a register or a constant. A later-numbered dominating block can supply a constant even when it is invisible as an earlier tree child. Taking the unique candidate removed 20 left-shift and 13 logical-right-shift fallbacks. The regression fixture also covers arithmetic right shift. All three shifts failed the previous grammar’s no-fallback test and passed with the change.
+
+All 1,006,223 ordered candidate lists, chosen indices, 168,865,267 plan bytes and 2,742 debug objects and compiler streams matched. Of 391 remaining maximal-munch visits on the previous grammar, 358 remain. Whole compiler timing is relative to the original compiler with five paired rounds of three processes. Each row still used more cycles in that comparison.
+
+| Passes | Input | Candidate lists | Fallbacks removed | Remaining | Compiler user cycles |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 77,839 | 0 | 0 | +0.228% |
+| default | sqlite | 323,431 | 0 | 2 | +0.150% |
+| default | musl | 114,754 | 2 | 1 | +0.103% |
+| all | lua | 76,245 | 0 | 13 | +0.072% |
+| all | sqlite | 306,076 | 11 | 163 | +0.044% |
+| all | musl | 107,878 | 20 | 179 | +0.073% |
+
+[Regression, native candidate streams, plan hashes, process counters and manifests](forward-constant-shift-productions.tar.xz)

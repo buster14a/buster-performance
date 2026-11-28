@@ -410,3 +410,31 @@ All three variants reproduced all 404 machine-code functions from GNU as at each
 | chain-backward | -0.368% | -0.214% | -0.429% | -0.271% | -0.020% | +0.049% |
 
 [Source, native checks and every raw timing](short-branch-displacement-controls.tar.xz)
+
+## Writing just the short displacement in the full compiler
+
+All 404 GNU assembler outputs matched at each of three seeds in the full binary. The build used fewer sizing cycles in 10 of the 11 workloads. Sizing followed by encoding won nine. The rank phase beat the historical scalar phase in all eleven, and the displacement write beat it in ten. On the 2,000-block Tier 0 row the displacement write took 1.68 cycles per branch against 1.66. The end-to-end per-size gate remains open.
+
+| Workload | Sizing | Including encoding |
+| --- | ---: | ---: |
+| tier0-40 | -6.754% | -3.426% |
+| optimized-40 | -5.135% | -2.218% |
+| tier0-250 | -1.635% | +2.591% |
+| optimized-250 | -2.509% | -1.568% |
+| tier0-2000 | -1.209% | -2.191% |
+| optimized-2000 | -0.844% | -2.230% |
+| tier0-10000 | -0.870% | -1.001% |
+| optimized-10000 | -1.270% | -0.598% |
+| tier0-mix | -2.892% | -1.420% |
+| chain-forward | -0.385% | -0.083% |
+| chain-backward | +0.097% | +0.037% |
+
+All 2,742 debug objects and both compiler streams matched in five paired rounds of three whole processes.
+
+| Tier | Input | User cycles |
+| --- | --- | ---: |
+| lua | -0.198% | -0.289% |
+| sqlite | +0.028% | -0.141% |
+| musl | -0.356% | -0.331% |
+
+[Source, native checks and every raw timing](short-displacement-whole-compiler.tar.xz)
