@@ -97,7 +97,7 @@ Each cell gives the count of lengths and shapes meeting the indicated reference,
 
 The vector writer uses the existing table for long punctuators to classify all eight prefixed string and character token kinds. A UTF-8 prefix uses its third byte to distinguish the two quotes. The baseline and candidate scanners record their own packet representations before replay, so each writer sees exactly the masks its scanner generates.
 
-Each complete-tokenizer run checked the output against the unchanged lexer on 3,600 guarded input and flag combinations. Across three seeds, every writer also reproduced the token kinds, starts and ends of its captured packets. Each table cell gives the count of common inputs at or below the reference, followed by the median of the paired ratios. All candidates improved every affected writer group. The complete tokenizers still exceeded the scalar reference for 780 of the 900 width and shape combinations.
+At each of three seeds, the four full vector builds made 3,600 token-stream comparisons with scalar across 900 guarded inputs in the default lexer mode. Across three seeds, every writer also reproduced the token kinds, starts and ends of its captured packets. Each table cell gives the count of common inputs at or below the reference, followed by the median of the paired ratios. All candidates improved every affected writer group. The complete tokenizers still exceeded the scalar reference for 780 of the 900 width and shape combinations.
 
 | Candidate | Complete tokenizer vs. parent | Complete tokenizer vs. scalar | All captured writes vs. parent | Affected writes vs. parent |
 | --- | ---: | ---: | ---: | ---: |
