@@ -664,3 +664,51 @@ Compiler `116104b95` reproduced all 168,865,267 returned plan bytes and all 2,74
 The archived native streams from the deferred-cost comparison reproduce the parent side. This archive supplies the new per-corpus byte counts and hashes, object and diagnostic manifests, candidate lists, source, native checks and mutation results.
 
 [Native results and verification scripts](stackops-selector-productions.tar.xz)
+
+## Synthetic instruction widths with bounded address and conversion productions
+
+The production benchmark generated each shape at fifteen step counts on the locked Ryzen 7 9700X. The table gives the median of three paired changes in TSC ticks per IR instruction. Instruction counts, output records and bytes, spill and reload counts and both reported memory peaks matched in every pair. The candidate met the parent in 45 of 45 selection cells and 41 of 45 complete cells.
+
+| Requested steps | chain selection | chain complete | pressure selection | pressure complete | wide selection | wide complete |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -7.614% | -0.373% | -7.307% | +0.394% | -10.924% | -1.901% |
+| 2 | -7.621% | -1.247% | -6.991% | -1.214% | -10.554% | -0.683% |
+| 7 | -4.366% | -2.596% | -2.763% | -1.753% | -9.491% | -1.849% |
+| 15 | -3.600% | -1.315% | -2.272% | -1.690% | -8.781% | -1.880% |
+| 16 | -4.146% | -1.462% | -3.037% | -1.338% | -9.464% | -1.269% |
+| 17 | -3.280% | -0.211% | -2.366% | -0.104% | -9.426% | -1.773% |
+| 31 | -3.254% | -1.680% | -2.292% | -1.723% | -9.288% | -2.862% |
+| 32 | -3.883% | -1.164% | -1.746% | -1.669% | -9.778% | -2.276% |
+| 63 | -3.304% | -1.487% | -1.890% | -0.762% | -3.974% | -0.499% |
+| 64 | -3.059% | -2.400% | -1.911% | -2.475% | -5.240% | -2.038% |
+| 127 | -3.793% | -1.585% | -1.807% | -0.613% | -4.346% | -0.734% |
+| 256 | -6.713% | -1.122% | -2.048% | -1.352% | -4.843% | +0.191% |
+| 1024 | -4.098% | -1.216% | -1.652% | -1.890% | -3.430% | +0.639% |
+| 2048 | -4.411% | -1.887% | -2.421% | -1.971% | -5.212% | -1.487% |
+| 8192 | -3.920% | -2.944% | -1.530% | -1.483% | -1.950% | +1.488% |
+
+[Native paired measurements and commands](bounded-widths.tar.xz)
+
+## Synthetic instruction widths with SIMD load and store productions
+
+The production benchmark generated each shape at fifteen step counts on the locked Ryzen 7 9700X. The table gives the median of three paired changes in TSC ticks per IR instruction. Instruction counts, output records and bytes, spill and reload counts and both reported memory peaks matched in every pair. The candidate met the parent in 45 of 45 selection cells and 39 of 45 complete cells.
+
+| Requested steps | chain selection | chain complete | pressure selection | pressure complete | wide selection | wide complete |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -7.824% | -0.341% | -7.475% | +0.884% | -10.611% | -0.428% |
+| 2 | -7.788% | -0.876% | -5.641% | +0.655% | -10.303% | +0.801% |
+| 7 | -3.036% | -0.558% | -4.083% | -0.919% | -8.212% | -1.455% |
+| 15 | -3.659% | +0.420% | -3.145% | -0.882% | -10.509% | -1.537% |
+| 16 | -3.840% | -1.141% | -3.450% | -0.688% | -9.899% | -2.612% |
+| 17 | -3.832% | -0.079% | -3.100% | -1.860% | -10.708% | -2.764% |
+| 31 | -3.808% | -0.295% | -2.664% | -1.169% | -10.221% | -1.338% |
+| 32 | -5.264% | -1.424% | -3.023% | -1.120% | -10.793% | -2.959% |
+| 63 | -3.969% | -1.050% | -2.394% | -1.081% | -6.507% | -0.225% |
+| 64 | -4.020% | -2.355% | -2.521% | -4.086% | -5.050% | -1.189% |
+| 127 | -4.648% | -0.651% | -2.726% | -1.787% | -5.465% | +0.856% |
+| 256 | -6.320% | -3.384% | -2.543% | -1.228% | -5.919% | +0.679% |
+| 1024 | -4.734% | -2.622% | -2.153% | -2.680% | -3.983% | -2.201% |
+| 2048 | -4.724% | -2.574% | -3.500% | -2.155% | -4.668% | -2.633% |
+| 8192 | -4.269% | -2.133% | -2.336% | -1.901% | -3.898% | -2.671% |
+
+[Native paired measurements and commands](simdmemory-widths.tar.xz)
