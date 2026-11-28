@@ -178,3 +178,32 @@ Compiler revision `b0cb699e4`. This is the integer-table decoder that accumulate
 | tier1 | -0.081% | +0.049% | -0.023% |
 
 [Counter samples, output comparisons, tests and measurement scripts](whole-compiler-registertables.tar.xz)
+
+## Reading integer table spellings from a verified source span
+
+The checker finds the clean source span once for each integer array or record table. A numeric token can use its original bytes when both endpoints lie in that span. Synthetic integers and tokens with transformed spellings go through the existing preprocessor spelling routine. No new scratch storage is needed.
+
+On the locked 9700X, every one of 656 measured sizes used fewer core cycles per batch than the original decoder in **each** of three runs. The worst three-run median ratio was 0.41030 across the original families and 0.52845 across the full-width literal families. Each run verified both compiler streams and the original debug object on 908 generated sources. Their initialized data matched Clang. These batch ratios exclude the once-per-table span check. Separate complete compiler runs include this work.
+
+| Suite | Family | Sizes at or below reference | Median ratio | Slowest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Original | char | 41/41 | 0.0728 | 0.0762 |
+| Original | charbad | 41/41 | 0.1364 | 0.3218 |
+| Original | long | 41/41 | 0.4003 | 0.4103 |
+| Original | ordinary | 41/41 | 0.2932 | 0.3004 |
+| Original | short | 41/41 | 0.0687 | 0.0723 |
+| Original | uchar | 41/41 | 0.1175 | 0.1224 |
+| Original | unsignedbad | 41/41 | 0.2275 | 0.2367 |
+| Extended | binary | 41/41 | 0.2190 | 0.2223 |
+| Extended | decimal | 41/41 | 0.4916 | 0.4960 |
+| Extended | hex | 41/41 | 0.5227 | 0.5285 |
+| Extended | leading | 41/41 | 0.0817 | 0.0832 |
+| Extended | narrow | 41/41 | 0.3622 | 0.3885 |
+| Extended | octal | 41/41 | 0.3919 | 0.3982 |
+| Extended | separator | 41/41 | 0.3951 | 0.4049 |
+| Extended | suffix | 41/41 | 0.4865 | 0.4994 |
+| Extended | wrap | 41/41 | 0.3223 | 0.3498 |
+
+Another 180 C17 and GNU23 compilations cover token pasting, macro-definition locations, synthetic integers, reverse source order, concatenated tokens, included files, splices, trigraphs and invalid constants. All three Buster binaries agreed on status, diagnostics, standard output and debug objects. All 130 accepted initializers matched Clang's symbol bytes and both compilers rejected the same 50 cases. The submitted Release compiler passed 838,603 checker assertions, including compact versus ordinary checking of a source with both original and preprocessed spellings.
+
+[Counter samples, output comparisons, tests and measurement scripts](integer-table-source-spans.tar.xz)
