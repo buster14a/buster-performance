@@ -729,3 +729,35 @@ All 1,006,223 ordered candidate lists, chosen indices, 168,865,267 plan bytes an
 | all | musl | 107,878 | 20 | 179 | +0.073% |
 
 [Regression, native candidate streams, plan hashes, process counters and manifests](forward-constant-shift-productions.tar.xz)
+
+## Materialized operands in the baked grammar
+
+A 32-bit transition returns the subtree state and the selected root rule together. When a separately computed operand has no suitable subtree production, the generator can use its register while preserving the other operand's immediate or addressing form. The parent still sees the original subtree state. Packing both results saves one gather pass and four bytes of scratch per IR instruction. There are 1,046 states, 235 rules and 45,024 occupied 16-bit pool entries.
+
+All ordered candidate lists, selected indices, complete plans, 2,742 debug objects and both compiler streams matched the previous production results. The original parent sent 396,316 of these visits to scalar maximal munch. The preceding PR revision sent 358.
+
+| Passes | Source | Selection visits | Previous scalar visits | Current scalar visits | Returned plan bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 77,839 | 0 | 0 | 11,244,889 |
+| default | sqlite | 323,431 | 2 | 0 | 66,046,641 |
+| default | musl | 114,754 | 1 | 0 | 15,035,978 |
+| all | lua | 76,245 | 13 | 0 | 9,299,167 |
+| all | sqlite | 306,076 | 163 | 0 | 54,779,635 |
+| all | musl | 107,878 | 179 | 0 | 12,458,957 |
+
+An independently compiled 16-node fixture exercised six scalar selections on the preceding PR revision. An intermediate implementation picked the second of four store patterns where the reference chose the fourth. The corrected implementation passed the fixture, the 1,530,055 selector checks, 12,272 parser checks and baked-table regeneration. A separate comparison enumerated every pair of child representers for each operator. The terminal production fix removes an invalid register rule caught by randomized grammar equations.
+
+The synthetic measurements on the locked 9700X pair both executables on CPU 2 at 15 widths from 1 through 8,192 steps. Each ratio is the median of three alternating process pairs, measured in TSC ticks per IR instruction. The complete path includes liveness, allocation, frame layout and emitted bytes.
+
+| Shape | Phase | At or below parent | Median ratio | Slowest ratio |
+| --- | --- | ---: | ---: | ---: |
+| chain | selection | 15/15 | 0.9491 | 0.9629 |
+| chain | complete | 14/15 | 0.9743 | 1.0100 |
+| wide | selection | 15/15 | 0.8909 | 0.9422 |
+| wide | complete | 15/15 | 0.9600 | 0.9819 |
+| pressure | selection | 15/15 | 0.9691 | 0.9805 |
+| pressure | complete | 15/15 | 0.9777 | 0.9878 |
+
+The C corpora do not cover the complete machine IR. The selector suite still exercised 346 scalar choices in 103,395 visits. The mask suite exercised 28,696 in 74,108 visits, including mask loads, stores, conversions, vector operations and folded comparisons. These counts exclude refusals without a valid machine pattern.
+
+[Candidate records, per-size samples, test and mutation results, and reproduction sources](materialized-operands-and-roots.tar.xz)
