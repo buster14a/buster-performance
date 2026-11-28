@@ -879,3 +879,24 @@ A second executable removes the runtime maximal-munch selector and its test-only
 The deleted selector used fewer ticks for selection at every measured size. Four sizes took longer through final encoding, the largest increase on the 2,048-step wide function. The full deletion is still experimental.
 
 [Counter samples, output comparisons, tests and measurement scripts](integrated-projects-and-deletion-widths.tar.xz)
+
+## Reusing working storage between selector passes
+
+The grammar reuses allocations after their last read. The old depth and cursor storage holds node classes and packed IR words. The last-user array and pending-node stack hold child IDs. The plan lends its effective-use offsets to the labels until the last choice, and the consumed level offsets hold the built flags. The submitted change is `c2889f466`. The timed full-storage prototype differs from that commit in a comment and the name and const qualifier of the table-initialization Boolean.
+
+Each of 270 tests binary-searched the exact scratch limit for successful selection, checked the last failing byte and first working byte, and required allocation failures to restore the output and scratch marks and preserve the caller’s plan. All successful plan digests matched the previous head. Peak scratch fell in every case by 316 to 516,412 bytes. The 8,192-step pressure case at an initial mark of 127 bytes fell from 1,500,296 to 983,884 bytes.
+
+The locked 9700X ran the baseline, previous head and two storage arrangements in three paired rounds at 15 widths across three IR shapes. Both the numerator and denominator are the measured cost per IR instruction. Each cell uses the median of its three ratios.
+
+| Compiler | Phase | At or below baseline in ticks | At or below baseline in ns | Median tick ratio | Largest tick ratio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Previous head | selection | 45/45 | 45/45 | 0.96018 | 0.98457 |
+| Previous head | complete | 45/45 | 45/45 | 0.97759 | 0.99786 |
+| Reuse three columns | selection | 14/45 | 14/45 | 1.01908 | 1.10050 |
+| Reuse three columns | complete | 35/45 | 35/45 | 0.98156 | 1.01417 |
+| Reuse all five allocations | selection | 45/45 | 45/45 | 0.93330 | 0.97057 |
+| Reuse all five allocations | complete | 45/45 | 45/45 | 0.96240 | 0.99069 |
+
+The full-storage prototype passed 1,530,074 selector checks and 261,143 emission checks. A separate build on main `953e6bd22` combines the storage change with the experimental deletion of maximal munch. Main and that build compiled the floating conditional fixture for three x86-64 targets under default and all Tier 1 passes. Across 11,413 visits, the ordered choices, 1,330,950 plan bytes, debug objects and compiler streams matched. Main used maximal munch for 5,455 of these choices. The combined build used the grammar for all of them. Each executable matched Clang across the rounding-mode cases, and the new-main optimizer passed 388,264 checks. The timings in the table use the compiler that still includes the scalar reference.
+
+[Counter samples, output comparisons, tests and measurement scripts](reused-selector-storage.tar.xz)
