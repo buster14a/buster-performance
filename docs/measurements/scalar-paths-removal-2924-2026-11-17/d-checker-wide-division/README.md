@@ -164,3 +164,23 @@ The ordinary folder materializes its operands before starting division. Each rou
 | Keep the comparison entry hot | 466/473 | 0.0283 | 1.3164 |
 
 [Compiler flags, implementations, checked driver, raw cycle counts and summary script](wide-division-in-place-comparison.tar.xz)
+
+## Division after a leading SIMD comparison
+
+Each comparison uses the same dividend representation on both sides. The first six rows include copying the dividend to writable storage. The last three pass immutable limb arrays to both the original and vector division. Results are medians of three paired native trials on the locked 9700X. Each candidate returned the same full quotient and remainder as the baseline at all 45 widths and eleven operand distributions. The C checker's wide route starts at three limbs, giving 473 measured cells.
+
+| Dividend | Algorithm | Cells meeting scalar | Median cycles ratio | Slowest cycles ratio |
+| --- | --- | ---: | ---: | ---: |
+| Materialized | Fused forward | 454/473 | 0.0296 | 1.4624 |
+| Materialized | Fused reverse | 454/473 | 0.0304 | 1.7138 |
+| Materialized | Fused first block | 458/473 | 0.0296 | 1.4085 |
+| Materialized | Leading packet | 465/473 | 0.0298 | 1.4019 |
+| Materialized | Leading nonzero check | 464/473 | 0.0298 | 1.4306 |
+| Materialized | Descending comparison | 464/473 | 0.0298 | 1.4517 |
+| Immutable | Leading packet | 473/473 | 0.0280 | 0.9626 |
+| Immutable | Leading nonzero check | 473/473 | 0.0280 | 0.9673 |
+| Immutable | Descending comparison | 473/473 | 0.0278 | 0.9567 |
+
+Python independently verified 10,988 quotient and remainder pairs for each leading-comparison variant, including 131,072-limb inputs and guard-page boundaries. The caller that materializes its inputs still misses parity at some widths.
+
+[Exact implementations, native samples and independent arithmetic checks](wide-division-leading-packets.tar.xz)
