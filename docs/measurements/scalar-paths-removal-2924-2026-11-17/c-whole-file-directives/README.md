@@ -259,3 +259,23 @@ The parent is cc7d4ffb4. The scanner loads each complete 64-token packet directl
 | musl | -0.329% | -0.155% | -0.019% | 2.671 | 2.164 |
 
 [Native commands, per-round user cycles, table samples and output digests](blockscan-whole.tar.xz)
+
+## Complete preprocessing with whole token blocks on integrated main
+
+Against main `5f5302828`, the two complete-block implementations reproduced every byte of preprocessed output and diagnostics in all nine inputs and processing modes. Both passed the 422 fixed cases, 256 Clang-backed generated cases and 176 header configurations. Native timings use five paired rounds of three fresh processes on CPU 2 of the locked 9700X. The final two columns give table construction cycles per token from three separate runs.
+
+| Implementation | Corpus | Default | Forced whole file | 4 KiB windows | Main table | Candidate table |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Previous draft | lua | -1.186% | -1.081% | -0.605% | 0.330 | 0.246 |
+| Previous draft | sqlite | +0.004% | -0.975% | -0.271% | 0.280 | 0.214 |
+| Previous draft | musl | -1.052% | -1.310% | -0.880% | 1.969 | 1.476 |
+| Complete token blocks | lua | -1.170% | -1.125% | -0.820% | 0.331 | 0.226 |
+| Complete token blocks | sqlite | -0.285% | -0.760% | -0.306% | 0.280 | 0.206 |
+| Complete token blocks | musl | -1.096% | -1.222% | -0.928% | 1.968 | 1.465 |
+| Complete blocks and guarded line search | lua | -0.953% | -1.127% | -0.556% | 0.330 | 0.231 |
+| Complete blocks and guarded line search | sqlite | -0.321% | -0.735% | -0.759% | 0.281 | 0.208 |
+| Complete blocks and guarded line search | musl | -1.379% | -1.522% | -1.179% | 1.967 | 1.482 |
+
+The complete-token-block implementation at `452fa73ac` improved all nine whole-process comparisons and met the per-size requirement in all 2,226 cells. Its slowest paired size ratio was 0.9398. The guarded-search implementation also improved all nine whole-process comparisons and had a slowest paired size ratio of 0.9918.
+
+[Compiler patches, complete-process counters, table costs, hashes and Clang oracles](integrated-token-blocks-whole-preprocessing.tar.xz)
