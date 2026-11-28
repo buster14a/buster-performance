@@ -11,9 +11,9 @@ gate: the front's stage on `sqlite3.c` no slower than today's; refuted if slower
 prototype it ports is [the redesign's record](../direct-redesign-2850-2026-11-28), and the change is
 [buster#3715](https://github.com/buster14a/buster/pull/3715).
 
-**The gate is refuted.** The front's stage is 7.29 ms and 36.86 M user cycles where today's is 6.50 ms and 32.54 M:
+**The gate is refuted.** The front's stage is 7.27 ms and 36.74 M user cycles where today's is 6.51 ms and 32.55 M:
 13% slower, with the same object. Small units are slower too: musl's 1,355 units take 21% more user cycles (14% more
-time), Lua's 20% (16%), a one-function unit 12% (7%). The stream is today's on every unit of the corpus, and where
+time), Lua's 19% (14%), a one-function unit 10% (5%). The stream is today's on every unit of the corpus, and where
 random texts part the two fronts today's is the one that misreads.
 
 - **Host:** `benchpress` (Ryzen 7 9700X), every run under `~/buster-fast-bench/exclusive.sh` by itself, a run a
@@ -25,8 +25,10 @@ random texts part the two fronts today's is the one that misreads.
   options (`-DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE`).
 - **buster:** main `a65eb90` (`base`, the base of the builds up to `hf`) and main `5fec6ce` (`base7`, the base the
   change is on; main's front is the same source in both), and the change's tree at each of its states, shipped as a
-  diff (`scripts/push-tree.sh`) and applied to a clone of the base on the host. `hf8` is the change as its pull
-  request has it but for a test case and a test helper's allocation size, changed after it was shipped.
+  diff (`scripts/push-tree.sh`) and applied to a clone of the base on the host. `hf9` is the change as its pull
+  request has it (buster `cc4118a`): `hf8` with the parity of a block's quotes by a deposit and a subtraction (BMI2)
+  where `hf8` has a carry-less multiply, which CI's `vector` target does not build (the host's feature set has no
+  PCLMUL; the pull request's first CI run stopped there), and with a test case and a test helper's allocation size.
 - **Builds:** on the host with the 9700X job's clang 23.1.4, `-march=znver5 -O3`, static: the harness of
   [the redesign's record](../direct-redesign-2850-2026-11-28) (`scripts/direct_main.c`, `scripts/mk.sh`) around each
   tree's `c_direct.c` with the product's flags. Its object for the unit is the product's (2,056,632 bytes, sha256
@@ -35,7 +37,8 @@ random texts part the two fronts today's is the one that misreads.
 
 ## The front's stage
 
-`results/*-{base,NAME}-TURN.out` and `results/f8-stage-NAME-TURN.out`. The builds, in the order they were made:
+`results/*-{base,NAME}-TURN.out`, `results/f8-stage-NAME-TURN.out` (`hf8`, `base7`) and
+`results/f12-stage-NAME-TURN.out` (`hf9`, `base7`). The builds, in the order they were made:
 
 | build | what it adds | ms | user cycles | instructions | mispredicted |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -48,8 +51,9 @@ random texts part the two fronts today's is the one that misreads.
 | `h3nocs` | ... and the walk back to a line's start passes a comment's bytes a block at a time | 7.43 | 37.61 M | 128.89 M | 313.6 K |
 | `h3` | ... and a block of nothing but comments' bytes is passed by the window's lexer by its words alone | 7.38, 7.44 | 37.36 M, 37.58 M | 124.44 M | 326.8 K |
 | `hf` | ... and a long name its bucket holds compared where it is set aside; the scan's rare part without its escapes and parities for a block with no quote, apostrophe or backslash; a macro call's plain identifiers from the resolved window; a skipped group's directives passed by their first letter | 7.30, 7.29 | 36.80 M, 36.84 M | 121.54 M | 331.8 K |
-| `base7`, main `5fec6ce` | | 6.50 | 32.54 M | 91.51 M | 384.0 K |
-| `hf8` | **as built:** ... and a line comment spliced with blanks leaves; a small unit's table of names starts at 2,048 buckets with its pages asked for at once; the look-ahead never asks past the text's last byte | **7.29** | **36.86 M** | 121.41 M | 329.4 K |
+| `base7`, main `5fec6ce` | (four runs: 32.41 M to 32.66 M) | 6.51 | 32.55 M | 91.51 M | 383.8 K |
+| `hf8` | ... and a line comment spliced with blanks leaves; a small unit's table of names starts at 2,048 buckets with its pages asked for at once; the look-ahead never asks past the text's last byte | 7.28, 7.30 | 36.83 M, 36.88 M | 121.41 M | 329.4 K |
+| `hf9` | **as built:** ... and the quotes' parity by a deposit and a subtraction for the carry-less multiply | **7.28, 7.26** | **36.76 M, 36.73 M** | 121.28 M | 328.4 K |
 
 A prefetch into the second-level cache, or two steps ahead, is 0.3 M cycles worse than the first level's one step
 ahead. Without the window's comment-only blocks the stage executes 4.5 M more instructions and takes 0.25 M cycles
@@ -57,18 +61,19 @@ more: the blocks were cheap already. Three variants were meant and not measured 
 step at 64 and at 512 blocks, both built; the rare part without its plain path).
 
 The product's own count of the compile, as the 9700X job takes it (`BUSTER_HOST_ARCH=znver5`, Release, no debug
-information, `measure-compile --runs 3`; `results/f8-measure-compile.out`): 241,040,200 user instructions (three
-runs: 241,040,200, 241,040,200 and 241,040,197), 85.5 M user cycles and 17.26 ms for the process, where main's
-baseline is 211,270,258 instructions (`tools/ci/compile-instructions.txt`): 14.1% more. The hosted count of the
-compile (`tools/ci/compile-count.sh check`, run in the container) moves by +5.79%: 38,283,269 to 40,499,603, and a
-one-function unit's from 78,952 to 104,466.
+information, `measure-compile --runs 3`; `results/f12-measure-compile.out`): 240,910,536 user instructions (three
+runs: 240,913,584, 240,910,536 and 240,910,532), 84.8 M user cycles and 17.13 ms for the process, where main's
+baseline is 211,270,258 instructions (`tools/ci/compile-instructions.txt`): 14.0% more. (`hf8`'s tree counted
+241,040,200, `results/f8-measure-compile.out`.) The hosted count of the compile (`tools/ci/compile-count.sh check`,
+run in the container) moves by +5.82%: 38,283,269 to 40,510,021, and a one-function unit's from 78,952 to 104,532.
 
 ## By function
 
 `perf record -e cycles:u`, 31 compiles, a sample every 20,011 events. `results/f11-prof-{base7,hf8}-cycles-all.txt`
 (`scripts/fullprof.sh`) list every symbol; `results/prof-*.txt` and `results/f8-prof-*-cycles.txt` (`scripts/prof.sh`,
 `par.sh`) are the earlier builds' and these two's with the symbols of 0.4% and more. The front's functions, each
-build's samples scaled to its stage's counter (million cycles a compile):
+build's samples scaled to its stage's counter (million cycles a compile; `hf8`, whose pass A has the multiply that
+`hf9`'s deposit replaces, 0.1 M cycles of its 4.99 M):
 
 | | `base7` | `hf8` | |
 | --- | ---: | ---: | ---: |
@@ -143,16 +148,27 @@ loop under `perf stat` (`scripts/small.sh`, `par.sh`); a one-function unit with 
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | musl's 1,355 units | `base7` | 1.922 G | 5.250 G | 1.709 G | 394,360 | 660 ms |
 | | `hf7` | 2.512 G (+30.7%) | 6.707 G (+27.8%) | 1.934 G (+13.2%) | 566,320 | 807 ms (+22.3%) |
-| | `hf8`, as built | 2.330 G (+21.2%) | 6.636 G (+26.4%) | 1.817 G (+6.3%) | 398,901 | 753 ms (+14.0%) |
+| | `hf8` | 2.330 G (+21.2%) | 6.636 G (+26.4%) | 1.817 G (+6.3%) | 398,901 | 753 ms (+14.0%) |
 | Lua's 35 units, ten times | `base7` | 1.727 G | 4.197 G | 0.889 G | 133,535 | 474 ms |
 | | `hf7` | 2.127 G (+23.2%) | 5.247 G (+25.0%) | 0.989 G (+11.2%) | 207,117 | 564 ms (+19.1%) |
-| | `hf8`, as built | 2.065 G (+19.6%) | 5.242 G (+24.9%) | 0.963 G (+8.3%) | 134,684 | 548 ms (+15.7%) |
+| | `hf8` | 2.065 G (+19.6%) | 5.242 G (+24.9%) | 0.963 G (+8.3%) | 134,684 | 548 ms (+15.7%) |
 | a one-function unit, 1,000 times | `base7` | 330.0 M | 682.5 M | 756.1 M | 215,609 | 199 ms |
 | | `hf7` | 418.6 M (+26.9%) | 861.6 M (+26.2%) | 823.3 M (+8.9%) | 265,643 | 227 ms (+14.1%) |
-| | `hf8`, as built | 368.9 M (+11.8%) | 817.0 M (+19.7%) | 797.9 M (+5.5%) | 210,662 | 213 ms (+7.2%) |
+| | `hf8` | 368.9 M (+11.8%) | 817.0 M (+19.7%) | 797.9 M (+5.5%) | 210,662 | 213 ms (+7.2%) |
 
 (`results/f8-small-*.txt`; one loop each. The day's first pair, `results/f1-small-*.txt`, had musl's units at 1.931 G
 user cycles by `base` and 2.515 G by `hf`, and Lua's at 1.741 G and 2.134 G: a loop repeats within half a percent.)
+
+The same loops by the tree as its pull request has it (`results/f12-small-*.txt`, `scripts/par9.sh`):
+
+| loop | build | user cycles | instructions | kernel cycles | page faults | time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| musl's 1,355 units | `base7` | 1.922 G | 5.250 G | 1.705 G | 394,355 | 659 ms |
+| | `hf9`, as built | 2.320 G (+20.7%) | 6.625 G (+26.2%) | 1.820 G (+6.7%) | 398,923 | 752 ms (+14.1%) |
+| Lua's 35 units, ten times | `base7` | 1.733 G | 4.197 G | 0.903 G | 133,529 | 477 ms |
+| | `hf9`, as built | 2.062 G (+19.0%) | 5.233 G (+24.7%) | 0.934 G (+3.5%) | 133,994 | 543 ms (+13.6%) |
+| a one-function unit, 1,000 times | `base7` | 334.5 M | 682.7 M | 768.6 M | 218,244 | 202 ms |
+| | `hf9`, as built | 367.2 M (+9.8%) | 815.7 M (+19.5%) | 793.5 M (+3.2%) | 210,645 | 212 ms (+5.0%) |
 
 `hf` and `hf7` are the tree before the small units' changes, which came from what the first reading showed. In the
 container the change was written in (no hardware counters; page faults and sampled time,
@@ -198,7 +214,12 @@ points.)
 
 ## The same stream
 
-Run in the cloud container the change was written in (4 cores, `tools/`), on the last tree, against main `5fec6ce`:
+Run in the cloud container the change was written in (4 cores, `tools/`), on `hf8`'s tree, against main `5fec6ce`;
+and again on the tree as its pull request has it, by the `vector` target's build (`tools/recheck.sh`,
+`results/container/recheck.txt`: the objects, `test-direct --differential`, pass A against its second reading, the
+token streams, and 60,000 more random texts through both fronts, 36,363 whole streams by both with 2 that differ,
+both a skipped group's string that a splice carries on, `cases/fuzz-skipped-string-*`). The deposit and subtraction
+give the multiply's word for 300 million random words (`tools/parity/prefix_parity.c`).
 
 - **Objects** (`tools/one.sh`, `dir.sh`, `musl.sh`, `sq.sh`, `verify-objects.sh`: the change's `build/compiler` and
   main's, `-c`, with each side's bail log): `sqlite3.c`; musl's 1,355 units with its build's options (1,011 the
@@ -252,8 +273,8 @@ the call's `)` in both fronts, where the full pipeline and clang give the line i
 ## Files
 
 - `scripts/`: what ran on the host (`mk.sh`, `lock.sh`, `stage.sh`, `prof.sh`, `annot.sh`, `batch.sh`, `small.sh`,
-  `tiny.sh`, `final.sh`, `last2.sh`, `last3.sh`, `par.sh`, `tinyprof.sh`, `fullprof.sh`; `push-tree.sh` ships a
-  tree) and in the container
+  `tiny.sh`, `final.sh`, `last2.sh`, `last3.sh`, `par.sh`, `par9.sh`, `tinyprof.sh`, `fullprof.sh`; `push-tree.sh`
+  ships a tree) and in the container
   (`mk-local.sh`, `run-local.sh`, `small-local.sh`). `/scratch` in them is the session's scratch directory.
   `final.sh` was stopped before its variants' runs, and `last2.sh` and `last3.sh` before any of theirs, when the
   lock's queue grew; `par.sh` took their place.

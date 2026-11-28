@@ -6,8 +6,8 @@ S=/scratch
 R=/home/user/buster-performance/docs/measurements/direct-front-3703-step3-2026-11-28
 put() { sed "s|$S|/scratch|g" "$1" > "$2"; }
 rm -f "$R"/scripts/final2.sh "$R"/scripts/final3.sh
-for f in annot.sh batch.sh direct_main.c features.txt final.sh last2.sh last3.sh par.sh tinyprof.sh fullprof.sh tiny.sh lock.sh mk.sh prof.sh push-tree.sh small.sh stage.sh mk-local.sh run-local.sh small-local.sh; do put "$S/bp/$f" "$R/scripts/$f"; done
-for f in dbg.sh dir.sh musl.sh one.sh sq.sh tall.sh tdir.sh tdone.sh verify-objects.sh final-checks.sh fuzz-final.sh smoke.sh; do put "$S/t/$f" "$R/tools/$f"; done
+for f in annot.sh batch.sh direct_main.c features.txt final.sh last2.sh last3.sh par.sh par9.sh tinyprof.sh fullprof.sh tiny.sh lock.sh mk.sh prof.sh push-tree.sh small.sh stage.sh mk-local.sh run-local.sh small-local.sh; do put "$S/bp/$f" "$R/scripts/$f"; done
+for f in dbg.sh dir.sh musl.sh one.sh sq.sh tall.sh tdir.sh tdone.sh verify-objects.sh final-checks.sh fuzz-final.sh smoke.sh recheck.sh; do put "$S/t/$f" "$R/tools/$f"; done
 for f in tokdump.c mk-tokdump.sh scan_check.c scanmarks.c gen_scan_cases.py; do put "$S/dev/$f" "$R/tools/$f"; done
 for f in front_wrap.c frontfuzz.c clangcmp.sh reduce.py; do put "$S/fuzz/$f" "$R/tools/$f"; done
 put "$S/fuzz/mk.sh" "$R/tools/mk-frontfuzz.sh"
