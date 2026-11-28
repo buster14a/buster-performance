@@ -167,3 +167,14 @@ This variant accumulates significant digits in a local byte array and folds grou
 | tier1 | -0.038% | +0.074% | +0.293% |
 
 [Counter samples, output comparisons, tests and measurement scripts](whole-compiler-radixtables.tar.xz)
+
+## Whole compiler with significant digits in registers
+
+Compiler revision `b0cb699e4`. This is the integer-table decoder that accumulates the significant digits in SIMD registers. All 2,742 debug objects, diagnostics and standard output matched the reference over both configurations. Each entry gives the change in user cycles on the locked Ryzen 9700X. Each of five paired rounds compared the median of three fresh compiler processes.
+
+| Configuration | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.074% | -0.254% | -0.094% |
+| tier1 | -0.081% | +0.049% | -0.023% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-compiler-registertables.tar.xz)
