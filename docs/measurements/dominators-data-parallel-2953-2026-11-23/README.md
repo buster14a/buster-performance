@@ -609,3 +609,18 @@ The builder finishes up to three ancestors immediately for each predecessor. It 
 | fan-in all | -19.03% | -16.17% |
 
 [Candidate source, original inputs and all paired measurements](bounded-frontier-packets.tar.xz)
+
+## Whole compiler runs for three frontier implementations
+
+Each implementation reproduced all 2,742 debug objects and diagnostic streams from the baseline over default and all-pass Tier 1 builds of Lua, SQLite and musl. Each percentage gives the median paired change in user cycles in five alternating rounds of three processes on the locked 9700X.
+
+| Frontier implementation | Passes | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Vectorized ancestor spans | default | -0.044% | -0.077% | -0.114% |
+| Vectorized ancestor spans | all | -0.252% | -0.192% | -0.167% |
+| Short ancestor walks | default | -0.130% | -0.218% | -0.118% |
+| Short ancestor walks | all | -0.283% | -0.322% | -0.166% |
+| Bounded walks and frontier packets | default | -0.175% | -0.143% | -0.096% |
+| Bounded walks and frontier packets | all | -0.281% | -0.330% | -0.269% |
+
+[Object manifests, process counters and reproduction scripts](frontier-production-compiler-processes.tar.xz)
