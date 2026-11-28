@@ -1,7 +1,7 @@
 # The direct front's misread texts (#3716), 2026-11-28
 
 [buster#3716](https://github.com/buster14a/buster/issues/3716),
-[buster#3721](https://github.com/buster14a/buster/pull/3721) (the change, commit `a6035328` on main `7629bd53`).
+[buster#3721](https://github.com/buster14a/buster/pull/3721): first `a6035328` on main `7629bd53`, then, after #3715's merge, `574837da` on main `c1d531dc`.
 Step 3 of [buster#3703](https://github.com/buster14a/buster/issues/3703) ran main's direct front and a rewritten one in
 one process on random texts ([its record](../direct-front-3703-step3-2026-11-28/README.md), "Where the two fronts
 part"). This change fixes the misread texts in main's own front (`c_direct_lex.c`), and these are its checks and its
@@ -36,7 +36,18 @@ Checks against main `c1d531dc` (`results/main-c1d531dc/`):
 - The sweeps against clang (`sweeps-main-c1d531dc.txt`, main's front): clang's stream or a leave everywhere, but
   #3718's `__LINE__` and the escaped splice (`skip-escape-splice.c`).
 
-MAIN2TIMING
+**The 9700X** (`scripts/run2.sh`, `results/main-c1d531dc/9700x/`): `sqlite3.c`'s front stage against main `c1d531dc`
+at the same 7 placements, 2 rounds each, every run's object main's. **No cost:**
+
+| front stage, user cycles | main `c1d531dc` | the change | |
+| --- | ---: | ---: | ---: |
+| each placement's least, the mean over placements | 36.935 M | 36.847 M | −0.089 M (−0.24%) |
+| the placements' least, 0 to 6,000 `nop`s | 36.74 37.06 37.18 36.62 36.92 36.97 37.06 | 36.69 36.66 37.03 36.84 36.66 37.01 37.03 | |
+| instructions (median) | 121,281,928 | 121,236,800 | −45,128 (−0.04%) |
+
+The difference is inside either arm's spread over placements; the change runs only where a literal's newline goes to
+pass A's byte machine and where a prefixed string is emitted, and the instructions' difference is the compiler's code
+for the byte machine, not work.
 
 ## The first round: the front before #3715 (main `7629bd53`)
 
@@ -123,7 +134,7 @@ the sweep above doesn't bear out.
 ## Files
 
 - `scripts/`: what ran on benchpress: `run.sh` (the harnesses of main and the change, then 8 stage runs each),
-  `pads.sh` (each at 7 code placements, then 2 rounds), `mk.sh`, `mkpads.sh`, `stage.sh`, `lock.sh`, the harness
+  `pads.sh` (each at 7 code placements, then 2 rounds), `run2.sh` (the same against main `c1d531dc`), `mk.sh`, `mkpads.sh`, `stage.sh`, `lock.sh`, the harness
   `direct_main.c` and `features.txt` (the step 3 record's).
 - `tools/`: `sweeps.sh` and its generators, `clangcmp.sh` (the step 3 record's, its paths `DEV` and `FUZZ`), `ffcmp.sh`
   (a fuzz case's flags as clangcmp's options), `reduce_clang.py` (shrinks a text while its stream and clang's differ),
@@ -131,4 +142,4 @@ the sweep above doesn't bear out.
   trigraphs off under `--strict`, as the fuzzer's fronts have them.
 - `cases/`: reduced texts found here: lone carriage returns (#3719), `__LINE__` in a call that spans lines (#3718), the
   file-end backslash, the short macro's `int` above `INT_MAX`, C23 `u8` strings, a `//` comment's blank splice.
-- `results/`: `container/` the checks above, `9700x/` every run's output.
+- `results/`: `container/` and `9700x/` the first round's checks and runs, `main-c1d531dc/` the second's.
