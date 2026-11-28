@@ -803,3 +803,20 @@ The independent all-node scan visited 7,396 nodes in 254 verified repository fix
 Two full runs of 725 C programs produced 140,942 and 140,024 candidate lists. The earlier grammar used scalar selection 209 times in each run. The submitted grammar used it zero times and reproduced every object, diagnostic, exit status and list. The three implicit-int programs that require GNU89 also produced matching objects in that dialect. Across Lua, SQLite and musl in default and all-pass Tier 1 configurations, all 1,006,223 candidate lists, 168,865,267 returned plan bytes, 2,742 debug objects and both streams matched. The fallback remains available for unverified cases.
 
 [Counter samples, output comparisons, tests and measurement scripts](mask-vector-and-register-rules.tar.xz)
+
+## Precomputing the block in which an operand is visible
+
+Each comparison used 15 widths from 1 to 8,192 steps for each of three IR shapes (chains, independent operations and register pressure). Each cell is the median of three paired native Release measurements on the locked 9700X. Complete includes labeling, selection, register allocation, frame layout, branch sizing and encoding. The tick counter is the timestamp counter. It measures elapsed ticks per IR instruction. The last column gives the largest candidate/reference tick ratio across all 45 cells.
+
+| Representation | Phase | At or below reference, ticks | At or below reference, ns | Largest tick ratio |
+| --- | --- | ---: | ---: | ---: |
+| Before visibility precomputation | selection | 45/45 | 45/45 | 0.98036 |
+| Before visibility precomputation | complete | 42/45 | 42/45 | 1.02172 |
+| Reuse the packed IR column | selection | 45/45 | 45/45 | 0.97953 |
+| Reuse the packed IR column | complete | 45/45 | 45/45 | 0.98811 |
+| Reuse the right-child column | selection | 45/45 | 45/45 | 0.98463 |
+| Reuse the right-child column | complete | 45/45 | 45/45 | 0.99097 |
+
+The packed-word implementation reuses a scratch column after classification to record the blocks in which children are visible. Each parent then gathers one value for each operand. It reproduced every class, child-dependent rule, candidate and choice of the preceding version on 254 verified repository functions, 2,179 generated type combinations and 7,208 generated functions with address and operand boundaries. The permanent check independently verifies each operand from tree use counts, block ownership, constants and frame slots. It detected five deliberately incorrect visibility predicates. The native predecessor at ed3057607 also passed 6,172 pipeline checks, including 1,088 native and 1,088 Clang executions, in each of three seeds. Timings for complete compiler processes are reported separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](precompute-child-visibility.tar.xz)
