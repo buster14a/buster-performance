@@ -31,3 +31,32 @@ All 2,742 ordinary debug objects and both compiler streams matched. Five paired 
 | tier1 | -0.117% | -0.147% | -0.008% |
 
 [Raw native counters, source census, compiler manifests, test inputs and implementations](signed-table-values.tar.xz)
+
+## Reusing spelling buffers across numeric conversions
+
+The first version writes byte, word and dword results directly to the destination. Its first process run met all 287 sizes. Across three independent processes the median ratio exceeded one at `charbad-131` by 0.020%. The follow-up gives each lane eight bytes for spelling transformations and obtains larger buffers from the existing scratch arena. Every lane retains its spelling until the batch has finished validating.
+
+Both versions matched the original compiler's objects and both output streams across 539 generated sources in each of three runs. The initialized global values also matched Clang. The instrumented batch verified its success flag, destination bytes and canaries and its exact scratch mark on every paired invocation. The production builds passed all 838,461 checker checks on the locked 9700X.
+
+| Family | Direct stores at parity | Per-lane buffers at parity | Buffers median cycle ratio | Buffers slowest cycle ratio |
+| --- | ---: | ---: | ---: | ---: |
+| char | 41/41 | 41/41 | 0.187 | 0.196 |
+| charbad | 40/41 | 41/41 | 0.348 | 0.822 |
+| long | 41/41 | 41/41 | 0.772 | 0.789 |
+| ordinary | 41/41 | 41/41 | 0.745 | 0.754 |
+| short | 41/41 | 41/41 | 0.163 | 0.171 |
+| uchar | 41/41 | 41/41 | 0.290 | 0.301 |
+| unsignedbad | 41/41 | 41/41 | 0.624 | 0.648 |
+
+A per-size ratio uses the median of three independent compiler runs. Each run sums five-pair median core-cycle measurements over the batches in one source file. Every measurement repeats the individual batch 31 times on both implementations. The individual process results were as follows.
+
+| Variant | Run | Comparisons at parity | Maximum cycle ratio |
+| --- | ---: | ---: | ---: |
+| Direct stores | 1 | 287/287 | 0.993 |
+| Direct stores | 2 | 285/287 | 1.011 |
+| Direct stores | 3 | 286/287 | 1.000 |
+| Per-lane buffers | 1 | 287/287 | 0.876 |
+| Per-lane buffers | 2 | 287/287 | 0.856 |
+| Per-lane buffers | 3 | 287/287 | 0.830 |
+
+[All three rounds of per-size counters, conversion checks, executable sources and Clang comparisons](signed-table-packed-and-stack-spellings.tar.xz)
