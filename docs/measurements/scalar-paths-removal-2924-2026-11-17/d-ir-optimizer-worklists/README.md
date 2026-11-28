@@ -245,3 +245,36 @@ A layout candidate keeps the original order when every selected edge connects co
 The locked 9700X passed 37,888 comparisons across 74 block counts from zero through 513. The inputs included holes in the retained block list, competing predecessors, cycles, indirect branches, conditional alternatives and exhausted scratch arenas. Two hand-written three-block graphs checked the expected order 0, 2, 1. Disabling the nonadjacent-edge flag for an unconditional edge failed the first graph. Disabling it for a conditional edge failed the second.
 
 [Compared source, fixed and generated graphs, injected errors and native results](adjacent-layout-oracle.tar.xz)
+
+## Recognizing already adjacent CFG edges in the complete optimizer
+
+When every retained layout edge joins two consecutive canonical blocks, the candidate can emit their original order. Direct and conditional branch targets use the same tie-breaking rules as the general ordering pass. Five alternating paired rounds used the same per-function instrumentation on the 9700X. Across 10,124 functions per configuration, each output object, diagnostic stream and sequence of function shapes matched the parent. Each ratio below divides the summed candidate ticks in that bin by the corresponding parent ticks, then takes the median of the pairs.
+
+| Instructions | Passes | Functions | Verified pipeline | CFG cleanup | Target resolution | Layout |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 0–31 | default | 3,345 | 0.9634 | 0.5322 | 0.5951 | 0.4923 |
+| 0–31 | all | 3,618 | 0.9729 | 0.5448 | 0.5817 | 0.5230 |
+| 32–127 | default | 3,222 | 0.9569 | 0.5680 | 0.4185 | 0.6261 |
+| 32–127 | all | 3,353 | 0.9774 | 0.5863 | 0.4117 | 0.6519 |
+| 128–511 | default | 2,625 | 0.9662 | 0.6496 | 0.3959 | 0.7205 |
+| 128–511 | all | 2,414 | 0.9783 | 0.6543 | 0.3864 | 0.7280 |
+| 512–2,047 | default | 788 | 0.9738 | 0.6643 | 0.3965 | 0.7217 |
+| 512–2,047 | all | 651 | 0.9779 | 0.6660 | 0.3905 | 0.7253 |
+| 2,048–8,191 | default | 136 | 0.9760 | 0.6590 | 0.3566 | 0.7143 |
+| 2,048–8,191 | all | 82 | 0.9817 | 0.6606 | 0.3476 | 0.7212 |
+| 8,192+ | default | 8 | 0.9806 | 0.6462 | 0.2900 | 0.7123 |
+| 8,192+ | all | 6 | 0.9843 | 0.6457 | 0.2826 | 0.7146 |
+| Total | default | 10,124 | 0.9686 | 0.6295 | 0.4256 | 0.6881 |
+| Total | all | 10,124 | 0.9783 | 0.6325 | 0.4223 | 0.6938 |
+
+Ordinary compilers without probes ran five rounds of three processes. Debug objects, diagnostics and stdout matched on all six workloads.
+
+| Corpus | Default passes | All passes |
+| --- | ---: | ---: |
+| lua | +0.037% | +0.094% |
+| sqlite | +0.039% | +0.117% |
+| musl | -0.061% | -0.013% |
+
+The layout improved in 12 of twelve bins, the verified pipeline in 12 of twelve, and the synthetic optimizer in 80 of 120 comparisons. Seed 139 passed 358,076 frozen checks. Three further seeds passed.
+
+[Patch, harnesses, complete compiler samples, per-function ticks and object manifests](cfg-layout-adjacent.tar.xz)

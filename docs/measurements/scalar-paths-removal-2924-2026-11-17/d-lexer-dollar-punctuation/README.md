@@ -72,3 +72,21 @@ Both dollar modes share the same vector loop. The lexer first checks whether the
 | asm | musl | +0.847% | +0.377% | +1.634% |
 
 [Candidate, native comparisons and test outputs](common-preprocessing.tar.xz)
+
+## Selecting dollar punctuation once per file
+
+The preprocessor checks for a dollar byte once at file preparation and passes that choice into every tokenization window. All 27 preprocessor output digests and diagnostic streams matched the parent. Each cell reports the median change in user cycles over five pairs of three processes per side. 15 of the 27 measurements met the parent. Three lexer seeds and the Clang preprocessor suite passed.
+
+| Dialect | Input | Default window | Whole file | 4 KiB window |
+| --- | --- | ---: | ---: | ---: |
+| default | lua | +0.437% | +0.875% | +0.355% |
+| default | sqlite | -0.064% | -0.140% | -0.225% |
+| default | musl | -0.002% | +0.051% | -0.098% |
+| nodollars | lua | +0.746% | +0.736% | +4.468% |
+| nodollars | sqlite | -34.614% | -32.073% | -28.167% |
+| nodollars | musl | -0.226% | -0.301% | +1.025% |
+| asm | lua | +0.865% | +1.083% | +4.369% |
+| asm | sqlite | -34.444% | -32.593% | -28.206% |
+| asm | musl | -0.222% | -0.100% | +0.801% |
+
+[Candidate, native comparisons and test outputs](once-preprocessing.tar.xz)
