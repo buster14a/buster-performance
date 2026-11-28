@@ -545,3 +545,67 @@ Both variants build dominance frontiers for the same complete dominator implemen
 | fan-in all | -25.40% | -23.99% |
 
 [Candidate source, original inputs and all paired measurements](frontier-walks-production.tar.xz)
+
+## Propagating only unfinished frontier packets
+
+The builder finishes up to three ancestors immediately for each predecessor. It propagates the remaining frontier packets up the tree in reverse order. Each comparison used three alternating paired rounds under the exclusive lock on the 9700X. Percentages give the median paired change in core cycles. The current parent read 5,204 SQLite forms. The historical compiler read the reproduced export of 7,806 forms. The candidate passed four native frozen seeds and the SQLite producer's 22,641,582 independent checks.
+
+| Variant | Baseline | Output | Groups at parity or faster | Largest change |
+| --- | --- | --- | ---: | ---: |
+| frontierpack | current | tree | 18/19 | +8.09% |
+| frontierpack | current | loops | 19/19 | -8.41% |
+| frontierpack | current | all | 19/19 | -7.08% |
+| frontierpack | current | synthetic | 21/21 | -3.35% |
+| frontierpack | historical | tree | 19/19 | -2.86% |
+| frontierpack | historical | all | 19/19 | -7.55% |
+| frontierpack | historical | synthetic | 20/21 | +1.47% |
+
+### Bounded walks with packet propagation
+
+| SQLite group | Current tree | Current loops | Current combined | Historical tree | Historical combined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| blocks[2,4) | -5.59% | -8.41% | -8.92% | -2.86% | -8.93% |
+| blocks[4,8) | +8.09% | -10.52% | -11.28% | -8.05% | -12.11% |
+| blocks[8,16) | -7.46% | -31.02% | -28.59% | -12.25% | -23.81% |
+| blocks[16,32) | -9.31% | -32.62% | -22.73% | -8.97% | -19.22% |
+| blocks[32,64) | -12.26% | -36.15% | -23.83% | -12.36% | -17.95% |
+| blocks[64,128) | -14.67% | -38.32% | -26.69% | -14.29% | -18.59% |
+| blocks[128,256) | -4.97% | -34.44% | -35.04% | -10.42% | -27.07% |
+| blocks[256,512) | -6.92% | -23.72% | -23.62% | -6.31% | -31.14% |
+| blocks[512,1024) | -4.08% | -20.93% | -13.92% | -4.93% | -21.19% |
+| blocks[1024,2048) | -4.63% | -12.90% | -7.64% | -5.85% | -8.02% |
+| largest-1 | -4.11% | -12.12% | -7.08% | -4.61% | -7.55% |
+| largest-2 | -5.62% | -13.89% | -8.13% | -6.07% | -8.26% |
+| largest-3 | -3.74% | -20.83% | -13.70% | -6.81% | -7.92% |
+| largest-4 | -6.64% | -21.74% | -14.35% | -3.58% | -21.34% |
+| largest-5 | -2.04% | -18.66% | -13.10% | -6.10% | -23.72% |
+| largest-6 | -1.87% | -18.62% | -13.16% | -5.56% | -22.66% |
+| largest-7 | -6.38% | -23.51% | -20.42% | -4.18% | -16.74% |
+| largest-8 | -8.65% | -24.33% | -20.54% | -3.72% | -16.47% |
+| all | -7.01% | -26.28% | -19.90% | -7.47% | -18.59% |
+
+| Synthetic graph and output | Current parent | Historical scalar |
+| --- | ---: | ---: |
+| diamonds tree | -11.91% | -7.91% |
+| diamonds loops | -23.11% | -20.24% |
+| diamonds all | -22.69% | -19.60% |
+| nested tree | -11.66% | -10.49% |
+| nested loops | -27.48% | -95.02% |
+| nested all | -78.83% | -94.55% |
+| irreducible tree | -3.35% | +1.47% |
+| irreducible loops | -10.66% | -49.84% |
+| irreducible all | -10.03% | -47.16% |
+| dispatch tree | -6.83% | -5.76% |
+| dispatch loops | -32.70% | -19.93% |
+| dispatch all | -25.71% | -17.38% |
+| ladder tree | -6.62% | -7.96% |
+| ladder loops | -28.48% | -27.66% |
+| ladder all | -97.37% | -97.43% |
+| nested-ifs tree | -6.57% | -6.95% |
+| nested-ifs loops | -29.27% | -27.79% |
+| nested-ifs all | -21.62% | -18.80% |
+| fan-in tree | -15.74% | -16.45% |
+| fan-in loops | -33.66% | -31.62% |
+| fan-in all | -19.03% | -16.17% |
+
+[Candidate source, original inputs and all paired measurements](bounded-frontier-packets.tar.xz)
