@@ -219,7 +219,9 @@ and again on the tree as its pull request has it, by the `vector` target's build
 `results/container/recheck.txt`: the objects, `test-direct --differential`, pass A against its second reading, the
 token streams, and 60,000 more random texts through both fronts, 36,363 whole streams by both with 2 that differ,
 both a skipped group's string that a splice carries on, `cases/fuzz-skipped-string-*`). The deposit and subtraction
-give the multiply's word for 300 million random words (`tools/parity/prefix_parity.c`).
+give the multiply's word for 300 million random words (`tools/parity/prefix_parity.c`). The call graph's check, the
+smoke commands and `test-direct`'s unity under the sanitizers ran on that tree too
+(`results/container/final-tree-call-graph-smoke-sanitizers.txt`).
 
 - **Objects** (`tools/one.sh`, `dir.sh`, `musl.sh`, `sq.sh`, `verify-objects.sh`: the change's `build/compiler` and
   main's, `-c`, with each side's bail log): `sqlite3.c`; musl's 1,355 units with its build's options (1,011 the
