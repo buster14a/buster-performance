@@ -251,3 +251,14 @@ Seven paired rounds of six fresh disassembler processes also compared the ordina
 Both variants matched the reference assembly, listing, diagnostics and exit status on 24 synthetic boundary files and all three real Lua text sections. The permanent regression checks both output modes when a VEX prefix immediately follows 256 complete instructions. GNU objdump and reassembly agreed on all 13,319 catalogue cases and 10,001 generated cases, and the decoder passed 113,317 checks including 516 guarded inputs.
 
 [Every per-size sample, process measurements, output digests, source and regression](streaming-listing-output.tar.xz)
+
+## Streaming complete listings in normal compilation
+
+Compiler revision `5d8ee885e`. Ordinary compilation does not request a listing. This checks the whole-process cost of linking the new streaming and formatting code. All 2,742 debug objects, diagnostics and standard output matched the reference over both configurations. Each entry gives the change in user cycles on the locked Ryzen 9700X. Each of five paired rounds compared the median of three fresh compiler processes.
+
+| Configuration | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.551% | +0.030% | -0.379% |
+| tier1 | +0.508% | +0.467% | -0.031% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-compiler-stream256.tar.xz)
