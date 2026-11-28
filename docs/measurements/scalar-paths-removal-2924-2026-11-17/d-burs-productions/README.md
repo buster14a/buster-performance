@@ -836,3 +836,20 @@ A second generator produced 10,500 verified functions with shared and chained ar
 The integration passed 1,530,074 selector checks, the 5,957-plan digest `c8a46f4581d7ceb2`, the baked-table, mask, emitter, liveness and IR parser suites, and the Release ownership inventory for 684 paths. Both tested compilers used the actual parent and integrated selector sources and their matching cost tables.
 
 [Counter samples, output comparisons, tests and measurement scripts](integrated-lea-selector-candidates.tar.xz)
+
+## Control-flow comparisons and frozen selector choices
+
+At `a04328993`, 10,800 additional typed control-flow functions passed the IR verifier with their computed dominator trees. The six non-entry block permutations exercise definitions in later-numbered blocks, diamond and loop phis, shared loads, atomics and stores. Main and the new grammar agreed on every candidate list and selected index for 410,665 nodes. Main used maximal munch for 176,495 successful choices. The integrated grammar used it for zero. With the prior independent type and addressing generators, the comparisons cover 39,389 verified functions and 1,034,908 nodes, including 428,986 successful scalar choices on main.
+
+The integrated compiler also reproduced every selected encoding, plan byte, debug object and diagnostic for default Tier 1 Lua (77,837 selection visits across 34 files) and SQLite (323,356 visits). These are captures of whole compiler processes on the Ryzen 7 9700X.
+
+At each of 15 widths in each of three IR shapes, the following table compares the integrated PR with its main parent. Each cell uses the median of three paired Release experiments on the locked 9700X. The complete phase includes allocation and encoding. Wide, 2,048 steps had the largest complete-emission increase. Four complete cells exceeded the reference.
+
+| Phase | Ticks at or below main | Nanoseconds at or below main | Largest tick ratio |
+| --- | ---: | ---: | ---: |
+| selection | 45/45 | 45/45 | 0.99506 |
+| complete | 41/45 | 41/45 | 1.02084 |
+
+A separate prototype removes the runtime fallback and the test-only maximal-munch cover. Its independent oracle freezes the ordered candidate kinds and winner at every node of the 99 repository IR fixtures (2,229 nodes), with an order-independent combination across files. The control passed. Always picking the first encoding, always picking the last, rejecting single-copy encodings, and swapping the first two candidates each failed the frozen check. The development Release compiler passed 1,522,947 selection checks, the existing digest of 5,957 plans, and the emitter, mask, liveness, baked-table and IR parser suites. The native width measurements above are for the integrated PR. The deletion prototype has its own measurement run.
+
+[Counter samples, output comparisons, tests and measurement scripts](integrated-control-flow-and-frozen-choices.tar.xz)
