@@ -262,3 +262,27 @@ The preceding table-reuse implementation, before the bounded-address-space guard
 | tier1 | +0.124% | -0.023% | -0.056% |
 
 [Raw per-size counters, parser tests, memory-limit diagnostics, source changes and complete-process measurements](completed-bodies-bounded-address-space.tar.xz)
+
+## Complete compiler processes with completed-body recovery
+
+Each implementation reproduced 2,742 debug objects and both compiler streams over two tiers. The 25 malformed sources kept their exit status, diagnostic stream and standard output on the 9700X. Each whole-compiler cell gives the median paired change in user cycles across five rounds of three processes.
+
+### Published implementation at `934dade20`
+
+All 192 size comparisons beat scalar. The slowest median ratio was 0.80554.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.180% | -0.565% | -0.057% |
+| tier1 | +0.553% | +0.158% | -0.067% |
+
+### Out-of-line allocation and limit check
+
+All 192 size comparisons beat scalar. The slowest median ratio was 0.76282.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.079% | -0.213% | -0.310% |
+| tier1 | +0.138% | +0.139% | +0.149% |
+
+[Counter samples, output comparisons, tests and measurement scripts](completed-body-compiler-processes.tar.xz)

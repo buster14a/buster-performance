@@ -701,3 +701,16 @@ The block pass validated function body roles as it traversed their grammar packe
 | tier1 | -0.133% | -0.107% | -1.303% |
 
 [Native counters, compiler manifests, tree hashes and patch](function-bodies-in-grammar-blocks.tar.xz)
+
+## Checking parameter masks in grammar blocks
+
+Commit `b595fc279` validates function bodies in the existing grammar-block pass and skips the parameter-role load and store for empty parameter masks. All 203 call sizes used fewer cycles per token than scalar. The slowest median ratio was 0.98863, over three paired runs of 21 passes. All 1,371 production trees and diagnostic streams matched. Another 408 boundary inputs per dialect matched in GNU17, C23 and C89. The native Clang-backed parser suite passed against the PR's frozen tree digests.
+
+All 2,742 debug objects and both compiler streams matched across two tiers. The table gives the change in user cycles over five paired rounds of three complete compiler processes.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.057% | -0.434% | -2.156% |
+| tier1 | -0.067% | -0.069% | -1.281% |
+
+[Counter samples, output comparisons, tests and measurement scripts](grammar-block-parameter-masks.tar.xz)
