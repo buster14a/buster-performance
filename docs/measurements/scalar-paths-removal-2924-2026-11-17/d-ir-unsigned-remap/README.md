@@ -150,3 +150,16 @@ The first timing column measures the four-lane form in the complete pass driver.
 | musl | +1.201% | +0.051% | +0.077% |
 
 [All samples, report and object comparisons, sources and suites](ir-short-tail-and-objects.tar.xz)
+
+## Gather displacements across the unsigned ID range
+
+Three seeded sweeps used the full IR translation units and the guarded scalar oracle over 90 lengths, four opcode distributions and two map extents. The control was the historical implementation. Each cell is the median of three paired cycle ratios. The published head at `86a2f2e16` passed all 720 in this sweep. Its earlier sweep missed the 17-instruction full-map mixed case by 1.58%. Selecting the origin from the high bit of the extent keeps the base pointer in the map or one past it and replaces the variable subtraction with XOR.
+
+| Implementation | Cells at parity or faster | Median ratio | Slowest ratio |
+| --- | ---: | ---: | ---: |
+| Published midpoint displacement | 720/720 | 0.74505 | 0.98665 |
+| Fixed address origin at 2³¹ | 720/720 | 0.74154 | 0.99256 |
+| Origin selected by the high bit of the map extent | 720/720 | 0.74262 | 0.98808 |
+| Fixed origin and separate short operand columns | 709/720 | 0.82775 | 1.23277 |
+
+[Counter samples, output comparisons, tests and measurement scripts](unsigned-gather-origins.tar.xz)

@@ -156,3 +156,14 @@ Each of three independent runs compared 908 generated C sources against the orig
 An independent integer oracle checked 138,125 spellings at both signs and signednesses across four destination widths, for 2,210,000 comparisons. The permanent guard-page fixture exercises 150 spellings and combinations, including separator carry, mixed-case suffixes, signed minima, unsigned wrap and multiplication overflow. Five independent mutations each failed this fixture. The native production comparison passed 838,461 checker assertions. The PR executable with the added fixture passed 838,611 assertions.
 
 [Raw counter samples, object and Clang checks, census, generators and mutation harness](register-integer-spellings.tar.xz)
+
+## Whole compiler with packet-decoded integer spellings
+
+This variant accumulates significant digits in a local byte array and folds groups of four before the scalar overflow check. All 2,742 debug objects, diagnostics and standard output matched the reference over both configurations. Each entry gives the change in user cycles on the locked Ryzen 9700X. Each of five paired rounds compared the median of three fresh compiler processes.
+
+| Configuration | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.238% | -0.410% | +0.410% |
+| tier1 | -0.038% | +0.074% | +0.293% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-compiler-radixtables.tar.xz)

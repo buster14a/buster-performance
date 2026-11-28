@@ -773,3 +773,33 @@ At `597701b83`, the production selector used fewer core cycles per instruction o
 | musl | -2.072% |
 
 [Source samples, checks and reproduction commands](materialized-operands-project-counters.tar.xz)
+
+## Whole compiler with materialized operand rules
+
+Compiler revision `597701b83`. Both executables enable Tier 1. The default and all-pass configurations exercise the complete compilation pipeline. All 2,742 debug objects, diagnostics and standard output matched the reference over both configurations. Each entry gives the change in user cycles on the locked Ryzen 9700X. Each of five paired rounds compared the median of three fresh compiler processes.
+
+| Configuration | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| default | +0.242% | +0.209% | +0.075% |
+| all | +0.147% | +0.207% | -0.003% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-compiler-grammarroots.tar.xz)
+
+## Mask, vector and register rules in the baked grammar
+
+At `ed3057607`, the baked grammar selects mask and vector instructions, atomics, supported inline assembly results, register bitcasts and materialized indexed addresses. The before and after compilers produced identical ordered candidate lists and selected indices in each of the four independent suites. A refused node had no machine candidate on either revision.
+
+| Suite | Selections attempted | Previous scalar choices | New scalar choices | Refused |
+| --- | ---: | ---: | ---: | ---: |
+| select | 103,395 | 346 | 0 | 137 |
+| masks | 74,108 | 28,696 | 0 | 1 |
+| emit | 109,600 | 289 | 0 | 5 |
+| liveness | 6,711 | 0 | 0 | 0 |
+
+An earlier implementation chose a plain mask operation over an equally sized folded vector compare. It failed 17 mask checks and emitted 72,199 records. The submitted rule restored the original 66,012 records. The Release selector passed 1,530,055 checks with its frozen 5,957-plan digest, the masks passed 211,096 checks including 1,280 native executions, and the emitter passed 261,143 checks. The IR parser passed 12,298 and liveness passed 19,016. The release ownership gate passed all 684 monitored paths. The immediately preceding grammar revision also passed 6,172 checks in each of three Clang-backed native pipeline seeds.
+
+The independent all-node scan visited 7,396 nodes in 254 verified repository fixtures, 10,619 nodes in 2,179 verified generated operator/type combinations, and 84,046 nodes in 7,208 generated functions with extreme immediates, indexed addresses, fan-out and copy chains. All candidate orders, winners and refusals matched. The operator/type scan uncovered six previously unclaimed register bitcasts. The submitted grammar covered every successful selection in all three scans.
+
+Two full runs of 725 C programs produced 140,942 and 140,024 candidate lists. The earlier grammar used scalar selection 209 times in each run. The submitted grammar used it zero times and reproduced every object, diagnostic, exit status and list. The three implicit-int programs that require GNU89 also produced matching objects in that dialect. Across Lua, SQLite and musl in default and all-pass Tier 1 configurations, all 1,006,223 candidate lists, 168,865,267 returned plan bytes, 2,742 debug objects and both streams matched. The fallback remains available for unverified cases.
+
+[Counter samples, output comparisons, tests and measurement scripts](mask-vector-and-register-rules.tar.xz)
