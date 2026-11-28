@@ -227,3 +227,27 @@ The flat key uses the next two bytes in little-endian order. The window variant 
 | pairwindow | compact | 0/55 | 1.4920 | 2.1394 |
 
 [Source, GNU checks, frozen checksums and every timing sample](decode-adjacent-byte-keys.tar.xz)
+
+## Streaming complete listings across decode packets
+
+The listing command keeps its text buffer across decoder calls and flushes completed lines on the final status, including a truncated instruction. A 256-record decode buffer with the compact operand tables and a single-store listing prefix beat the historical scalar decoder on all 430 cells for both nanoseconds and core cycles per instruction. Each cell is the median ratio across three interleaved processes per side.
+
+| Stream | Sizes faster | Slowest time ratio | Slowest cycle ratio |
+| --- | ---: | ---: | ---: |
+| compiler | 86/86 | 0.9223 | 0.9227 |
+| vector | 86/86 | 0.5463 | 0.5465 |
+| lvm | 86/86 | 0.7567 | 0.7568 |
+| lcode | 86/86 | 0.7470 | 0.7469 |
+| ltable | 86/86 | 0.6520 | 0.6511 |
+
+Seven paired rounds of six fresh disassembler processes also compared the ordinary 1,024-record compact listing with 64- and 256-record streaming, against the previous vector executable. The table shows changes in user cycles.
+
+| Lua section | Compact, 1,024 | Streaming, 64 | Streaming, 256 |
+| --- | ---: | ---: | ---: |
+| lvm | +4.690% | +0.045% | -1.575% |
+| lcode | +3.774% | -4.045% | -2.720% |
+| ltable | +11.978% | -2.311% | -0.675% |
+
+Both variants matched the reference assembly, listing, diagnostics and exit status on 24 synthetic boundary files and all three real Lua text sections. The permanent regression checks both output modes when a VEX prefix immediately follows 256 complete instructions. GNU objdump and reassembly agreed on all 13,319 catalogue cases and 10,001 generated cases, and the decoder passed 113,317 checks including 516 guarded inputs.
+
+[Every per-size sample, process measurements, output digests, source and regression](streaming-listing-output.tar.xz)
