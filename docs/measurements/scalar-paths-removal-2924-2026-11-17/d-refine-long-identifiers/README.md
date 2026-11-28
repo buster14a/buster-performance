@@ -56,3 +56,28 @@ The physical Unicode name reader copies ordinary runs in bounded packets. In the
 Each build passed 39,843 guarded spelling and collision checks. Another 400,000 direct reader comparisons covered output bytes, consumed positions, declared name length and bounded output, with each end against a protected page. Each release build passed three refinement seeds and four lexer modes with 200,000 fuzz cases requested per mode. The compiler and Clang agreed on 1,536 macro expansions in each language/trigraph configuration.
 
 [Counter samples, output comparisons, tests and measurement scripts](physical-name-packets.tar.xz)
+
+## Vector normalization of loose Unicode names
+
+Both implementations form a loose Unicode name key in 64-byte packets. They uppercase ASCII letters, omit spaces and underscores, and omit a hyphen only if a physical ASCII letter or digit lies on each side, including at packet boundaries. One compresses directly to memory. The other compresses in a register and stores the active prefix.
+
+All 35,832 catalogue entries, 840,000 guarded normalized keys and 573,312 strict and loose name lookups matched the original. The full interner passed 39,843 guarded identifier and collision checks per build. The native refinement suite passed three seeds and the lexer passed 200,000 fuzz cases in each of four modes per build. Both builds also agreed with Clang on 1,536 macro expansions in four language and trigraph combinations.
+
+The full interner benchmark measured six spellings at 90 source lengths in three interleaved rounds on the 9700X. Both variants met the parent for all named-escape hit and insertion cells. Five repeated-hit and five insertion cells still lost across physical and trigraph splices. Each row gives counts at or below the parent, the median across widths and the largest ratio with its byte width.
+
+| Build | Spelling | Hits | Median | Largest (bytes) | Insertion batches | Median | Largest (bytes) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| compname | plain | 90/90 | 0.26825 | 0.91537 (1) | 90/90 | 0.33137 | 1.00000 (1) |
+| compname | splice | 87/90 | 0.80531 | 1.04638 (16384) | 87/90 | 0.77911 | 1.03243 (65536) |
+| compname | numeric UCN | 90/90 | 0.81273 | 0.95045 (16384) | 90/90 | 0.76396 | 1.00000 (1) |
+| compname | trigraph splice | 88/90 | 0.75370 | 1.04227 (65536) | 88/90 | 0.72829 | 1.01371 (65536) |
+| compname | named UCN | 90/90 | 0.68218 | 0.91584 (1) | 90/90 | 0.68299 | 1.00000 (1) |
+| compname | spliced numeric UCN | 90/90 | 0.78647 | 0.95241 (8192) | 90/90 | 0.72259 | 0.96296 (1) |
+| packname | plain | 90/90 | 0.27013 | 0.92009 (1) | 90/90 | 0.33156 | 0.96296 (1) |
+| packname | splice | 87/90 | 0.80355 | 1.04697 (16384) | 87/90 | 0.78271 | 1.03543 (65536) |
+| packname | numeric UCN | 90/90 | 0.81593 | 0.94754 (16384) | 90/90 | 0.76351 | 1.00000 (1) |
+| packname | trigraph splice | 88/90 | 0.75447 | 1.03108 (65536) | 88/90 | 0.73785 | 1.01636 (65536) |
+| packname | named UCN | 90/90 | 0.70129 | 0.91820 (1) | 90/90 | 0.69980 | 1.00000 (1) |
+| packname | spliced numeric UCN | 90/90 | 0.78591 | 0.95084 (8192) | 90/90 | 0.71844 | 0.96429 (1) |
+
+[Counter samples, output comparisons, tests and measurement scripts](unicode-key-compaction.tar.xz)
