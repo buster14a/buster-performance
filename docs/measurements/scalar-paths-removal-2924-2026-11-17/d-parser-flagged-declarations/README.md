@@ -642,3 +642,27 @@ Both revisions reproduced all 2,742 debug objects, diagnostics and standard outp
 | `c87d5ac1a` | tier1 | +0.038% | -0.012% | -1.051% |
 
 [Object manifests, compiler invocations and process counters](grouped-assembly-and-generic-compiler-processes.tar.xz)
+
+## Flagged-declaration boundaries and GNU array ranges
+ 
+Revision `7829a68a8` uses K6’s count to finish immediately when it flagged no tokens. When it flags a token, a packet search locates the enclosing declaration’s boundaries. The validator now diagnoses the ellipsis in array bounds and ordinary subscripts. GNU initializer and case ranges retain their previous trees.
+
+Clang independently accepted 816 valid cases and rejected all 544 malformed cases at the ellipsis. The previous parser accepted all 544. The candidate preserved all 816 valid trees. Another 5,724 mixed inputs in each of GNU17, C23 and C89 matched the previous parse results. All 1,371 Lua, SQLite and musl trees matched. The native suite passed 565 Clang-backed snippets, 36,160 aligned inputs and its frozen stream and nesting digests. The alignment digest includes the four additional permanent fixtures.
+
+The 9700X ran three alternating pairs of 21 passes on 203 input sizes. Values are the median paired ratios of core cycles per token against the original parser.
+
+| Input family | Sizes | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| associations | 18 | 0.2905 | 0.2990 | 0.3055 |
+| cast | 19 | 0.3490 | 0.3865 | 0.4374 |
+| clobbers | 19 | 0.2795 | 0.3475 | 0.4903 |
+| inputs | 19 | 0.2699 | 0.2979 | 0.4374 |
+| literal | 18 | 0.2800 | 0.2850 | 0.2934 |
+| ordinary | 18 | 0.9242 | 0.9438 | 0.9650 |
+| outputs | 19 | 0.2670 | 0.3100 | 0.4925 |
+| parameters | 18 | 0.2148 | 0.2419 | 0.2549 |
+| qualifiers | 18 | 0.2629 | 0.2991 | 0.9799 |
+| selection | 18 | 0.2993 | 0.3043 | 0.3172 |
+| templates | 19 | 0.3357 | 0.4204 | 0.5215 |
+
+[Native measurements, syntax checks and source](flagged-declaration-search-and-array-ranges.tar.xz)
