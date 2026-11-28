@@ -234,3 +234,31 @@ All 2,742 ordinary debug objects and diagnostic streams matched. The complete-pr
 | tier1 | +0.236% | +0.166% | -0.019% |
 
 [Native timings, inputs, oracle comparisons, manifests and implementation patches](resumed-and-completed-body-views.tar.xz)
+
+## Completed bodies with a bounded address space
+
+Commit `934dade20` retains a finished function body only when the recovery edit inserts its single missing closing brace. A resumed prefix lends unused tree columns. A full parser can use the measured extent of its allocated tree tables. Under a capped address space it leaves a repair to the original route if those columns have insufficient room.
+
+The production compiler and its instrumented build both passed 31,901 checker-driver checks on the locked 9700X. This includes replay into independent storage after moving the original parser. The measured code handled all 1,018 structure repairs, including the 350 completed bodies. On the development machine all 25 original malformed sources reproduced exit status and both compiler streams.
+
+| Input family | Sizes at or below scalar cycles/token | Median ratio | Slowest ratio |
+| --- | ---: | ---: | ---: |
+| arguments | 24/24 | 0.638 | 0.782 |
+| attributes | 24/24 | 0.588 | 0.754 |
+| call | 24/24 | 0.577 | 0.756 |
+| declaration | 24/24 | 0.078 | 0.376 |
+| prefix | 24/24 | 0.604 | 0.806 |
+| record | 24/24 | 0.089 | 0.428 |
+| scopes | 24/24 | 0.089 | 0.371 |
+| statement | 24/24 | 0.102 | 0.405 |
+
+Each size uses three paired runs of 21 passes per executable. The resource-limit comparison rebuilt the exact parent in the same worktree with identical settings. All 119 invocations kept the same exit status and 118 kept byte-identical streams. At 384 MiB, the 16,384-declaration case reported the same fatal preprocessing allocation error, with a different requested byte count in the diagnostic note. At 96 and 192 MiB both executables terminated at startup on all 17 inputs.
+
+The preceding table-reuse implementation, before the bounded-address-space guard, reproduced 2,742 debug objects and both compiler streams. Five paired rounds of three processes gave these changes in user cycles.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.090% | -0.018% | -0.078% |
+| tier1 | +0.124% | -0.023% | -0.056% |
+
+[Raw per-size counters, parser tests, memory-limit diagnostics, source changes and complete-process measurements](completed-bodies-bounded-address-space.tar.xz)
