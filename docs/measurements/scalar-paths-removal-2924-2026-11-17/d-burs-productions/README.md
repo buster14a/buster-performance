@@ -936,3 +936,20 @@ Each build removes maximal munch and the test-only selectable cover. Each shape 
 Writing chosen patterns once and bypassing the builder for a node already visited removed 6.67% of median selection ticks and 3.73% through final emission. The scratch-write version removed 8.91% and 5.04%, respectively. Each reproduced 270 plan digests and exact scratch-capacity boundaries under two initial memory patterns. The packet-root variants also agreed with 77,975,040 independent checks of required nodes and memory-order barriers. Full project compilation and object comparisons are measured separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](single-selector-pattern-writes.tar.xz)
+
+## The submitted single selector on complete project compilations
+
+The selector in `f785c229b` removed maximal munch from the compiler and its test-only switch. Its executable code and read-only data matched the timed, uninstrumented Release build byte for byte. Separate instrumented builds captured the ordered candidates, winner, exact emitted plan and debug objects for Lua, SQLite and musl with the default and full Tier 1 pass pipelines. The comparison checked stdout, stderr and every object from the same working directory. Both the submitted algorithm and the alternative that also skips scratch writes reproduced every result. On these runs the parent called maximal munch 396,316 times. The two candidate builds had zero missing choices and zero refusals.
+
+| Project configuration | Selected nodes | Prior maximal munch | Plan bytes | Objects |
+| --- | ---: | ---: | ---: | ---: |
+| default-lua | 77,837 | 30,699 | 11,244,881 | 34 |
+| default-sqlite | 323,356 | 115,581 | 66,046,341 | 1 |
+| default-musl | 114,708 | 55,897 | 15,035,794 | 1,336 |
+| all-lua | 76,243 | 30,433 | 9,299,159 | 34 |
+| all-sqlite | 306,009 | 110,195 | 54,779,367 | 1 |
+| all-musl | 107,863 | 53,511 | 12,458,897 | 1,336 |
+
+The submitted algorithm passed 1,522,947 native selector checks. The 99 IR fixtures had zero missing or uncovered candidates. Each of three pipeline seeds completed 1,088 native and 1,088 Clang executions with zero failures. Four deliberate changes to candidate choices were detected by the frozen regression tests.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-grammar-captures.tar.xz)
