@@ -195,3 +195,21 @@ The decoder resolves uniform opcode or high-nibble groups directly and shares id
 The medians cover seven rounds of six fresh processes for each executable and input.
 
 [Source, baked-table and GNU tests, listing digests and process records](radix-start-records.tar.xz)
+
+## Writing the address and instruction bytes in one masked store
+
+The formatter expands the address and instruction bytes to hexadecimal digits together, then places them in the 56-byte listing prefix. The native fixture passed 108,864 checks of truncated capacity, offsets and addresses. The GNU disassembler agreed on all 13,319 catalogue entries and 10,001 generated instructions. Listings, assembly and diagnostics for all three Lua binaries matched the current vector executable.
+
+Each cell gives median warmed decode-and-list cycles per instruction followed by the change in fresh-process user cycles relative to the current vector executable. Warmed values cover three native measurements. Process values use seven paired rounds with six invocations of each executable per round. Both run under the 9700X lock.
+
+| Decoder and formatter | Lua VM | Lua code generator | Lua tables |
+| --- | ---: | ---: | ---: |
+| Current vector | 100.43 / +0.00% | 98.13 / +0.00% | 95.15 / +0.00% |
+| Submitted operand templates | 97.91 / +14.66% | 96.04 / +13.13% | 87.98 / +24.97% |
+| Submitted with new prefix | 98.27 / +12.22% | 96.28 / +10.79% | 89.37 / +22.62% |
+| Compact operand fields | 94.32 / +6.10% | 88.94 / +4.33% | 84.42 / +12.55% |
+| Compact with new prefix | 93.54 / +5.60% | 87.66 / +3.84% | 83.25 / +11.64% |
+
+The compact fields with the new prefix still cost more in whole processes on all three inputs.
+
+[Formatter patch, guarded fixture, complete test results and counters](single-store-listing-prefix.tar.xz)
