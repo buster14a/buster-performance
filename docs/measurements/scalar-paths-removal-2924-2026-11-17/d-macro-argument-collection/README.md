@@ -78,3 +78,22 @@ The original preprocessor rejected a valid call with 256 named parameters. Its B
 Clang and the fixed compiler agreed on all 302 generated calls across C17 and C23, covering 38 counts from 1 through 4,095. The cases cover direct calls, alias expansion, empty variadic tails and missing required arguments. The preprocessor suite passed all 423 catalogue cases and compared another 64 fuzz cases per dialect with Clang. It completed 4,800 child oracle invocations. The three new expected digests reproduced under two different temporary directory paths.
 
 [Counter samples, output comparisons, tests and measurement scripts](variadic-named-parameter-count.tar.xz)
+
+## Complete preprocessing across the argument depth limit
+
+Two 64-token scanners for macro arguments remove the depth-63 limit. They keep the full nesting depth between packets and use byte prefix sums to locate the first closing delimiter and top-level commas within a packet. For sufficiently deep packets the net number of opens and closes determines the next depth. The count variant calculates the two populations before forming its prefix. The packet variant uses its existing prefix sum for shallow packets.
+
+Each of 261 generated sources has 40 macro invocations at one of 87 depths, up to 4,097, in an outer, nested or variadic argument. Both candidates exactly reproduced the parent preprocessor output. Clang independently reproduced the expected replacement tokens. Each size ran four complete processes under each of four build labels, in three rotating rounds on the locked 9700X. The reference in a round is the mean of the medians for two labels of the same parent executable. Each cell uses the median candidate/reference ratio across rounds.
+
+| Scanner | Argument | At or below parent, depths through 63 | At or below parent, depths above 63 | Median ratio | Largest ratio (depth) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| depthcount | outer | 1/64 | 23/23 | 1.0205 | 1.1496 (0) |
+| depthcount | nested | 0/64 | 1/23 | 1.0163 | 1.1819 (0) |
+| depthcount | variadic | 1/64 | 23/23 | 1.0180 | 1.0339 (28) |
+| depthpacket | outer | 5/64 | 23/23 | 1.0058 | 1.0845 (0) |
+| depthpacket | nested | 6/64 | 4/23 | 1.0061 | 1.0893 (0) |
+| depthpacket | variadic | 7/64 | 23/23 | 1.0059 | 1.0271 (54) |
+
+The complete-preprocessing gate still has losing depths for both scanners. The raw archive includes individual process counters and the guard-page fixtures for the depth and delimiter arithmetic.
+
+[Counter samples, output comparisons, tests and measurement scripts](deep-parentheses-complete-processes.tar.xz)
