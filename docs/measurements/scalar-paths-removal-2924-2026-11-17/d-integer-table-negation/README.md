@@ -236,3 +236,16 @@ The results compare each reader with the public verified-span implementation at 
 All four readers agreed on the values, acceptance and destination guard bytes for every batch. The 908 complete objects and compiler streams matched the reference, and Clang independently reproduced the target symbol's bytes in all 908. A separate check of the production source compared 2,125,000 lane cases per reader, or 8,500,000 comparisons in total at both guard pages and near the unsigned token span limit. The short-word reader timings exclude the once-per-array span validation and the rest of the compiler.
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-token-words.tar.xz)
+
+## Masked short spellings against the original integer reader
+
+The masked reader copies one to four bytes of a short integer spelling with a masked byte load. It runs inside the verified-span implementation at `99e159027`. This experiment times the actual batch reader against the original decoder. Each file aggregates its batch medians on each side. A cell reports the median of its three paired file ratios. As in the preceding batch tests, the once-per-array span check is outside the timed interval.
+
+| Input group | At or below original in rounds 1, 2 and 3 | Cells at or below original | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| table | 287/287 · 287/287 · 287/287 | 287/287 | 0.11887 | 0.36192 |
+| extra | 369/369 · 369/369 · 369/369 | 369/369 | 0.35420 | 0.54535 |
+
+All 908 objects, diagnostics and compiler outputs matched the original compiler in each round. Clang independently matched their initialized symbol bytes. All 180 macro, splice and synthetic-input outcomes agreed in two dialects. All 130 accepted cases also matched Clang's target bytes. The uninstrumented Release build passed all 838,603 checker checks.
+
+[Counter samples, output comparisons, tests and measurement scripts](masked-reader-vs-original.tar.xz)
