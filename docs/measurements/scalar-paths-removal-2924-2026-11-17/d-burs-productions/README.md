@@ -853,3 +853,29 @@ At each of 15 widths in each of three IR shapes, the following table compares th
 A separate prototype removes the runtime fallback and the test-only maximal-munch cover. Its independent oracle freezes the ordered candidate kinds and winner at every node of the 99 repository IR fixtures (2,229 nodes), with an order-independent combination across files. The control passed. Always picking the first encoding, always picking the last, rejecting single-copy encodings, and swapping the first two candidates each failed the frozen check. The development Release compiler passed 1,522,947 selection checks, the existing digest of 5,957 plans, and the emitter, mask, liveness, baked-table and IR parser suites. The native width measurements above are for the integrated PR. The deletion prototype has its own measurement run.
 
 [Counter samples, output comparisons, tests and measurement scripts](integrated-control-flow-and-frozen-choices.tar.xz)
+
+## Whole-project selection and the scalar deletion across widths
+
+The grammar at `a04328993` reproduced all 1,006,016 ordered candidate lists and chosen indices across Lua, SQLite and musl on its integrated parent. The parent used maximal munch 396,316 times. All successful selections on the PR used the grammar. All 168,864,439 bytes of selected plans, 2,742 debug objects, exit statuses and compiler streams matched. Each pair compiled from the same directory with one lane on the Ryzen 7 9700X.
+
+| Tier 1 passes | Project | Selection visits | Parent scalar choices | Plan bytes compared | Debug objects |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 77,837 | 30,699 | 11,244,881 | 34 |
+| default | sqlite | 323,356 | 115,581 | 66,046,341 | 1 |
+| default | musl | 114,708 | 55,897 | 15,035,794 | 1,336 |
+| all | lua | 76,243 | 30,433 | 9,299,159 | 34 |
+| all | sqlite | 306,009 | 110,195 | 54,779,367 | 1 |
+| all | musl | 107,863 | 53,511 | 12,458,897 | 1,336 |
+
+A second executable removes the runtime maximal-munch selector and its test-only cover, with the frozen candidate-and-winner fixtures described above. The experiment interleaved the parent, the integrated PR and the deletion in three rounds at every width. Both selection and complete encoding were timed in each run. Each cell uses the median of three paired ratios relative to the parent.
+
+| Compiler | Phase | At or below parent in TSC ticks | At or below parent in ns | Largest tick ratio (shape, width) |
+| --- | --- | ---: | ---: | ---: |
+| Integrated | selection | 45/45 | 45/45 | 0.99744 (wide, 127) |
+| Integrated | complete | 40/45 | 40/45 | 1.03924 (wide, 64) |
+| Grammar only | selection | 45/45 | 45/45 | 0.98304 (chain, 2,048) |
+| Grammar only | complete | 41/45 | 41/45 | 1.02327 (wide, 2,048) |
+
+The deleted selector used fewer ticks for selection at every measured size. Four sizes took longer through final encoding, the largest increase on the 2,048-step wide function. The full deletion is still experimental.
+
+[Counter samples, output comparisons, tests and measurement scripts](integrated-projects-and-deletion-widths.tar.xz)
