@@ -332,3 +332,16 @@ The 9700X ran both recovery implementations and the original repair on 192 gener
 Each compiler passed 31,901 Clang-backed driver checks for malformed calls, attributes and initializer diagnostics. The separate virtual-memory-limit comparison made 119 invocations per compiler and found identical outcomes and diagnostic streams for the two candidates. All three builds, including the reference, terminated by signal 11 in 34 invocations at 96 or 192 MiB.
 
 [Counter samples, output comparisons, tests and measurement scripts](current-repair-widths-and-limits.tar.xz)
+
+## Whole compilation with deferred storage checks
+
+Five paired rounds of three complete processes per build compared the original compiler with both versions of missing-brace recovery. Each reproduced the 2,742 debug objects, standard output and diagnostics. Each cell is the median percentage change in retired user cycles against the original in that round.
+
+| Recovery | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Submitted repair | tier0 | -0.338% | -0.803% | -0.472% |
+| Submitted repair | tier1 | +0.238% | +0.035% | +0.553% |
+| Defer storage check | tier0 | -0.526% | -0.029% | -0.301% |
+| Defer storage check | tier1 | +0.097% | -0.099% | +0.456% |
+
+[Counter samples, output comparisons, tests and measurement scripts](recovery-compilers-current.tar.xz)

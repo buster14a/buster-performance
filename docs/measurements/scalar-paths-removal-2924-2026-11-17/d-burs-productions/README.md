@@ -917,3 +917,22 @@ The submitted compiler’s full executable code section matched the timed storag
 | Revised single-selector deletion | complete | 43/45 | 43/45 | 0.98423 | 1.00752 (chain, 1) |
 
 [Counter samples, output comparisons, tests and measurement scripts](three-build-selector-captures.tar.xz)
+
+## Avoiding redundant writes in the single selector
+
+Each build removes maximal munch and the test-only selectable cover. Each shape was measured at 15 widths, interleaved with the original compiler under the 9700X lock. Every row uses three measurements per size. All record counts, code sizes, costs, spills and scratch peaks reported by the benchmark matched the original. The columns count sizes at or below the original in timestamp-counter ticks and elapsed nanoseconds. The ratios use timestamp-counter ticks.
+
+| Single-selector implementation | Selection ticks | Selection ns | Median | Largest | Complete ticks | Complete ns | Median | Largest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Write each pattern once | 45/45 | 45/45 | 0.93682 | 0.97937 | 45/45 | 45/45 | 0.96805 | 0.99925 |
+| Also skip the builder for an existing pattern | 45/45 | 45/45 | 0.93335 | 0.95359 | 45/45 | 45/45 | 0.96275 | 0.98941 |
+| Finish uncovered patterns by packet | 45/45 | 45/45 | 0.93564 | 0.95873 | 44/45 | 44/45 | 0.96910 | 1.01630 |
+| Seed phi operands during the operand walk | 45/45 | 45/45 | 0.93253 | 0.96183 | 44/45 | 44/45 | 0.96953 | 1.00294 |
+| Classify barriers and roots together | 45/45 | 45/45 | 0.93226 | 0.97529 | 45/45 | 45/45 | 0.97261 | 0.99657 |
+| Combine early phi operands with packet roots | 45/45 | 45/45 | 0.91894 | 0.95277 | 44/45 | 44/45 | 0.96633 | 1.00732 |
+| Leave overwritten workspace columns uninitialized | 45/45 | 45/45 | 0.91086 | 0.94705 | 45/45 | 45/45 | 0.94963 | 0.98432 |
+| Reserve scratch columns together | 45/45 | 45/45 | 0.90579 | 0.95943 | 44/45 | 44/45 | 0.95313 | 1.00843 |
+
+Writing chosen patterns once and bypassing the builder for a node already visited removed 6.67% of median selection ticks and 3.73% through final emission. The scratch-write version removed 8.91% and 5.04%, respectively. Each reproduced 270 plan digests and exact scratch-capacity boundaries under two initial memory patterns. The packet-root variants also agreed with 77,975,040 independent checks of required nodes and memory-order barriers. Full project compilation and object comparisons are measured separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](single-selector-pattern-writes.tar.xz)
