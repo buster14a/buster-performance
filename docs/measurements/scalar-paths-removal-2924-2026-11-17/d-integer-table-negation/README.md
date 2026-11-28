@@ -207,3 +207,13 @@ On the locked 9700X, every one of 656 measured sizes used fewer core cycles per 
 Another 180 C17 and GNU23 compilations cover token pasting, macro-definition locations, synthetic integers, reverse source order, concatenated tokens, included files, splices, trigraphs and invalid constants. All three Buster binaries agreed on status, diagnostics, standard output and debug objects. All 130 accepted initializers matched Clang's symbol bytes and both compilers rejected the same 50 cases. The submitted Release compiler passed 838,603 checker assertions, including compact versus ordinary checking of a source with both original and preprocessed spellings.
 
 [Counter samples, output comparisons, tests and measurement scripts](integer-table-source-spans.tar.xz)
+
+## Whole-compiler controls for the table reader
+
+The earlier five-round comparison found increased Tier 1 user cycles on SQLite for the register-input table reader at `b0cb699e4`. The later source-span revision has a separate executable and separate measurements. In eight further locked rounds, four labels rotated the two executables through different launch orders. Each label contributed the median of four complete compiler processes. The paired ratio uses the sum of the two candidate medians divided by the sum of the two original medians. The two same-executable columns quantify repeatability.
+
+| Input | Earlier comparison | Four-label comparison | Rounds meeting baseline | Original label 2 vs. 1 | Candidate label 2 vs. 1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sqlite | +0.049% | +0.045% | 1/8 | -0.019% | +0.004% |
+
+[Counter samples, output comparisons, tests and measurement scripts](register-whole-controls.tar.xz)

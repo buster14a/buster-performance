@@ -262,3 +262,14 @@ Compiler revision `5d8ee885e`. Ordinary compilation does not request a listing. 
 | tier1 | +0.508% | +0.467% | -0.031% |
 
 [Counter samples, output comparisons, tests and measurement scripts](whole-compiler-stream256.tar.xz)
+
+## Whole-compiler controls for the streaming disassembler
+
+The earlier five-round comparison found increased Tier 1 user cycles on Lua and SQLite for the submitted streaming decoder at `5d8ee885e`. In eight further locked rounds, four labels rotated the two executables through different launch orders. Each label contributed the median of four complete compiler processes. The paired ratio uses the sum of the two candidate medians divided by the sum of the two original medians. The two same-executable columns quantify repeatability.
+
+| Input | Earlier comparison | Four-label comparison | Rounds meeting baseline | Original label 2 vs. 1 | Candidate label 2 vs. 1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lua | +0.508% | +0.767% | 0/8 | +0.013% | -0.061% |
+| sqlite | +0.467% | +0.573% | 0/8 | +0.004% | +0.007% |
+
+[Counter samples, output comparisons, tests and measurement scripts](streaming-whole-controls.tar.xz)
