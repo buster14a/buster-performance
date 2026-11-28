@@ -233,6 +233,6 @@ The results compare each reader with the public verified-span implementation at 
 | Final overlapping word | extra | 20/369 | 1.0283 | 1.1225 |
 | Masked load | extra | 366/369 | 0.9909 | 1.0029 |
 
-All four readers agreed on the values, acceptance and destination guard bytes for every batch. The 908 complete objects and compiler streams matched the reference, and Clang independently reproduced the target symbol's bytes in all 908. A separate check of the production source compared 8,500,000 lane cases per reader at both guard pages and near the unsigned token span limit. The short-word reader timings exclude the once-per-array span validation and the rest of the compiler.
+All four readers agreed on the values, acceptance and destination guard bytes for every batch. The 908 complete objects and compiler streams matched the reference, and Clang independently reproduced the target symbol's bytes in all 908. A separate check of the production source compared 2,125,000 lane cases per reader, or 8,500,000 comparisons in total at both guard pages and near the unsigned token span limit. The short-word reader timings exclude the once-per-array span validation and the rest of the compiler.
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-token-words.tar.xz)
