@@ -81,3 +81,27 @@ The full interner benchmark measured six spellings at 90 source lengths in three
 | packname | spliced numeric UCN | 90/90 | 0.78591 | 0.95084 (8192) | 90/90 | 0.71844 | 0.96429 (1) |
 
 [Counter samples, output comparisons, tests and measurement scripts](unicode-key-compaction.tar.xz)
+
+## Grouped source splices and complete Unicode name lookups
+
+Each source translation variant matched the historical key on 480,000 comparisons per pair, including malformed escapes, mixed newline forms and both guard-page placements. The full interner checked 39,843 guarded names and forced collisions per run. The 9700X timed 90 physical widths by six spelling families across three seeds. Grouping complete splices in a packet met the parent on 539 of 540 repeated-hit cells. The remaining loss was 3.86% at five bytes on a physical splice. Insertion batches also missed seven and eleven bytes.
+
+| Build | Hits at parity or faster | Median | Largest | Insertions at parity or faster | Median | Largest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| compactspl | 516/540 | 0.70694 | 1.23239 | 509/540 | 0.70996 | 1.22764 |
+| packspl | 519/540 | 0.69471 | 1.24943 | 519/540 | 0.69679 | 1.23835 |
+| runsplice | 530/540 | 0.71472 | 1.38176 | 530/540 | 0.69874 | 1.37564 |
+| groupsplice | 539/540 | 0.69941 | 1.03859 | 537/540 | 0.68137 | 1.01923 |
+
+The catalogue lookup was timed separately on four spelling families at every permitted input length, zero through 127. Each seed also checked 49,152 results against the original. The register-compression build met the original for all 512 loose-lookup and all 512 strict-lookup cells. Its direct normalization entry missed four cells.
+
+| Entry | Build | At or below original | Median | Largest |
+| --- | --- | ---: | ---: | ---: |
+| Normalization | compname | 505/512 | 0.07398 | 1.51571 |
+| Normalization | packname | 508/512 | 0.06618 | 1.37313 |
+| Loose lookup | compname | 510/512 | 0.72088 | 1.12500 |
+| Loose lookup | packname | 512/512 | 0.73832 | 1.00000 |
+| Strict lookup | compname | 511/512 | 0.71438 | 1.12500 |
+| Strict lookup | packname | 512/512 | 0.74215 | 1.00000 |
+
+[Counter samples, output comparisons, tests and measurement scripts](source-splice-groups-and-lookups.tar.xz)

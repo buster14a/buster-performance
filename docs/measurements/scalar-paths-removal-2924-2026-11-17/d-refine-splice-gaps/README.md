@@ -59,3 +59,14 @@ The frequent early rejections were more expensive for both implementations. With
 | Also consume a leading horizontal byte | 1,804/2,496 | 0.1703 | 2.3301 (8, 13) |
 
 [Counter samples, output comparisons, tests and measurement scripts](opening-marker-splices.tar.xz)
+
+## Independently compiled splice recognizers
+
+The two scanners have independent compiled entry points. Both reproduced 599,026 results from the reference recognizer. The 9700X measured each scanner on 156 widths and 16 spelling families in three rounds. The remaining worst cases contain trigraphs in four- and eight-byte gaps.
+
+| Implementation | Cells meeting the original | Median ratio | Largest ratio (bytes, generator) |
+| --- | ---: | ---: | ---: |
+| Independent packet scanner | 2,390/2,496 | 0.12922 | 1.67193 (4, 13) |
+| Independent atom scanner | 2,244/2,496 | 0.14299 | 1.47402 (8, 13) |
+
+[Counter samples, output comparisons, tests and measurement scripts](independent-splice-scanners.tar.xz)

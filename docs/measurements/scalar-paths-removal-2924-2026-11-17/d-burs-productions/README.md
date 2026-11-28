@@ -953,3 +953,16 @@ The selector in `f785c229b` removed maximal munch from the compiler and its test
 The submitted algorithm passed 1,522,947 native selector checks. The 99 IR fixtures had zero missing or uncovered candidates. Each of three pipeline seeds completed 1,088 native and 1,088 Clang executions with zero failures. Four deliberate changes to candidate choices were detected by the frozen regression tests.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-grammar-captures.tar.xz)
+
+## Selector sizes with backend-owned choice checks
+
+Commit `b0accd01e` keeps the ordered-choice signature in the backend test fixture. The Release ownership and runtime checks passed, four seeded selection faults were detected, and the six native component suites passed. For each of three seeds, 1,088 native and 1,088 Clang executions completed with zero failures. The 9700X timed 15 widths and three shapes in three rounds. A separate strict floating-loop CI fixture exposed missing productions for packed FMA and conversion; those operations are outside this size sweep.
+
+| Phase | Measure | At or below parent | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| selection | nanoseconds | 45/45 | 0.93435 | 0.96252 |
+| selection | ticks | 45/45 | 0.93433 | 0.96252 |
+| complete | nanoseconds | 45/45 | 0.96497 | 0.98834 |
+| complete | ticks | 45/45 | 0.96497 | 0.98834 |
+
+[Counter samples, output comparisons, tests and measurement scripts](backend-owned-selector-choices.tar.xz)

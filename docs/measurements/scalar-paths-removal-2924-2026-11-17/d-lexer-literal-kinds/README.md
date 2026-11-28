@@ -106,3 +106,16 @@ At each of three seeds, the four full vector builds made 3,600 token-stream comp
 | Combined lookup with character override | 551/900 (0.996×) | 120/900 (13.261×) | 853/859 (0.599×) | 501/501 (0.288×) |
 
 [Counter samples, output comparisons, tests and measurement scripts](combined-punctuation-and-literal-table.tar.xz)
+
+## Padding masks in whole tokenization
+
+The three alternatives reuse the known newline properties of padding in the 512-byte tokenizer. A direct comparison checked 524,288 consumed property and operator masks, then compared every emitted kind and byte range on 3,686,400 token streams under 512 language flag masks and both protected source placements. The complete tokenizer was measured against scalar on ten source generators at 90 lengths through 65,536 bytes. Each cell is the median of three seeded ratios.
+
+| Padding implementation | Cells meeting scalar | Median ratio | Largest ratio (bytes, generator) |
+| --- | ---: | ---: | ---: |
+| Original lookup | 121/900 | 12.27801 | 142.22783 (1, 0) |
+| Classify padding in lookahead | 121/900 | 12.15812 | 141.21146 (1, 0) |
+| Classify padding in current and following blocks | 165/900 | 4.02960 | 33.73670 (1, 0) |
+| Clear missing columns in bulk | 170/900 | 3.66734 | 31.99045 (1, 0) |
+
+[Counter samples, output comparisons, tests and measurement scripts](classifying-absent-lexer-lanes.tar.xz)

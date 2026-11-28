@@ -163,3 +163,18 @@ Three seeded sweeps used the full IR translation units and the guarded scalar or
 | Fixed origin and separate short operand columns | 709/720 | 0.82775 | 1.23277 |
 
 [Counter samples, output comparisons, tests and measurement scripts](unsigned-gather-origins.tar.xz)
+
+## Whole compilations with two unsigned gather origins
+
+The two gather origins that passed the 720-cell width sweep reproduced all per-pass counters for Lua, SQLite and musl. Each build also reproduced 2,742 debug objects and both compiler streams across Tier 0 and Tier 1. Five paired rounds each timed three complete processes per build. Selecting the origin from the map extent increased Tier 1 cycles for all three projects. The fixed-origin experiment also forms an address outside smaller map allocations.
+
+| Gather origin | Driver | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| fixedorigin | test-ir-source | +0.420% | +0.039% | +1.237% |
+| fixedorigin | tier0 | -0.041% | -0.245% | -0.062% |
+| fixedorigin | tier1 | +0.365% | +0.129% | -0.124% |
+| signorigin | test-ir-source | +0.489% | -0.246% | +0.913% |
+| signorigin | tier0 | -0.190% | -0.244% | +0.071% |
+| signorigin | tier1 | +0.240% | +0.321% | +0.270% |
+
+[Counter samples, output comparisons, tests and measurement scripts](gather-origin-compilers.tar.xz)

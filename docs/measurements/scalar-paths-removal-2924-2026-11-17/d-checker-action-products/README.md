@@ -30,3 +30,16 @@ The measured checker handled the complete action, conversions, diagnostic state 
 Two further implementations form the full 128-bit product from four parallel 64-bit partial products and detect all nonzero bits above 128. Across 1,034,080 kernel comparisons the low halves and overflow indicators agreed with arbitrary-precision arithmetic. A second test compared 3,145,728 complete fold results with a separately compiled original. It covered all 128 by 128 width pairs, signedness, GNU mode, constant-expression state, warnings and fault locations. The 128-bit implementations have a separate per-size timing run.
 
 [Counter samples, output comparisons, tests and measurement scripts](reach-and-product-widths.tar.xz)
+
+## Full-width multiplication in the checker
+
+Each implementation folds the full 128-bit result in the existing action paths. The last two use the known common type of eligible promoted operands. Three native rounds each checked 15,240 actions and timed 43 lengths by eight action mixtures. The two underlying wide kernels matched arbitrary-precision arithmetic on 1,034,080 products and the original checker on 3,145,728 complete folds. All four passed the independent mixed-operation tests. The table reports paired cycle ratios to the original translation unit.
+
+| Implementation | At or below original | Median ratio | Slowest ratio | Batch size, shape |
+| --- | ---: | ---: | ---: | --- |
+| widepartial | 320/344 | 0.86879 | 1.13562 | 2, 7 |
+| widecarry | 327/344 | 0.85311 | 1.15568 | 2, 7 |
+| promotedproduct | 332/344 | 0.84404 | 1.46255 | 0, 3 |
+| integerpacket | 338/344 | 0.83654 | 1.06846 | 2, 7 |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-wide-multiplication.tar.xz)
