@@ -820,3 +820,9 @@ Each comparison used 15 widths from 1 to 8,192 steps for each of three IR shapes
 The packed-word implementation reuses a scratch column after classification to record the blocks in which children are visible. Each parent then gathers one value for each operand. It reproduced every class, child-dependent rule, candidate and choice of the preceding version on 254 verified repository functions, 2,179 generated type combinations and 7,208 generated functions with address and operand boundaries. The permanent check independently verifies each operand from tree use counts, block ownership, constants and frame slots. It detected five deliberately incorrect visibility predicates. The native predecessor at ed3057607 also passed 6,172 pipeline checks, including 1,088 native and 1,088 Clang executions, in each of three seeds. Timings for complete compiler processes are reported separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](precompute-child-visibility.tar.xz)
+
+## Complete project verification with precomputed child visibility
+
+The submitted visibility change reproduced all 293,814 ordered selector, mask, emitter and liveness visits, including all 143 refusals. Each of the 1,006,223 project selections and 168,865,267 plan bytes matched across default and all-pass Tier 1 builds of Lua, SQLite and musl. All 2,742 debug objects and both streams matched. Every object, diagnostic, exit status and candidate list matched across two pass configurations on 725 C fixtures and three GNU89 fixtures. The selected grammar handled every successful choice in these runs.
+
+[Counter samples, output comparisons, tests and measurement scripts](child-visibility-full-selection.tar.xz)
