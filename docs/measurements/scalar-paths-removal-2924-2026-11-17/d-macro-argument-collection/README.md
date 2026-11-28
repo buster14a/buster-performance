@@ -41,3 +41,32 @@ The following whole-corpus changes are medians over five rounds of five runs eac
 - arg-final, musl, +0.544% user cycles.
 
 The per-size results retain the scalar route on main. The archive contains compiler patches, census rows, input and timing drivers, raw per-size timings and output digests. [Reproduction and results](argument-scans.tar.xz)
+
+## Argument separators and comment compression
+
+The separator scan finds the first closing parenthesis or comma at the invocation's outer depth. The second variant compacts comments in packets and preserves token origins. The third writes the retained tokens, flags, values and origins directly. All three reproduced both compiler streams at 300 generated shape/length combinations and on Lua, SQLite and musl. Each passed 64 Clang comparisons in C17 and another 64 in C23.
+
+Each size uses median user cycles across five locked 9700X processes, with a second baseline process as a control. The project results use the median of five paired rounds, five processes per executable per round. Every variant exceeded the scalar budget at some lengths, so the scalar collector remains.
+
+| Candidate | Shape | Sizes at or below scalar | Median ratio | Worst ratio |
+| --- | --- | ---: | ---: | ---: |
+| separator | ordinary | 59/75 | 0.9400 | 1.2210 |
+| separator | macros | 59/75 | 0.9381 | 1.0737 |
+| separator | nested | 59/75 | 0.9331 | 1.0956 |
+| separator | comments | 41/75 | 0.9956 | 1.0965 |
+| commentpack | ordinary | 61/75 | 0.9401 | 1.0628 |
+| commentpack | macros | 63/75 | 0.9389 | 1.0768 |
+| commentpack | nested | 62/75 | 0.9375 | 1.0745 |
+| commentpack | comments | 39/75 | 0.9982 | 1.1167 |
+| compressargs | ordinary | 61/75 | 0.9379 | 1.0656 |
+| compressargs | macros | 62/75 | 0.9363 | 1.0739 |
+| compressargs | nested | 61/75 | 0.9401 | 1.0561 |
+| compressargs | comments | 42/75 | 0.9907 | 1.1488 |
+
+| Candidate | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| separator | +1.300% | +0.646% | +0.534% |
+| commentpack | +1.170% | +0.428% | +0.327% |
+| compressargs | +1.327% | +1.342% | +0.582% |
+
+[Per-size samples, project outputs, Clang checks and reproduction scripts](argument-separators-and-comments.tar.xz)

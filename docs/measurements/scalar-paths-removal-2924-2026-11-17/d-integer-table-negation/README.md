@@ -80,3 +80,41 @@ Each version reproduced 2,742 debug objects and both compiler streams at the two
 | tier1 | +0.026% | -0.020% | -0.103% |
 
 [Counter samples, output comparisons, tests and measurement scripts](ordinary-compiles-with-spelling-buffers.tar.xz)
+
+## Decoding full-width integer spellings in table batches
+
+The table producer reads digits and separators in 64-byte packets. It discards leading zeroes, combines digit pairs and groups of four in SIMD, and checks the remaining accumulation for unsigned overflow. The destination range is checked after unary negation in the literal's source type. This replaces calls to the scalar integer literal reader and scalar unary checker for the remaining table spellings. The earlier census observed 1,881 of these spellings in SQLite and 14,404 in musl.
+
+Each of three independent runs compared 908 generated C sources against the original compiler's debug objects and both streams and compared the initialized data with Clang. Across both suites 656 sizes had a measurable batch. The five-pair median core cycles per batch are summed per file, and the table gives the median of three process ratios. All 656 medians met parity. The worst original-suite ratio was 0.80943 and the worst extended-suite ratio was 0.99841.
+
+| Suite | Family | Sizes at or below scalar | Median ratio | Slowest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Original | char | 41/41 | 0.1930 | 0.2009 |
+| Original | charbad | 41/41 | 0.3487 | 0.8094 |
+| Original | long | 41/41 | 0.5415 | 0.5690 |
+| Original | ordinary | 41/41 | 0.7597 | 0.7659 |
+| Original | short | 41/41 | 0.1695 | 0.1739 |
+| Original | uchar | 41/41 | 0.3027 | 0.3145 |
+| Original | unsignedbad | 41/41 | 0.6196 | 0.6529 |
+| Extended | binary | 41/41 | 0.3850 | 0.3937 |
+| Extended | decimal | 41/41 | 0.8300 | 0.8448 |
+| Extended | hex | 41/41 | 0.8745 | 0.8836 |
+| Extended | leading | 41/41 | 0.1217 | 0.1247 |
+| Extended | narrow | 41/41 | 0.6701 | 0.9317 |
+| Extended | octal | 41/41 | 0.5380 | 0.5617 |
+| Extended | separator | 41/41 | 0.6507 | 0.6688 |
+| Extended | suffix | 41/41 | 0.6129 | 0.6531 |
+| Extended | wrap | 41/41 | 0.6654 | 0.9984 |
+
+| Suite | Run | Sizes at or below scalar | Slowest ratio |
+| --- | ---: | ---: | ---: |
+| Original | 1 | 287/287 | 0.80943 |
+| Original | 2 | 287/287 | 0.81270 |
+| Original | 3 | 287/287 | 0.82507 |
+| Extended | 1 | 368/369 | 1.03015 |
+| Extended | 2 | 368/369 | 1.07301 |
+| Extended | 3 | 369/369 | 0.99841 |
+
+An independent integer oracle checked 138,125 spellings at both signs and signednesses across four destination widths, for 2,210,000 comparisons. The permanent guard-page fixture exercises 150 spellings and combinations, including separator carry, mixed-case suffixes, signed minima, unsigned wrap and multiplication overflow. Five independent mutations each failed this fixture. The native production comparison passed 838,461 checker assertions. The PR executable with the added fixture passed 838,611 assertions.
+
+[Raw counter samples, object and Clang checks, census, generators and mutation harness](full-width-integer-spellings.tar.xz)
