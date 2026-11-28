@@ -297,3 +297,9 @@ The recovery parser stores one spare-storage flag. The private recovery columns 
 | tier1 | +0.231% | +0.059% | +0.233% |
 
 [Counter samples, output comparisons, tests and measurement scripts](whole-compiler-compactbody.tar.xz)
+
+## Compact recovery ownership across malformed functions and limits
+
+The compact ownership representation handled all 1,018 observed repairs. It built 668 simple views and reused 350 completed bodies. All 31,901 native checker assertions passed. The 25 malformed sources kept identical output, diagnostics and status. Every one of 192 sizes used fewer repair cycles per token across three paired rounds. The worst median ratio was 0.78304. Under address-space limits from 96 MiB through 8 GiB, all 119 exit statuses and 118 pairs of diagnostic streams matched. At 384 MiB the 16,384-declaration input reported a different allocation size in the same fatal diagnostic. The three Tier 1 whole-compiler results above still exceed the reference.
+
+[Counter samples, output comparisons, tests and measurement scripts](compact-body-validation.tar.xz)
