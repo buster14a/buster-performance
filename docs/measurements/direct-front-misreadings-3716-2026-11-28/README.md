@@ -7,7 +7,40 @@ one process on random texts ([its record](../direct-front-3703-step3-2026-11-28/
 part"). This change fixes the misread texts in main's own front (`c_direct_lex.c`), and these are its checks and its
 timing.
 
-## What changes
+## After #3715's merge: what the pull request became (main `c1d531dc`)
+
+[buster#3715](https://github.com/buster14a/buster/pull/3715)'s two-pass front merged while #3721 was open. It reads
+texts 1, 2, 3 and 5 as clang does and leaves at 4, so #3721 merged `main` and took its `c_direct_lex.c` and
+`c_direct_cc.c` whole (`f9e6ab9f`): the fixes to the front it replaced, below, went. What #3721 holds now (`574837da`):
+
+- **A line splice in a literal right after an escaped backslash** (`"ab\\` and a newline), which #3715's front misreads:
+  pass A's byte machine takes an even run of backslashes before a literal's newline for no splice and ends the literal
+  there. C's translation phases splice first, and the escape takes the byte after the splice; in a skipped group the
+  next line's `/*` then hides an `#else` that the front took (`cases/` has none: `tools/sweep_contexts.py`'s
+  `skip-escape-splice.c`). The scan leaves there.
+- **A C23 `u8` string** leaves, as before.
+- **`test-direct`'s case** holds #3716's texts at 140 offsets on the new front, the blank-spliced line comments
+  leaving; its escaped-splice and C23 sections fail on main and pass with the change
+  (`results/main-c1d531dc/test-discrimination.txt`).
+
+Checks against main `c1d531dc` (`results/main-c1d531dc/`):
+
+- `test-direct` 284 passed, native and `vector`; `--differential tests` 4,796 files alike, 323 direct.
+- The corpus: 12,824 compiles and 6,407 without PIC, the same rows as main's, byte for byte, and as the first round's
+  (the old front's and the new one's rows are the same files).
+- The two-front fuzzer, the change against main, seeds 301 and 302 of 40,000 texts: 43,632 whole streams the same; the
+  change alone leaves 5,089 texts for a C23 `u8` string and 27 for an escaped splice. One failure, main's alone too
+  (`fuzz/case-29080-f1.c`, reduced: `cases/step-dependent-line-comment-leave.c`): with the scan's step at 1 the front
+  reads a `//` inside a block comment as clang does, and with its default step leaves for "line comment spliced with
+  blanks", a leave it needn't take.
+- The sweeps against clang (`sweeps-main-c1d531dc.txt`, main's front): clang's stream or a leave everywhere, but
+  #3718's `__LINE__` and the escaped splice (`skip-escape-splice.c`).
+
+MAIN2TIMING
+
+## The first round: the front before #3715 (main `7629bd53`)
+
+### What changes
 
 | #3716 | text | main | the change |
 | --- | --- | --- | --- |
@@ -23,7 +56,7 @@ timing.
 full pipeline but not for the direct front, was found here and is
 [buster#3719](https://github.com/buster14a/buster/issues/3719).
 
-## Checks (cloud container, AVX-512 Xeon)
+### Checks (cloud container, AVX-512 Xeon)
 
 - **The corpus against main** (`results/container/corpus/`, by
   [the bodies record's](../direct-bodies-3703-2026-11-28/scripts) `run.sh` and `run-nopic.sh`): `tests/` and
@@ -62,7 +95,7 @@ full pipeline but not for the direct front, was found here and is
     #3718 gives (two reduced to it: `cases/fuzz-line-in-multiline-call-*.c`); 2 are a stray `\` or `#` token, main's
     reading too, which the generator refuses.
 
-## The 9700X
+### The 9700X
 
 `sqlite3.c`'s front stage (the harness's `preprocess`), by the step 3 record's harness (`direct_main.c`): 31 compiles
 in a process on CPU 2, the stage's user-mode counters, each run a hold of the lock, built with the 9700X job's clang
