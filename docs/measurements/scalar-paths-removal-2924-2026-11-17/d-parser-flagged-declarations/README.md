@@ -690,3 +690,14 @@ The revised parser reproduced all 2,742 debug objects, diagnostics and standard 
 | `7829a68a8` | tier1 | +0.024% | -0.038% | -1.232% |
 
 [Object manifests, compiler invocations and process counters](array-ranges-compiler-processes.tar.xz)
+
+## Validating function bodies during the block pass
+
+The block pass validated function body roles as it traversed their grammar packets. The separate body scan disappeared. All 203 sizes used fewer cycles per token than the scalar reference. The slowest ratio was 0.9908. All 1,371 production trees and diagnostics matched, as did 408 boundary inputs in each of GNU17, C23 and C89. All 2,742 debug objects and both compiler streams matched over two tiers. Tier 0 Lua used 0.002% more user cycles in five paired rounds of three processes.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.002% | -0.074% | -2.338% |
+| tier1 | -0.133% | -0.107% | -1.303% |
+
+[Native counters, compiler manifests, tree hashes and patch](function-bodies-in-grammar-blocks.tar.xz)

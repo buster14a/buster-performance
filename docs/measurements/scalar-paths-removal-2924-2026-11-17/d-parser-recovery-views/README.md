@@ -212,3 +212,25 @@ The ordinary vector grammar recognized all 350 remaining final-brace repairs aft
 | statement | 24/24 | 0.079 | 0.293 |
 
 [Input sources, patches, suite outputs, and every timing row](final-brace-shapes.tar.xz)
+
+## Reusing the parsed body after a recovery edit
+
+The existing simple declaration rule handled 668 calls. The resumed parser retained the completed body for the remaining 350 calls, including all four observed tree sizes. A separate replay parsed every one of those 350 bodies from scratch and compared all roles, parents, depths and meanings. The three Clang 23.1.4 checker suites passed 31,899 checks, and all 25 malformed translation units kept their status and both output streams. The broader recovery oracle found zero differences across 96,937 views.
+
+Each native comparison used three paired rounds of 21 passes on the locked Ryzen 7 9700X. Reserving space in the original parse won all 192 size comparisons. Reusing the columns of an actual prefix view also won all 192. Allocating a separate mapping on demand lost 16 small sizes. Reusing the original tree's measured table extent and allocating only when that extent is insufficient recovered all 192 wins.
+
+| Storage and caller | Sizes at or below parity | Slowest ratio to scalar cycles/token |
+| --- | ---: | ---: |
+| Reserved at original parse | 192/192 | 0.828 |
+| Reused prefix columns | 192/192 | 0.583 |
+| Separate allocation on demand | 176/192 | 1.212 |
+| Existing table extent first | 192/192 | 0.865 |
+
+All 2,742 ordinary debug objects and diagnostic streams matched. The complete-process change for the variant that reserves at the original parse is below. Five cells used more user cycles than the parent.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.045% | +0.229% | +0.047% |
+| tier1 | +0.236% | +0.166% | -0.019% |
+
+[Native timings, inputs, oracle comparisons, manifests and implementation patches](resumed-and-completed-body-views.tar.xz)
