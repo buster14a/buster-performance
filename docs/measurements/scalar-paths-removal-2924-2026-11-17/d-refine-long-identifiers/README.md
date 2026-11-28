@@ -105,3 +105,18 @@ The catalogue lookup was timed separately on four spelling families at every per
 | Strict lookup | packname | 512/512 | 0.74215 | 1.00000 |
 
 [Counter samples, output comparisons, tests and measurement scripts](source-splice-groups-and-lookups.tar.xz)
+
+## Bounded storage for translated identifier spellings
+
+The tested interner hashes literal packets during the first scan, removes complete line splices in packets, and decodes universal character names with the lexer. It compares the remainder of a candidate spelling after the bucket has matched its twelve-byte prefix. Short translated keys fit in local storage. The second variant also extracts a single physical splice directly from the loaded register.
+
+On the locked 9700X both variants met the parent on all 540 repeated-lookup and 540 insertion cases, from zero to 65,536 physical bytes. Each cell uses the median ratio of three seeded comparisons. The fixture validated 39,843 names, protected ends and forced collisions in each run. The separate end-to-end differential checked 480,000 names across two protected boundaries. Both compilers passed three refinement seeds, four lexer modes with 200,000 fuzz inputs per mode, and Clang-backed macro comparisons for 1,536 expansions per configuration.
+
+| Implementation | Operation | At or below parent | Median | Largest |
+| --- | --- | ---: | ---: | ---: |
+| stackkey | Repeated lookup | 540/540 | 0.67470 | 0.98794 |
+| stackkey | Insert a batch | 540/540 | 0.63950 | 1.00000 |
+| maskkey | Repeated lookup | 540/540 | 0.64383 | 0.96099 |
+| maskkey | Insert a batch | 540/540 | 0.63104 | 1.00000 |
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-key-storage.tar.xz)

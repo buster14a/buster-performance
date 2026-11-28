@@ -116,3 +116,18 @@ The two builders reproduce every baseline bucket, promotion order and storage-ex
 | Count direct and promoted member names in packets | 656/720 | 0.70308 | 2.35216 (1, 1, 0) |
 
 [Counter samples, output comparisons, tests and measurement scripts](rounded-member-index-counts.tar.xz)
+
+## Complete compilation with three member-index implementations
+
+A rebuild on main `7629bd533` compared the submitted exhausted-index lookup with two additional index builders. Each of the three compilers reproduced 2,742 debug objects and both output streams over two tiers and three projects. Each passed the native type tests, including 447,656 member-lookup checks and 6,025 Clang comparisons. The table gives the median within-round percent change in user cycles on five rounds of four complete processes per build. The exhausted lookup is never reached in these production sources. Complete compilations still showed increases in several cells.
+
+| Build | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| submitted | tier0 | +0.922% | +0.353% | -0.923% |
+| submitted | tier1 | +0.387% | +0.127% | +0.068% |
+| membercounts | tier0 | +0.382% | +0.372% | -0.780% |
+| membercounts | tier1 | +0.538% | +0.246% | +0.106% |
+| memberbuckets | tier0 | -1.007% | -0.020% | -0.508% |
+| memberbuckets | tier1 | -0.056% | +0.639% | -0.040% |
+
+[Counter samples, output comparisons, tests and measurement scripts](rebuilt-member-compilers.tar.xz)
