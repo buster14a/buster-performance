@@ -518,3 +518,22 @@ Compiler `41d82e282` reproduced all 168,865,267 returned plan bytes and all 2,74
 The archived native streams from the deferred-cost comparison reproduce the parent side. This archive supplies the new per-corpus byte counts and hashes, object and diagnostic manifests, candidate lists, source, native checks and mutation results.
 
 [Native results and verification scripts](bounded-selector-productions.tar.xz)
+
+## SIMD register loads and stores in the selector grammar
+
+Vector transfers share the existing walked and plain memory productions with floating transfers. A vector load remains a register child for its consumer. Vector constants, undefined vectors and phi nodes use their sole candidate. Three widths and folded memory operands are exercised independently.
+
+Compiler `435b5f812` reproduced all 168,865,267 returned plan bytes and all 2,742 debug objects and diagnostic streams from `cc7d4ffb4`. Across 1,006,223 candidate lists the candidates kept the same order and the winner stayed the same. The original maximal-munch pass handled 396,316 of these visits. The deferred-cost baseline handled 19,716 and this revision handled 941. All three Clang-backed pipeline seeds passed.
+
+| Optimization passes | Corpus | Plans | Identical plan bytes | Candidate lists | Maximal-munch visits |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 1,095 | 11,244,889 | 77,839 | 54 |
+| default | sqlite | 2,668 | 66,046,641 | 323,431 | 89 |
+| default | musl | 2,755 | 15,035,978 | 114,754 | 198 |
+| all | lua | 1,095 | 9,299,167 | 76,245 | 35 |
+| all | sqlite | 2,668 | 54,779,635 | 306,076 | 275 |
+| all | musl | 2,755 | 12,458,957 | 107,878 | 290 |
+
+The archived native streams from the deferred-cost comparison reproduce the parent side. This archive supplies the new per-corpus byte counts and hashes, object and diagnostic manifests, candidate lists, source, native checks and mutation results.
+
+[Native results and verification scripts](simdmemory-selector-productions.tar.xz)
