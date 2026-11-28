@@ -173,3 +173,14 @@ On the locked 9700X the benchmark compares complete calls into the repair parser
 | statement | 24/24 | 0.0180 | 0.0705 | 0.2887 |
 
 [Patches, original and repaired outputs, corpus measurements and fixtures](direct-structure-repair-trees.tar.xz)
+
+## Complete compiler processes with direct structure recovery
+
+The recovery change reproduced all 2,742 debug objects, diagnostics and standard output over two tiers. Each cell is the change in user cycles relative to the parent, using five paired rounds of three complete compiler processes on the locked 9700X.
+
+| Revision | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| `c098353b6` | tier0 | -0.178% | +0.036% | -0.019% |
+| `c098353b6` | tier1 | +0.045% | +0.021% | -0.039% |
+
+[Object manifests, compiler invocations and process counters](direct-tree-compiler-processes.tar.xz)

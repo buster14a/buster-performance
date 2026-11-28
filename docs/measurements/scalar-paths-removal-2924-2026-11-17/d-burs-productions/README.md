@@ -537,3 +537,111 @@ Compiler `435b5f812` reproduced all 168,865,267 returned plan bytes and all 2,74
 The archived native streams from the deferred-cost comparison reproduce the parent side. This archive supplies the new per-corpus byte counts and hashes, object and diagnostic manifests, candidate lists, source, native checks and mutation results.
 
 [Native results and verification scripts](simdmemory-selector-productions.tar.xz)
+
+## Source selection with bounded address and conversion productions
+
+The production `benchmark-tier1-select-source` command ran on Lua, SQLite and musl with the Release compilers on the 9700X. Each ratio divides the candidate’s measurement per IR instruction by the parent’s, then takes the median of three paired rounds. Both compiled the same set of functions. The bottom-up rewrite checks reported zero mismatches and zero uncovered nodes.
+
+| Corpus | Selected functions | Instructions | Wall time | Core cycles | Retired instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lua | 1,096 | 97,441 | 0.9889 | 0.9887 | 0.9956 |
+| sqlite | 2,666 | 448,699 | 0.9937 | 0.9938 | 1.0042 |
+| musl | 2,756 | 235,335 | 0.9970 | 0.9968 | 1.0021 |
+
+[Inputs, native commands and all paired samples](bounded-source-selection.tar.xz)
+
+## Source selection with SIMD load and store productions
+
+The production `benchmark-tier1-select-source` command ran on Lua, SQLite and musl with the Release compilers on the 9700X. Each ratio divides the candidate’s measurement per IR instruction by the parent’s, then takes the median of three paired rounds. Both compiled the same set of functions. The bottom-up rewrite checks reported zero mismatches and zero uncovered nodes.
+
+| Corpus | Selected functions | Instructions | Wall time | Core cycles | Retired instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lua | 1,096 | 97,441 | 0.9887 | 0.9880 | 0.9961 |
+| sqlite | 2,666 | 448,699 | 0.9905 | 0.9909 | 1.0048 |
+| musl | 2,756 | 235,335 | 0.9927 | 0.9926 | 1.0025 |
+
+[Inputs, native commands and all paired samples](simdmemory-source-selection.tar.xz)
+
+## End-to-end compilation with signed bitwise and chained widening productions
+
+Each cell compares five paired rounds of three ordinary compiler processes on the locked 9700X. The table gives the median change in user cycles for a single-lane Tier 1 debug build relative to the parent. All 2,742 objects, standard output and diagnostics matched.
+
+| Corpus | Default passes | All passes |
+| --- | ---: | ---: |
+| lua | +0.136% | -0.005% |
+| sqlite | +0.120% | -0.054% |
+| musl | +0.182% | +0.123% |
+
+[Native compiler runs, input commands and object manifests](compile-widen.tar.xz)
+
+## End-to-end compilation with bounded address and conversion productions
+
+Each cell compares five paired rounds of three ordinary compiler processes on the locked 9700X. The table gives the median change in user cycles for a single-lane Tier 1 debug build relative to the parent. All 2,742 objects, standard output and diagnostics matched.
+
+| Corpus | Default passes | All passes |
+| --- | ---: | ---: |
+| lua | -0.016% | +0.089% |
+| sqlite | +0.022% | +0.112% |
+| musl | +0.068% | +0.071% |
+
+[Native compiler runs, input commands and object manifests](compile-bounded.tar.xz)
+
+## End-to-end compilation with SIMD load and store productions
+
+Each cell compares five paired rounds of three ordinary compiler processes on the locked 9700X. The table gives the median change in user cycles for a single-lane Tier 1 debug build relative to the parent. All 2,742 objects, standard output and diagnostics matched.
+
+| Corpus | Default passes | All passes |
+| --- | ---: | ---: |
+| lua | +0.008% | +0.164% |
+| sqlite | +0.110% | +0.146% |
+| musl | +0.137% | +0.226% |
+
+[Native compiler runs, input commands and object manifests](compile-simdmemory.tar.xz)
+
+## Synthetic instruction widths with narrow results and signed multiply productions
+
+The production benchmark generated each shape at fifteen step counts on the locked Ryzen 7 9700X. The table gives the median of three paired changes in TSC ticks per IR instruction. Instruction counts, output records and bytes, spill and reload counts and both reported memory peaks matched in every pair. The candidate met the parent in 45 of 45 selection cells and 43 of 45 complete cells.
+
+| Requested steps | chain selection | chain complete | pressure selection | pressure complete | wide selection | wide complete |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -13.184% | -4.292% | -13.076% | -1.897% | -14.853% | -4.683% |
+| 2 | -10.484% | -3.047% | -8.945% | -2.006% | -13.217% | -2.336% |
+| 7 | -5.101% | -0.848% | -4.793% | -0.751% | -10.354% | -2.004% |
+| 15 | -2.051% | +2.557% | -2.370% | -1.599% | -8.862% | -3.188% |
+| 16 | -4.658% | -0.491% | -3.039% | -1.688% | -6.884% | -1.518% |
+| 17 | -4.271% | +0.192% | -3.332% | -1.967% | -8.886% | -4.010% |
+| 31 | -2.692% | -0.885% | -1.375% | -1.042% | -8.503% | -1.651% |
+| 32 | -3.643% | -1.174% | -2.484% | -1.165% | -9.733% | -2.935% |
+| 63 | -3.029% | -1.544% | -1.823% | -1.762% | -3.948% | -1.065% |
+| 64 | -3.160% | -1.652% | -1.778% | -1.686% | -3.604% | -2.548% |
+| 127 | -3.364% | -1.084% | -1.953% | -2.489% | -2.497% | -0.373% |
+| 256 | -3.380% | -1.052% | -1.824% | -1.792% | -4.113% | -0.719% |
+| 1024 | -2.347% | -1.664% | -1.774% | -1.316% | -3.358% | -1.032% |
+| 2048 | -4.760% | -2.158% | -2.810% | -1.998% | -4.469% | -1.061% |
+| 8192 | -3.013% | -1.668% | -2.039% | -0.923% | -3.172% | -0.630% |
+
+[Native paired measurements and commands](product-widths.tar.xz)
+
+## Synthetic instruction widths with signed bitwise and chained widening productions
+
+The production benchmark generated each shape at fifteen step counts on the locked Ryzen 7 9700X. The table gives the median of three paired changes in TSC ticks per IR instruction. Instruction counts, output records and bytes, spill and reload counts and both reported memory peaks matched in every pair. The candidate met the parent in 45 of 45 selection cells and 41 of 45 complete cells.
+
+| Requested steps | chain selection | chain complete | pressure selection | pressure complete | wide selection | wide complete |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | -8.001% | -1.776% | -6.728% | -0.709% | -10.998% | -2.891% |
+| 2 | -8.044% | -2.333% | -8.055% | -2.957% | -10.389% | -2.699% |
+| 7 | -6.048% | -2.891% | -4.945% | -0.772% | -9.264% | -2.521% |
+| 15 | -6.091% | -2.500% | -3.006% | -1.091% | -8.857% | -1.301% |
+| 16 | -5.463% | -2.159% | -3.422% | -1.142% | -6.055% | -1.023% |
+| 17 | -5.465% | -2.919% | -2.088% | -1.630% | -9.033% | -2.609% |
+| 31 | -6.070% | -3.031% | -6.931% | -2.636% | -10.649% | -2.739% |
+| 32 | -4.048% | -0.812% | -1.692% | -1.190% | -7.307% | -2.679% |
+| 63 | -2.782% | -1.716% | -1.067% | -1.377% | -4.244% | +2.666% |
+| 64 | -3.542% | -2.037% | -1.109% | -1.508% | -1.801% | -0.703% |
+| 127 | -3.760% | -2.070% | -1.331% | -1.048% | -4.253% | +0.811% |
+| 256 | -2.987% | -2.307% | -1.087% | -2.508% | -2.481% | -1.320% |
+| 1024 | -3.490% | -1.663% | -1.402% | -0.969% | -3.218% | -1.491% |
+| 2048 | -3.473% | +0.122% | -2.957% | -1.227% | -4.733% | +0.406% |
+| 8192 | -4.738% | -2.377% | -2.457% | -1.333% | -2.246% | -2.995% |
+
+[Native paired measurements and commands](widen-widths.tar.xz)
