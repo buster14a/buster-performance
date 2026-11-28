@@ -1,0 +1,1299 @@
+diff --git a/src/buster/compiler/c_direct.c b/src/buster/compiler/c_direct.c
+index 5a5b815..3445a73 100644
+--- a/src/buster/compiler/c_direct.c
++++ b/src/buster/compiler/c_direct.c
+@@ -185,6 +185,17 @@ int c_direct_try_compile(const CDirectRequest* request)
+         request->mark_stage(request->clock_context, request->stage_setup);
+     }
+ 
++#ifdef BUSTER_DIRECT_DUMP
++    {
++        const char* dump_dir = getenv("BUSTER_DIRECT_DUMP_DIR");
++        if (dump_dir != NULL && g_dump_binds == NULL)
++        {
++            char path[1024];
++            snprintf(path, sizeof(path), "%s/binds.txt", dump_dir);
++            g_dump_binds = fopen(path, "w");
++        }
++    }
++#endif
+     // 1. Predefines (their __STDC macros are builtins, #3577; a macro's text stays readable to the end), then
+     // __FLT_EVAL_METHOD__, the full pipeline's builtin after either: a --predefines file doesn't define it (clang's -dM
+     // leaves it out), where `#ifdef __FLT_EVAL_METHOD__` took the other branch and its #undef was quiet (#3577).
+@@ -246,34 +257,168 @@ int c_direct_try_compile(const CDirectRequest* request)
+         }
+     }
+ 
++#ifdef BUSTER_DIRECT_TIMERS
++    memset(g_dt_ticks, 0, sizeof(g_dt_ticks)); memset(g_dt_switches, 0, sizeof(g_dt_switches));
++    g_dt_last = __rdtsc(); g_dt_category = DT_OTHER_FILE;
++    g_ct_expr_ticks = g_ct_expr_tokens = g_ct_expr_calls = g_ct_expr_bytes = 0;
++    g_ct_func_ticks = g_ct_func_tokens = g_ct_func_calls = g_ct_func_bytes = 0;
++    g_ct_body_count = 0;
++    const uint64_t dt_front0 = __rdtsc();
++#endif
+     // 4. Main translation unit lex + preprocess
+     if (ok)
+     {
+         ok = fast_pp_run_file(pp, request->input_path, true, false, main_fd, &main_stat);
+     }
++
+     else
+     {
+         (void)close(main_fd);
+     }
++#ifdef BUSTER_DIRECT_DUMP
++    {
++        const char* dump_dir = getenv("BUSTER_DIRECT_DUMP_DIR");
++        if (ok && dump_dir != NULL && g_dump_binds != NULL)
++        {
++            char path[1024];
++            fclose(g_dump_binds); g_dump_binds = NULL;
++            snprintf(path, sizeof(path), "%s/kinds.bin", dump_dir);
++            FILE* fk = fopen(path, "wb"); fwrite(pp->out_kind, 1, pp->out_count, fk); fclose(fk);
++            snprintf(path, sizeof(path), "%s/data.bin", dump_dir);
++            FILE* fd = fopen(path, "wb"); fwrite(pp->out_data, 4, pp->out_count, fd); fclose(fd);
++            snprintf(path, sizeof(path), "%s/prov.bin", dump_dir);
++            FILE* fp = fopen(path, "wb");
++            for (uint32_t i = 0; i < pp->out_count; i += 1) { const uint32_t v = g_dump_prov != NULL && i < g_dump_prov_cap ? g_dump_prov[i] : BUSTER_DUMP_NONE; fwrite(&v, 4, 1, fp); }
++            fclose(fp);
++            snprintf(path, sizeof(path), "%s/idents.txt", dump_dir);
++            FILE* fi = fopen(path, "w");
++            for (uint32_t i = 1; i <= pp->idents.count; i += 1)
++            {
++                const FastIdentEntry* e = pp->idents.entries + i;
++                const unsigned mbit = (unsigned)((pp->idents.macro_bits[i >> 6] >> (i & 63u)) & 1u);
++                const unsigned sbit = (unsigned)((pp->idents.macro_bits[BUSTER_FIDENT_BIT_WORDS + (i >> 6)] >> (i & 63u)) & 1u);
++                fprintf(fi, "%u %u %u %u %u %.*s\n", i, (unsigned)e->kw_kind, (unsigned)e->pp_kw, mbit, sbit, (int)e->length, pp->idents.strings + e->str_offset);
++            }
++            fclose(fi);
++            snprintf(path, sizeof(path), "%s/nums.bin", dump_dir);
++            FILE* fn = fopen(path, "wb"); fwrite(pp->num_pool, 8, pp->num_count, fn); fclose(fn);
++            snprintf(path, sizeof(path), "%s/counts.txt", dump_dir);
++            FILE* fc = fopen(path, "w");
++            fprintf(fc, "tokens %u\nidents %u\nmacros %u\ndirectives-main %llu\ndirectives-all %llu\nwindow-macro-stops %llu\nsingle-tokens-main %llu\nwindows %llu\nemit-blocks %llu\n",
++                    pp->out_count, pp->idents.count, pp->macro_count, (unsigned long long)g_dump_counts[0], (unsigned long long)g_dump_counts[1],
++                    (unsigned long long)g_dump_counts[2], (unsigned long long)g_dump_counts[3], (unsigned long long)g_dump_counts[4], (unsigned long long)g_dump_counts[5]);
++            fclose(fc);
++        }
++    }
++#endif
+ 
+     if (ok && request->out_token_count != NULL)
+     {
+         *request->out_token_count = pp->out_count;
+     }
+ 
++#ifdef BUSTER_DIRECT_TIMERS
++    dt_switch(DT_OTHER_FILE);
++    const uint64_t dt_front1 = __rdtsc();
++#endif
+     if (ok && request->mark_stage != NULL)
+     {
+         request->mark_stage(request->clock_context, request->stage_preprocess);
+     }
+ 
+     // 5. Fused parse + typecheck + direct x86-64 machine-code generation
++#ifdef BUSTER_DIRECT_DUMP
++    {
++        const char* dump_dir = getenv("BUSTER_DIRECT_DUMP_DIR");
++        if (ok && dump_dir != NULL)
++        {
++            char path[1024];
++            snprintf(path, sizeof(path), "%s/gen.bin", dump_dir);
++            g_dump_gen = fopen(path, "wb");
++            g_dump_gen_muted = 0;
++            g_dump_asked = 0;
++        }
++    }
++#endif
+     if (ok)
+     {
+         ok = fast_obj_init(obj, &arena, request->pic, request->unwind_tables) &&
+              fast_cc_init_state(cc, &arena, &scratch, pp, obj, request->unsigned_char, request->quiet) &&
+              fast_cc_compile_unit(cc);
+     }
++#ifdef BUSTER_DIRECT_DUMP
++    {
++        // The generator's tables as the unit's end left them: the complex types, the members, the parameters' types,
++        // the symbols and each identifier's symbol and tag; and how the compile ended.
++        const char* dump_dir = getenv("BUSTER_DIRECT_DUMP_DIR");
++        if (dump_dir != NULL && g_dump_gen != NULL)
++        {
++            char path[1024];
++            fclose(g_dump_gen); g_dump_gen = NULL;
++            snprintf(path, sizeof(path), "%s/ctypes.bin", dump_dir);
++            FILE* f = fopen(path, "wb"); fwrite(cc->ctypes, sizeof(FastComplexType), cc->ctype_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/member_ids.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->member_ids, 4, cc->member_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/member_info.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->member_info, sizeof(FastMemberInfo), cc->member_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/param_types.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->param_types, 4, cc->param_type_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/syms.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->syms, sizeof(FastSym), cc->sym_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/sym_cur.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->sym_cur, 4, pp->idents.count + 1u, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/tag_cur.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(cc->tag_cur, 4, pp->idents.count + 1u, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/kinds-end.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(pp->out_kind, 1, pp->out_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/data-end.bin", dump_dir);
++            f = fopen(path, "wb"); fwrite(pp->out_data, 4, pp->out_count, f); fclose(f);
++            snprintf(path, sizeof(path), "%s/gen.txt", dump_dir);
++            f = fopen(path, "w");
++            fprintf(f, "ok %d\nbailout %d\nbailout-token %u\nbailout-reason %s\nctypes %u\nmembers %u\nparam-types %u\nsyms %u\nidents %u\nunsigned-char %d\nquiet %d\nva-list-type %u\n",
++                    (int)ok, (int)cc->bailout, cc->bailout_tok, cc->bailout_reason != NULL ? cc->bailout_reason : "(none)", cc->ctype_count, cc->member_count,
++                    cc->param_type_count, cc->sym_count, pp->idents.count, (int)cc->unsigned_char, (int)cc->quiet, cc->va_list_type);
++            fprintf(f, "sizeof-ctype %zu\nsizeof-member %zu\nsizeof-sym %zu\n", sizeof(FastComplexType), sizeof(FastMemberInfo), sizeof(FastSym));
++            fclose(f);
++        }
++    }
++#endif
+ 
++#ifdef BUSTER_DIRECT_TIMERS
++    {
++        const uint64_t dt_gen1 = __rdtsc();
++        static const char* const names[DT_COUNT] = { "main-bulk", "main-directive", "main-macro", "main-skip", "main-scalar", "expand", "other-file" };
++        if (getenv("BUSTER_DIRECT_TIMERS_PRINT") != NULL)
++        {
++            fprintf(stderr, "timers front-ticks %llu generator-ticks %llu\n", (unsigned long long)(dt_front1 - dt_front0), (unsigned long long)(dt_gen1 - dt_front1));
++            for (uint32_t i = 0; i < DT_COUNT; i += 1) { fprintf(stderr, "timers front %s ticks %llu switches %llu\n", names[i], (unsigned long long)g_dt_ticks[i], (unsigned long long)g_dt_switches[i]); }
++            fprintf(stderr, "timers generator expressions ticks %llu tokens %llu calls %llu code-bytes %llu\n", (unsigned long long)g_ct_expr_ticks, (unsigned long long)g_ct_expr_tokens,
++                    (unsigned long long)g_ct_expr_calls, (unsigned long long)g_ct_expr_bytes);
++            fprintf(stderr, "timers generator bodies ticks %llu tokens %llu calls %llu code-bytes %llu\n", (unsigned long long)g_ct_func_ticks, (unsigned long long)g_ct_func_tokens,
++                    (unsigned long long)g_ct_func_calls, (unsigned long long)g_ct_func_bytes);
++            fprintf(stderr, "timers tokens %u text-bytes %llu\n", pp->out_count, (unsigned long long)obj->text.len);
++#ifdef BUSTER_DIRECT_NOCODE
++            fprintf(stderr, "timers nocode refusals passed %llu first %s\n", (unsigned long long)g_nocode_bails, g_nocode_first_bail != NULL ? g_nocode_first_bail : "(none)");
++            g_nocode_bails = 0;
++#endif
++        }
++        if (getenv("BUSTER_DIRECT_BODIES") != NULL)
++        {
++            FILE* const bodies = fopen(getenv("BUSTER_DIRECT_BODIES"), "w");
++            if (bodies != NULL)
++            {
++                fprintf(bodies, "# first-token tokens ticks code-bytes; front-ticks %llu generator-ticks %llu tokens %u\n", (unsigned long long)(dt_front1 - dt_front0),
++                        (unsigned long long)(dt_gen1 - dt_front1), pp->out_count);
++                for (uint32_t i = 0; i < g_ct_body_count; i += 1)
++                {
++                    fprintf(bodies, "%llu %llu %llu %llu\n", (unsigned long long)g_ct_body_log[i][0], (unsigned long long)g_ct_body_log[i][1], (unsigned long long)g_ct_body_log[i][2],
++                            (unsigned long long)g_ct_body_log[i][3]);
++                }
++                fclose(bodies);
++            }
++        }
++    }
++#endif
+     if (ok && request->mark_stage != NULL)
+     {
+         request->mark_stage(request->clock_context, request->stage_codegen);
+diff --git a/src/buster/compiler/c_direct_cc.c b/src/buster/compiler/c_direct_cc.c
+index 13c77dc..6f03ee9 100644
+--- a/src/buster/compiler/c_direct_cc.c
++++ b/src/buster/compiler/c_direct_cc.c
+@@ -2050,6 +2050,7 @@ static FastArm fast_cc_arms_merge(FastArm a, FastArm b)
+ // push marks, then, PURE or none.
+ static __attribute__((cold, noinline)) uint8_t fast_cc_library_pure_query(FastCCState* cc, FastSym* sym)
+ {
++    DUMP_ASK(22u);
+     const FastIdentEntry* e = cc->pp->idents.entries + sym->ident_id;
+     const bool external = sym->storage != 1u && sym->storage != 4u;
+     const uint8_t* name = (const uint8_t*)(cc->pp->idents.strings + e->str_offset);
+@@ -2806,6 +2807,7 @@ static uint32_t fval_to_xmm(FastExprCtx* ex, FastVal* v, bool consume)
+ // <math.h> defines __islessl and its kin, and its libm.h fp_barrierl and fp_force_evall, which a unit rarely calls).
+ static __attribute__((cold, noinline)) bool fast_cc_checked_long_double(const FastCCState* cc, FastType a, FastType b)
+ {
++    DUMP_ASK(31u);
+     return cc->checking != 0 && BUSTER_FTYPE_UNQUAL(a) == BUSTER_FTYPE_LONG_DOUBLE && BUSTER_FTYPE_UNQUAL(b) == BUSTER_FTYPE_LONG_DOUBLE;
+ }
+ 
+@@ -2831,6 +2833,7 @@ static __attribute__((cold, noinline)) bool fast_cc_checked_long_double_convert(
+ // arguments in order, and its last one can be a comparison, whose value the flags still hold (#3659).
+ static __attribute__((noinline)) BUSTER_DIRECT_HOT void fval_convert_full(FastExprCtx* ex, FastVal* v, FastType dst_type)
+ {
++    DUMP_ASK(23u);
+     FastCCState* cc = ex->cc;
+     FastObj* obj = cc->obj;
+     if (ftype_is_unsupported(dst_type) || ftype_is_unsupported(v->type))
+@@ -3184,6 +3187,7 @@ static __attribute__((noinline)) BUSTER_DIRECT_HOT void fval_convert_full(FastEx
+ // -Wimplicit-enum-enum-cast (an enumerator of another enum). Cold: constants alone come here.
+ static __attribute__((cold, noinline)) bool fast_cc_constant_conversion_quiet(FastCCState* cc, FastType dst_t, const FastVal* src)
+ {
++    DUMP_ASK(4u);
+     const FastType dt = ftype_unqual(dst_t);
+     const FastType st = ftype_decay(cc, src->type);
+     // The constant as integer bits (an integer constant, or a conditional's integer arms), or a floating value (a
+@@ -3259,6 +3263,7 @@ static __attribute__((cold, noinline)) bool fast_cc_constant_conversion_quiet(Fa
+ // sees it (#3577): fast_cc_int_bits_quiet with the field's width and signedness.
+ static __attribute__((cold, noinline)) bool fast_cc_bitfield_constant_quiet(FastCCState* cc, const FastVal* lhs, const FastVal* rhs)
+ {
++    DUMP_ASK(14u);
+     const FastType st = ftype_decay(cc, rhs->type);
+     const bool unsigned64 = rhs->kind == FVAL_IMM && ftype_size(cc, st) == 8u && !ftype_is_signed(cc, st);
+     bool quiet = rhs->kind == FVAL_IMM || BUSTER_FARMS_KIND(rhs) == FARMS_BITS;
+@@ -3314,6 +3319,10 @@ static __attribute__((noinline)) void fval_convert_constant(FastExprCtx* ex, Fas
+ // full function (#3581).
+ static inline __attribute__((always_inline)) void fval_convert(FastExprCtx* ex, FastVal* v, FastType dst_type)
+ {
++#ifdef BUSTER_DIRECT_DUMP
++    if (g_dump_conv_count < 4u) { g_dump_conv[g_dump_conv_count] = dst_type; }
++    g_dump_conv_count += 1u;
++#endif
+     const FastType dst_u = ftype_unqual(dst_type);
+     const uint32_t shape = v->type & (BUSTER_FTYPE_PTR_MASK | BUSTER_FTYPE_KIND_MASK);
+     const uint32_t scalar = dst_u & BUSTER_FTYPE_SCALAR_MASK;
+@@ -3333,6 +3342,7 @@ static inline __attribute__((always_inline)) void fval_convert(FastExprCtx* ex,
+ // Bails out cleanly to the full pipeline on C semantic errors (int<->ptr, incompatible pointers) or default warnings!
+ static __attribute__((noinline)) void fast_cc_check_implicit_conv_full(FastCCState* cc, FastType dst_t, const FastVal* src)
+ {
++    DUMP_ASK(3u);
+     const FastType dt = ftype_unqual(dst_t);
+     const FastType st = ftype_decay(cc, src->type);
+     // #3577: a conversion to the source's own type questions nothing (no value changes, no qualifier is dropped, no enum
+@@ -3849,6 +3859,7 @@ static void fval_branch(FastExprCtx* ex, FastVal* v, bool jump_if_true, uint32_t
+ // A cast between pointers says nothing; anything else in an unselected association could, and is refused.
+ static __attribute__((cold, noinline)) bool fast_cc_generic_shape_ok(const FastCCState* cc, uint32_t open)
+ {
++    DUMP_ASK(21u);
+     uint32_t bounds[3][4] = { { 0 } }; // per association: type begin, type end (its ':'), expression begin, end
+     uint32_t count = 0;
+     bool ok = open < cc->tcount && cc->tk[open] == FTOK_LPAREN;
+@@ -3965,6 +3976,7 @@ static const uint16_t fast_binary_refused[64] = {
+ // else is its error or warning (distinct pointer types, a conditional's function pointer against void *).
+ static __attribute__((noinline)) bool fast_cc_pointer_pair_valid(FastCCState* cc, uint8_t op, FastType lt, FastType rt)
+ {
++    DUMP_ASK(18u);
+     const FastType le = BUSTER_FTYPE_CODEGEN(ftype_unqual(ftype_deref(cc, lt)));
+     const FastType re = BUSTER_FTYPE_CODEGEN(ftype_unqual(ftype_deref(cc, rt)));
+     const bool equality = op == FTOK_EQ || op == FTOK_NE;
+@@ -4061,6 +4073,7 @@ static bool fast_cc_tokens_name_variable(const FastCCState* cc, uint32_t start,
+ // with members and subscripts whose indices name no variable. An operator's value, a call or a step it doesn't load.
+ static bool fast_cc_divisor_may_fold_zero(const FastCCState* cc, uint32_t start, bool whole)
+ {
++    DUMP_ASK(8u);
+     bool shaped = true;
+     bool operand = false;
+     bool ended = false;
+@@ -4228,6 +4241,7 @@ static uint8_t fast_cc_local_fold_class(const FastCCState* cc, FastType t, uint3
+ // array of, a character type. Asked only where one operand is such a literal.
+ static uint32_t fast_cc_string_plus(const FastCCState* cc, const FastVal* lhs, const FastVal* rhs)
+ {
++    DUMP_ASK(9u);
+     uint32_t result = 0;
+     for (uint32_t side = 0; side < 2u; side += 1u)
+     {
+@@ -4307,6 +4321,7 @@ static inline bool fast_cc_narrow_constant_quiet(const FastVal* lhs, const FastV
+ // int where this path keeps its type.
+ static __attribute__((noinline)) bool fast_cc_binary_questioned(const FastCCState* cc, uint8_t op, const FastVal* lhs, const FastVal* rhs, FastType lt, FastType rt)
+ {
++    DUMP_ASK(1u);
+     // Each family is looked at where its operands can be one (most calls are one family's: a narrow operand against a
+     // constant), a test at a time.
+     static const int32_t range_lo[32] = { [FTYPE_BOOL] = 0, [FTYPE_I8] = -128, [FTYPE_I16] = -32768 };
+@@ -4525,6 +4540,7 @@ static bool fast_cc_path_bound_tighter(uint8_t k, uint8_t previous, uint8_t op,
+ // token isn't the comparison, it says so (failing closed).
+ static __attribute__((cold, noinline)) bool fast_cc_same_paths(const FastCCState* cc, uint8_t op, uint32_t at)
+ {
++    DUMP_ASK(24u);
+     bool same = at >= cc->tcount || cc->tk[at] != op;
+     if (!same)
+     {
+@@ -4561,6 +4577,7 @@ static __attribute__((cold, noinline)) bool fast_cc_same_paths(const FastCCState
+ // token isn't at AT.
+ static __attribute__((cold, noinline)) bool fast_cc_sum_bounds(const FastCCState* cc, uint8_t op, uint32_t at, bool sum_left)
+ {
++    DUMP_ASK(25u);
+     bool found = at >= cc->tcount || cc->tk[at] != op;
+     // The other side's path [b_begin, b_end).
+     uint32_t b_begin = at;
+@@ -4632,6 +4649,7 @@ static __attribute__((cold, noinline)) bool fast_cc_sum_bounds(const FastCCState
+ static __attribute__((cold, noinline)) bool fast_cc_comparison_reported(const FastCCState* cc, uint8_t op, const FastVal* lhs, const FastVal* rhs,
+                                                                          FastType lt, FastType rt, uint32_t at)
+ {
++    DUMP_ASK(2u);
+     const bool arrays = ftype_is_array(lhs->type) && ftype_is_array(rhs->type);
+     const bool l_null = lhs->kind == FVAL_IMM && lhs->imm == 0;
+     const bool r_null = rhs->kind == FVAL_IMM && rhs->imm == 0;
+@@ -4649,6 +4667,7 @@ static __attribute__((cold, noinline)) bool fast_cc_comparison_reported(const Fa
+ static __attribute__((noinline)) bool fast_cc_binary_operands_quiet(FastCCState* cc, uint8_t op, const FastVal* lhs, const FastVal* rhs,
+                                                                    FastType lt, FastType rt, uint32_t integers, uint32_t at, uint32_t evaluated)
+ {
++    DUMP_ASK(0u);
+     bool quiet = true;
+     // #3577: the operands C allows each operator, or the full pipeline's error or warning: * / arithmetic; % & | ^ << >>
+     // integers; + arithmetic, or a pointer and an integer; - those, or two pointers; < > <= >= arithmetic or two
+@@ -5836,6 +5855,7 @@ static __attribute__((noinline)) void fval_emit_builtin_call(FastExprCtx* ex, ui
+ static __attribute__((cold, noinline)) bool fast_cc_nonnull_arguments_clean(const FastCCState* cc, const FastComplexType* fn,
+                                                                            const FastVal* args, uint32_t argc)
+ {
++    DUMP_ASK(13u);
+     const uint32_t passed = argc < fn->count ? argc : fn->count;
+     uint32_t named = fn->tag_ident & (passed >= 32u ? UINT32_MAX : (UINT32_C(1) << passed) - 1u);
+     uint32_t nulls = 0;
+@@ -6323,6 +6343,7 @@ static uint32_t fast_cc_format_integer_bits(const FastCCState* cc, FastType t, u
+ static __attribute__((cold, noinline)) bool fast_cc_format_quiet(const FastCCState* cc, uint32_t format_at, const FastVal* args, uint32_t argc,
+                                                                  uint32_t open)
+ {
++    DUMP_ASK(12u);
+     uint32_t starts[8];
+     uint32_t ends[8];
+     const uint32_t count = argc > format_at ? fast_cc_call_arguments(cc, open, format_at + 1u, starts, ends) : 0u;
+@@ -6499,6 +6520,7 @@ static __attribute__((cold, noinline)) bool fast_cc_format_quiet(const FastCCSta
+ static __attribute__((cold, noinline)) bool fast_cc_library_call_clean(const FastCCState* cc, uint32_t kind, const FastComplexType* fn,
+                                                                        const FastVal* args, uint32_t argc, bool evaluated, uint32_t open)
+ {
++    DUMP_ASK(11u);
+     static const uint8_t fortify_kinds[5] = {
+         BUSTER_FFORTIFY_MEMORY,
+         BUSTER_FFORTIFY_LIMITED,
+@@ -6725,6 +6747,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
+         // argument to `...` is the full pipeline's error.
+         for (uint32_t i = 0; i < argc && !cc->bailout; i += 1)
+         {
++#ifdef BUSTER_DIRECT_DUMP
++            dump_gen(DG_ARG, (uint8_t)(i > 255u ? 255u : i), 1u, 0, ex->call_open, i < fn->count ? BUSTER_FTYPE_UNQUAL(cc->param_types[fn->start + i]) : 0u, args[i].type, &args[i], argc, fn->count, 0, 0);
++#endif
+             if (i < fn->count)
+             {
+                 if (BUSTER_FAST_CONV_OWN(cc->param_types[fn->start + i], &args[i]) == 0)
+@@ -6787,6 +6812,9 @@ static BUSTER_DIRECT_HOT void fval_emit_call(FastExprCtx* ex, FastVal* callee, F
+             else if (ftype_is_int(at) && ftype_size(cc, at) < 4u) { pt = FTYPE_I32; }
+             else { pt = ftype_unqual(at); }
+         }
++#ifdef BUSTER_DIRECT_DUMP
++        dump_gen(DG_ARG, (uint8_t)(i > 255u ? 255u : i), 0, 0, ex->call_open, pt, args[i].type, &args[i], argc, fn->count, 0, 0);
++#endif
+         // #3577: a void argument to `...` is the full pipeline's error.
+         const uint32_t void_argument = (uint32_t)((args[i].type & (BUSTER_FTYPE_COMPLEX_BIT | BUSTER_FTYPE_PTR_MASK | BUSTER_FTYPE_SCALAR_MASK)) == FTYPE_VOID);
+         if (((uint32_t)ftype_is_unsupported(pt) | (uint32_t)ftype_is_unsupported(args[i].type) | void_argument) != 0)
+@@ -7127,8 +7155,19 @@ struct FastExprOp
+ // An operator stack entry written whole, as three 8-byte words and its last four bytes (#3577): a compound literal of
+ // the 28 bytes took a 2-byte store of op and an unaligned 8-byte one right after it, and the reduction's load of op
+ // and extra (4 bytes) spans both, which no store forwards: it waited for them to retire.
++#ifdef BUSTER_DIRECT_DUMP
++static const uint32_t* g_dump_pos_ptr;
++#endif
+ static inline __attribute__((always_inline)) void fast_expr_op_write(FastExprOp* entry, FastExprOp value)
+ {
++#ifdef BUSTER_DIRECT_DUMP
++    if (g_dump_ops_base != NULL && g_dump_pos_ptr != NULL)
++    {
++        const size_t dump_index = (size_t)(entry - (const FastExprOp*)g_dump_ops_base);
++        // A conditional's completion is written over its `?`'s entry at the `:`, and keeps the `?`'s place.
++        if (dump_index < 160u && value.op != FEOP_TERNARY_C) { g_dump_op_pos[dump_index] = *g_dump_pos_ptr; }
++    }
++#endif
+     const uint64_t words[3] = {
+         (uint64_t)value.op | ((uint64_t)value.extra << 16) | ((uint64_t)value.lbl0 << 32),
+         (uint64_t)value.lbl1 | ((uint64_t)value.lbl2 << 32),
+@@ -7151,6 +7190,7 @@ _Static_assert(sizeof(FastExprOp) == 28u && offsetof(FastExprOp, extra) == 2u &&
+ // and the positions initialized, lbl1 and lbl2, which it marks). The next positional element is then past it.
+ static __attribute__((cold, noinline)) bool fast_cc_compound_element_quiet(const FastCCState* cc, FastExprOp* cl, FastType element)
+ {
++    DUMP_ASK(15u);
+     const uint32_t position = cl->extra;
+     const FastComplexType* ct = cc->ctypes + (cl->type & BUSTER_FTYPE_CIDX_MASK);
+     uint64_t touched = (uint64_t)cl->lbl1 | (uint64_t)cl->lbl2 << 32;
+@@ -7412,6 +7452,7 @@ static __attribute__((cold, noinline)) void fast_expr_decided_logic(FastExprCtx*
+ // passes too, past what the full pipeline finds.
+ static __attribute__((cold, noinline)) bool fast_cc_stack_object_tokens(const FastCCState* cc, uint32_t start, uint32_t end)
+ {
++    DUMP_ASK(26u);
+     uint32_t s = start;
+     uint32_t e = end;
+     while (s < e && cc->tk[s] == FTOK_LPAREN && fast_cc_group_end(cc, s) == e)
+@@ -7452,6 +7493,7 @@ static __attribute__((cold, noinline)) bool fast_cc_stack_object_tokens(const Fa
+ // go past an operator this can't see leaves all the same (`(&x)[0]`).
+ static __attribute__((cold, noinline)) bool fast_cc_stack_address_returned(const FastCCState* cc, const FastExprOp* ops, uint32_t osp, uint32_t amp, bool local)
+ {
++    DUMP_ASK(7u);
+     bool taken = false;
+     for (uint32_t i = 0; i < osp && !taken; i += 1u)
+     {
+@@ -7473,6 +7515,7 @@ static __attribute__((cold, noinline)) bool fast_cc_stack_address_returned(const
+ // index is the array's count and `&` takes the subscript whole, its end's address, quiet too.
+ static __attribute__((cold, noinline)) bool fast_cc_array_index_questioned(const FastCCState* cc, uint32_t lbracket, bool one_past_addressed)
+ {
++    DUMP_ASK(6u);
+     const uint8_t next = cc->pos < cc->tcount ? cc->tk[cc->pos] : FTOK_EOF;
+     const bool whole = next != FTOK_LBRACKET && next != FTOK_DOT && next != FTOK_ARROW && next != FTOK_LPAREN && next != FTOK_INC && next != FTOK_DEC;
+     // The base's last token, past any `]`s of earlier subscripts (a row) and `)`s around it, to its first.
+@@ -7519,6 +7562,7 @@ static bool fast_cc_sizeof_decays(const FastCCState* cc, uint32_t lparen);
+ // constant.
+ static __attribute__((cold, noinline)) bool fast_cc_cast_size_questioned(const FastCCState* cc, const FastVal* v, FastType to, bool to_integer)
+ {
++    DUMP_ASK(5u);
+     const bool questioned = to_integer ? (!ftype_is_bool(to) && ftype_size(cc, to) < 8u) : (v->kind != FVAL_IMM && ftype_size(cc, v->type) < 8u);
+     return questioned;
+ }
+@@ -7926,7 +7970,44 @@ static __attribute__((noinline)) void fast_expr_reduce_ternary(FastExprCtx* ex,
+     return;
+ }
+ 
+-static BUSTER_DIRECT_HOT void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp* ops, uint32_t* osp_ptr)
++#ifdef BUSTER_DIRECT_DUMP
++static void fast_expr_reduce_top_inner(FastExprCtx* ex, FastExprOp* ops, uint32_t* osp_ptr);
++// The recording's node: an operator's reduction, with the value it left.
++static void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp* ops, uint32_t* osp_ptr)
++{
++    const uint32_t dump_index = *osp_ptr - 1u;
++    const uint16_t dump_op = ops[dump_index].op;
++    const uint32_t dump_at = dump_index < 160u ? g_dump_op_pos[dump_index] : UINT32_MAX;
++    const uint8_t dump_modes = (uint8_t)((ex->eval_only > 15u ? 15u : ex->eval_only) | ((ex->unevaluated > 15u ? 15u : ex->unevaluated) << 4));
++    g_dump_conv_count = 0;
++    fast_expr_reduce_top_inner(ex, ops, osp_ptr);
++    if (!ex->cc->bailout && ex->vsp != 0)
++    {
++        dump_gen(DG_NODE, (uint8_t)dump_op, dump_modes, (uint8_t)(g_dump_conv_count > 255u ? 255u : g_dump_conv_count), dump_at, g_dump_asked, 0,
++                 &ex->vstack[ex->vsp - 1u], g_dump_conv[0], g_dump_conv[1], g_dump_conv[2], g_dump_conv[3]);
++    }
++    g_dump_asked = 0;
++    g_dump_conv_count = 0;
++}
++static void dump_node_pending(FastExprCtx* ex)
++{
++    const uint8_t dump_modes = (uint8_t)((ex->eval_only > 15u ? 15u : ex->eval_only) | ((ex->unevaluated > 15u ? 15u : ex->unevaluated) << 4));
++    if (!ex->cc->bailout && ex->vsp != 0)
++    {
++        dump_gen(DG_NODE, (uint8_t)g_dump_pending_op, dump_modes, (uint8_t)(g_dump_conv_count > 255u ? 255u : g_dump_conv_count), g_dump_pending_pos, g_dump_asked, 1u,
++                 &ex->vstack[ex->vsp - 1u], g_dump_conv[0], g_dump_conv[1], g_dump_conv[2], g_dump_conv[3]);
++    }
++    g_dump_pending_op = 0;
++    g_dump_asked = 0;
++    g_dump_conv_count = 0;
++}
++#define DUMP_PENDING(op, at) (g_dump_pending_op = (uint32_t)(op), g_dump_pending_pos = (uint32_t)(at), g_dump_conv_count = 0)
++#define fast_expr_reduce_top_definition fast_expr_reduce_top_inner
++#else
++#define DUMP_PENDING(op, at) ((void)0)
++#define fast_expr_reduce_top_definition fast_expr_reduce_top
++#endif
++static BUSTER_DIRECT_HOT void fast_expr_reduce_top_definition(FastExprCtx* ex, FastExprOp* ops, uint32_t* osp_ptr)
+ {
+     FastCCState* cc = ex->cc;
+     FastObj* obj = cc->obj;
+@@ -8103,6 +8184,7 @@ static BUSTER_DIRECT_HOT void fast_expr_reduce_top(FastExprCtx* ex, FastExprOp*
+ // where the builtin's name is (no other call pays for it); a name with no `(` after it has no operand here.
+ static __attribute__((cold, noinline)) uint32_t fast_cc_constant_p_effects(const FastCCState* cc, uint32_t open)
+ {
++    DUMP_ASK(28u);
+     uint32_t opens[32];
+     uint32_t depth = 0;
+     uint32_t closed = open;
+@@ -8145,6 +8227,10 @@ static __attribute__((cold, noinline)) uint32_t fast_cc_constant_p_effects(const
+ // Another statement expression keeps its tokens, and leaves the direct path at its `{`.
+ static __attribute__((cold, noinline)) void fast_cc_assert_rewrite(FastCCState* cc, uint32_t start)
+ {
++    DUMP_ASK(29u);
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_REWRITE, 0, 0, 0, start, 0, 0, NULL, 0, 0, 0, 0);
++#endif
+     uint8_t* const tk = (uint8_t*)cc->tk;
+     uint32_t* const td = (uint32_t*)cc->td;
+     // The matching closer of the opener at `at`, or UINT32_MAX.
+@@ -8255,6 +8341,7 @@ static __attribute__((cold, noinline)) bool fast_cc_sequenced(const FastExprCtx*
+ // parentheses (FastSym's pad_sym[0]); deeper ones are taken as one.
+ static __attribute__((cold, noinline)) bool fast_cc_sizeof_array_param(const FastCCState* cc)
+ {
++    DUMP_ASK(20u);
+     uint32_t at = cc->pos;
+     uint32_t depth = 0;
+     while (at < cc->tcount && cc->tk[at] == FTOK_LPAREN)
+@@ -8317,6 +8404,7 @@ static __attribute__((cold, noinline)) bool fast_cc_sequenced_again(FastCCState*
+ // False where it bailed.
+ static __attribute__((cold, noinline)) bool fast_cc_sequenced_lazy(FastCCState* cc, const FastExprCtx* ex, bool stop_at_comma)
+ {
++    DUMP_ASK(16u);
+     const uint32_t count = ex->seq_mod_count;
+     const uint32_t start = ex->seq_start_pos;
+     const uint32_t end = cc->pos;
+@@ -8361,6 +8449,7 @@ static __attribute__((cold, noinline)) bool fast_cc_sequenced_lazy(FastCCState*
+ // a call may follow; and anything else (an unsupported type, a deprecated declaration) is the full pipeline's too.
+ static __attribute__((cold, noinline)) bool fast_cc_push_flagged_symbol(FastCCState* cc, FastExprCtx* ex, FastSym* sym, uint32_t si)
+ {
++    DUMP_ASK(19u);
+     const uint8_t flags = sym->use_flags;
+     const uint8_t next = fast_cc_peek(cc);
+     // #3577: printf, fprintf, sprintf and snprintf, whose formats the full pipeline checks by their names: a call's is
+@@ -8422,6 +8511,7 @@ static __attribute__((cold, noinline)) bool fast_cc_push_flagged_symbol(FastCCSt
+ // an operator's value, a const or array object), it may be one.
+ static __attribute__((cold, noinline)) bool fast_cc_parentheses_equality(const FastCCState* cc, uint32_t start, uint32_t end)
+ {
++    DUMP_ASK(17u);
+     bool questioned = false;
+     if (end <= cc->tcount && end > start + 2u && cc->td[start] == 0 && fast_cc_group_end(cc, start) == end)
+     {
+@@ -8504,9 +8594,18 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+     FastExprOp ops[128];
+     uint32_t osp = 0;
+     bool expect_val = true;
++#ifdef BUSTER_DIRECT_DUMP
++    g_dump_ops_base = ops;
++    g_dump_pos_ptr = &cc->pos;
++    g_dump_pending_op = 0;
++    g_dump_conv_count = 0;
++#endif
+ 
+     while (cc->pos < token_count && !cc->bailout)
+     {
++#ifdef BUSTER_DIRECT_DUMP
++        if (g_dump_pending_op != 0) { dump_node_pending(&ex); }
++#endif
+         const uint8_t k = kinds[cc->pos];
+         if (expect_val)
+         {
+@@ -8543,6 +8642,11 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                             break;
+                         }
+                         if (!fast_cc_push_flagged_symbol(cc, &ex, sym, si)) { break; }
++#ifdef BUSTER_DIRECT_DUMP
++                        dump_gen(DG_LEAF, (uint8_t)(symbol_kind | 0x80u), sym->use_flags, sym->push_marks, cc->pos - 1u, si, 0, ex.vstack + (ex.vsp - 1u),
++                                 (uint32_t)sym->pad_sym[0] | ((uint32_t)sym->pad_sym[1] << 8) | ((uint32_t)sym->is_noreturn << 16) | ((uint32_t)sym->storage << 24),
++                                 (uint32_t)sym->stack_off, (uint32_t)((uint64_t)sym->const_val >> 32), sym->sec_off);
++#endif
+                         expect_val = false;
+                         continue;
+                     }
+@@ -8580,6 +8684,11 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                         };
+                         memcpy(ex.vstack + ex.vsp, words, sizeof(words));
+                         ex.vsp += 1u;
++#ifdef BUSTER_DIRECT_DUMP
++                        dump_gen(DG_LEAF, (uint8_t)symbol_kind, sym->use_flags, push_marks, cc->pos - 1u, si, 0, ex.vstack + (ex.vsp - 1u),
++                                 (uint32_t)sym->pad_sym[0] | ((uint32_t)sym->pad_sym[1] << 8) | ((uint32_t)sym->is_noreturn << 16) | ((uint32_t)sym->storage << 24),
++                                 (uint32_t)sym->stack_off, (uint32_t)((uint64_t)sym->const_val >> 32), sym->sec_off);
++#endif
+                     }
+                     // The log's entry where it is kept (a compile again, #3577): the value's seq_start is its place + 1.
+                     if (logging)
+@@ -8606,6 +8715,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                     const uint32_t unevaluated = id == cc->id_builtin_constant_p ? fast_cc_constant_p_effects(cc, cc->pos) : 0u;
+                     ex.eval_only = (uint8_t)(ex.eval_only + unevaluated);
+                     if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = FTYPE_I32, .kind = FVAL_BUILTIN, .imm = unevaluated, .sym_idx = id }; }
++#ifdef BUSTER_DIRECT_DUMP
++                    dump_gen(DG_LEAF, 0x40u, 0, 0, cc->pos - 1u, id, 0, ex.vstack + (ex.vsp - 1u), 0, 0, 0, 0);
++#endif
+                     expect_val = false;
+                     continue;
+                 }
+@@ -8674,6 +8786,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                         }
+                         if (fast_cc_peek(cc) == FTOK_RBRACE)
+                         {
++                            DUMP_PENDING(FEOP_COMPOUND_LIT, cc->pos);
+                             cc->pos += 1u;
+                             if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = clt, .kind = FVAL_LOCAL, .off = slot, .is_lvalue = 1u }; }
+                             expect_val = false;
+@@ -8721,6 +8834,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             if (k == FTOK_KW_SIZEOF || k == FTOK_KW_ALIGNOF)
+             {
+                 const bool is_al = k == FTOK_KW_ALIGNOF;
++#ifdef BUSTER_DIRECT_DUMP
++                const uint32_t dump_sizeof_at = cc->pos;
++#endif
+                 cc->pos += 1u;
+                 if (fast_cc_peek(cc) == FTOK_LPAREN && fast_cc_is_type_start(cc, cc->pos + 1u))
+                 {
+@@ -8733,6 +8849,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                     if (BUSTER_FAST_TYPE_INCOMPLETE(cc, st) != 0) { fast_cc_bail(cc, "sizeof an incomplete type"); break; }
+                     const uint64_t val = is_al ? ftype_align(cc, st) : ftype_size(cc, st);
+                     if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = FTYPE_U64, .kind = FVAL_IMM, .imm = (int64_t)val, .marks = BUSTER_FVAL_MARK_NONLITERAL }; }
++#ifdef BUSTER_DIRECT_DUMP
++                    dump_gen(DG_VALUE, 1u, (uint8_t)is_al, 0, dump_sizeof_at, cc->pos, st, ex.vstack + (ex.vsp - 1u), 0, 0, 0, 0);
++#endif
+                     expect_val = false;
+                     continue;
+                 }
+@@ -8759,8 +8878,14 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             // `__builtin_offsetof(type, member)`
+             if (k == FTOK_KW_BUILTIN_OFFSETOF)
+             {
++#ifdef BUSTER_DIRECT_DUMP
++                const uint32_t dump_offsetof_at = cc->pos;
++#endif
+                 const uint64_t val = fast_cc_parse_offsetof(cc);
+                 if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = FTYPE_U64, .kind = FVAL_IMM, .imm = (int64_t)val }; }
++#ifdef BUSTER_DIRECT_DUMP
++                dump_gen(DG_VALUE, 2u, 0, 0, dump_offsetof_at, cc->pos, 0, ex.vstack + (ex.vsp - 1u), 0, 0, 0, 0);
++#endif
+                 expect_val = false;
+                 continue;
+             }
+@@ -8840,6 +8965,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             {
+                 const char* sp;
+                 uint32_t slen = 0;
++#ifdef BUSTER_DIRECT_DUMP
++                const uint32_t dump_string_at = cc->pos;
++#endif
+                 if (k == FTOK_STR_LIT)
+                 {
+                     sp = fast_cc_parse_string_lit(cc, &slen);
+@@ -8881,6 +9009,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                         .lasting = (uint8_t)(BUSTER_FVAL_LASTING_STRING * (uint32_t)(k == FTOK_STR_LIT)),
+                     };
+                 }
++#ifdef BUSTER_DIRECT_DUMP
++                dump_gen(DG_VALUE, 3u, (uint8_t)(k != FTOK_STR_LIT), 0, dump_string_at, cc->pos, slen, ex.vstack + (ex.vsp - 1u), 0, 0, 0, 0);
++#endif
+                 expect_val = false;
+                 continue;
+             }
+@@ -8892,6 +9023,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                 cc->pos += 1u;
+                 if (cop.lbl0 == 0u || ex.vsp != cop.lbl0) { fast_cc_bail(cc, "call arg stack"); break; }
+                 ex.call_open = cop.lbl2;
++                DUMP_PENDING(FEOP_CALL, cop.lbl2);
+                 fast_expr_finish_call(&ex, cop.lbl0, 0u);
+                 expect_val = false;
+                 continue;
+@@ -8900,6 +9032,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             if (k == FTOK_RBRACE && osp > 0 && ops[osp - 1u].op == FEOP_COMPOUND_LIT)
+             {
+                 const FastExprOp cl = ops[--osp];
++                DUMP_PENDING(FEOP_COMPOUND_LIT, cc->pos);
+                 cc->pos += 1u;
+                 if (ex.vsp < 128u) { ex.vstack[ex.vsp++] = (FastVal){ .type = cl.type, .kind = FVAL_LOCAL, .off = cl.slot, .is_lvalue = 1u }; }
+                 expect_val = false;
+@@ -8918,6 +9051,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+         if (k == FTOK_DOT || k == FTOK_ARROW)
+         {
+             const bool is_arrow = k == FTOK_ARROW;
++            DUMP_PENDING(FEOP_TOK_BASE + k, cc->pos);
+             cc->pos += 1u;
+             if (fast_cc_peek(cc) != FTOK_IDENT || ex.vsp < 1u) { fast_cc_bail(cc, "bad member access"); break; }
+             const uint32_t fid = fast_cc_data(cc);
+@@ -8984,6 +9118,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+         if (k == FTOK_INC || k == FTOK_DEC)
+         {
+             if (ex.vsp < 1u) { fast_cc_bail(cc, "postfix inc/dec"); break; }
++            DUMP_PENDING(FEOP_TOK_BASE + k, cc->pos);
+             cc->pos += 1u;
+             const uint32_t seq_result = BUSTER_FSEQ_RESULT(&ex.vstack[ex.vsp - 1u]);
+             FastVal res = { 0 };
+@@ -9024,6 +9159,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             if (osp == 0 || ops[osp - 1u].op != FEOP_SUBSCRIPT) { break; }
+             osp -= 1u;
+             const uint32_t lbracket = ops[osp].lbl0;
++            DUMP_PENDING(FEOP_SUBSCRIPT, lbracket);
+             cc->pos += 1u;
+             if (ex.vsp < 2u) { fast_cc_bail(cc, "subscript stack"); break; }
+             // The operands where they stand, above the stack's new top, as the binary operators' (#2850): a copy of a value
+@@ -9111,6 +9247,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             }
+             if (osp == 0 || ops[osp - 1u].op != FEOP_COMPOUND_LIT) { break; }
+             FastExprOp cl = ops[--osp];
++            DUMP_PENDING(FEOP_COMPOUND_LIT, cc->pos);
+             cc->pos += 1u;
+             if (ex.vsp >= 1u)
+             {
+@@ -9179,11 +9316,13 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                 const uint32_t argc = (uint32_t)cop.extra + 1u;
+                 if (cop.lbl0 == 0u || ex.vsp != cop.lbl0 + argc) { fast_cc_bail(cc, "call arg stack"); break; }
+                 ex.call_open = cop.lbl2;
++                DUMP_PENDING(FEOP_CALL, cop.lbl2);
+                 fast_expr_finish_call(&ex, cop.lbl0, argc);
+                 continue;
+             }
+             if (top == FEOP_VA_END)
+             {
++                DUMP_PENDING(FEOP_VA_END, cc->pos);
+                 osp -= 1u; cc->pos += 1u;
+                 if (ex.vsp < 1u || !fast_cc_is_va_list(cc, ex.vstack[ex.vsp - 1u].type)) { fast_cc_bail(cc, "va_end of a non-va_list"); break; }
+                 if (ex.vsp >= 1u) { fval_release(&ex, &ex.vstack[ex.vsp - 1u]); ex.vstack[ex.vsp - 1u] = (FastVal){ .type = FTYPE_VOID, .kind = FVAL_VOID, .marks = BUSTER_FVAL_MARK_EFFECT }; }
+@@ -9191,6 +9330,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             }
+             if (top == FEOP_VA_COPY)
+             {
++                DUMP_PENDING(FEOP_VA_COPY, cc->pos);
+                 osp -= 1u; cc->pos += 1u;
+                 if (ex.vsp < 2u) { fast_cc_bail(cc, "va_copy args"); break; }
+                 if (!fast_cc_is_va_list(cc, ex.vstack[ex.vsp - 1u].type) || !fast_cc_is_va_list(cc, ex.vstack[ex.vsp - 2u].type))
+@@ -9442,6 +9582,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+                 // __builtin_va_start(ap, last_param) -> initialize 24B va_list struct at `ap`, skip `last_param)`!
+                 // #3577: in a variadic function, of a va_list and the last named parameter, or the full pipeline's
+                 // error or warning (-Wvarargs).
++                DUMP_PENDING(FEOP_VA_START, cc->pos);
+                 osp -= 1u;
+                 cc->pos += 1u; // ','
+                 if (!cc->cur_variadic || fast_cc_peek(cc) != FTOK_IDENT || fast_cc_data(cc) != cc->cur_last_param ||
+@@ -9469,6 +9610,7 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+             }
+             if (top == FEOP_VA_ARG)
+             {
++                DUMP_PENDING(FEOP_VA_ARG, cc->pos);
+                 osp -= 1u;
+                 cc->pos += 1u; // ','
+                 bool tok_ok = false;
+@@ -9603,6 +9745,9 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+         expect_val = true;
+     }
+ 
++#ifdef BUSTER_DIRECT_DUMP
++    if (g_dump_pending_op != 0) { dump_node_pending(&ex); }
++#endif
+     // Flush remaining operators on stack!
+     while (osp > 0 && !cc->bailout)
+     {
+@@ -9622,6 +9767,10 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+     }
+     // The value stays where the reductions left it (#3596); nothing below changes the stack until the branch.
+     FastVal* const final_v = &ex.vstack[0];
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_EXPR_RESULT, 0, 0, 0, cc->pos, g_dump_asked, 0, final_v, 0, 0, 0, 0);
++    g_dump_asked = 0;
++#endif
+     // #3577: -Wunsequenced. Without the log: no variable modified, or one whose modification is the expression's last
+     // operator (its operands are evaluated before it stores; BUSTER_FSEQ_MODIFIED), is quiet, and any other modification
+     // looks further (fast_cc_sequenced_lazy). With it (a compile again): a variable modified and named or modified again
+@@ -9670,17 +9819,57 @@ static inline __attribute__((always_inline)) void fast_cc_expr_compile(FastCCSta
+ // Main iterative C17 expression compiler (#3577: without the -Wunsequenced log; fast_cc_expr_compile).
+ // If `is_branch` is true, emits a direct branch to `branch_label` and releases the result.
+ // If `discard_result` is true, the result is a statement's, which -Wunused-value checks.
++#ifdef BUSTER_DIRECT_TIMERS
++static uint64_t g_ct_expr_ticks, g_ct_expr_tokens, g_ct_expr_calls, g_ct_expr_bytes;
++static uint64_t g_ct_func_ticks, g_ct_func_tokens, g_ct_func_calls, g_ct_func_bytes;
++static uint32_t g_ct_expr_depth;
++// Each body in order: its first token, its tokens, its ticks, its code's bytes.
++static uint64_t g_ct_body_log[8192][4];
++static uint32_t g_ct_body_count;
++#endif
+ static BUSTER_DIRECT_HOT void fast_cc_expr(FastCCState* cc, bool stop_at_comma, bool discard_result,
+                          bool is_branch, bool branch_on_true, uint32_t branch_label, FastVal* out_val)
+ {
++#ifdef BUSTER_DIRECT_TIMERS
++    const uint64_t dt0 = __rdtsc();
++    const uint32_t dp0 = cc->pos;
++    const uint64_t db0 = cc->obj->text.len;
++    g_ct_expr_depth += 1u;
++#endif
++#ifdef BUSTER_DIRECT_DUMP
++    if (g_dump_asked != 0) { dump_gen(DG_CTX, 9u, 0, 0, cc->pos, g_dump_asked, 0, NULL, 0, 0, 0, 0); }
++    g_dump_asked = 0;
++    dump_gen(DG_EXPR_BEGIN, (uint8_t)((uint32_t)stop_at_comma | ((uint32_t)discard_result << 1) | ((uint32_t)is_branch << 2) | ((uint32_t)branch_on_true << 3)),
++             (uint8_t)(cc->dead != 0), 0, cc->pos, 0, 0, NULL, 0, 0, 0, 0);
++#endif
+     fast_cc_expr_compile(cc, stop_at_comma, discard_result, is_branch, branch_on_true, branch_label, out_val, false);
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_EXPR_END, (uint8_t)cc->bailout, 0, 0, cc->pos, g_dump_asked, 0, NULL, 0, 0, 0, 0);
++    g_dump_asked = 0;
++#endif
++#ifdef BUSTER_DIRECT_TIMERS
++    g_ct_expr_depth -= 1u;
++    if (g_ct_expr_depth == 0)
++    {
++        g_ct_expr_ticks += __rdtsc() - dt0;
++        g_ct_expr_tokens += cc->pos - dp0;
++        g_ct_expr_bytes += cc->obj->text.len - db0;
++        g_ct_expr_calls += 1u;
++    }
++#endif
+ }
+ 
+ // #3577: the expression at cc->pos compiled again without code for its -Wunsequenced log (fast_cc_sequenced_again); its
+ // end bails where the full pipeline warns.
+ static __attribute__((cold, noinline)) void fast_cc_expr_logged(FastCCState* cc, bool stop_at_comma)
+ {
++#ifdef BUSTER_DIRECT_DUMP
++    g_dump_gen_muted += 1u;
++#endif
+     fast_cc_expr_compile(cc, stop_at_comma, false, false, false, 0u, NULL, true);
++#ifdef BUSTER_DIRECT_DUMP
++    g_dump_gen_muted -= 1u;
++#endif
+ }
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+@@ -9710,6 +9899,9 @@ static void fast_cc_store_expr_to_val(FastCCState* cc, FastVal dst, bool stop_at
+     FastVal rhs = { 0 };
+     fast_cc_expr(cc, stop_at_comma, false, false, false, 0, &rhs);
+     if (cc->bailout) { return; }
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_CTX, 1u, dst.kind, 0, cc->pos, dst.type, 0, &dst, 0, 0, 0, 0);
++#endif
+     cc->init_kind = rhs.kind;
+     cc->init_value = rhs.imm;
+     FastExprCtx ex;
+@@ -12384,6 +12576,7 @@ static uint32_t fast_cc_loosest_operator(const FastCCState* cc, uint32_t s, uint
+ // unary operator's aren't.
+ static __attribute__((cold, noinline)) bool fast_cc_sizeof_decays(const FastCCState* cc, uint32_t lparen)
+ {
++    DUMP_ASK(10u);
+     uint32_t s = lparen;
+     uint32_t e = fast_cc_group_end(cc, lparen);
+     while (s < e && cc->tk[s] == FTOK_LPAREN && fast_cc_group_end(cc, s) == e && !fast_cc_is_type_start(cc, s + 1u))
+@@ -12452,6 +12645,7 @@ static __attribute__((cold, noinline)) bool fast_cc_sizeof_decays(const FastCCSt
+ // answer is the leaves' conjunction; the caller leaves on yes or maybe.
+ static __attribute__((cold, noinline)) bool fast_cc_switch_boolean(const FastCCState* cc, uint32_t start, uint32_t end)
+ {
++    DUMP_ASK(30u);
+     uint32_t ranges[16][2];
+     uint8_t root[16];
+     uint32_t count = 1u;
+@@ -12679,6 +12873,10 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
+     cc->cur_frame_size = 0;
+     cc->cur_tmp_off = 0;
+     cc->dead = 0;
++#ifdef BUSTER_DIRECT_NOCODE
++    // The experiment: every body as a dead branch is, read and typed with no code made for its expressions.
++    cc->dead = 1;
++#endif
+     cc->cur_max_frame = 0;
+     cc->cur_max_call_stack = 0;
+     cc->cur_va_save_off = 0;
+@@ -13269,6 +13467,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
+                     {
+                         cc->syms[lsi].type = dr.type;
+                         cc->syms[lsi].stack_off = loff;
++#ifdef BUSTER_DIRECT_DUMP
++                        dump_gen(DG_SYMSET, 0, 0, 0, cc->pos, dr.name_id, lsi, NULL, dr.type, (uint32_t)loff, cc->syms[lsi].pad_sym[1], 0);
++#endif
+                     }
+                     if (fast_cc_peek(cc) == FTOK_COMMA) { cc->pos += 1u; }
+                 }
+@@ -13348,6 +13549,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
+             const uint32_t sv_complex = BUSTER_FTYPE_COMPLEX_ALL(sv.type) & (UINT32_C(0) - (uint32_t)((sv.type & BUSTER_FTYPE_PTR_MASK) == 0));
+             const uint32_t sv_cidx = sv.type & BUSTER_FTYPE_CIDX_MASK & sv_complex;
+             const FastType st = ftype_promote_int(cc, sv.type);
++#ifdef BUSTER_DIRECT_DUMP
++            dump_gen(DG_CTX, 3u, 0, 0, cc->pos, st, 0, NULL, 0, 0, 0, 0);
++#endif
+             const int32_t slot = fast_cc_alloc_local(cc, 8u, 8u);
+             {
+                 FastExprCtx ex;
+@@ -13430,6 +13634,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
+                 const uint32_t rv_start = cc->pos;
+                 fast_cc_expr(cc, false, false, false, false, 0, &rv);
+                 if (cc->bailout) { break; }
++#ifdef BUSTER_DIRECT_DUMP
++                dump_gen(DG_CTX, 2u, 0, 0, cc->pos, ret_t, 0, NULL, 0, 0, 0, 0);
++#endif
+                 // #3577: a stack array the return returns whole (`return a;`, a row `return a[i];`, a compound literal's)
+                 // decays to its address, the full pipeline's -Wreturn-stack-address (a local's member array, past it).
+                 if (ftype_is_array(rv.type) && rv.kind != FVAL_GLOBAL && (rv.kind == FVAL_LOCAL || fast_cc_stack_object_tokens(cc, rv_start, cc->pos)))
+@@ -13705,6 +13912,9 @@ static BUSTER_DIRECT_HOT void fast_cc_compile_func(FastCCState* cc, uint32_t sym
+                     {
+                         cc->syms[lsi].type = dr.type;
+                         cc->syms[lsi].stack_off = loff;
++#ifdef BUSTER_DIRECT_DUMP
++                        dump_gen(DG_SYMSET, 0, 0, 0, cc->pos, dr.name_id, lsi, NULL, dr.type, (uint32_t)loff, cc->syms[lsi].pad_sym[1], 0);
++#endif
+                     }
+                 }
+                 if (fast_cc_peek(cc) == FTOK_COMMA) { fast_cc_declarator_comma(cc); }
+@@ -13852,7 +14062,20 @@ static __attribute__((noinline)) void fast_cc_check_body(FastCCState* cc, uint32
+     };
+     cc->checking = 1u;
+     cc->checked_obj_sym_count = 0;
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt0 = __rdtsc(); const uint32_t dp0 = cc->pos; const uint64_t db0 = cc->obj->text.len;
++#endif
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_BODY_BEGIN, 1u, 0, 0, cc->pos, sym_idx, cc->syms[sym_idx].type, NULL, 0, cc->sym_count, param_names_start, param_count);
++#endif
+     fast_cc_compile_func(cc, sym_idx, param_names_start, param_count);
++#ifdef BUSTER_DIRECT_DUMP
++    dump_gen(DG_BODY_END, (uint8_t)cc->bailout, 0, 0, cc->pos, 0, 0, NULL, 0, 0, 0, 0);
++#endif
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt1 = __rdtsc(); g_ct_func_ticks += dt1 - dt0; g_ct_func_tokens += cc->pos - dp0; g_ct_func_bytes += cc->obj->text.len - db0; g_ct_func_calls += 1u;
++  if (g_ct_body_count < 8192u) { g_ct_body_log[g_ct_body_count][0] = dp0; g_ct_body_log[g_ct_body_count][1] = cc->pos - dp0; g_ct_body_log[g_ct_body_count][2] = dt1 - dt0; g_ct_body_log[g_ct_body_count][3] = cc->obj->text.len - db0; g_ct_body_count += 1u; } } }
++#endif
+     cc->checking = 0u;
+     *obj = saved;
+     obj->syms[own] = own_symbol;
+@@ -14243,7 +14466,20 @@ static bool fast_cc_compile_unit(FastCCState* cc)
+                     if (ds.is_unsupported_type) { fast_cc_bail(cc, "unsupported type in func def"); break; }
+                     cc->cur_func_decl_pos = tu_loop_pos;
+                     cc->cur_func_declared = declared;
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt0 = __rdtsc(); const uint32_t dp0 = cc->pos; const uint64_t db0 = cc->obj->text.len;
++#endif
++#ifdef BUSTER_DIRECT_DUMP
++                    dump_gen(DG_BODY_BEGIN, 0, 0, 0, cc->pos, si, cc->syms[si].type, NULL, 0, cc->sym_count, dr.param_names_start, dr.param_count);
++#endif
+                     fast_cc_compile_func(cc, si, dr.param_names_start, dr.param_count);
++#ifdef BUSTER_DIRECT_DUMP
++                    dump_gen(DG_BODY_END, (uint8_t)cc->bailout, 0, 0, cc->pos, 0, 0, NULL, 0, 0, 0, 0);
++#endif
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt1 = __rdtsc(); g_ct_func_ticks += dt1 - dt0; g_ct_func_tokens += cc->pos - dp0; g_ct_func_bytes += cc->obj->text.len - db0; g_ct_func_calls += 1u;
++  if (g_ct_body_count < 8192u) { g_ct_body_log[g_ct_body_count][0] = dp0; g_ct_body_log[g_ct_body_count][1] = cc->pos - dp0; g_ct_body_log[g_ct_body_count][2] = dt1 - dt0; g_ct_body_log[g_ct_body_count][3] = cc->obj->text.len - db0; g_ct_body_count += 1u; } } }
++#endif
+                 }
+                 ended_by_body = true;
+                 break; // function definition ends without ';'
+@@ -14490,7 +14726,20 @@ static bool fast_cc_compile_unit(FastCCState* cc)
+             cc->pos = task->body_start;
+             cc->cur_func_decl_pos = task->decl_start;
+             cc->cur_func_declared = task->declared;
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt0 = __rdtsc(); const uint32_t dp0 = cc->pos; const uint64_t db0 = cc->obj->text.len;
++#endif
++#ifdef BUSTER_DIRECT_DUMP
++            dump_gen(DG_BODY_BEGIN, 2u, 0, 0, cc->pos, task->sym_idx, cc->syms[task->sym_idx].type, NULL, 0, cc->sym_count, task->param_names_start, task->param_count);
++#endif
+             fast_cc_compile_func(cc, task->sym_idx, task->param_names_start, task->param_count);
++#ifdef BUSTER_DIRECT_DUMP
++            dump_gen(DG_BODY_END, (uint8_t)cc->bailout, 0, 0, cc->pos, 0, 0, NULL, 0, 0, 0, 0);
++#endif
++#ifdef BUSTER_DIRECT_TIMERS
++{ const uint64_t dt1 = __rdtsc(); g_ct_func_ticks += dt1 - dt0; g_ct_func_tokens += cc->pos - dp0; g_ct_func_bytes += cc->obj->text.len - db0; g_ct_func_calls += 1u;
++  if (g_ct_body_count < 8192u) { g_ct_body_log[g_ct_body_count][0] = dp0; g_ct_body_log[g_ct_body_count][1] = cc->pos - dp0; g_ct_body_log[g_ct_body_count][2] = dt1 - dt0; g_ct_body_log[g_ct_body_count][3] = cc->obj->text.len - db0; g_ct_body_count += 1u; } } }
++#endif
+         }
+     }
+ 
+diff --git a/src/buster/compiler/c_direct_lex.c b/src/buster/compiler/c_direct_lex.c
+index d22ee7b..e6250da 100644
+--- a/src/buster/compiler/c_direct_lex.c
++++ b/src/buster/compiler/c_direct_lex.c
+@@ -1568,6 +1568,54 @@ struct FastPP
+ };
+ 
+ static void fast_pp_read_tok(FastPP* pp, FastIncludeFile* f, bool stop_at_eol, FastTok* out_tok);
++
++#ifdef BUSTER_DIRECT_TIMERS
++// Timers (measurement only): the front's time by what it is doing, from one TSC read at each change.
++#include <x86intrin.h>
++enum { DT_MAIN_BULK, DT_MAIN_DIRECTIVE, DT_MAIN_MACRO, DT_MAIN_SKIP, DT_MAIN_SCALAR, DT_EXPAND, DT_OTHER_FILE, DT_COUNT };
++static uint64_t g_dt_ticks[DT_COUNT];
++static uint64_t g_dt_switches[DT_COUNT];
++static uint64_t g_dt_last;
++static uint32_t g_dt_category = DT_OTHER_FILE;
++static uint64_t g_dt_other_bytes;
++static inline void dt_switch(uint32_t category)
++{
++    const uint64_t now = __rdtsc();
++    g_dt_ticks[g_dt_category] += now - g_dt_last;
++    g_dt_last = now;
++    g_dt_category = category;
++    g_dt_switches[category] += 1;
++}
++#define BUSTER_DT_FILE(pp, f, category) dt_switch(((pp)->main_serial != 0 && (f)->serial == (pp)->main_serial) ? (category) : DT_OTHER_FILE)
++#define BUSTER_DT(category) dt_switch(category)
++#else
++#define BUSTER_DT_FILE(pp, f, category)
++#define BUSTER_DT(category)
++#endif
++
++#ifdef BUSTER_DIRECT_DUMP
++// Dump (measurement only): each output token's place in the main file's text, and the macros' bindings.
++#define BUSTER_DUMP_NONE UINT32_C(0xffffffff)
++static uint32_t* g_dump_prov;
++static uint32_t g_dump_prov_cap;
++static uint32_t g_dump_main_directive;   // the main file's directive being handled: its '#' offset + 1, 0 before the main file
++static FILE* g_dump_binds;
++static uint64_t g_dump_counts[16];       // 0 directives(main) 1 directives(all) 2 window macros 3 single tokens(main) 4 windows 5 emit blocks
++static inline void dump_prov_set(const FastPP* pp, uint32_t index, uint32_t value)
++{
++    if (g_dump_prov == NULL)
++    {
++        g_dump_prov_cap = pp->out_cap;
++        g_dump_prov = (uint32_t*)malloc((size_t)g_dump_prov_cap * 4u);
++        memset(g_dump_prov, 0xff, (size_t)g_dump_prov_cap * 4u);
++    }
++    if (index < g_dump_prov_cap) { g_dump_prov[index] = value; }
++}
++static inline bool dump_is_main(const FastPP* pp, const FastIncludeFile* f)
++{
++    return pp->main_serial != 0 && f->serial == pp->main_serial;
++}
++#endif
+ static uint32_t fast_pp_read_line(FastPP* pp, FastIncludeFile* f, FastTok* out, uint32_t capacity);
+ 
+ static __attribute__((cold, noinline)) void fast_pp_bail(FastPP* pp, const char* reason)
+@@ -5382,6 +5430,20 @@ static inline void fast_pp_bind_macro(FastPP* pp, uint32_t name_id, FastMacro ma
+     pp->macros[index] = macro;
+     pp->idents.entries[name_id].macro_idx = index;
+     fast_ident_set_macro_bit(&pp->idents, name_id, true);
++#ifdef BUSTER_DIRECT_DUMP
++    if (g_dump_binds != NULL)
++    {
++        const FastIdentEntry* e = pp->idents.entries + name_id;
++        fprintf(g_dump_binds, "B %u %u %.*s %u %u %u %u %u %u", g_dump_main_directive, pp->out_count, (int)e->length, pp->idents.strings + e->str_offset,
++                (unsigned)macro.fast_mode, (unsigned)macro.fast_kind, macro.fast_data, (unsigned)macro.is_func, macro.body_count, (unsigned)macro.param_count);
++        if (macro.fast_mode == 1u && (macro.fast_kind == FTOK_IDENT || (macro.fast_kind >= 64u && macro.fast_kind <= 121u)))
++        {
++            const FastIdentEntry* r = pp->idents.entries + macro.fast_data;
++            fprintf(g_dump_binds, " %.*s", (int)r->length, pp->idents.strings + r->str_offset);
++        }
++        fputc('\n', g_dump_binds);
++    }
++#endif
+ }
+ 
+ // The rest of a directive's line. Most directives end where their tokens do, at the newline, and pay a test of it.
+@@ -6268,6 +6330,11 @@ static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncl
+ 
+ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
+ {
++    BUSTER_DT_FILE(pp, f, DT_MAIN_DIRECTIVE);
++#ifdef BUSTER_DIRECT_DUMP
++    g_dump_counts[1] += 1;
++    if (dump_is_main(pp, f)) { g_dump_counts[0] += 1; g_dump_main_directive = (uint32_t)(f->ptr - f->base); }
++#endif
+     if (fast_pp_simple_defines(pp, f)) { return; }
+     FastTok kw_tok = { 0 };
+     fast_pp_read_tok(pp, f, true, &kw_tok);
+@@ -6314,6 +6381,13 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
+             }
+             pp->idents.entries[nt.data].macro_idx = 0;
+             fast_ident_set_macro_bit(&pp->idents, nt.data, false);
++#ifdef BUSTER_DIRECT_DUMP
++            if (g_dump_binds != NULL)
++            {
++                const FastIdentEntry* e = pp->idents.entries + nt.data;
++                fprintf(g_dump_binds, "U %u %u %.*s\n", g_dump_main_directive, pp->out_count, (int)e->length, pp->idents.strings + e->str_offset);
++            }
++#endif
+             fast_pp_finish_directive(pp, f);
+         } break;
+         case FPP_KW_INCLUDE:
+@@ -7202,6 +7276,9 @@ static BUSTER_DIRECT_HOT void fast_pp_lex_window(FastPP* pp, const FastIncludeFi
+         bol = false;
+     }
+ 
++#ifdef BUSTER_DIRECT_DUMP
++    g_dump_counts[4] += 1;
++#endif
+     w->count = n;
+     w->pos = 0;
+     w->origin = (uint32_t)first_off;
+@@ -7785,6 +7862,9 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+         return true;
+     }
+     // A function-like macro's name without its '(': the identifier itself.
++#ifdef BUSTER_DIRECT_DUMP
++    if (dump_is_main(pp, f)) { dump_prov_set(pp, pp->out_count, (uint32_t)(after_name - w->lens[t] - f->base) << 1); }
++#endif
+     pp->out_kind[pp->out_count] = kind;
+     pp->out_data[pp->out_count] = id;
+     pp->out_count += 1u;
+@@ -7834,6 +7914,11 @@ static __attribute__((cold, noinline)) uint32_t fast_pp_window_placed(const Fast
+ static void fast_pp_single_token(FastPP* pp, FastIncludeFile* f)
+ {
+     FastTok tok = { 0 };
++#ifdef BUSTER_DIRECT_DUMP
++    const uint32_t dump_gap = (uint32_t)(f->ptr - f->base);
++    const bool dump_main = dump_is_main(pp, f);
++    if (dump_main) { g_dump_counts[3] += 1; }
++#endif
+     f->ptr = fast_lex_one(pp, f->ptr, f->end, &f->line, &f->at_bol, false, &tok);
+     if (tok.kind == FTOK_EOF)
+     {
+@@ -7866,6 +7951,9 @@ static void fast_pp_single_token(FastPP* pp, FastIncludeFile* f)
+             {
+                 tok.data = fast_pp_placed(pp, f, f->ptr - (tok.kind == FTOK_KW_WHILE ? 5u : 3u));
+             }
++#ifdef BUSTER_DIRECT_DUMP
++            if (dump_main) { dump_prov_set(pp, pp->out_count, (dump_gap << 1) | 1u); }
++#endif
+             fast_pp_emit_soa(pp, tok);
+         }
+     }
+@@ -8035,6 +8123,10 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
+                         out_data[out_count + k] = fast_pp_window_placed(pp, f, i + k);
+                         continue;
+                     }
++#ifdef BUSTER_DIRECT_DUMP
++                    g_dump_counts[2] += 1;
++                    if (dump_is_main(pp, f)) { for (uint32_t dk = 0; dk < k; dk += 1) { dump_prov_set(pp, out_count + dk, (w->origin + w->starts[i + dk]) << 1); } }
++#endif
+                     out_count += k;
+                     w->pos = t;
+                     pp->out_count = out_count;
+@@ -8042,7 +8134,9 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
+                     // isn't written here: it would keep the name's id, which the checks read as a macro's `(` and as
+                     // an access path's difference (`if (EMPTY (x == y))`, `s EMPTY .a == s.a`).
+                     out_data[out_count] = 0u;
++                    BUSTER_DT_FILE(pp, f, DT_MAIN_MACRO);
+                     leave = fast_pp_window_macro(pp, f, id, ident_kind);
++                    BUSTER_DT_FILE(pp, f, DT_MAIN_BULK);
+                     out_count = pp->out_count;
+                     i = w->serial == f->serial ? w->pos : 0u;
+                     n = w->serial == f->serial ? w->count : 0u;
+@@ -8084,10 +8178,15 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
+             else
+             {
+                 // fast_lex_one's token: one the window marked, or a number that goes on past its run.
++#ifdef BUSTER_DIRECT_DUMP
++                if (dump_is_main(pp, f)) { for (uint32_t dk = 0; dk < k; dk += 1) { dump_prov_set(pp, out_count + dk, (w->origin + w->starts[i + dk]) << 1); } }
++#endif
+                 out_count += k;
+                 w->pos = t;
+                 pp->out_count = out_count;
++                BUSTER_DT_FILE(pp, f, DT_MAIN_SCALAR);
+                 leave = fast_pp_window_scalar(pp, f);
++                BUSTER_DT_FILE(pp, f, DT_MAIN_BULK);
+                 out_count = pp->out_count;
+                 i = w->serial == f->serial ? w->pos : 0u;
+                 n = w->serial == f->serial ? w->count : 0u;
+@@ -8095,6 +8194,10 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
+                 break;
+             }
+         }
++#ifdef BUSTER_DIRECT_DUMP
++        g_dump_counts[5] += 1;
++        if (dump_is_main(pp, f) && w->serial == f->serial) { for (uint32_t dk = 0; dk < taken; dk += 1) { dump_prov_set(pp, out_count + dk, (w->origin + w->starts[i + dk]) << 1); } }
++#endif
+         out_count += taken;
+         i += taken;
+         leave = leave || pp->bailout;
+@@ -8112,6 +8215,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+     {
+         if (__builtin_expect(pp->expand_depth > 0, 0))
+         {
++            BUSTER_DT(DT_EXPAND);
+             FastExpandFrame* ef = pp->expand + (pp->expand_depth - 1u);
+             {
+                 // The frame's tokens up to a macro's name, with the frame's place and the output's count in registers:
+@@ -8183,6 +8287,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+ 
+         if (__builtin_expect(pp->cond_depth > f->cond_base && pp->conds[pp->cond_depth - 1u].active == 0, 0))
+         {
++            BUSTER_DT_FILE(pp, f, DT_MAIN_SKIP);
+             const uint8_t kw = fast_pp_skip_inactive(pp, f);
+             if (pp->bailout) { break; }
+             FastCondFrame* cf = pp->conds + (pp->cond_depth - 1u);
+@@ -8244,6 +8349,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+         }
+ 
+         // The window that covers f's position, or a new one from there.
++        BUSTER_DT_FILE(pp, f, DT_MAIN_BULK);
+         FastWindow* const w = &pp->win;
+         if (!fast_pp_window_seek(pp, f) && f->ptr + 80 <= f->end && pp->out_count + 64u < pp->out_cap)
+         {
+@@ -8303,6 +8409,7 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+         }
+ 
+         // A file's last bytes, and a token the window leaves to fast_lex_one.
++        BUSTER_DT_FILE(pp, f, DT_MAIN_SCALAR);
+         fast_pp_single_token(pp, f);
+     }
+     // A bailout can leave mapped parents below a buffered include.
+diff --git a/src/buster/compiler/c_direct_types.c b/src/buster/compiler/c_direct_types.c
+index 2881870..d1987fb 100644
+--- a/src/buster/compiler/c_direct_types.c
++++ b/src/buster/compiler/c_direct_types.c
+@@ -445,8 +445,17 @@ struct FastCCState
+     bool texts_listed;
+ };
+ 
++#ifdef BUSTER_DIRECT_NOCODE
++static uint64_t g_nocode_bails;
++static const char* g_nocode_first_bail;
++#endif
+ static __attribute__((cold, noinline)) void fast_cc_bail(FastCCState* cc, const char* reason)
+ {
++#ifdef BUSTER_DIRECT_NOCODE
++    // The experiment compiles every body as a dead branch: a value there is a placeholder, and a check that asks for
++    // its constant refuses what it would pass. The refusals are counted and the compile goes on.
++    if (cc->dead != 0) { g_nocode_bails += 1u; if (g_nocode_first_bail == NULL) { g_nocode_first_bail = reason; } return; }
++#endif
+     if (!cc->bailout)
+     {
+         cc->bailout = true;
+@@ -455,6 +464,70 @@ static __attribute__((cold, noinline)) void fast_cc_bail(FastCCState* cc, const
+     }
+ }
+ 
++#ifdef BUSTER_DIRECT_DUMP
++// The generator's recording (measurement only, buster#3703's step 2): one 64-byte record an event, in the order the
++// generator made them. A record's VAL is a FastVal where its tag has one; E are the tag's own extras.
++enum
++{
++    DG_BODY_BEGIN = 1,   // pos: the body's `{`; x: the function's symbol; y: its type; a: 1 a checked inline body; e0: its return type; e1: sym_count
++    DG_BODY_END = 2,     // pos: past the body's `}`; a: the compile bailed
++    DG_BIND = 3,         // pos; x: the identifier; y: the symbol; a: its kind; b: the scope's depth; c: use_flags; e0: type; e1: stack_off; e2: const_val's low half; e3: sec_off
++    DG_UNBIND = 4,       // pos; x: the identifier; y: the symbol it has again; a: 1 a tag
++    DG_SYMSET = 5,       // pos; y: the symbol; e0: its type now; e1: its stack_off now
++    DG_EXPR_BEGIN = 6,   // pos; a: stop_at_comma | discard << 1 | branch << 2 | branch_on_true << 3; b: 1 in dead code
++    DG_EXPR_RESULT = 7,  // pos: the expression's end; val: its value; x: the checks asked since the last node
++    DG_EXPR_END = 8,     // pos; a: the compile bailed
++    DG_LEAF = 9,         // pos: the identifier's token; x: its symbol; a: the symbol's kind (| 0x80 a flagged one, 0x40 a builtin); b: use_flags; c: push marks as given;
++                         // val: the value pushed; e0: pad_sym[0] | pad_sym[1] << 8 | is_noreturn << 16 | storage << 24; e1: stack_off; e2: const_val's high half; e3: sec_off
++    DG_VALUE = 10,       // pos: the first token of a leaf that is no identifier and no plain literal (a string, sizeof(type), offsetof); val: the value pushed
++    DG_NODE = 11,        // pos: where the operator was pushed (its token, or the token after a cast's `)` or sizeof); a: the operator (FEOP_*, 64 + a token's kind);
++                         // b: eval_only | unevaluated << 4; c: the conversions made (up to 4); x: the checks asked; y: 1 a postfix operator's; val: its value; e: the conversions' targets
++    DG_ARG = 12,         // pos: the call's `(`; a: the argument; x: the type it converts to (0: none made); y: its type before
++    DG_CTX = 13,         // pos; a: 1 a store's target (an initializer), 2 a return's, 3 a switch's; x: the type
++    DG_REWRITE = 14,     // pos: tokens the generator rewrote in place from there
++    DG_TAGBIND = 15,     // pos; x: the identifier; y: the complex type
++};
++typedef struct DumpGen DumpGen;
++struct DumpGen
++{
++    uint8_t tag;
++    uint8_t a;
++    uint8_t b;
++    uint8_t c;
++    uint32_t pos;
++    uint32_t x;
++    uint32_t y;
++    uint8_t val[32];
++    uint32_t e[4];
++};
++_Static_assert(sizeof(DumpGen) == 64u, "a recording's record");
++static FILE* g_dump_gen;
++static uint32_t g_dump_gen_muted;     // > 0 in an expression compiled again for its log: nothing is recorded
++static uint32_t g_dump_gen_in_body;   // > 0 in a body's compile
++static uint32_t g_dump_asked;         // the cold checks asked since the last node (a bit each: DUMP_ASK)
++static uint32_t g_dump_conv[4];       // the conversions' targets since the last node
++static uint32_t g_dump_conv_count;
++static uint32_t g_dump_op_pos[160];   // where each operator on the expression's stack was pushed
++static const void* g_dump_ops_base;
++static uint32_t g_dump_pending_op;    // a postfix operator whose value the loop's next turn records
++static uint32_t g_dump_pending_pos;
++static inline void dump_gen(uint8_t tag, uint8_t a, uint8_t b, uint8_t c, uint32_t pos, uint32_t x, uint32_t y, const void* val, uint32_t e0, uint32_t e1, uint32_t e2, uint32_t e3)
++{
++    if (g_dump_gen != NULL && g_dump_gen_muted == 0)
++    {
++        DumpGen r;
++        memset(&r, 0, sizeof(r));
++        r.tag = tag; r.a = a; r.b = b; r.c = c; r.pos = pos; r.x = x; r.y = y;
++        if (val != NULL) { memcpy(r.val, val, 32u); }
++        r.e[0] = e0; r.e[1] = e1; r.e[2] = e2; r.e[3] = e3;
++        fwrite(&r, sizeof(r), 1, g_dump_gen);
++    }
++}
++#define DUMP_ASK(bit) (g_dump_asked |= (UINT32_C(1) << (bit)))
++#else
++#define DUMP_ASK(bit) ((void)0)
++#endif
++
+ static inline uint8_t fast_cc_peek(const FastCCState* cc)
+ {
+     return cc->pos < cc->tcount ? cc->tk[cc->pos] : FTOK_EOF;
+@@ -984,6 +1057,9 @@ static inline void fast_cc_scope_leave(FastCCState* cc, uint32_t mark)
+         const FastScopeUndo u = undo[i - 1u];
+         if (u.is_tag) { tag_cur[u.ident_id] = u.prev_sym; }
+         else { sym_cur[u.ident_id] = u.prev_sym; }
++#ifdef BUSTER_DIRECT_DUMP
++        dump_gen(DG_UNBIND, u.is_tag, 0, 0, cc->pos, u.ident_id, u.prev_sym, NULL, 0, 0, 0, 0);
++#endif
+     }
+     cc->undo_count = mark;
+     cc->scope_depth -= 1u;
+@@ -1023,6 +1099,9 @@ static inline __attribute__((always_inline)) uint32_t fast_cc_sym_bind(FastCCSta
+             }
+         }
+         cc->sym_cur[id] = idx;
++#ifdef BUSTER_DIRECT_DUMP
++        dump_gen(DG_BIND, sym.kind, (uint8_t)depth, sym.use_flags, cc->pos, id, idx, NULL, sym.type, (uint32_t)sym.stack_off, (uint32_t)(uint64_t)sym.const_val, sym.sec_off);
++#endif
+     }
+     else
+     {
+@@ -1047,6 +1126,9 @@ static void fast_cc_tag_bind(FastCCState* cc, uint32_t id, uint32_t cidx)
+             }
+         }
+         cc->tag_cur[id] = cidx;
++#ifdef BUSTER_DIRECT_DUMP
++        dump_gen(DG_TAGBIND, 0, (uint8_t)cc->scope_depth, 0, cc->pos, id, cidx, NULL, 0, 0, 0, 0);
++#endif
+     }
+ }
+ 
