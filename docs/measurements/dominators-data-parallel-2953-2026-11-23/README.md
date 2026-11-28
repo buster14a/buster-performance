@@ -688,3 +688,89 @@ The complete builder is out of line. It finishes up to three ancestors immediate
 | fan-in all | -11.54% | -11.57% |
 
 [Candidate source, original inputs and all paired measurements](out-of-line-frontier-packets.tar.xz)
+
+## Whole compiler runs with the out-of-line frontier builder
+
+The out-of-line builder reproduced all 2,742 debug objects and diagnostic streams from the baseline over default and all-pass Tier 1 builds of Lua, SQLite and musl. Each percentage gives the median paired change in user cycles in five alternating rounds of three processes on the locked 9700X.
+
+| Frontier implementation | Passes | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Out-of-line bounded frontier builder | default | +0.017% | -0.135% | -0.047% |
+| Out-of-line bounded frontier builder | all | -0.226% | -0.272% | -0.187% |
+
+[Object manifests, process counters and reproduction scripts](outfront-compiler-processes.tar.xz)
+
+## Allocating the tree columns together
+
+The persistent tree columns share one allocation, and three temporary index columns share another. The out-of-line frontier builder finishes up to three ancestors immediately for each predecessor. It propagates the remaining frontier packets up the tree in reverse order. Each comparison used three alternating paired rounds under the exclusive lock on the 9700X. Percentages give the median paired change in core cycles. The current parent read 5,204 SQLite forms. The historical compiler read the reproduced export of 7,806 forms. The candidate passed four native frozen seeds and the SQLite producer's 22,641,582 independent checks.
+
+| Variant | Baseline | Output | Groups at parity or faster | Largest change |
+| --- | --- | --- | ---: | ---: |
+| treestorage | current | tree | 19/19 | -2.71% |
+| treestorage | current | loops | 19/19 | -12.72% |
+| treestorage | current | all | 19/19 | -5.70% |
+| treestorage | current | synthetic | 21/21 | -5.28% |
+| treestorage | historical | tree | 19/19 | -3.86% |
+| treestorage | historical | all | 19/19 | -4.57% |
+| treestorage | historical | synthetic | 21/21 | -5.95% |
+
+### Bounded walks with packet propagation
+
+| SQLite group | Current tree | Current loops | Current combined | Historical tree | Historical combined |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| blocks[2,4) | -15.65% | -20.35% | -19.32% | -19.54% | -18.28% |
+| blocks[4,8) | -9.00% | -20.47% | -19.41% | -13.37% | -21.61% |
+| blocks[8,16) | -11.03% | -33.57% | -30.61% | -15.82% | -24.34% |
+| blocks[16,32) | -9.37% | -34.49% | -23.90% | -8.40% | -17.91% |
+| blocks[32,64) | -11.27% | -35.99% | -22.87% | -9.21% | -16.33% |
+| blocks[64,128) | -13.99% | -38.56% | -26.01% | -9.95% | -17.71% |
+| blocks[128,256) | -6.05% | -35.47% | -34.33% | -8.00% | -25.55% |
+| blocks[256,512) | -4.34% | -24.39% | -23.72% | -7.74% | -30.19% |
+| blocks[512,1024) | -4.27% | -21.86% | -13.68% | -6.51% | -17.78% |
+| blocks[1024,2048) | -5.20% | -13.50% | -6.62% | -5.87% | -5.76% |
+| largest-1 | -4.22% | -12.72% | -5.70% | -3.86% | -4.57% |
+| largest-2 | -6.65% | -14.68% | -7.74% | -8.65% | -6.14% |
+| largest-3 | -3.96% | -22.23% | -12.14% | -8.74% | -6.30% |
+| largest-4 | -5.90% | -23.36% | -13.88% | -6.67% | -18.95% |
+| largest-5 | -2.71% | -20.10% | -13.22% | -7.53% | -22.44% |
+| largest-6 | -4.01% | -20.67% | -13.91% | -6.50% | -21.06% |
+| largest-7 | -5.22% | -23.02% | -16.84% | -4.52% | -12.61% |
+| largest-8 | -6.88% | -24.88% | -18.10% | -5.64% | -13.07% |
+| all | -8.64% | -27.46% | -20.55% | -8.41% | -18.71% |
+
+| Synthetic graph and output | Current parent | Historical scalar |
+| --- | ---: | ---: |
+| diamonds tree | -18.30% | -10.71% |
+| diamonds loops | -28.39% | -22.53% |
+| diamonds all | -27.50% | -22.31% |
+| nested tree | -12.96% | -11.99% |
+| nested loops | -27.55% | -95.10% |
+| nested all | -78.75% | -94.59% |
+| irreducible tree | -5.28% | -5.95% |
+| irreducible loops | -13.57% | -52.14% |
+| irreducible all | -12.16% | -48.86% |
+| dispatch tree | -6.69% | -7.45% |
+| dispatch loops | -30.81% | -16.64% |
+| dispatch all | -23.03% | -14.49% |
+| ladder tree | -5.61% | -8.34% |
+| ladder loops | -27.28% | -28.03% |
+| ladder all | -97.29% | -97.34% |
+| nested-ifs tree | -8.64% | -8.55% |
+| nested-ifs loops | -28.88% | -27.88% |
+| nested-ifs all | -20.21% | -18.24% |
+| fan-in tree | -15.68% | -18.15% |
+| fan-in loops | -30.52% | -31.41% |
+| fan-in all | -17.47% | -15.42% |
+
+[Candidate source, original inputs and all paired measurements](contiguous-tree-and-scratch-columns.tar.xz)
+
+## Whole compiler runs with the contiguous tree and scratch columns
+
+The contiguous column allocation reproduced all 2,742 debug objects and diagnostic streams from the baseline over default and all-pass Tier 1 builds of Lua, SQLite and musl. Each percentage gives the median paired change in user cycles in five alternating rounds of three processes on the locked 9700X.
+
+| Dominator implementation | Passes | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Contiguous dominator columns | default | -0.254% | -0.232% | -0.287% |
+| Contiguous dominator columns | all | -0.453% | -0.352% | -0.341% |
+
+[Object manifests, process counters and reproduction scripts](treestorage-compiler-processes.tar.xz)
