@@ -31,3 +31,18 @@ Each candidate agreed with an independent recognizer on 599,026 inputs. They inc
 The passing count includes ties. Each candidate still had individual losses. The six implementations and the unchanged baseline are retained in the measurement archive.
 
 [All native timings, implementations, guard-page driver and independent recognizer](gap-kernel-comparisons.tar.xz)
+
+## Bounded packets and overlapping windows
+
+Two scanners recognize splice markers, horizontal whitespace and newline pairs with AVX-512 masks. One validates a short splice with a single packet and uses the earlier boundary scanner beyond 64 bytes. The other uses two bytes of overlap on either side of the interior of each packet and handles all lengths. Both were also measured with a fast acceptance check for horizontal whitespace.
+
+Each of the four candidates agreed with the independent recognizer on 599,026 inputs. The locked 9700X driver compared each candidate at both protected source ends and timed 156 lengths times 16 spelling families in three seeds. A cell uses the median of three ratios relative to the original scanner in the same run. Family numbers correspond to the generator in the attached driver.
+
+| Scanner | Cells at or below original | Median ratio | Largest ratio (bytes, family) |
+| --- | ---: | ---: | ---: |
+| Single packet then boundary scanner | 2,455/2,496 | 0.1385 | 1.8311 (4, 11) |
+| Single packet with horizontal shortcut | 2,452/2,496 | 0.1388 | 1.7755 (4, 13) |
+| Overlapping windows | 2,425/2,496 | 0.1646 | 2.2261 (4, 11) |
+| Overlapping windows with horizontal shortcut | 2,425/2,496 | 0.1713 | 2.2249 (4, 11) |
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-and-overlapping-splices.tar.xz)

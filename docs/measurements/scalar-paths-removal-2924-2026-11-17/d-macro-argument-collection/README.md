@@ -122,3 +122,22 @@ The general packet scanner carries nesting depth between packets. The open-only 
 All three specializations still have losing depths. Their independent depth-and-separator checks covered 200,000 sparse-address and protected-boundary cases for each of three seeds.
 
 [Counter samples, output comparisons, tests and measurement scripts](monotone-depth-packets.tar.xz)
+
+## Complete preprocessing across the argument capacity
+
+All three compilers used the corrected variadic separator handling from #3713. The cases covered 85 counts from 1 to 4,096 in six macro families. At count 4,096 the variadic case uses 4,095 named parameters and a variadic slot. All 510 preprocessor outcomes, output streams and diagnostics matched across the three builds. Clang agreed on acceptance and on the expected replacement tokens for successful inputs. The two invalid families exercised excess arguments and unterminated invocations.
+
+The four accepted families ran 20 calls per file, alternating a direct call and an alias. The 9700X measured four processes per build label in each of three rotating rounds. The reference is the average of the two medians of the same corrected parent in each round. The packet-depth build updates the nesting depth by packet. The argument-record build additionally writes starts and counts directly into the argument array. Each cell uses the median of three paired cycle ratios.
+
+| Scanner | Macro family | Counts below 256 at or below parent | Counts from 256 at or below parent | Median ratio | Largest ratio (count) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Packet depth | used | 5/73 | 0/12 | 1.0109 | 1.3085 (1) |
+| Packet depth | stringized | 1/73 | 0/12 | 1.0127 | 1.2202 (1) |
+| Packet depth | pasted | 0/73 | 0/12 | 1.0110 | 1.3177 (1) |
+| Packet depth | variadic | 4/73 | 3/12 | 1.0091 | 1.2450 (1) |
+| Packet depth and argument records | used | 8/73 | 12/12 | 1.0332 | 1.1092 (1) |
+| Packet depth and argument records | stringized | 8/73 | 12/12 | 1.0314 | 1.0461 (32) |
+| Packet depth and argument records | pasted | 8/73 | 12/12 | 1.0412 | 1.2246 (1) |
+| Packet depth and argument records | variadic | 9/73 | 12/12 | 1.0330 | 1.2535 (1) |
+
+[Counter samples, output comparisons, tests and measurement scripts](corrected-argument-record-capacity.tar.xz)
