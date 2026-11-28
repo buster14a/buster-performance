@@ -499,3 +499,22 @@ The production `benchmark-tier1-select-source` command ran on Lua, SQLite and mu
 | musl | 2,756 | 235,335 | 0.9911 | 0.9909 | 0.9980 |
 
 [Inputs, native commands and all paired samples](widen-source-selection.tar.xz)
+
+## Signed differences, constant division and floating blends
+
+The grammar admits bounded sums, register and immediate differences, constant divisors and floating-point conditional blends. For a bounded subtraction between registers, the scalar candidate builder emits SUB after the ordinary sign extension. An earlier grammar chose the ordinary extension in 29 SQLite plans. The revision checks the covered operands, operation and fold depth. Its permanent 20-node fixture also includes immediate, wrapping and shared differences. A deliberately dropped register subtraction reproduced the failure.
+
+Compiler `41d82e282` reproduced all 168,865,267 returned plan bytes and all 2,742 debug objects and diagnostic streams from `cc7d4ffb4`. Across 1,006,223 candidate lists the candidates kept the same order and the winner stayed the same. The original maximal-munch pass handled 396,316 of these visits. The deferred-cost baseline handled 19,716 and this revision handled 2,231. All three Clang-backed pipeline seeds passed.
+
+| Optimization passes | Corpus | Plans | Identical plan bytes | Candidate lists | Maximal-munch visits |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 1,095 | 11,244,889 | 77,839 | 66 |
+| default | sqlite | 2,668 | 66,046,641 | 323,431 | 363 |
+| default | musl | 2,755 | 15,035,978 | 114,754 | 462 |
+| all | lua | 1,095 | 9,299,167 | 76,245 | 87 |
+| all | sqlite | 2,668 | 54,779,635 | 306,076 | 559 |
+| all | musl | 2,755 | 12,458,957 | 107,878 | 694 |
+
+The archived native streams from the deferred-cost comparison reproduce the parent side. This archive supplies the new per-corpus byte counts and hashes, object and diagnostic manifests, candidate lists, source, native checks and mutation results.
+
+[Native results and verification scripts](bounded-selector-productions.tar.xz)
