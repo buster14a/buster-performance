@@ -184,3 +184,31 @@ The recovery change reproduced all 2,742 debug objects, diagnostics and standard
 | `c098353b6` | tier1 | +0.045% | +0.021% | -0.039% |
 
 [Object manifests, compiler invocations and process counters](direct-tree-compiler-processes.tar.xz)
+
+## Compiler processes with vector validation of a final brace
+
+The recovery change reproduced all 2,742 debug objects, diagnostics and standard output over two tiers. Each cell is the change in user cycles relative to the parent, using five paired rounds of three complete compiler processes on the locked 9700X.
+
+| Revision | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Vector kernels for a final brace | tier0 | +0.096% | -0.083% | -0.050% |
+| Vector kernels for a final brace | tier1 | +0.274% | +0.098% | +0.159% |
+
+[Object manifests, compiler invocations and process counters](final-brace-vector-compiler-processes.tar.xz)
+
+## Checking a missing final brace with the vector grammar
+
+The ordinary vector grammar recognized all 350 remaining final-brace repairs after the existing path handled 668 calls. All 25 malformed translation units reproduced the original exit status, output, and diagnostics. The three checker-driver suites passed 31,899 checks. Three paired rounds of 21 passes on the locked 9700X gave the cycles-per-token ratios below. The candidate missed 32 of 192 sizes and stays experimental.
+
+| Repair shape | Sizes at or below parity | Median ratio | Maximum ratio |
+| --- | ---: | ---: | ---: |
+| arguments | 13/24 | 0.906 | 2.161 |
+| attributes | 17/24 | 0.590 | 2.155 |
+| call | 18/24 | 0.517 | 2.133 |
+| declaration | 24/24 | 0.061 | 0.289 |
+| prefix | 16/24 | 0.619 | 2.902 |
+| record | 24/24 | 0.068 | 0.335 |
+| scopes | 24/24 | 0.065 | 0.287 |
+| statement | 24/24 | 0.079 | 0.293 |
+
+[Input sources, patches, suite outputs, and every timing row](final-brace-shapes.tar.xz)

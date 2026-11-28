@@ -370,3 +370,23 @@ The historical scalar phase measurements used three processes on the same CPU. R
 | chain-backward | 5.64 | 3.44 | 2.91 | 2.53 |
 
 [Source, native checks and every raw timing](full-compiler-small-front.tar.xz)
+
+## Updating branch form bytes during the final displacement write
+
+All three variants reproduced all 404 machine-code functions from GNU as at each of three seeds. Three paired native 9700X measurements compare sizing and sizing followed by encoding. The variants reached parity in 10/11 and 9/11 rows for formhigh, 10/11 and 7/11 rows for formlow, 4/11 and 4/11 rows for writeknown.
+
+| Workload | High form bits, size | With encode | Low form bits, size | With encode | Direct write, size | With encode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tier0-40 | -6.876% | -2.353% | -7.226% | -3.925% | -6.450% | -3.030% |
+| optimized-40 | -6.673% | -2.197% | -6.469% | -2.245% | -5.338% | -1.308% |
+| tier0-250 | -0.644% | -4.206% | -0.978% | -4.274% | +16.694% | +5.730% |
+| optimized-250 | -1.249% | -0.940% | -1.499% | -0.895% | +27.005% | +17.085% |
+| tier0-2000 | +0.000% | -0.222% | -0.262% | -0.311% | +17.120% | +5.867% |
+| optimized-2000 | +0.483% | +0.649% | -0.121% | +0.254% | +32.659% | +17.422% |
+| tier0-10000 | -0.546% | -0.285% | -0.646% | +0.454% | +13.768% | +4.230% |
+| optimized-10000 | -0.626% | -0.137% | -0.853% | +0.017% | +29.408% | +15.850% |
+| tier0-mix | -2.608% | +4.142% | -2.265% | -1.178% | +10.051% | +5.098% |
+| chain-forward | -0.113% | -0.148% | +0.067% | +0.326% | -0.545% | -0.363% |
+| chain-backward | -0.138% | -0.103% | -0.246% | -0.202% | -0.179% | -0.123% |
+
+[Source, native checks and every raw timing](final-branch-form-controls.tar.xz)

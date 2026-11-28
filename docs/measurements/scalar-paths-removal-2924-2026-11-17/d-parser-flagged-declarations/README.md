@@ -666,3 +666,27 @@ The 9700X ran three alternating pairs of 21 passes on 203 input sizes. Values ar
 | templates | 19 | 0.3357 | 0.4204 | 0.5215 |
 
 [Native measurements, syntax checks and source](flagged-declaration-search-and-array-ranges.tar.xz)
+
+## Complete compiler processes with two flagged-declaration searches
+
+Both revisions reproduced all 2,742 debug objects, diagnostics and standard output over two tiers. Each cell is the change in user cycles relative to the parent, using five paired rounds of three complete compiler processes on the locked 9700X. The source and inputs were identical within each paired experiment.
+
+| Search | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| Search from each flagged packet | tier0 | +0.128% | -0.312% | -2.096% |
+| Search from each flagged packet | tier1 | +0.050% | +0.026% | -1.086% |
+| Consult the existing count first | tier0 | +0.271% | -0.071% | -2.261% |
+| Consult the existing count first | tier1 | +0.297% | +0.097% | -0.699% |
+
+[Object manifests, compiler invocations and process counters](flag-search-compiler-processes.tar.xz)
+
+## Compiler processes with corrected array bounds
+
+The revised parser reproduced all 2,742 debug objects, diagnostics and standard output over two tiers. Each cell is the change in user cycles relative to the parent, using five paired rounds of three complete compiler processes on the locked 9700X.
+
+| Revision | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| `7829a68a8` | tier0 | -0.084% | -0.324% | -2.383% |
+| `7829a68a8` | tier1 | +0.024% | -0.038% | -1.232% |
+
+[Object manifests, compiler invocations and process counters](array-ranges-compiler-processes.tar.xz)
