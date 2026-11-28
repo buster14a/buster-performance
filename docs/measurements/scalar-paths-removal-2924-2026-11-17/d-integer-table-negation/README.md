@@ -249,3 +249,14 @@ The masked reader copies one to four bytes of a short integer spelling with a ma
 All 908 objects, diagnostics and compiler outputs matched the original compiler in each round. Clang independently matched their initialized symbol bytes. All 180 macro, splice and synthetic-input outcomes agreed in two dialects. All 130 accepted cases also matched Clang's target bytes. The uninstrumented Release build passed all 838,603 checker checks.
 
 [Counter samples, output comparisons, tests and measurement scripts](masked-reader-vs-original.tar.xz)
+
+## Whole compiler with the masked integer spelling reader
+
+The masked byte reader at `f33e5644f` reproduced 2,742 debug objects and both streams across six configurations. The changes in user cycles below come from the median of five paired rounds with three fresh compiler processes per executable and round. The fixture benchmark and the Clang comparisons are reported in the preceding section.
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.493% | -0.318% | -0.577% |
+| tier1 | -0.852% | -1.425% | -1.320% |
+
+[Counter samples, output comparisons, tests and measurement scripts](masked-reader-projects.tar.xz)
