@@ -97,3 +97,28 @@ Each of 261 generated sources has 40 macro invocations at one of 87 depths, up t
 The complete-preprocessing gate still has losing depths for both scanners. The raw archive includes individual process counters and the guard-page fixtures for the depth and delimiter arithmetic.
 
 [Counter samples, output comparisons, tests and measurement scripts](deep-parentheses-complete-processes.tar.xz)
+
+## Packets with ordered opening and closing parentheses
+
+The comparison uses the corrected separator handling in the parent and in every candidate. Each compiler preprocessed 40 invocations per input at 87 depths from zero through 4,097, in each of the three macro configurations. Clang reproduced the expected tokens and all five Buster executables produced identical output. The measurements use three paired rounds of four full compiler processes per build, rotating the launch positions. Each reported ratio is relative to the corrected parent in the same round.
+
+The general packet scanner carries nesting depth between packets. The open-only variant advances directly through a packet containing no right parenthesis. The one-way variant also handles a packet containing only closing parentheses. The one-peak variant recognizes a packet whose opens all precede its closes. The shortcut still has to identify the end of an argument and record each top-level separator in order.
+
+| Scanner | Argument family | At or below parent through depth 63 | At or below parent above depth 63 | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| deepfixed | outer | 18/64 | 23/23 | 1.0015 | 1.0487 |
+| deepfixed | nested | 12/64 | 5/23 | 1.0062 | 1.0268 |
+| deepfixed | variadic | 9/64 | 23/23 | 1.0028 | 1.2482 |
+| openonly | outer | 23/64 | 23/23 | 0.9994 | 1.0263 |
+| openonly | nested | 18/64 | 4/23 | 1.0032 | 1.0795 |
+| openonly | variadic | 10/64 | 23/23 | 1.0046 | 1.3336 |
+| oneway | outer | 10/64 | 23/23 | 1.0039 | 1.0694 |
+| oneway | nested | 11/64 | 2/23 | 1.0064 | 1.0448 |
+| oneway | variadic | 6/64 | 23/23 | 1.0081 | 1.5986 |
+| onepeak | outer | 12/64 | 23/23 | 1.0027 | 1.0274 |
+| onepeak | nested | 3/64 | 1/23 | 1.0089 | 1.0215 |
+| onepeak | variadic | 15/64 | 23/23 | 1.0010 | 1.4574 |
+
+All three specializations still have losing depths. Their independent depth-and-separator checks covered 200,000 sparse-address and protected-boundary cases for each of three seeds.
+
+[Counter samples, output comparisons, tests and measurement scripts](monotone-depth-packets.tar.xz)
