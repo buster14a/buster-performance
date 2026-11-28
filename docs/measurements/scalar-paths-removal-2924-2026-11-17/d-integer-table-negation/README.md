@@ -217,3 +217,22 @@ The earlier five-round comparison found increased Tier 1 user cycles on SQLite f
 | sqlite | +0.049% | +0.045% | 1/8 | -0.019% | +0.004% |
 
 [Counter samples, output comparisons, tests and measurement scripts](register-whole-controls.tar.xz)
+
+## Bounded word loads for short integer spellings
+
+Three bounded loads were substituted for the variable-size copy of integer token spellings of at most four bytes. The fixed-word variant loads four bytes when the verified span has room. The overlapping variant shifts a word loaded inside the end of the verified span. The masked load reads only the bytes belonging to the current token and supplies zeroes in the other lanes.
+
+The results compare each reader with the public verified-span implementation at `99e159027`. The locked Ryzen 7 9700X ran five timed samples of 31 batch evaluations per reader in rotating order, in each of three full runs. Each per-file cell first sums the median batch cycles on each side and then takes the median of the three paired ratios. The original 539-file group reached the packet decoder in 287 cases. All 369 extended radix files reached it.
+
+| Reader | Input group | At or below published reader | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Fixed word | table | 287/287 | 0.8001 | 0.9692 |
+| Final overlapping word | table | 287/287 | 0.8883 | 0.9916 |
+| Masked load | table | 287/287 | 0.8405 | 0.9705 |
+| Fixed word | extra | 124/369 | 1.0089 | 1.0506 |
+| Final overlapping word | extra | 20/369 | 1.0283 | 1.1225 |
+| Masked load | extra | 366/369 | 0.9909 | 1.0029 |
+
+All four readers agreed on the values, acceptance and destination guard bytes for every batch. The 908 complete objects and compiler streams matched the reference, and Clang independently reproduced the target symbol's bytes in all 908. A separate check of the production source compared 8,500,000 lane cases per reader at both guard pages and near the unsigned token span limit. The short-word reader timings exclude the once-per-array span validation and the rest of the compiler.
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-token-words.tar.xz)
