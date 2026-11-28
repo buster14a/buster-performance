@@ -629,3 +629,16 @@ Compiler `c87d5ac1a` matched or improved every one of the 203 native comparisons
 | selection | 127 | 8,832 | 0.3102 | 0.1659 |
 
 [Native counters, input files and benchmark sources](asm-field-crossing-sizes.tar.xz)
+
+## Complete compiler processes with assembly and generic ranges
+
+Both revisions reproduced all 2,742 debug objects, diagnostics and standard output over two tiers. Each cell is the change in user cycles relative to the parent, using five paired rounds of three complete compiler processes on the locked 9700X. Lua used slightly more cycles in both tiers at the assembly revision.
+
+| Revision | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| `1c111388e` | tier0 | -0.048% | -0.397% | -2.250% |
+| `1c111388e` | tier1 | +0.158% | +0.137% | -1.102% |
+| `c87d5ac1a` | tier0 | +0.056% | -0.131% | -2.068% |
+| `c87d5ac1a` | tier1 | +0.038% | -0.012% | -1.051% |
+
+[Object manifests, compiler invocations and process counters](grouped-assembly-and-generic-compiler-processes.tar.xz)
