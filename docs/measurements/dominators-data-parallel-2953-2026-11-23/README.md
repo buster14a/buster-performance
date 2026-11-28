@@ -787,3 +787,15 @@ The first implementation gathers eight predecessors of a join, halves their ance
 The 9700X ran each group under the exclusive host lock with eleven samples per process and three alternating parent/candidate pairs. Both implementations exceed the current parent's per-size limits. The merged solver remains in use.
 
 [Measured implementations, fixed-work output comparison, independent tests and raw native samples](packet-predecessors-and-joins.tar.xz)
+
+## Removing the known parent from two-edge joins
+
+At a two-predecessor join the DFS entry edge identifies one argument. The experiment removes that parent from the two source IDs with XOR and evaluates the one remaining dependency. Larger joins use eight-lane predecessor evaluation. All four independent test seeds passed. Tree and full results for all 5,204 SQLite CFGs matched over 13,178,625 bytes. The measured complete SQLite tree improved 0.125% and full analysis used 0.013% more cycles. Several size groups still exceeded parity.
+
+| Analysis | Sizes at parity or faster | Combined SQLite change | Slowest size ratio |
+| --- | ---: | ---: | ---: |
+| tree | 4/19 | -0.125% | 1.280 |
+| all | 6/19 | +0.013% | 1.171 |
+| synthetic | 12/21 | — | 2.387 |
+
+[Implementation, topology checks and raw counters](two-edge-join-evaluation.tar.xz)

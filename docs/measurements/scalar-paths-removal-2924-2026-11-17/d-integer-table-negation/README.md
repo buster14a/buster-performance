@@ -60,3 +60,23 @@ A per-size ratio uses the median of three independent compiler runs. Each run su
 | Per-lane buffers | 3 | 287/287 | 0.830 |
 
 [All three rounds of per-size counters, conversion checks, executable sources and Clang comparisons](signed-table-packed-and-stack-spellings.tar.xz)
+
+## Complete compiler processes with per-lane spelling buffers
+
+Each version reproduced 2,742 debug objects and both compiler streams at the two optimization tiers. The complete PR build passed 838,461 checker assertions with Clang 23.1.4 and its resource headers. Its regression fixture also exercises independent line-spliced spellings in the same batch and an integer spelling larger than the local buffer. These changes in user cycles use five paired rounds of three compiler processes.
+
+### Direct narrowing stores
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.004% | -0.497% | -0.129% |
+| tier1 | +0.080% | -0.084% | +0.030% |
+
+### Direct stores and per-lane spelling buffers
+
+| Tier | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | +0.099% | -0.093% | -0.229% |
+| tier1 | +0.026% | -0.020% | -0.103% |
+
+[Counter samples, output comparisons, tests and measurement scripts](ordinary-compiles-with-spelling-buffers.tar.xz)
