@@ -146,8 +146,8 @@ was run through the machine; step 2b's gate (the same object bytes) is what woul
 
 `scripts/bp-final.sh`, and `scripts/bp-builds.sh` and `bp-missing.sh` for the runs whose wait for the lock ran out;
 `results/time-vector.txt`, `time-vector-split.txt`, `time-reference.txt`, `counters-*.txt`, `profile-*.txt`
-(the profiles are of a build with each pass out of line, `-DPASS_NOINLINE`). A round reads the unit's 2,675 bodies from the recording's tokens and events,
-with the names' table reset before it; 31 rounds, medians.
+(the profiles are of a build with each pass out of line, `-DPASS_NOINLINE`). A round reads the unit's 2,675 bodies
+from the recording's tokens and events, with the names' table reset before it; 31 rounds, medians.
 
 | | cycles | instructions | mispredicted branches | cycles a taken expression token | a record | a body token |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -173,7 +173,7 @@ The passes, read apart by the TSC (a second run, 32,659,316 cycles):
 other row (61 cycles a token today, 35 allocated, over 173,695 tokens). The walk here is that row's work in part
 (it finds the statements and the expressions; it declares nothing, the bindings come from the recording): 6.2 M
 cycles, 36 a token of the bodies' other tokens. Without it the expressions' own passes are **80 cycles a taken
-token**, and 75 over all 352,614. Either way the gate's 40 is passed by a factor of two.
+token**, and 75 over all 352,614. Either way the reading is twice the 40 cycles above which the gate is refuted.
 
 By a body's size (`--sizes`), in TSC ticks a body token: 75 under 32 tokens (623 bodies), 55, 51, 46, 41, 40, 36,
 and 36 from 4,096 tokens (6 bodies, 65,798 tokens). A body's fixed cost is there (the median body has 76 tokens),
@@ -227,10 +227,10 @@ Each build was timed when it was made and again at the end, the five in a row (`
 - **Did not pay:** one loop over a body's operators in place of a loop an expression (v3). The members' chains typed
   with no dispatch (32,041 operators of 142,314 leave the dispatching loop; v4). The facts loaded in one loop over
   the body in place of a loop an expression (5.1 ticks a taken token against 4.9 before by the profile, for a
-  simpler walk). An
-  expression refused unread in place of parsed (the reference parser's share 5.4% to 4.3%). Pointers hoisted and
-  stores merged (v5). Each removed work that a profile showed, and the total stayed within the 1.5% a build moves by
-  itself: with the front end the limit, a loop's mispredicted exit or dispatch sets its cost, not its instructions.
+  simpler walk). An expression refused unread in place of parsed (the reference parser's share 5.4% to 4.3%).
+  Pointers hoisted and stores merged (v5). Each removed work that a profile showed, and the total stayed within the
+  1.5% a build moves by itself: with the front end the limit, a loop's mispredicted exit or dispatch sets its cost,
+  not its instructions.
 - **Not built: the sweep in rounds** (the design's "a record waiting only for the operands its rule reads"). An
   operator's level is one more than its operands' highest; a level's operators of one class are independent, so a
   round is a loop a class a level. Counted on the records (`results/sweep-rules-and-levels.txt`, after the members'
