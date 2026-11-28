@@ -826,3 +826,13 @@ The packed-word implementation reuses a scratch column after classification to r
 The submitted visibility change reproduced all 293,814 ordered selector, mask, emitter and liveness visits, including all 143 refusals. Each of the 1,006,223 project selections and 168,865,267 plan bytes matched across default and all-pass Tier 1 builds of Lua, SQLite and musl. All 2,742 debug objects and both streams matched. Every object, diagnostic, exit status and candidate list matched across two pass configurations on 725 C fixtures and three GNU89 fixtures. The selected grammar handled every successful choice in these runs.
 
 [Counter samples, output comparisons, tests and measurement scripts](child-visibility-full-selection.tar.xz)
+
+## Candidate choices after merging scaled-index LEA
+
+The selector at `a04328993` includes the scaled-index LEA with displacement from #3709 on its main parent `5fec6ced5`. The fixture and generated IR comparison covered 18,089 verified functions and 173,869 nodes. This includes 8,448 functions varying integer width, scale, displacement, operand order and sharing. All candidate rule sequences and chosen indices matched. The main parent used maximal munch for 83,296 successful choices and the revised grammar used it for zero.
+
+A second generator produced 10,500 verified functions with shared and chained arithmetic, signed and unsigned conversions, integer and floating-point operations, address folds, comparisons, and volatile and atomic loads and stores. Across 450,374 nodes, candidates and winners matched for every node. Successful maximal-munch choices fell from 169,195 to zero.
+
+The integration passed 1,530,074 selector checks, the 5,957-plan digest `c8a46f4581d7ceb2`, the baked-table, mask, emitter, liveness and IR parser suites, and the Release ownership inventory for 684 paths. Both tested compilers used the actual parent and integrated selector sources and their matching cost tables.
+
+[Counter samples, output comparisons, tests and measurement scripts](integrated-lea-selector-candidates.tar.xz)
