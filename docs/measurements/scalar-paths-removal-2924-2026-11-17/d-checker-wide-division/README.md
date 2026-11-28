@@ -184,3 +184,23 @@ Each comparison uses the same dividend representation on both sides. The first s
 Python independently verified 10,988 quotient and remainder pairs for each leading-comparison variant, including 131,072-limb inputs and guard-page boundaries. The caller that materializes its inputs still misses parity at some widths.
 
 [Exact implementations, native samples and independent arithmetic checks](wide-division-leading-packets.tar.xz)
+
+## Complete typed division and remainder folds
+
+The locked Ryzen 9700X ran three interleaved seeds. Each timed call includes operand conversion, allocation, signedness, the divide or remainder, and publishing the result. Widths cover 3 through 129 limbs and 15 operand distributions. Each row compares medians of paired TSC tick ratios for 1,290 cells. Hashes include all output limbs, flags and faults. The borrowed version reuses same-type positive operands. The magnitude variant also negates signed values directly into the destination. A separate independent Python oracle checked 6,144 negations and 1,240 full quotient/remainder pairs up to the supported 131,072 limbs.
+
+| Version | Baseline | At parity or faster | Median ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| borrowed | scalar | 1290/1290 | 0.0114 | 0.5680 |
+| borrowed | submitted | 1135/1290 | 0.8367 | 1.1452 |
+| magnitude | scalar | 1290/1290 | 0.0114 | 0.5733 |
+| magnitude | borrowed | 902/1290 | 0.9995 | 1.2220 |
+
+The borrowed compiler reproduced all 2,746 debug objects across both tiers and all output streams. One hundred exported values at each tier matched Clang, all three fault cases reproduced their diagnostics, and the native checker passed 838,221 checks. Each process result compares five rounds of three runs using user cycles.
+
+| Tier | Four wide objects | 96 wide objects | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier0 | -27.788% | -24.915% | -0.076% | +0.013% | +0.048% |
+| tier1 | -26.658% | -24.936% | +0.107% | +0.086% | +0.296% |
+
+[Typed inputs, implementations, complete native samples, compiler checks and reproduction commands](typed-wide-fold-costs.tar.xz)

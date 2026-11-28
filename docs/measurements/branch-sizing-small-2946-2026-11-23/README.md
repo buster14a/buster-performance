@@ -390,3 +390,23 @@ All three variants reproduced all 404 machine-code functions from GNU as at each
 | chain-backward | -0.138% | -0.103% | -0.246% | -0.202% | -0.179% | -0.123% |
 
 [Source, native checks and every raw timing](final-branch-form-controls.tar.xz)
+
+## Writing just the relaxed displacements when every branch fits
+
+All three variants reproduced all 404 machine-code functions from GNU as at each of three seeds. Three paired native 9700X measurements compare sizing and sizing followed by encoding. The variants reached parity in 11/11 and 11/11 rows for shortdisp, 11/11 and 10/11 rows for shortscalar, 9/11 and 6/11 rows for formpack.
+
+| Workload | Vector displacement, size | With encode | Scalar displacement, size | With encode | Packed form, size | With encode |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tier0-40 | -8.337% | -3.611% | -6.084% | -2.904% | -6.971% | -1.329% |
+| optimized-40 | -6.391% | -2.360% | -6.487% | -2.330% | -6.372% | +1.370% |
+| tier0-250 | -2.338% | -2.050% | -2.147% | -2.008% | +1.002% | -0.337% |
+| optimized-250 | -2.934% | -0.984% | -2.844% | -2.544% | +1.934% | +0.407% |
+| tier0-2000 | -1.578% | -0.844% | -1.183% | +0.701% | -1.071% | -0.546% |
+| optimized-2000 | -1.238% | -0.652% | -1.299% | -0.488% | -0.694% | -0.054% |
+| tier0-10000 | -1.263% | -0.568% | -1.288% | -0.071% | -1.932% | -0.810% |
+| optimized-10000 | -1.413% | -0.428% | -1.023% | -0.771% | -1.696% | -0.719% |
+| tier0-mix | -3.156% | -2.295% | -3.216% | -2.984% | -1.513% | +0.023% |
+| chain-forward | -0.288% | -0.194% | -0.103% | -0.144% | +0.000% | +0.107% |
+| chain-backward | -0.368% | -0.214% | -0.429% | -0.271% | -0.020% | +0.049% |
+
+[Source, native checks and every raw timing](short-branch-displacement-controls.tar.xz)

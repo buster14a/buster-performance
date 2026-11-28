@@ -213,3 +213,17 @@ Each cell gives median warmed decode-and-list cycles per instruction followed by
 The compact fields with the new prefix still cost more in whole processes on all three inputs.
 
 [Formatter patch, guarded fixture, complete test results and counters](single-store-listing-prefix.tar.xz)
+
+## Adjacent-byte keys in the instruction-start table
+
+The flat key uses the next two bytes in little-endian order. The window variant gathers eight overlapping start descriptors and selects at actual instruction boundaries. All three decoders reproduced the frozen integer, vector, and address sweep digests and passed 113,317 native checks including both GNU objdump comparisons. The locked Ryzen 9700X ran 11 input lengths for each of five streams, in three rounds with the same inputs on all four builds. The flat key beat the historical decoder in every cell but lost to the compact layout in all 55.
+
+| Decoder | Baseline | Sizes at parity or faster | Median cycles ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| compact | legacy | 55/55 | 0.5932 | 0.8908 |
+| pairkey | legacy | 55/55 | 0.6347 | 0.9606 |
+| pairkey | compact | 0/55 | 1.0579 | 1.1120 |
+| pairwindow | legacy | 37/55 | 0.9144 | 1.1615 |
+| pairwindow | compact | 0/55 | 1.4920 | 2.1394 |
+
+[Source, GNU checks, frozen checksums and every timing sample](decode-adjacent-byte-keys.tar.xz)
