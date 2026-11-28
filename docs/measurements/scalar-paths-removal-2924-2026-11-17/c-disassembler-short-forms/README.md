@@ -315,3 +315,15 @@ Normal compilation reproduced all 2,742 debug objects and both compiler streams 
 | sharedlisting | tier1 | +0.638% | +0.258% | +0.141% |
 
 [Counter samples, output comparisons, tests and measurement scripts](shared-decoder-sweeps.tar.xz)
+
+## Complete Lua listings across four executable placements
+
+The exact submitted image at `bab880d1a` and its stacked parent `51bdf42ff` were rebuilt at four code placements (0, 256, 1,024 and 3,072 bytes). Each of three rounds rotated the labels for parent, PR and an unchanged parent control. Each label ran 24 processes per round, three processes for each of two fresh executable copies at each placement. Values are changes in median process user cycles against the parent in the same round. Each of the three real listings took more cycles on the PR in every round.
+
+| Input | Round 1 | Round 2 | Round 3 | Median change | Parent control median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lua VM | +6.24% | +7.70% | +20.55% | +7.70% | +0.35% |
+| Lua code generator | +6.50% | +7.93% | +6.87% | +6.87% | -0.36% |
+| Lua tables | +42.93% | +10.95% | +12.82% | +12.82% | +3.45% |
+
+[Counter samples, output comparisons, tests and measurement scripts](exact-parent-listing-placements.tar.xz)

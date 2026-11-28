@@ -26,3 +26,28 @@ The 9700X experiment times the complete line-program sizing and writing function
 One ordinary row cost 1.505 times the baseline. Wide LEB rows benefited, but common special rows and file boundaries keep the original writer in production. The measurements time the line-program component and do not establish whole-compiler performance.
 
 To reproduce, copy the baseline’s `src/buster/compiler/debug.c` to `base-debug.c`, apply `prototype.patch` and copy the updated file to `head-debug.c`. Extract the harness alongside both files and run `bash mini-run` under the shared exclusive lock with CPU 2 and native Release Clang 23.1.4. The five columns are shape, row count, baseline ticks, candidate ticks and their ratio. The standalone decoder uses `-O2 -march=native -fsanitize=address,undefined -fno-sanitize-recover=all`. [Results, census commands, prototype and fixtures](reproduce.tar.xz)
+
+## Short line programs with file changes inside a packet
+
+Sixteen rows form one packet of special opcodes or short address and line advances. File changes with one-byte operands and the prologue marker are included in the packet. Longer operands retain the four-row vector LEB writer. Each of the 180 fixtures exercised counting and emission for 128 functions, checked every line-program byte against the original, and checked the output boundary. Three pinned 9700X rounds measured both counting and emission.
+
+| Row distribution | At or below original | Median ratio | Largest ratio (rows) |
+| --- | ---: | ---: | ---: |
+| Unmarked, same file | 26/36 | 0.82313 | 1.55036 (1) |
+| Marked, same file | 33/36 | 0.61719 | 1.43841 (1) |
+| Marked, occasional file changes | 32/36 | 0.43067 | 1.58954 (1) |
+| Marked, every row changes file | 32/36 | 0.26025 | 1.54872 (1) |
+| Wide line and offset advances | 34/36 | 0.72045 | 1.18506 (1) |
+
+[Counter samples, output comparisons, tests and measurement scripts](inline-file-changes.tar.xz)
+
+## Function framing and guarded line programs
+
+Both variants write the DWARF function header and end-sequence together with the first or last row packets. The second also omits repeated file-change checks where a packet has one file. In an independent guard-page comparison, all three packet writers matched the parent across 5,400 complete line programs, counting offsets and emitted relocation offsets, including multi-byte operands. Each native input times counting and emission for 128 functions. Cells count widths where the median of three paired counter ratios was at or below the original.
+
+| Variant | Unmarked | Marked, same file | Occasional file changes | Every row changes file | Wide advances |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| framerows | 21/36 | 31/36 | 30/36 | 32/36 | 33/36 |
+| framedeltas | 19/36 | 32/36 | 31/36 | 32/36 | 34/36 |
+
+[Counter samples, output comparisons, tests and measurement scripts](framed-line-programs.tar.xz)

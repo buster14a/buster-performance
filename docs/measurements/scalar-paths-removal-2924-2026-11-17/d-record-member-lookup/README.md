@@ -105,3 +105,14 @@ The filter stores five membership bits in the exhausted tag descriptor. The summ
 Neither representation met the per-size requirement. The earlier first-name descriptor retained the best results on the records above 16 fields.
 
 [Complete native cycles, data construction and lookup implementations](initializer-name-summaries.tar.xz)
+
+## Packet counts and rounded record index allocation
+
+The two builders reproduce every baseline bucket, promotion order and storage-exhaustion decision for 1,428 complete records, including 335 exhausted indexes. The locked 9700X compared the complete builders on 90 record widths, four layouts and two storage capacities. Every construction checked the installed index and its bytes. Each table cell uses the median of three seeded instruction-cycle ratios.
+
+| Index builder | At or below original | Median ratio | Largest ratio (width, layout, capacity) |
+| --- | ---: | ---: | ---: |
+| Count direct names before rounded index allocation | 646/720 | 0.71036 | 2.19188 (1, 1, 0) |
+| Count direct and promoted member names in packets | 656/720 | 0.70308 | 2.35216 (1, 1, 0) |
+
+[Counter samples, output comparisons, tests and measurement scripts](rounded-member-index-counts.tar.xz)

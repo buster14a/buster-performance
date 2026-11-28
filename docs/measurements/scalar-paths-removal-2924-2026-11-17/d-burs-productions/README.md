@@ -966,3 +966,18 @@ Commit `b0accd01e` keeps the ordered-choice signature in the backend test fixtur
 | complete | ticks | 45/45 | 0.96497 | 0.98834 |
 
 [Counter samples, output comparisons, tests and measurement scripts](backend-owned-selector-choices.tar.xz)
+
+## Packed floating rules and the updated canonical IR
+
+The packed FMA and conversion grammar at `ae7e3ea62` produced the same strict Tier 1 objects as its parent on x86-64, x86-64-v3 and x86-64-v4. Running all three programs matched Clang. The semantic-driver shard that found the missing productions passed 14,856 checks on the locked 9700X. Three native rounds covered 15 input widths and three shapes.
+
+| Phase | Measure | At or below parent | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| selection | nanoseconds | 45/45 | 0.94357 | 0.99855 |
+| selection | ticks | 45/45 | 0.94356 | 0.99855 |
+| complete | nanoseconds | 45/45 | 0.97169 | 0.99033 |
+| complete | ticks | 45/45 | 0.97169 | 0.99033 |
+
+After main changed its canonical loop-unrolling IR, the old and new selectors were traced again on the same source fixtures. Across 99 functions the two traces agree on all 2,225 nodes, candidate ordering and selected indices. The parent independently produced the new ordered-choice digest `e39649049c339976`. The previous fixture had 2,229 nodes and digest `6afd555f95f5ac26`. Commit `54acd005d` adopted the regenerated fixture. Locally the selector passed 1,522,947 checks, the checker-driver shard passed 14,856 checks, and the fixture detected all four deliberate mutations. The timing table above belongs to the packed-rule revision before the fixture update.
+
+[Counter samples, output comparisons, tests and measurement scripts](packed-rules-and-current-ir.tar.xz)
