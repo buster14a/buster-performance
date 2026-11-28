@@ -70,3 +70,11 @@ Each size uses median user cycles across five locked 9700X processes, with a sec
 | compressargs | +1.327% | +1.342% | +0.582% |
 
 [Per-size samples, project outputs, Clang checks and reproduction scripts](argument-separators-and-comments.tar.xz)
+
+## Variadic calls across 256 named parameters
+
+The original preprocessor rejected a valid call with 256 named parameters. Its BZHI cutoff uses the low eight bits of the index, so a remaining count of 256 cleared all the separator bits. Commit `1bf06ee29` retains the whole separator mask when at least 64 boundaries remain in a packet. The original compiler diagnosed too few arguments on fixture 0423. The fixed Release compiler and Clang produced `0 255 731, 809`.
+
+Clang and the fixed compiler agreed on all 302 generated calls across C17 and C23, covering 38 counts from 1 through 4,095. The cases cover direct calls, alias expansion, empty variadic tails and missing required arguments. The preprocessor suite passed all 423 catalogue cases and compared another 64 fuzz cases per dialect with Clang. It completed 4,800 child oracle invocations. The three new expected digests reproduced under two different temporary directory paths.
+
+[Counter samples, output comparisons, tests and measurement scripts](variadic-named-parameter-count.tar.xz)
