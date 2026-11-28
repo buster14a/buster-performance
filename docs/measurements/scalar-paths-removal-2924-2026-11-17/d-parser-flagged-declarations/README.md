@@ -714,3 +714,15 @@ All 2,742 debug objects and both compiler streams matched across two tiers. The 
 | tier1 | -0.067% | -0.069% | -1.281% |
 
 [Counter samples, output comparisons, tests and measurement scripts](grammar-block-parameter-masks.tar.xz)
+
+## Parser cycles on complete projects
+
+The Release parser at `b595fc279` used fewer core cycles per token on each production project. Each cell compares three paired processes on the locked 9700X. Each process takes the median of seven interleaved passes per group. The total weights each group by its input token count.
+
+| Project | Tokens | Change in cycles per token |
+| --- | ---: | ---: |
+| lua | 571,903 | -0.863% |
+| sqlite | 716,136 | -5.740% |
+| musl | 5,039,561 | -20.945% |
+
+[Source samples, checks and reproduction commands](parameter-masks-on-complete-projects.tar.xz)

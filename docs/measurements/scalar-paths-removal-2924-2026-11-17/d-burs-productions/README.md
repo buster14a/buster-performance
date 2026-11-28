@@ -761,3 +761,15 @@ The synthetic measurements on the locked 9700X pair both executables on CPU 2 at
 The C corpora do not cover the complete machine IR. The selector suite still exercised 346 scalar choices in 103,395 visits. The mask suite exercised 28,696 in 74,108 visits, including mask loads, stores, conversions, vector operations and folded comparisons. These counts exclude refusals without a valid machine pattern.
 
 [Candidate records, per-size samples, test and mutation results, and reproduction sources](materialized-operands-and-roots.tar.xz)
+
+## Selector cycles with materialized operands on complete projects
+
+At `597701b83`, the production selector used fewer core cycles per instruction on all three projects. The table reports median paired cycle ratios over three locked runs, alternating the order of the two executables. On the same 9700X the plan capture reproduced all six byte streams against the frozen reference, all 2,742 object hashes and both compiler streams. Each of the three pipeline seeds passed 6,172 checks, including 1,088 native and 1,088 Clang reference executions.
+
+| Project | Change in selector cycles per IR instruction |
+| --- | ---: |
+| lua | -2.947% |
+| sqlite | -2.461% |
+| musl | -2.072% |
+
+[Source samples, checks and reproduction commands](materialized-operands-project-counters.tar.xz)
