@@ -78,3 +78,17 @@ Each executable ran against the same uninstrumented parent on CPU 2 of the locke
 | guarded | musl | -0.435% | -0.026% | -0.388% | +0.237% |
 
 [Commands, fixed-seed results, comparison hashes and timings](writer-compiler.tar.xz)
+
+## Single-lookup literal kinds across complete tokenization and captured writes
+
+Three candidate writers distinguish the eight prefixed character and string forms in one 64-byte lookup. The first uses the existing weighted byte-pair index and the third quote for UTF-8. The second uses the XOR of the leading bytes. The third also evaluates the weighted key in packets containing unknown characters. Each seed checked the full token count, kinds and byte extents against the scalar lexer on protected inputs, and compared the output of each implementation on captured packets.
+
+Each cell gives the count of lengths and shapes meeting the indicated reference, followed by the median paired ratio. The counts use the common inputs across all three seeds. Every affected captured packet group beat the original writer. The complete vector-tokenizer call includes setup and scanning, which dominate on the short inputs. Its comparison with the full scalar tokenizer does not qualify the lexer for wholesale replacement.
+
+| Lookup | Complete tokenizer vs. parent | Complete tokenizer vs. scalar | All captured writes vs. parent | Affected writes vs. parent |
+| --- | ---: | ---: | ---: | ---: |
+| Weighted byte-pair key | 755/900 (0.983×) | 122/900 (12.203×) | 835/859 (0.627×) | 501/501 (0.332×) |
+| XOR key | 746/900 (0.981×) | 122/900 (12.153×) | 829/859 (0.651×) | 501/501 (0.324×) |
+| Weighted key for every exceptional packet | 745/900 (0.984×) | 122/900 (12.175×) | 806/859 (0.605×) | 501/501 (0.321×) |
+
+[Counter samples, output comparisons, tests and measurement scripts](single-lookup-literal-kinds.tar.xz)
