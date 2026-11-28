@@ -774,3 +774,16 @@ The contiguous column allocation reproduced all 2,742 debug objects and diagnost
 | Contiguous dominator columns | all | -0.453% | -0.352% | -0.341% |
 
 [Object manifests, process counters and reproduction scripts](treestorage-compiler-processes.tar.xz)
+
+## Evaluating independent predecessor paths and joins
+
+The first implementation gathers eight predecessors of a join, halves their ancestor paths in parallel and reduces their labels. The second takes eight joins in DFS order, computes the minima of their incoming forward edges together, and resolves remaining back edges in dependency order. Each passed the independent definition suite with four seeds. On 5,204 actual SQLite CFG records, the exported tree and full-analysis results matched the merged solver byte for byte across 13,178,625 bytes. The comparison includes every immediate dominator, tree edge, frontier word, loop body, depth and irreducibility flag. The timed benchmark chooses its repetition count dynamically, so the separate differential pass visits each graph exactly once per output mode.
+
+| Solver | SQLite tree at parity | SQLite full at parity | Synthetic at parity | Combined SQLite tree cycles/block | Combined SQLite full cycles/block |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight predecessors of one join | 1/19 | 1/19 | 6/21 | +11.81% | +7.53% |
+| Eight independent joins | 0/19 | 0/19 | 6/21 | +11.00% | +6.48% |
+
+The 9700X ran each group under the exclusive host lock with eleven samples per process and three alternating parent/candidate pairs. Both implementations exceed the current parent's per-size limits. The merged solver remains in use.
+
+[Measured implementations, fixed-work output comparison, independent tests and raw native samples](packet-predecessors-and-joins.tar.xz)
