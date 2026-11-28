@@ -46,3 +46,16 @@ Each of the four candidates agreed with the independent recognizer on 599,026 in
 | Overlapping windows with horizontal shortcut | 2,425/2,496 | 0.1713 | 2.2249 (4, 11) |
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-and-overlapping-splices.tar.xz)
+
+## Checking the opening marker before the gap packet
+
+Both implementations recognize the opening marker and the physical spelling of the final newline before loading horizontal whitespace in AVX-512 packets. The second also consumes the first whitespace byte directly. A gap with an interior newline returns to the overlapping-window grammar. Each agreed with 599,026 independent recognizer results. The table includes 156 sizes through 8,192 bytes and 16 spellings under both source guards. Each cell is the median of three ratios of seven-sample medians.
+
+The frequent early rejections were more expensive for both implementations. With this test binary, the optimizer outlined the common body of the two variants and gave each entry point an extra tail jump. The next comparison builds each candidate as an independent entry point.
+
+| Scanner | Cells at or below original | Median ratio | Largest ratio (bytes, family) |
+| --- | ---: | ---: | ---: |
+| Recognize the opening marker | 1,808/2,496 | 0.1646 | 2.2957 (8, 13) |
+| Also consume a leading horizontal byte | 1,804/2,496 | 0.1703 | 2.3301 (8, 13) |
+
+[Counter samples, output comparisons, tests and measurement scripts](opening-marker-splices.tar.xz)

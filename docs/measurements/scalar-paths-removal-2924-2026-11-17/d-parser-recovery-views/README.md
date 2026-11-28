@@ -303,3 +303,32 @@ The recovery parser stores one spare-storage flag. The private recovery columns 
 The compact ownership representation handled all 1,018 observed repairs. It built 668 simple views and reused 350 completed bodies. All 31,901 native checker assertions passed. The 25 malformed sources kept identical output, diagnostics and status. Every one of 192 sizes used fewer repair cycles per token across three paired rounds. The worst median ratio was 0.78304. Under address-space limits from 96 MiB through 8 GiB, all 119 exit statuses and 118 pairs of diagnostic streams matched. At 384 MiB the 16,384-declaration input reported a different allocation size in the same fatal diagnostic. The three Tier 1 whole-compiler results above still exceed the reference.
 
 [Counter samples, output comparisons, tests and measurement scripts](compact-body-validation.tar.xz)
+
+## Recovery tree equality and deferred storage bounds
+
+The 9700X ran both recovery implementations and the original repair on 192 generated inputs in three rotating rounds, 21 timed passes per input and build. Every comparison also checked the complete recorded role, depth, parent and name-meaning columns. Their 822,306 bytes were identical across all nine runs. Measurements include preparing and applying the repair inside the benchmark. The submitted version is `67f7eb12b`. The second version defers checking the space available for a saved body until recovery is attempted.
+
+| Implementation | Input family | Sizes at or below original | Median cycle ratio | Largest ratio (input size) |
+| --- | --- | ---: | ---: | ---: |
+| Submitted | arguments | 24/24 | 0.64111 | 0.75452 (2) |
+| Submitted | attributes | 24/24 | 0.58569 | 0.76768 (0) |
+| Submitted | call | 24/24 | 0.59052 | 0.75640 (0) |
+| Submitted | declaration | 24/24 | 0.07690 | 0.36720 (0) |
+| Submitted | prefix | 24/24 | 0.60900 | 0.80026 (1) |
+| Submitted | record | 24/24 | 0.08981 | 0.43061 (0) |
+| Submitted | scopes | 24/24 | 0.08610 | 0.36447 (0) |
+| Submitted | statement | 24/24 | 0.10164 | 0.39430 (0) |
+| **Submitted** | **All** | **192/192** | **0.48020** | **0.80026** |
+| Defer room check | arguments | 24/24 | 0.58760 | 0.65267 (0) |
+| Defer room check | attributes | 24/24 | 0.56092 | 0.65882 (0) |
+| Defer room check | call | 24/24 | 0.55996 | 0.65362 (0) |
+| Defer room check | declaration | 24/24 | 0.07922 | 0.41704 (0) |
+| Defer room check | prefix | 24/24 | 0.57447 | 0.67363 (0) |
+| Defer room check | record | 24/24 | 0.09001 | 0.43776 (0) |
+| Defer room check | scopes | 24/24 | 0.08228 | 0.35780 (0) |
+| Defer room check | statement | 24/24 | 0.09960 | 0.37746 (0) |
+| **Defer room check** | **All** | **192/192** | **0.48483** | **0.67363** |
+
+Each compiler passed 31,901 Clang-backed driver checks for malformed calls, attributes and initializer diagnostics. The separate virtual-memory-limit comparison made 119 invocations per compiler and found identical outcomes and diagnostic streams for the two candidates. All three builds, including the reference, terminated by signal 11 in 34 invocations at 96 or 192 MiB.
+
+[Counter samples, output comparisons, tests and measurement scripts](current-repair-widths-and-limits.tar.xz)

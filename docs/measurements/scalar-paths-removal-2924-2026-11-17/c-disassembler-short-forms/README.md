@@ -273,3 +273,17 @@ The earlier five-round comparison found increased Tier 1 user cycles on Lua and 
 | sqlite | +0.467% | +0.573% | 0/8 | +0.004% | +0.007% |
 
 [Counter samples, output comparisons, tests and measurement scripts](streaming-whole-controls.tar.xz)
+
+## Sharing the decoder across compiler translation units
+
+The standalone benchmark keeps its own baked tables. In the complete compiler the first candidate shares the driver’s decoder across translation units, and the second also shares the assembly and listing formatters. The comparison held the 256-record listing buffer constant. Seven paired rounds ran six fresh disassembly processes per build on each Lua input. Each cell gives the median percentage change in user cycles against the same original compiler in that round. The submitted streaming implementation was repeated as a control.
+
+| Input | Submitted streaming | Share decoder | Share decoder and formatters |
+| --- | ---: | ---: | ---: |
+| lvm | +5.253% | -0.047% | +2.552% |
+| lcode | +2.390% | -2.616% | -1.637% |
+| ltable | +11.411% | -5.268% | -2.387% |
+
+In both output modes, all 24 boundary files and three Lua binaries retained standard output, diagnostics and exit status. Both shared implementations passed 113,317 decoder checks, including 516 guard-page cases. GNU objdump and reassembly agreed on all 13,319 catalogue and 10,001 generated instructions. This table measures disassembly processes. The dense decode sweep and normal compiler processes have separate samples.
+
+[Counter samples, output comparisons, tests and measurement scripts](shared-decoder-processes.tar.xz)
