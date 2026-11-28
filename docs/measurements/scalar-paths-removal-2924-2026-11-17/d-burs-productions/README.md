@@ -900,3 +900,20 @@ The locked 9700X ran the baseline, previous head and two storage arrangements in
 The full-storage prototype passed 1,530,074 selector checks and 261,143 emission checks. A separate build on main `953e6bd22` combines the storage change with the experimental deletion of maximal munch. Main and that build compiled the floating conditional fixture for three x86-64 targets under default and all Tier 1 passes. Across 11,413 visits, the ordered choices, 1,330,950 plan bytes, debug objects and compiler streams matched. Main used maximal munch for 5,455 of these choices. The combined build used the grammar for all of them. Each executable matched Clang across the rounding-mode cases, and the new-main optimizer passed 388,264 checks. The timings in the table use the compiler that still includes the scalar reference.
 
 [Counter samples, output comparisons, tests and measurement scripts](reused-selector-storage.tar.xz)
+
+## Checking the submitted and single-selector builds on six project configurations
+
+Three compiler builds were compared independently with the original Tier 1 selector on default and all-pass Lua, SQLite and musl. The first was the submitted storage change at `c2889f466`. The second removed maximal munch and the branch-selectable test cover. The third combined those edits. Each reproduced all 1,006,016 ordered candidate lists and winners, 168,864,439 selected-plan bytes, 2,742 debug objects and the two compiler streams. The parent chose maximal munch 396,316 times across those same inputs. Every successful choice in the three candidate builds came from the grammar. The byte comparisons used the same compilation directory on both sides. Three pipeline seeds with the deletion each passed 1,088 native and 1,088 Clang executions.
+
+The submitted compiler’s full executable code section matched the timed storage-reuse image, SHA-256 `26fac9eafd798d33af8b8f41ffc018b0ab947ec78dbb317bc04d6a220558739b`. A separate three-round test interleaved the original parent, prior grammar head and full deletion with reuse on 15 sizes of three IR shapes. All emitted sizes, spill counts and costs agreed. A second run repeated the comparison using the revised deletion and its updated oracles. Both single-selector builds still had individual losses.
+
+| Compiler | Phase | At or below parent in ticks | At or below parent in ns | Median tick ratio | Largest tick ratio (shape, width) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Grammar with the fallback | selection | 45/45 | 45/45 | 0.95648 | 0.99546 (chain, 2,048) |
+| Grammar with the fallback | complete | 42/45 | 42/45 | 0.97477 | 1.01021 (wide, 2,048) |
+| Grammar alone, with storage reuse | selection | 41/45 | 41/45 | 0.95404 | 1.02122 (wide, 1,024) |
+| Grammar alone, with storage reuse | complete | 43/45 | 43/45 | 0.97742 | 1.01877 (chain, 2,048) |
+| Revised single-selector deletion | selection | 43/45 | 43/45 | 0.95542 | 1.00421 (wide, 1,024) |
+| Revised single-selector deletion | complete | 43/45 | 43/45 | 0.98423 | 1.00752 (chain, 1) |
+
+[Counter samples, output comparisons, tests and measurement scripts](three-build-selector-captures.tar.xz)
