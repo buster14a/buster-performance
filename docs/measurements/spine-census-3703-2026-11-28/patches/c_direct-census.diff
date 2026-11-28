@@ -1,0 +1,608 @@
+diff --git a/src/buster/compiler/c_direct.c b/src/buster/compiler/c_direct.c
+index 5a5b815..ae7e883 100644
+--- a/src/buster/compiler/c_direct.c
++++ b/src/buster/compiler/c_direct.c
+@@ -47,6 +47,85 @@ static bool c_direct_default_output_path(const char* input_path, char* buffer, s
+     return ok;
+ }
+ 
++// The spine's census (measurement only, buster#3703): the compile's end, the lookups by class (0 main, 1 header, 2 the
++// predefines and -D) and context (0 text, 1 directive, 3 an expansion's rescan) with those that go to a name bound more
++// than once (`listed`) and those made after its second binding (`late`), each such name's own counts, and the stream's
++// kinds beside the events (PATH.kinds).
++static void census_finish(const FastPP* pp, const char* path, int status, const char* reason)
++{
++    if (g_census != NULL && pp != NULL)
++    {
++        fprintf(g_census, "S %d %u %s\n", status, pp->out_count, reason != NULL ? reason : "-");
++        const uint32_t names = pp->idents.count + 1u;
++        uint32_t* const bound = (uint32_t*)calloc(names, sizeof(uint32_t));
++        uint32_t* const second = (uint32_t*)calloc(names, sizeof(uint32_t));
++        uint64_t* const counts = (uint64_t*)calloc((size_t)names * 4u, sizeof(uint64_t));
++        for (uint32_t b = 0; b < g_census_bind_count; b += 1)
++        {
++            const uint32_t id = g_census_binds[b];
++            if (id < names)
++            {
++                bound[id] += 1u;
++                second[id] = bound[id] == 2u ? b + 1u : second[id];
++            }
++        }
++        uint64_t totals[3][4][3] = { { { 0 } } };
++        for (uint32_t i = 0; i < g_census_lookup_count; i += 1)
++        {
++            const CensusLookup l = g_census_lookups[i];
++            const bool listed = l.id < names && bound[l.id] >= 2u;
++            const bool late = listed && l.version >= second[l.id];
++            totals[l.cls][l.ctx][0] += 1u;
++            totals[l.cls][l.ctx][1] += listed ? 1u : 0u;
++            totals[l.cls][l.ctx][2] += late ? 1u : 0u;
++            // A listed name's own counts: the text's lookups and the rescans', each with those after its second binding.
++            if (listed && l.ctx != 1u)
++            {
++                const uint32_t column = l.ctx == 0 ? 0u : 2u;
++                counts[(size_t)l.id * 4u + column] += 1u;
++                counts[(size_t)l.id * 4u + column + 1u] += late ? 1u : 0u;
++            }
++        }
++        for (uint32_t c = 0; c < 3u; c += 1)
++        {
++            for (uint32_t x = 0; x < 4u; x += 1)
++            {
++                if (totals[c][x][0] != 0)
++                {
++                    fprintf(g_census, "LK %u %u %llu %llu %llu\n", c, x, (unsigned long long)totals[c][x][0], (unsigned long long)totals[c][x][1],
++                            (unsigned long long)totals[c][x][2]);
++                }
++            }
++        }
++        for (uint32_t id = 1; id < names; id += 1)
++        {
++            if (bound[id] >= 2u)
++            {
++                const FastIdentEntry* const e = pp->idents.entries + id;
++                fprintf(g_census, "NB %u %u %llu %llu %llu %llu %.*s\n", id, bound[id], (unsigned long long)counts[(size_t)id * 4u],
++                        (unsigned long long)counts[(size_t)id * 4u + 1u], (unsigned long long)counts[(size_t)id * 4u + 2u],
++                        (unsigned long long)counts[(size_t)id * 4u + 3u], (int)e->length, pp->idents.strings + e->str_offset);
++            }
++        }
++        free(counts);
++        free(second);
++        free(bound);
++        if (status == 0)
++        {
++            char kinds_path[4096];
++            snprintf(kinds_path, sizeof(kinds_path), "%s.kinds", path);
++            FILE* const kinds = fopen(kinds_path, "wb");
++            if (kinds != NULL)
++            {
++                (void)fwrite(pp->out_kind, 1, pp->out_count, kinds);
++                fclose(kinds);
++            }
++        }
++        fclose(g_census);
++        g_census = NULL;
++    }
++}
++
+ static bool c_direct_run_cmdline_macros(FastPP* pp, FastArena* scratch, const char* const* macros, uint32_t macro_count)
+ {
+     bool ok = true;
+@@ -185,6 +264,17 @@ int c_direct_try_compile(const CDirectRequest* request)
+         request->mark_stage(request->clock_context, request->stage_setup);
+     }
+ 
++    const char* const census_path = getenv("BUSTER_DIRECT_CENSUS");
++    if (census_path != NULL && census_path[0] != '\0')
++    {
++        g_census = fopen(census_path, "w");
++        g_census_version = 0;
++        g_census_in_directive = 0;
++        g_census_stretch_out = 0;
++        g_census_lookup_count = 0;
++        g_census_bind_count = 0;
++    }
++
+     // 1. Predefines (their __STDC macros are builtins, #3577; a macro's text stays readable to the end), then
+     // __FLT_EVAL_METHOD__, the full pipeline's builtin after either: a --predefines file doesn't define it (clang's -dM
+     // leaves it out), where `#ifdef __FLT_EVAL_METHOD__` took the other branch and its #undef was quiet (#3577).
+@@ -324,6 +414,18 @@ int c_direct_try_compile(const CDirectRequest* request)
+         }
+         *request->out_bail_reason = reason;
+     }
++    {
++        const char* census_reason = NULL;
++        if (cc != NULL && cc->bailout && cc->bailout_reason != NULL)
++        {
++            census_reason = cc->bailout_reason;
++        }
++        else if (pp != NULL && pp->bailout && pp->bailout_reason != NULL)
++        {
++            census_reason = pp->bailout_reason;
++        }
++        census_finish(pp, census_path, status, census_reason);
++    }
+     // Always release on bailout (caller will run full pipeline) or when caller requests cleanup
+     if (status != 0 || request->release)
+     {
+diff --git a/src/buster/compiler/c_direct_lex.c b/src/buster/compiler/c_direct_lex.c
+index d22ee7b..d3f2285 100644
+--- a/src/buster/compiler/c_direct_lex.c
++++ b/src/buster/compiler/c_direct_lex.c
+@@ -1567,6 +1567,177 @@ struct FastPP
+     uint8_t raw_strings;      // CDirectRequest.raw_strings: a raw string literal leaves the direct path (#3600)
+ };
+ 
++// ---------------------------------------------------------------------------------------------------------------------
++// The spine's census (measurement only, buster#3703; a patch in buster-performance's record, never in the compiler):
++// what the front does that a lane reading the text between two directive lines could not do alone. With
++// BUSTER_DIRECT_CENSUS naming a file, the compile writes its events there, a line each, in the order they happen:
++//   M serial                                      the main file's push
++//   F serial parent depth class system size out path
++//                                                 a file pushed (class 0 main, 1 header, 2 the predefines or -D)
++//   X serial out at                               a file popped: the stream's count, its place
++//   D serial start end kind out0 out1 v0 v1       a directive's lines, from its '#' to its end, with the stream's count
++//                                                 and the bindings' before and after (kind 255: one-token #defines)
++//   K serial start end kind out                   a skipped group, to the end of the directive that ends it
++//   B version id kind redefined class             a binding: kind 1 a #define, 2 an #undef of a defined name
++//   C serial name end mode out                    a call of a function-like macro named in the text, its ')''s end
++//                                                 where the front knows it (0 where the window emits the arguments)
++//   N serial name out                             a function-like macro's name in the text without its '('
++//   H serial at context                           a '#' that starts a line, read as a call's '(' (1), as an argument
++//                                                 (2), or inside arguments skipped unread (3)
++//   L kind context class value                    a builtin macro expanded: context 0 at the text's level, 1 in a
++//                                                 directive, 2 in an expansion or a call's arguments
++//   R serial at previous same                     a reduction of `assert(x);` that read the stream's last token, and
++//                                                 whether that token is the same stretch's
++//   P class name                                  a #pragma's first name
++//   Q kind class                                  a builtin the direct path refuses to expand (_Pragma, __TIMESTAMP__)
++//   S status out reason                           the compile's end; then the lookups' summary (LK, NB)
++#include <stdio.h>
++typedef struct CensusLookup CensusLookup;
++struct CensusLookup
++{
++    uint32_t id;
++    uint32_t version;
++    uint8_t cls;
++    uint8_t ctx;
++};
++static FILE* g_census;
++static uint32_t g_census_version;       // bindings made so far
++static uint32_t g_census_in_directive;  // a directive's line is being read
++static uint32_t g_census_pkw;           // the directive's kind, as its handler read it
++static uint32_t g_census_stretch_out;   // the stream's count where the stretch being read began
++static uint32_t g_census_call_end;      // set by a call's handling: its end, 0 unknown, UINT32_MAX no call
++static CensusLookup* g_census_lookups;
++static uint32_t g_census_lookup_count;
++static uint32_t g_census_lookup_cap;
++static uint32_t* g_census_binds;        // the name of each binding, by its version - 1
++static uint32_t g_census_bind_count;
++static uint32_t g_census_bind_cap;
++
++static const FastIncludeFile* census_top(const FastPP* pp)
++{
++    return pp->file_depth > 0 ? pp->files + (pp->file_depth - 1u) : NULL;
++}
++
++static uint32_t census_class(const FastPP* pp, const FastIncludeFile* f)
++{
++    uint32_t cls = 1u;
++    if (pp->in_predefines || f == NULL || (f->path != NULL && f->path[0] == '<'))
++    {
++        cls = 2u;
++    }
++    else if (pp->main_serial != 0 && f->serial == pp->main_serial)
++    {
++        cls = 0u;
++    }
++    return cls;
++}
++
++// A name's macro state asked: from the text (context 0), a directive (1), or an expansion's rescan (3).
++static void census_lookup(const FastPP* pp, uint32_t id, uint32_t context)
++{
++    if (g_census != NULL)
++    {
++        if (g_census_lookup_count == g_census_lookup_cap)
++        {
++            g_census_lookup_cap = g_census_lookup_cap == 0 ? 65536u : g_census_lookup_cap * 2u;
++            g_census_lookups = (CensusLookup*)realloc(g_census_lookups, (size_t)g_census_lookup_cap * sizeof(CensusLookup));
++        }
++        g_census_lookups[g_census_lookup_count] = (CensusLookup){
++            .id = id,
++            .version = g_census_version,
++            .cls = (uint8_t)census_class(pp, census_top(pp)),
++            .ctx = (uint8_t)(g_census_in_directive != 0 ? 1u : context),
++        };
++        g_census_lookup_count += 1u;
++    }
++}
++
++static void census_bind(const FastPP* pp, uint32_t id, uint32_t kind, bool redefined)
++{
++    if (g_census != NULL)
++    {
++        if (g_census_bind_count == g_census_bind_cap)
++        {
++            g_census_bind_cap = g_census_bind_cap == 0 ? 16384u : g_census_bind_cap * 2u;
++            g_census_binds = (uint32_t*)realloc(g_census_binds, (size_t)g_census_bind_cap * sizeof(uint32_t));
++        }
++        g_census_binds[g_census_bind_count] = id;
++        g_census_bind_count += 1u;
++        g_census_version += 1u;
++        fprintf(g_census, "B %u %u %u %u %u\n", g_census_version, id, kind, redefined ? 1u : 0u, census_class(pp, census_top(pp)));
++    }
++}
++
++static void census_hash(const FastIncludeFile* f, const uint8_t* at, uint32_t context)
++{
++    if (g_census != NULL)
++    {
++        fprintf(g_census, "H %u %llu %u\n", f->serial, (unsigned long long)(at - f->base), context);
++    }
++}
++
++// Arguments skipped unread (fast_pp_skip_unused_call_args, which gives up at any quote, slash or backslash): a '#' that
++// starts one of their lines is a directive the front never reads.
++static void census_skipped_args(const FastIncludeFile* f, const uint8_t* from, const uint8_t* to)
++{
++    bool line_start = false;
++    for (const uint8_t* p = from; p < to; p += 1)
++    {
++        if (*p == '\n')
++        {
++            line_start = true;
++        }
++        else if (*p == '#' && line_start)
++        {
++            census_hash(f, p, 3u);
++            line_start = false;
++        }
++        else if (*p != ' ' && *p != '\t' && *p != '\r' && *p != '\f' && *p != '\v')
++        {
++            line_start = false;
++        }
++    }
++}
++
++static void census_builtin(const FastPP* pp, uint32_t kind, uint32_t value)
++{
++    if (g_census != NULL)
++    {
++        const uint32_t context = g_census_in_directive != 0 ? 1u : (pp->expand_depth > 0 ? 2u : 0u);
++        fprintf(g_census, "L %u %u %u %u\n", kind, context, census_class(pp, census_top(pp)), value);
++    }
++}
++
++static void census_push(const FastPP* pp)
++{
++    const FastIncludeFile* const f = census_top(pp);
++    if (g_census != NULL && f != NULL)
++    {
++        const uint32_t parent = pp->file_depth > 1u ? pp->files[pp->file_depth - 2u].serial : 0u;
++        fprintf(g_census, "F %u %u %u %u %u %llu %u %s\n", f->serial, parent, pp->file_depth, census_class(pp, f), f->is_system ? 1u : 0u,
++                (unsigned long long)(f->end - f->base), pp->out_count, f->path != NULL ? f->path : "?");
++    }
++    g_census_stretch_out = pp->out_count;
++}
++
++static void census_pop(const FastPP* pp, const FastIncludeFile* f)
++{
++    if (g_census != NULL)
++    {
++        fprintf(g_census, "X %u %u %llu\n", f->serial, pp->out_count, (unsigned long long)(f->ptr - f->base));
++    }
++    g_census_stretch_out = pp->out_count;
++}
++
++static void census_skip(const FastPP* pp, const FastIncludeFile* f, uint64_t start, uint32_t kind)
++{
++    if (g_census != NULL)
++    {
++        fprintf(g_census, "K %u %llu %llu %u %u\n", f->serial, (unsigned long long)start, (unsigned long long)(f->ptr - f->base), kind, pp->out_count);
++    }
++    g_census_stretch_out = pp->out_count;
++}
++
+ static void fast_pp_read_tok(FastPP* pp, FastIncludeFile* f, bool stop_at_eol, FastTok* out_tok);
+ static uint32_t fast_pp_read_line(FastPP* pp, FastIncludeFile* f, FastTok* out, uint32_t capacity);
+ 
+@@ -2510,6 +2681,7 @@ static BUSTER_DIRECT_HOT const uint8_t* fast_lex_one(FastPP* pp, const uint8_t*
+                 const uint8_t kw = pp->idents.entries[id].kw_kind;
+                 kw_resolved = kw != 0 ? kw : FTOK_IDENT;
+             }
++            census_lookup(pp, id, 0u);
+             tok_kind = kw_resolved;
+             tok_data = id;
+             p += len;
+@@ -3237,6 +3409,7 @@ static bool fast_pp_push_memory(FastPP* pp, const char* name, const uint8_t* byt
+                 .owned_mmap = owned_mmap,
+                 .is_system = is_system,
+             };
++            census_push(pp);
+         }
+     }
+     return ok;
+@@ -3247,6 +3420,7 @@ static void fast_pp_pop_file(FastPP* pp)
+     if (pp->file_depth != 0)
+     {
+         FastIncludeFile* f = pp->files + (--pp->file_depth);
++        census_pop(pp, f);
+         if (f->cond_base != pp->cond_depth)
+         {
+             fast_pp_bail(pp, "unmatched #if in file");
+@@ -3651,6 +3825,10 @@ static bool fast_pp_next_raw_for_args(FastPP* pp, FastTok* out_tok, bool stop_at
+         FastIncludeFile* f = pp->files + (pp->file_depth - 1u);
+         fast_pp_read_tok(pp, f, stop_at_eol, out_tok);
+         got = out_tok->kind != FTOK_EOF;
++        if (got && out_tok->kind == FTOK_HASH && (out_tok->flags & BUSTER_FTOK_BOL) != 0)
++        {
++            census_hash(f, f->ptr - 1, 2u);
++        }
+     }
+     return got;
+ }
+@@ -3683,6 +3861,10 @@ static bool fast_pp_consume_lparen(FastPP* pp, bool stop_at_eol, uint32_t min_ex
+         const uint32_t saved_pos = pp->win.pos;
+         FastTok peek = { 0 };
+         fast_pp_read_tok(pp, f, stop_at_eol, &peek);
++        if (peek.kind == FTOK_HASH && (peek.flags & BUSTER_FTOK_BOL) != 0)
++        {
++            census_hash(f, f->ptr - 1, 1u);
++        }
+         if (peek.kind == FTOK_LPAREN)
+         {
+             found = true;
+@@ -3913,6 +4095,7 @@ static bool fast_pp_try_expand_nonfunc(FastPP* pp, FastTok tok, bool nested, Fas
+     if (ie->pp_kw >= FPP_KW_LINE_MACRO && ie->pp_kw <= BUSTER_FPP_KW_LAST_BUILTIN)
+     {
+         const FastIncludeFile* cur = pp->file_depth > 0 ? pp->files + (pp->file_depth - 1u) : NULL;
++        census_builtin(pp, ie->pp_kw, ie->pp_kw == FPP_KW_LINE_MACRO && cur != NULL ? cur->line : (ie->pp_kw == FPP_KW_COUNTER_MACRO ? pp->counter_val : 0u));
+         if (ie->pp_kw == FPP_KW_LINE_MACRO)
+         {
+             *out_replacement = (FastTok){ .kind = FTOK_INT_LIT, .flags = tok.flags, .data = cur != NULL ? cur->line : 1u };
+@@ -3953,6 +4136,10 @@ static bool fast_pp_try_expand_nonfunc(FastPP* pp, FastTok tok, bool nested, Fas
+         }
+         // _Pragma, __TIMESTAMP__, __FILE_NAME__, and a query (__has_attribute, ...) outside #if, which the full
+         // pipeline expands or reports.
++        if (g_census != NULL)
++        {
++            fprintf(g_census, "Q %u %u\n", (unsigned)ie->pp_kw, census_class(pp, cur));
++        }
+         fast_pp_bail(pp, "builtin macro the direct path doesn't expand");
+         return false;
+     }
+@@ -4431,6 +4618,10 @@ static BUSTER_DIRECT_HOT bool fast_pp_run_calls(FastPP* pp, FastTok* out_replace
+                     continue;
+                 }
+                 FastTok at = ef->toks[ef->pos++];
++                if (at.kind == FTOK_IDENT || at.kind >= 64u)
++                {
++                    census_lookup(pp, at.data, 3u);
++                }
+                 if ((at.kind == FTOK_IDENT || at.kind >= 64u) && fast_ident_is_macro(&pp->idents, at.data))
+                 {
+                     FastTok rep = { 0 };
+@@ -5378,6 +5569,7 @@ static inline bool fast_pp_language_defined_name(const uint8_t* name, uint32_t l
+ 
+ static inline void fast_pp_bind_macro(FastPP* pp, uint32_t name_id, FastMacro macro)
+ {
++    census_bind(pp, name_id, 1u, pp->idents.entries[name_id].macro_idx != 0);
+     const uint32_t index = ++pp->macro_count;
+     pp->macros[index] = macro;
+     pp->idents.entries[name_id].macro_idx = index;
+@@ -6266,9 +6458,9 @@ static __attribute__((noinline)) void fast_pp_line_operands(FastPP* pp, FastIncl
+     f->line = (uint32_t)value;
+ }
+ 
+-static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
++static __attribute__((noinline)) void fast_pp_handle_directive_census(FastPP* pp, FastIncludeFile* f)
+ {
+-    if (fast_pp_simple_defines(pp, f)) { return; }
++    if (fast_pp_simple_defines(pp, f)) { g_census_pkw = 255u; return; }
+     FastTok kw_tok = { 0 };
+     fast_pp_read_tok(pp, f, true, &kw_tok);
+     if (kw_tok.kind == FTOK_EOF)
+@@ -6288,6 +6480,7 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
+         return;
+     }
+     const uint8_t pkw = pp->idents.entries[kw_tok.data].pp_kw;
++    g_census_pkw = pkw;
+     if (pkw != FPP_KW_IFNDEF && pkw != FPP_KW_DEFINE && pkw != FPP_KW_ENDIF && f->guard_state == 0)
+     {
+         f->guard_state = 3u;
+@@ -6312,6 +6505,10 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
+                 fast_pp_bail(pp, "#undef the full pipeline diagnoses");
+                 break;
+             }
++            if (previous != 0)
++            {
++                census_bind(pp, nt.data, 2u, true);
++            }
+             pp->idents.entries[nt.data].macro_idx = 0;
+             fast_ident_set_macro_bit(&pp->idents, nt.data, false);
+             fast_pp_finish_directive(pp, f);
+@@ -6421,6 +6618,12 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
+         {
+             FastTok pt = { 0 };
+             fast_pp_read_tok(pp, f, true, &pt);
++            if (g_census != NULL)
++            {
++                const bool named = pt.kind == FTOK_IDENT || (pt.kind >= 64u && pt.kind < 126u);
++                const FastIdentEntry* const pe = named ? pp->idents.entries + pt.data : NULL;
++                fprintf(g_census, "P %u %.*s\n", census_class(pp, f), pe != NULL ? (int)pe->length : 1, pe != NULL ? pp->idents.strings + pe->str_offset : "-");
++            }
+             // #3577: the pragmas the full pipeline knows it acts on or reports (c_check_ignored_pragma.c: unroll, pack,
+             // align, comment, omp, acc, message, GCC's, clang's and STDC's, ...), but for once and GCC system_header outside
+             // the main file (in it, its warnings) and the predefines' push_macro, which this path does; an unknown one it
+@@ -6491,6 +6694,26 @@ static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastI
+     }
+ }
+ 
++// The census's view of a directive: its lines (from its '#' to where the handler left the file), its kind, and the
++// stream's and the bindings' counts before and after. An #include's file is pushed before this returns.
++static __attribute__((noinline)) void fast_pp_handle_directive(FastPP* pp, FastIncludeFile* f)
++{
++    const uint32_t serial = f->serial;
++    const uint64_t start = (uint64_t)(f->ptr - 1 - f->base);
++    const uint32_t out0 = pp->out_count;
++    const uint32_t v0 = g_census_version;
++    g_census_pkw = 0;
++    g_census_in_directive += 1u;
++    fast_pp_handle_directive_census(pp, f);
++    g_census_in_directive -= 1u;
++    if (g_census != NULL)
++    {
++        fprintf(g_census, "D %u %llu %llu %u %u %u %u %u\n", serial, (unsigned long long)start, (unsigned long long)(f->ptr - f->base),
++                g_census_pkw, out0, pp->out_count, v0, g_census_version);
++    }
++    g_census_stretch_out = pp->out_count;
++}
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Main fused lex + preprocess loop: fills pp->out with the entire preprocessed token stream (or streams chunks)
+ 
+@@ -7282,6 +7505,7 @@ static FastTok fast_pp_window_tok(FastPP* pp, const FastIncludeFile* f, uint32_t
+         else
+         {
+             tok = fast_tok_make(ident_kind, flags, 0, id);
++            census_lookup(pp, id, 0u);
+         }
+     }
+     else if (kind == FTOK_INT_LIT)
+@@ -7408,6 +7632,7 @@ static void fast_pp_window_convert(FastPP* pp, const FastIncludeFile* f, uint32_
+                 {
+                     fast_pp_bail(pp, "ident table full");
+                 }
++                census_lookup(pp, id, 0u);
+                 tok = fast_tok_make(ident_kind, flags, 0, id);
+             }
+             else if (kind == FTOK_INT_LIT)
+@@ -7634,7 +7859,7 @@ static inline void fast_pp_window_goto(FastPP* pp, FastIncludeFile* f, const uin
+ 
+ // A macro's name at the window's place, the tokens before it emitted: what the macro's kind asks for. Returns true
+ // when the drain's loop has to go on (an expansion's frames wait, or the compile bailed out).
+-static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastIncludeFile* f, uint32_t id, uint8_t kind)
++static __attribute__((noinline)) bool fast_pp_window_macro_census(FastPP* pp, FastIncludeFile* f, uint32_t id, uint8_t kind)
+ {
+     FastWindow* const w = &pp->win;
+     const uint32_t t = w->pos;
+@@ -7662,6 +7887,7 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+             if (q < end && *q == '(')
+             {
+                 pp->out_data[pp->out_count] = 1u;
++                g_census_call_end = 0u;
+                 return false;
+             }
+         }
+@@ -7687,6 +7913,8 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+             const uint8_t* after_args = fast_pp_skip_unused_call_args(after_name, end, &skip_line, fm->param_count, fm->is_variadic != 0);
+             if (after_args != NULL)
+             {
++                g_census_call_end = (uint32_t)(after_args - f->base);
++                census_skipped_args(f, after_name, after_args);
+                 if (fm->body_count == 0)
+                 {
+                     fast_pp_window_goto(pp, f, after_args);
+@@ -7703,6 +7931,11 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+                                            prev == FTOK_KW_ELSE || prev == FTOK_KW_DO;
+                     const uint8_t* q = after_args;
+                     while (q < end && (*q == ' ' || *q == '\t')) { q += 1; }
++                    if (g_census != NULL)
++                    {
++                        fprintf(g_census, "R %u %u %u %u\n", f->serial, (uint32_t)(after_name - f->base), (uint32_t)prev,
++                                pp->out_count > g_census_stretch_out ? 1u : 0u);
++                    }
+                     if (statement && q < end && *q == ';')
+                     {
+                         fast_pp_window_goto(pp, f, q);
+@@ -7769,6 +8002,7 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+         {
+             expanded = fast_pp_run_calls(pp, &rep);
+         }
++        g_census_call_end = expanded ? (uint32_t)(f->ptr - f->base) : UINT32_MAX;
+     }
+     if (expanded)
+     {
+@@ -7793,6 +8027,32 @@ static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastInclu
+     return pp->bailout;
+ }
+ 
++// The census's view of a macro's name in the text: a function-like macro's call, with where its ')' ends, or its name
++// alone.
++static __attribute__((noinline)) bool fast_pp_window_macro(FastPP* pp, FastIncludeFile* f, uint32_t id, uint8_t kind)
++{
++    const uint32_t serial = f->serial;
++    const uint32_t name = pp->win.origin + pp->win.starts[pp->win.pos];
++    const uint32_t midx = pp->idents.entries[id].macro_idx;
++    const bool is_func = midx != 0 && pp->macros[midx].is_func != 0;
++    const uint32_t mode = midx != 0 ? pp->macros[midx].fast_mode : 0u;
++    const uint32_t out0 = pp->out_count;
++    g_census_call_end = UINT32_MAX;
++    const bool leave = fast_pp_window_macro_census(pp, f, id, kind);
++    if (g_census != NULL && is_func)
++    {
++        if (g_census_call_end == UINT32_MAX)
++        {
++            fprintf(g_census, "N %u %u %u\n", serial, name, out0);
++        }
++        else
++        {
++            fprintf(g_census, "C %u %u %u %u %u\n", serial, name, g_census_call_end, mode, out0);
++        }
++    }
++    return leave;
++}
++
+ // Two to eight decimal digits from a window (at least eight bytes readable at the start).
+ // Left-pad the digits with zeroes, then reduce adjacent pairs and groups of four in parallel.
+ static inline bool fast_window_decimal(const uint8_t* s, uint32_t length, uint32_t* value)
+@@ -8012,6 +8272,7 @@ static BUSTER_DIRECT_HOT void fast_pp_emit_window(FastPP* pp, FastIncludeFile* f
+                 }
+                 out_data[out_count + k] = id;
+                 out_kind[out_count + k] = ident_kind;
++                census_lookup(pp, id, 0u);
+                 if (__builtin_expect((stop_bits[id >> 6] & (UINT64_C(1) << (id & 63u))) != 0, 0))
+                 {
+                     // A one-token object macro (SQLITE_OK, OP_*) is replaced where it stands.
+@@ -8130,6 +8391,10 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+                 {
+                     const FastTok tok = toks[pos];
+                     const uint32_t kind = tok.kind;
++                    if (kind == FTOK_IDENT || kind >= 64u)
++                    {
++                        census_lookup(pp, tok.data, 3u);
++                    }
+                     if ((kind == FTOK_IDENT || kind >= 64u) && (macro_bits[tok.data >> 6] & (UINT64_C(1) << (tok.data & 63u))) != 0)
+                     {
+                         stop = true;
+@@ -8183,7 +8448,9 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+ 
+         if (__builtin_expect(pp->cond_depth > f->cond_base && pp->conds[pp->cond_depth - 1u].active == 0, 0))
+         {
++            const uint64_t census_start = (uint64_t)(f->ptr - f->base);
+             const uint8_t kw = fast_pp_skip_inactive(pp, f);
++            g_census_in_directive = 1u;
+             if (pp->bailout) { break; }
+             FastCondFrame* cf = pp->conds + (pp->cond_depth - 1u);
+             // #3577: #endif and #else take nothing after them (the full pipeline's warning).
+@@ -8240,6 +8507,8 @@ static BUSTER_DIRECT_HOT bool fast_pp_drain(FastPP* pp)
+                     fast_pp_finish_directive(pp, f);
+                 }
+             }
++            g_census_in_directive = 0;
++            census_skip(pp, f, census_start, kw);
+             continue;
+         }
+ 
+@@ -8330,6 +8599,10 @@ static bool fast_pp_run_file(FastPP* pp, const char* path, bool is_main, bool is
+     {
+         // The main file's push, and -MD's record of it (#3592), which a guard of an -include file may have skipped.
+         pp->main_serial = pp->file_depth != 0 ? pp->files[pp->file_depth - 1u].serial : 0u;
++        if (g_census != NULL)
++        {
++            fprintf(g_census, "M %u\n", pp->main_serial);
++        }
+         pp->main_text = pp->file_depth != 0 ? pp->files[pp->file_depth - 1u].base : NULL;
+         pp->main_text_end = pp->file_depth != 0 ? pp->files[pp->file_depth - 1u].end : NULL;
+         pp->dependency_main = pp->dependency_last;
