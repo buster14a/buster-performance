@@ -287,3 +287,31 @@ The standalone benchmark keeps its own baked tables. In the complete compiler th
 In both output modes, all 24 boundary files and three Lua binaries retained standard output, diagnostics and exit status. Both shared implementations passed 113,317 decoder checks, including 516 guard-page cases. GNU objdump and reassembly agreed on all 13,319 catalogue and 10,001 generated instructions. This table measures disassembly processes. The dense decode sweep and normal compiler processes have separate samples.
 
 [Counter samples, output comparisons, tests and measurement scripts](shared-decoder-processes.tar.xz)
+
+## Shared decoder at every instruction count and in ordinary compilation
+
+The shared decoder and the version that also shares formatted output were timed against the historical scalar decoder on five streams in three interleaved rounds. Each stream includes lengths one through 64 and 22 larger counts through 1,024. The table counts the lengths at or below the scalar time and core cycles per instruction. Each length uses its median paired ratio.
+
+| Build | Stream | Time passing | Cycles passing | Median cycle ratio | Largest |
+| --- | --- | ---: | ---: | ---: | ---: |
+| shareddecode | compiler | 86/86 | 86/86 | 0.86117 | 0.93362 |
+| shareddecode | vector | 86/86 | 86/86 | 0.39136 | 0.54783 |
+| shareddecode | lvm | 86/86 | 86/86 | 0.68528 | 0.74474 |
+| shareddecode | lcode | 86/86 | 86/86 | 0.72369 | 0.75220 |
+| shareddecode | ltable | 86/86 | 86/86 | 0.63412 | 0.65309 |
+| sharedlisting | compiler | 86/86 | 86/86 | 0.86806 | 0.94552 |
+| sharedlisting | vector | 86/86 | 86/86 | 0.39475 | 0.55214 |
+| sharedlisting | lvm | 86/86 | 86/86 | 0.68747 | 0.74944 |
+| sharedlisting | lcode | 86/86 | 86/86 | 0.72822 | 0.75570 |
+| sharedlisting | ltable | 86/86 | 86/86 | 0.63612 | 0.65229 |
+
+Normal compilation reproduced all 2,742 debug objects and both compiler streams for each build. Five paired rounds ran three fresh processes per build. The table gives median changes in user cycles against the original compiler.
+
+| Build | Tier | Lua | SQLite | musl |
+| --- | --- | ---: | ---: | ---: |
+| shareddecode | tier0 | -0.021% | +0.397% | -0.035% |
+| shareddecode | tier1 | +0.323% | +0.084% | +0.022% |
+| sharedlisting | tier0 | +0.103% | -0.117% | +0.008% |
+| sharedlisting | tier1 | +0.638% | +0.258% | +0.141% |
+
+[Counter samples, output comparisons, tests and measurement scripts](shared-decoder-sweeps.tar.xz)
