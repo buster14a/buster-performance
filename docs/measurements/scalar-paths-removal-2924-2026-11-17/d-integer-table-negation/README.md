@@ -118,3 +118,41 @@ Each of three independent runs compared 908 generated C sources against the orig
 An independent integer oracle checked 138,125 spellings at both signs and signednesses across four destination widths, for 2,210,000 comparisons. The permanent guard-page fixture exercises 150 spellings and combinations, including separator carry, mixed-case suffixes, signed minima, unsigned wrap and multiplication overflow. Five independent mutations each failed this fixture. The native production comparison passed 838,461 checker assertions. The PR executable with the added fixture passed 838,611 assertions.
 
 [Raw counter samples, object and Clang checks, census, generators and mutation harness](full-width-integer-spellings.tar.xz)
+
+## Keeping significant digits in a SIMD register
+
+The decoder at `b0cb699e4` retains up to 64 significant digits in a SIMD register. It reduces them into groups of eight digits, checks the upper prefix for multiplication and addition overflow, and avoids a memory round trip for spellings of up to 16 significant digits. The destination range is checked after unary negation in the literal's source type. This replaces calls to the scalar integer literal reader and scalar unary checker for the remaining table spellings. The earlier census observed 1,881 of these spellings in SQLite and 14,404 in musl.
+
+Each of three independent runs compared 908 generated C sources against the original compiler's debug objects and both streams and compared the initialized data with Clang. Across both suites 656 sizes had a measurable batch. The five-pair median core cycles per batch are summed per file, and the table gives the median of three process ratios. All 656 medians met parity. The worst original-suite ratio was 0.81029 and the worst extended-suite ratio was 0.91506.
+
+| Suite | Family | Sizes at or below scalar | Median ratio | Slowest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Original | char | 41/41 | 0.1954 | 0.2036 |
+| Original | charbad | 41/41 | 0.3529 | 0.8103 |
+| Original | long | 41/41 | 0.5515 | 0.5664 |
+| Original | ordinary | 41/41 | 0.7592 | 0.7676 |
+| Original | short | 41/41 | 0.1702 | 0.1751 |
+| Original | uchar | 41/41 | 0.3036 | 0.3126 |
+| Original | unsignedbad | 41/41 | 0.6305 | 0.6468 |
+| Extended | binary | 41/41 | 0.2998 | 0.3053 |
+| Extended | decimal | 41/41 | 0.6949 | 0.7071 |
+| Extended | hex | 41/41 | 0.7195 | 0.7306 |
+| Extended | leading | 41/41 | 0.1112 | 0.1126 |
+| Extended | narrow | 41/41 | 0.6701 | 0.8990 |
+| Extended | octal | 41/41 | 0.5159 | 0.5245 |
+| Extended | separator | 41/41 | 0.5564 | 0.5634 |
+| Extended | suffix | 41/41 | 0.6162 | 0.6371 |
+| Extended | wrap | 41/41 | 0.6495 | 0.9151 |
+
+| Suite | Run | Sizes at or below scalar | Slowest ratio |
+| --- | ---: | ---: | ---: |
+| Original | 1 | 287/287 | 0.80938 |
+| Original | 2 | 287/287 | 0.87762 |
+| Original | 3 | 287/287 | 0.83153 |
+| Extended | 1 | 369/369 | 0.91637 |
+| Extended | 2 | 369/369 | 0.93564 |
+| Extended | 3 | 369/369 | 0.94005 |
+
+An independent integer oracle checked 138,125 spellings at both signs and signednesses across four destination widths, for 2,210,000 comparisons. The permanent guard-page fixture exercises 150 spellings and combinations, including separator carry, mixed-case suffixes, signed minima, unsigned wrap and multiplication overflow. Five independent mutations each failed this fixture. The native production comparison passed 838,461 checker assertions. The PR executable with the added fixture passed 838,611 assertions.
+
+[Raw counter samples, object and Clang checks, census, generators and mutation harness](register-integer-spellings.tar.xz)
