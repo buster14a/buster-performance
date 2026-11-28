@@ -286,3 +286,14 @@ All 192 size comparisons beat scalar. The slowest median ratio was 0.76282.
 | tier1 | +0.138% | +0.139% | +0.149% |
 
 [Counter samples, output comparisons, tests and measurement scripts](completed-body-compiler-processes.tar.xz)
+
+## Whole compiler with compact completed-body ownership
+
+The recovery parser stores one spare-storage flag. The private recovery columns are contiguous and share an allocation. All 2,742 debug objects, diagnostics and standard output matched the reference over both configurations. Each entry gives the change in user cycles on the locked Ryzen 9700X. Each of five paired rounds compared the median of three fresh compiler processes.
+
+| Configuration | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| tier0 | -0.012% | -0.288% | -0.127% |
+| tier1 | +0.231% | +0.059% | +0.233% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-compiler-compactbody.tar.xz)
