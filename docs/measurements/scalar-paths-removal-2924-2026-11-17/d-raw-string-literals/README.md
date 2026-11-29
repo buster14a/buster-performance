@@ -206,3 +206,21 @@ The following results cover the individual sizing and writing calls. Ratios are 
 Together with the 7,980 complete-group comparisons recorded above, the submitted source passed all 20,300 size cases against both baselines.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-narrow-landing.tar.xz)
+
+## Protected-buffer size comparisons for the submitted wide writer
+
+The same submitted wide-string revision `b4cd711728bf50ef34a2845b3ae800e32247713e` was timed on inputs ending immediately before a protected page. Each length, shape, encoding and operation uses the paired median from three native seeds. The original default and historical scalar measurements use the base before the narrow PR. The parent comparison includes the narrow PR’s delimiter and span improvements.
+
+| Operation and baseline | At or below baseline | Median ratio | Maximum ratio |
+| --- | ---: | ---: | ---: |
+| Wide part, original default | 13,200/13,200 | 0.07136 | 0.25601 |
+| Wide part, scalar | 13,200/13,200 | 0.10953 | 0.37858 |
+| Wide group, original default | 8,550/8,550 | 0.06761 | 0.19397 |
+| Wide group, scalar | 8,550/8,550 | 0.06762 | 0.19443 |
+| Wide group, immediate #3741 parent | 8,302/8,550 | 0.16610 | 1.47234 |
+| Narrow part, original default | 6,160/6,160 | 0.05008 | 0.29286 |
+| Narrow part, scalar | 6,160/6,160 | 0.07023 | 0.45107 |
+
+The submitted wide change missed 248 complete-group cases against its immediate parent on protected buffers. The ordinary-buffer misses are recorded in the preceding section.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-wide-protected-sizes.tar.xz)

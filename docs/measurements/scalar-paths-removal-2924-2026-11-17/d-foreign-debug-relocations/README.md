@@ -139,3 +139,20 @@ Five rotated rounds compared four complete processes per build label. Each compi
 
 
 [Counter samples, output comparisons, tests and measurement scripts](parsed-offset-complete-links.tar.xz)
+
+## Complete links with reused relocation entries and conditional stores
+
+The follow-up to #3733 reuses the relocation entry span and offset and skips empty patch and record stores. With all processes allowed the same eight physical cores and the linker set to one or eight lanes, all three compilers produced identical executables, linker streams and program output on all six configurations. The foreign corpus passed all 110 checks.
+
+| Workload | Elapsed time | User cycles | Unchanged baseline alias, cycles | Unchanged candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua, 1 lane | -1.763% | -0.391% | -1.322% | -0.081% |
+| SQLite, 1 lane | -0.919% | -0.024% | -1.186% | +0.056% |
+| musl, 1 lane | +1.023% | -0.797% | -0.483% | +0.588% |
+| Lua, 8 lanes | +3.922% | +3.069% | -0.138% | +7.879% |
+| SQLite, 8 lanes | +2.052% | +0.438% | +0.907% | +0.337% |
+| musl, 8 lanes | +3.063% | -3.310% | +1.473% | +2.227% |
+
+The complete eight-lane Lua link took more cycles in every round. The median increase was 3.069%. The change is held on ordinary multicore linking.
+
+[Counter samples, output comparisons, tests and measurement scripts](reused-relocation-spans-complete-links.tar.xz)
