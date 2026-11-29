@@ -202,3 +202,14 @@ The first packet can finish the invocation when it contains a closing parenthesi
 | Packed byte positions throughout | 569/608 | 0.76589 | 1.28217 | 3, 3, 0 |
 
 [Counter samples, output comparisons, tests and measurement scripts](complete-flat-invocations.tar.xz)
+
+## Scanning nested arguments in the first token packet
+
+Each scan returned the expected offsets on 80,000 independent arbitrary token runs and 12,000 guarded invocations per seed. The three seeds included unclosed calls, extra trailing tokens, variadic limits and every separator count up to 4,096. The 9700X measurements covered 608 combinations of count, shape and destination. Computing the nested depth in the initial packet reached parity in 602. All six misses wrote the separator offsets into argument records. The largest used 3.40% more ticks at 32 separators on a variadic call. Its median over all cases was 22.85% lower than the preceding implementation.
+
+| Initial packet | At parity | Median ticks / original | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Prefix depth | 602/608 | 0.77145 | 1.03396 |
+| Parity with depth for further nesting | 601/608 | 0.77708 | 1.04476 |
+
+[Counter samples, output comparisons, tests and measurement scripts](nested-first-packet.tar.xz)
