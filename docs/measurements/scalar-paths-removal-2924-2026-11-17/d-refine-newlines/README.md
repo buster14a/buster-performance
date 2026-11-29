@@ -111,3 +111,15 @@ On the 9700X, keeping short token-column loads within their occupied page reache
 | Bounded columns and one active gap | 128 | 313 | 1.02413 | 1.30733 |
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-column-crossings.tar.xz)
+
+## Complete preprocessing after correcting zero-offset line starts
+
+Native Release revision `078229894` passed its three refinement seeds, baked-table check and 200,000-input lexer run. Preprocessed output hashes and diagnostics matched on Lua, SQLite and musl. In five paired rounds of four processes per executable copy, SQLite took 0.585% more user cycles than the base. Two copies of each binary contributed to each per-round median.
+
+| Corpus | Candidate cycles | Parent control |
+| --- | ---: | ---: |
+| Lua | -0.234% | -0.047% |
+| SQLite | +0.585% | -0.050% |
+| musl | -0.112% | -0.093% |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-zero-offset-preprocessing.tar.xz)

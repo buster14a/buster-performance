@@ -345,3 +345,18 @@ Five paired rounds of three complete processes per build compared the original c
 | Defer storage check | tier1 | +0.097% | -0.099% | +0.456% |
 
 [Counter samples, output comparisons, tests and measurement scripts](recovery-compilers-current.tar.xz)
+
+## Complete compilations at four executable placements
+
+On revision `934dade20`, each round used the compiler harness’s overall median of 24 fresh process measurements per label across four linker placements and two binary copies. The unchanged control used all four parent placements. Each column reports the cycle change from the same round’s parent median. The last two columns take the median of the three round ratios.
+
+| Configuration | Round 1 | Round 2 | Round 3 | Candidate median | Parent control median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier0-lua | +0.058% | +0.040% | -0.284% | +0.040% | -0.092% |
+| tier0-musl | +0.038% | -0.466% | +0.215% | +0.038% | -0.041% |
+| tier0-sqlite | +0.736% | -0.018% | +0.577% | +0.577% | +0.484% |
+| tier1-lua | -0.072% | +0.100% | -0.202% | -0.072% | -0.015% |
+| tier1-musl | -0.000% | -0.243% | +0.042% | -0.000% | +0.017% |
+| tier1-sqlite | -0.234% | -0.273% | -0.058% | -0.234% | -0.072% |
+
+[Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3704.tar.xz)

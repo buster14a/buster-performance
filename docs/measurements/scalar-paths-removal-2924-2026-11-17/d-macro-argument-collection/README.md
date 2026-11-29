@@ -219,3 +219,14 @@ Each scan returned the expected offsets on 80,000 independent arbitrary token ru
 The experimental argument scan carries the delimiter depth and the positions already written when an invocation continues beyond its first 64 tokens. In a full Release build based on `c1d531dc1`, its preprocessed output and diagnostic streams matched main across 34 Lua files, SQLite and 1,336 musl files. The Clang-backed preprocessor suite ran 4,800 child processes. The variadic boundary checks covered direct calls, rescan, empty tails and invalid calls through 4,095 separators in C17 and C23. The isolated per-size gate for this revision runs separately on the 9700X.
 
 [Counter samples, output comparisons, tests and measurement scripts](resumed-macro-projects.tar.xz)
+
+## Native sizes after retaining the first argument packet
+
+Retaining the first packet’s depth and separator positions reached parity in 607 of 608 native cases. Median cycles fell 26.82%. The remaining case was a flat invocation with four separators writing into argument records, at 1.05980 times the original. The contiguous destination passed at every measured size. Three seeds checked 80,000 arbitrary runs and 12,000 protected invocations apiece for each implementation.
+
+| Implementation | At parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Retain first packet | 607/608 | 0.73175 | 1.05980 |
+| Retain first packet, shifted record fields | 596/608 | 0.72775 | 1.07512 |
+
+[Counter samples, output comparisons, tests and measurement scripts](resumed-first-packet-native.tar.xz)

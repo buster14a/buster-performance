@@ -131,3 +131,18 @@ A rebuild on main `7629bd533` compared the submitted exhausted-index lookup with
 | memberbuckets | tier1 | -0.056% | +0.639% | -0.040% |
 
 [Counter samples, output comparisons, tests and measurement scripts](rebuilt-member-compilers.tar.xz)
+
+## Complete compilations at four executable placements
+
+On revision `24b7d7241`, each round used the compiler harness’s overall median of 24 fresh process measurements per label across four linker placements and two binary copies. The unchanged control used all four parent placements. Each column reports the cycle change from the same round’s parent median. The last two columns take the median of the three round ratios.
+
+| Configuration | Round 1 | Round 2 | Round 3 | Candidate median | Parent control median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier0-lua | +0.515% | -0.051% | +0.355% | +0.355% | +0.079% |
+| tier0-musl | -0.303% | +0.114% | -0.364% | -0.303% | -0.069% |
+| tier0-sqlite | +0.406% | -0.269% | -0.190% | -0.190% | -0.082% |
+| tier1-lua | -0.076% | -0.081% | -0.004% | -0.076% | +0.043% |
+| tier1-musl | -0.016% | +0.063% | +0.062% | +0.062% | +0.093% |
+| tier1-sqlite | -0.028% | -0.091% | -0.115% | -0.091% | -0.051% |
+
+[Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3683.tar.xz)

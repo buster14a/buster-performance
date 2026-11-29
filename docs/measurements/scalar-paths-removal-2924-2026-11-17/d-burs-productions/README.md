@@ -1065,3 +1065,14 @@ Revision `537f22c89` beat the main compiler in all 180 comparisons on the locked
 | Complete | Nanoseconds | 45/45 | 0.971278 | 0.998235 |
 
 [Counter samples, output comparisons, tests and measurement scripts](single-validation-native-widths.tar.xz)
+
+## Repeated complete musl builds with two labels per compiler
+
+The five-round extraction for production revision `54acd005d` had found increases of 0.294% and 0.449% for musl in the two pass configurations. Seven further rounds registered each binary twice and ran three processes per label. Each row compares the mean of the two candidate label medians with the mean of the two parent label medians in each round, then takes the median across rounds. Median user cycles fell slightly in both configurations. The isolated selector on the subsequent benchmark-only change is measured separately.
+
+| Configuration | Candidate cycles | Second parent label | Second candidate label | Candidate instructions |
+| --- | ---: | ---: | ---: | ---: |
+| Default | -0.093% | +0.038% | -0.009% | -0.019% |
+| All passes | -0.106% | -0.063% | -0.000% | -0.031% |
+
+[Counter samples, output comparisons, tests and measurement scripts](paired-musl-controls.tar.xz)

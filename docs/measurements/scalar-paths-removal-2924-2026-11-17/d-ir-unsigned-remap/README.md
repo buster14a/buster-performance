@@ -191,3 +191,14 @@ The sparse fixture checked all result columns, surrounding rows and extra-operan
 | Packed value IDs | 717/720 | 0.68930 | 1.00156 |
 
 [Counter samples, output comparisons, tests and measurement scripts](sparse-value-columns.tar.xz)
+
+## Complete compilations at four executable placements
+
+On revision `86a2f2e16`, each round used the compiler harness’s overall median of 24 fresh process measurements per label across four linker placements and two binary copies. The unchanged control used all four parent placements. Each column reports the cycle change from the same round’s parent median. The last two columns take the median of the three round ratios.
+
+| Configuration | Round 1 | Round 2 | Round 3 | Candidate median | Parent control median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier1-lua | -0.004% | -0.168% | +0.044% | -0.004% | +0.017% |
+| tier1-sqlite | +0.069% | +0.023% | +0.010% | +0.023% | +0.025% |
+
+[Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3682.tar.xz)

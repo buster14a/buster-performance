@@ -426,3 +426,31 @@ The two prefix writers preserved the address, spaces and hexadecimal bytes of 18
 | Shift the source bytes | 239/268 | 1.00000 | 1.10057 |
 
 [Counter samples, output comparisons, tests and measurement scripts](nibble-order-listing-prefixes.tar.xz)
+
+## Complete listing processes with decimal digit pairs
+
+Each candidate reproduced both listing and assembly streams and passed GNU objdump on 13,319 catalogue forms and 10,001 generated instructions. Three rotated rounds measured five fresh processes on each of two executable copies. The baseline is the exact stacked parent of #3680. The combined formatter lowered cycles across all three repeated listings, and on the short VM and code generator. The short Lua table listing still took 3.86% more cycles.
+
+**Four decimal pairs**
+
+| Listing | Submitted revision | Candidate | Parent control |
+| --- | ---: | ---: | ---: |
+| Lua VM | +2.512% | -2.399% | +1.952% |
+| Lua code generator | +7.374% | -0.960% | +0.078% |
+| Lua tables | +11.331% | +5.678% | +1.179% |
+| Lua VM ×96 | -7.114% | -13.028% | +0.307% |
+| Lua code generator ×96 | -10.757% | -17.905% | -0.156% |
+| Lua tables ×96 | -11.620% | -18.061% | -0.326% |
+
+**Masked mnemonic plus four decimal pairs**
+
+| Listing | Submitted revision | Candidate | Parent control |
+| --- | ---: | ---: | ---: |
+| Lua VM | +5.899% | -3.596% | +3.032% |
+| Lua code generator | +4.960% | -4.188% | -0.870% |
+| Lua tables | +10.859% | +3.863% | +1.926% |
+| Lua VM ×96 | -7.076% | -16.200% | +0.392% |
+| Lua code generator ×96 | -11.025% | -21.083% | +0.117% |
+| Lua tables ×96 | -11.498% | -20.195% | +0.349% |
+
+[Counter samples, output comparisons, tests and measurement scripts](pair-decimals-complete-processes.tar.xz)
