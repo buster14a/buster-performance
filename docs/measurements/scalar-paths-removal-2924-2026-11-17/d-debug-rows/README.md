@@ -84,3 +84,16 @@ Five line writers passed their protected output, relocation and sizing compariso
 The integrated first-advance compiler also reproduced all 2,742 debug objects and both compiler streams on Lua, SQLite and musl across two tiers. The pinned Release build, baked-table check and debug writer tests passed locally. The local external-consumer run failed its GDB checks and skipped perf. Neither tool is installed in that workspace.
 
 [Counter samples, output comparisons, tests and measurement scripts](wide-and-irregular-line-units.tar.xz)
+
+## Encoding wide row operands two rows at a time
+
+The line writer packs two rows into eight 64-bit fields, with a file change, address advance, line advance and final row opcode in each half. A mask selects the encoded bytes once their operand lengths are known. The last variant also computes size-only packets directly. Each candidate matched 21,600 guarded complete line programs. All three 9700X seeds checked the exact bytes in 819 mixed-function workloads before timing. The remaining size-only variant losses occur at row limits of eight or less.
+
+| Writer | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| `unitheader` | 648/819 | 0.75571 | 1.64768 |
+| `frameheader` | 652/819 | 0.75218 | 1.65067 |
+| `pairfields` | 729/819 | 0.60698 | 1.70270 |
+| `paircount` | 735/819 | 0.52591 | 1.64414 |
+
+[Counter samples, output comparisons, tests and measurement scripts](paired-variable-dwarf-fields.tar.xz)

@@ -139,3 +139,26 @@ The exact sources of `23f8f0b32` and parent `c1d531dc1` each passed 39,843 guard
 | Insertion batch | 539/540 | 0.64465 | 1.00289 |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-key-exact-widths.tar.xz)
+
+## Unicode name keys and complete catalogue lookups
+
+Both packet implementations classify loose-name separators and fold ASCII case together. Across the length and spelling sweep, the table-based version reached parity on every complete lookup in both modes. Canonical key construction alone still exceeded parity in four of 512 cases for each candidate. Ratios use three seeds on the locked 9700X.
+
+| Method | Operation | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Byte-range fold | Canonical key | 508/512 | 0.06765 | 1.21455 |
+| Byte-range fold | Loose lookup | 511/512 | 0.71413 | 1.12500 |
+| Byte-range fold | Strict lookup | 512/512 | 0.72429 | 1.00000 |
+| Nibble-table fold | Canonical key | 508/512 | 0.06756 | 1.15683 |
+| Nibble-table fold | Loose lookup | 512/512 | 0.75063 | 1.00000 |
+| Nibble-table fold | Strict lookup | 512/512 | 0.75157 | 1.00000 |
+
+[Counter samples, output comparisons, tests and measurement scripts](unicode-folded-keys.tar.xz)
+
+## Guarded numeric escapes with physical line splices
+
+Two readers compact hexadecimal digits across backslash-newline pairs and preserve the physical end of a fixed-width Unicode escape. The existing logical character reader handles trigraphs, horizontal padding and splices that span packets. On the cloud host, both implementations matched the submitted reader’s boolean result, end position and code point for 640,000 protected cases at each of three seeds. Three deliberate errors changed the end position, newline pairing or surrogate classification, and the independent comparison detected each one.
+
+The complete direct-digit build matched 2,742 debug objects and both compiler streams for Lua, SQLite and musl at two tiers. Three refinement seeds, four 200,000-input lexer runs and 1,536 Clang-backed macro expansions per configuration in sixteen configurations passed. This entry covers correctness. The exact-source interner sweep records speed separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](translated-numeric-escape-oracles.tar.xz)

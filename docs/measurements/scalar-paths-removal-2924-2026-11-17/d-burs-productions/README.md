@@ -1008,3 +1008,18 @@ Commit `54acd005d` and its exact parent `c1d531dc1` ran on the locked 9700X afte
 The preceding packed-rule revision `ae7e3ea62` also finished six native suites. At each of three seeds the pipeline completed 1,088 native and 1,088 Clang executions with zero failures.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-selector-widths.tar.xz)
+
+## Complete ordered choices on the submitted selector
+
+The exact parent `c1d531dc1` and submitted selector `54acd005d` produced the same ordered candidates, winning indices and selection-plan bytes for every visited IR node. The candidate lists are compared in the instrumented compilers. Hashes and lengths cover the complete plans. Each pair of object manifests and compiler output streams matched. The old selector reached its scalar matcher 396,289 times. The replacement handled all of those visits in the grammar.
+
+| Passes | Project | Choices | Previous scalar visits | Plan bytes | Objects |
+| --- | --- | ---: | ---: | ---: | ---: |
+| default | lua | 77,837 | 30,699 | 11,244,881 | 34 |
+| default | sqlite | 323,356 | 115,581 | 66,046,341 | 1 |
+| default | musl | 114,708 | 55,871 | 15,036,509 | 1,336 |
+| all | lua | 76,243 | 30,433 | 9,299,159 | 34 |
+| all | sqlite | 306,009 | 110,196 | 54,779,316 | 1 |
+| all | musl | 107,875 | 53,509 | 12,460,094 | 1,336 |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-project-plans.tar.xz)

@@ -41,3 +41,11 @@ The same-binary experiment put the baseline, inline candidate and out-of-line ca
 | musl | +0.10% | -0.08% | +0.49% |
 
 Two further standalone builds kept the original output on the three corpora. Screening source chunks for plausible splices increased Lua cycles by 0.64–0.80% and musl by 0.91–1.50%. Restricting lookups to token lanes with continued gaps increased Lua cycles by 0.54–1.08%, with baseline controls of −0.06% to +0.50%. The per-size kernel improvement has yet to clear the whole-preprocessor gate. [Runs, source patches and hardware counters](followups.tar.xz)
+
+## Full compiler verification after integrating the newline gather
+
+Commit `1f2b21266` applies the qualified newline gather to parent `c1d531dc1`. All 2,742 debug objects and both compiler output streams matched on Lua, SQLite and musl at Tier 0 and Tier 1. The pinned Release build, baked-table check, three refinement seeds and 200,000-input lexer run passed. The existing locked 9700X measurements for the original revision cover all 336 isolated cases.
+
+Two further source-window experiments check opening markers and final newlines together. Both passed 1,040 complete token-step oracle comparisons in each of three seeds, with protected token columns and source ends. This entry records their semantic checks.
+
+[Counter samples, output comparisons, tests and measurement scripts](current-main-debug-objects.tar.xz)

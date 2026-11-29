@@ -70,3 +70,14 @@ The two scanners have independent compiled entry points. Both reproduced 599,026
 | Independent atom scanner | 2,244/2,496 | 0.14299 | 1.47402 (8, 13) |
 
 [Counter samples, output comparisons, tests and measurement scripts](independent-splice-scanners.tar.xz)
+
+## Horizontal interiors and consecutive splice fields
+
+The two implementations classify whitespace inside a complete backslash or trigraph splice. The second also validates consecutive two- or four-byte splice fields in a packet. Both matched the independent oracle on 599,026 inputs. The locked 9700X sweep covered 156 byte widths, sixteen spellings and three seeds, including protected source boundaries. Short malformed splices and short trigraph sequences still miss parity.
+
+| Implementation | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Horizontal interior | 2194/2496 | 0.13423 | 1.62918 |
+| Consecutive marker fields | 2247/2496 | 0.13561 | 1.63658 |
+
+[Counter samples, output comparisons, tests and measurement scripts](interior-and-marker-fields.tar.xz)
