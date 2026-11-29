@@ -696,3 +696,9 @@ Commit `539898c25` retains the 256-record working set and flushes at the origina
 Inputs at 21 lengths and three truncations were run in listing and assembly modes. The comparison covers regular output, `/dev/full` and a closed pipe with default and ignored SIGPIPE. It checks exit status or signal, the output digest and the complete diagnostic. In the local build, the previous PR head matched 424 of 504 outcomes and the fix matched 504 of 504. All 15 permanent CLI expectations passed on the PR parent and the fix. The previous head failed the two new expectations. The native complete-command measurements run separately. Run `CC=clang python3 reproduce.py /path/to/buster /path/to/output` from the extracted archive to rerun the comparison.
 
 [Counter samples, output comparisons, tests and measurement scripts](failed-listing-output-and-truncation.tar.xz)
+
+## Submitted output-failure fix on the 9700X
+
+The full Release build of `539898c25531983d35474fd680a06018efdb5d66` reproduced all 504 parent outcomes across file, closed-pipe and failed-device output. The previous submitted commit reproduced 424. The native suite passed 113,317 checks, all 516 guarded cases, all 15 CLI expectations and 7,290,722 guarded formatter capacities. GNU objdump and reassembly independently matched 13,319 catalogue instructions and 10,001 generated instructions. Complete-command timings on the same commit are separate.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-listing-native-error-order.tar.xz)

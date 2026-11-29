@@ -146,3 +146,18 @@ The submitted implementation at `b4cd711728bf50ef34a2845b3ae800e32247713e` share
 The native per-size and complete compiler measurements for the submitted commit are separate. An exploratory single native seed on the preceding implementation exposed losses among small multibyte writes. The draft remains subject to those comparisons.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-wide-raw-code-units.tar.xz)
+
+## Complete raw literal calls on ordinary and protected buffers
+
+The complete submitted decoder at `83694b264ad667ba9bd7b56529813fef1a3cb9d6` measures, allocates and writes each group. Each cell uses paired cycle ratios from three seeds on the locked 9700X. Protected inputs end immediately before an inaccessible page.
+
+| Buffer | Group | At or below scalar | Median ratio | Worst ratio |
+| --- | --- | ---: | ---: | ---: |
+| Ordinary | Single part | 3,080/3,080 | 0.0862 | 0.5223 |
+| Ordinary | Concatenated | 910/910 | 0.2058 | 0.7009 |
+| Protected | Single part | 3,080/3,080 | 0.0407 | 0.2097 |
+| Protected | Concatenated | 910/910 | 0.0594 | 0.1602 |
+
+The independently rebuilt native checker passed all 838,539 checks. GCC and both compiler binaries agreed on 96 symbol payloads containing 18,864 bytes. The two compiler fixture objects and both streams matched. Complete-project clock and cycle measurements are separate.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-guarded-groups-and-gcc.tar.xz)
