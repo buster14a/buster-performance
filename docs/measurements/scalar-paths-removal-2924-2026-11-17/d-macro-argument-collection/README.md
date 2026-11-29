@@ -258,3 +258,16 @@ The 9700X comparison includes writing the complete argument records. The main re
 The timing harness in this run still has the older, larger scan-state declaration. A repeat uses the integrated compiler’s 12-byte declaration. The complete Release compiler with first-range emission passed the Clang-backed preprocessor suite (4,800 child runs), variadic macro tests through 4,095 separators in C17 and C23, and byte comparisons of output and diagnostics on 1,371 Lua, SQLite and musl sources. Independent protected-record tests detected seven deliberately incorrect changes in the integrated implementation. Complete command timings run separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](direct-range-packet-comparisons.tar.xz)
+
+## Checking the integrated 12-byte scan state at every argument width
+
+The 9700X repeat extracted the scanner, final range write and 12-byte scan state from the respective complete compiler sources. Both record writers beat the current main scanner at all 796 widths and caller layouts it accepts, and the expanded-capacity reference at all 1,044. Each distribution uses the median of three paired seeds per input. For each implementation, three further seeds checked 45,000 complete collections against independent ranges at protected memory boundaries. The seven mutations test the first-range implementation.
+
+| Writer | Reference | At parity or faster | Median cycle ratio | Largest cycle ratio |
+| --- | --- | ---: | ---: | ---: |
+| Three ranges | Main | 796/796 | 0.44491 | 0.81306 |
+| Three ranges | Expanded capacity | 1044/1044 | 0.49047 | 0.95740 |
+| First range then three | Main | 796/796 | 0.49657 | 0.79421 |
+| First range then three | Expanded capacity | 1044/1044 | 0.56522 | 0.89357 |
+
+[Counter samples, output comparisons, tests and measurement scripts](integrated-range-record-layout.tar.xz)

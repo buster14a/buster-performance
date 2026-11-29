@@ -244,3 +244,18 @@ The independent comparisons matched 480,000 bounded identifier keys and 1,920,00
 On `cc477e1bc`, the 9700X reproduced all 2,742 debug objects and both output streams across two compiler tiers. This replay compiled the parent and revision in the same directory for each workload. The original native Lua check compared hashes obtained in different directories. DWARF embedded those two paths in `DW_AT_comp_dir`. Recompiling the same file in the historical directory reproduced the archived parent hash, and the full replay reproduced the original revision hashes. All three refinement seeds, the four lexer modes, 1,536 mixed and 1,184 numeric macro spellings in each dialect and trigraph setting, and the baked tables passed. All 22 hosted checks that ran on the submitted commit passed.
 
 [Counter samples, output comparisons, tests and measurement scripts](native-identifier-matched-working-directories.tar.xz)
+
+## Complete compilation cycles with the short-splice identifier reader
+
+For revision `cc477e1bc`, five paired rounds timed three fresh compiler processes per label and workload. The main compiler served as the designated baseline and again as the unchanged control. All runs succeeded. Every row uses the median of five within-round ratios. The absolute user-cycle gate still has misses in the six normal compilations. The previous same-directory comparison established identical debug objects and streams for this revision.
+
+| Project | Compiler mode | Head vs main cycles | Unchanged control vs main | Head vs control cycles | Head vs main instructions |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Lua | Tier 0 | -0.410% | -0.030% | -0.381% | +0.065% |
+| Lua | Tier 1 | +0.006% | +0.034% | -0.064% | +0.016% |
+| SQLite | Tier 0 | -0.140% | -0.113% | -0.219% | +0.015% |
+| SQLite | Tier 1 | -0.175% | +0.009% | -0.184% | +0.002% |
+| musl | Tier 0 | +0.440% | +0.755% | -0.714% | +0.033% |
+| musl | Tier 1 | +0.240% | +0.279% | -0.151% | +0.024% |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-short-splice-whole-compilations.tar.xz)

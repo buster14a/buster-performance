@@ -1103,3 +1103,16 @@ The submitted compiler at `537f22c89` used fewer median user cycles for all six 
 | musl | All passes | -0.078% | -0.031% | +0.129% | +0.178% |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-six-compiler-workloads.tar.xz)
+
+## Sampled cycles across complete musl compilations
+
+Twelve complete Tier 1 compilations sampled user cycles every 393,241 events under the 9700X lock. Each compared pair wrote identical objects for all 1,336 files and identical compiler streams in the same directory. All twelve profiles reported zero lost samples. The table counts symbol names beginning with `tier1_select_` or `tier1_burs_` in the flat report. Inlined work may be charged to its caller. Complete-process cycle ratios are reported separately in the preceding comparison.
+
+| Configuration | Compiler | All samples | Named selector samples | Median share per profile |
+| --- | --- | ---: | ---: | ---: |
+| default | base | 38,673 | 1,455 | 3.874% |
+| default | head | 38,831 | 1,485 | 3.744% |
+| all | base | 42,730 | 1,416 | 3.293% |
+| all | head | 42,977 | 1,399 | 3.216% |
+
+[Counter samples, output comparisons, tests and measurement scripts](musl-whole-compiler-samples.tar.xz)
