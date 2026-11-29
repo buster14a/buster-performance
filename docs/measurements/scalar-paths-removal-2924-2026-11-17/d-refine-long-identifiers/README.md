@@ -120,3 +120,11 @@ On the locked 9700X both variants met the parent on all 540 repeated-lookup and 
 | maskkey | Insert a batch | 540/540 | 0.63104 | 1.00000 |
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-key-storage.tar.xz)
+
+## Submitted compiler outputs and source-fixture mutations
+
+The submitted Release compiler at `23f8f0b321cdc8faaa0f2de9d452786d9e9cd1c2` matched the parent `c1d531dc1` on all 2,742 debug objects and both compiler streams. Each of Tier 0 and Tier 1 compiled 34 Lua files, one SQLite amalgamation and 1,336 musl files with one lane. On this commit all 22 selected hosted checks passed. The local compiler passed three refinement seeds and four lexer configurations, each with 200,000 fuzz inputs. Clang and the submitted preprocessor agreed on 1,536 expansions in each of 16 dialect, trigraph and window configurations.
+
+The frozen refinement suite passed all 37 fixtures at all 64 source offsets. The mixed LFCR/CRLF fixture caught an omitted second newline. The packet-boundary trigraph fixture caught both the removal of the mask’s high bit and a lost literal prefix. Each mutation was compiled separately and the unchanged suite passed as a control. The 9700X runs the whole-process and per-width timing tests separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-identifier-objects.tar.xz)

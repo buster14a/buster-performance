@@ -141,3 +141,16 @@ The four accepted families ran 20 calls per file, alternating a direct call and 
 | Packet depth and argument records | variadic | 9/73 | 12/12 | 1.0330 | 1.2535 (1) |
 
 [Counter samples, output comparisons, tests and measurement scripts](corrected-argument-record-capacity.tar.xz)
+
+## Packet writes to dense offsets and strided argument records
+
+Both collectors write all top-level comma offsets present in a token packet. One compresses byte indices before widening, while the other compresses word positions in groups of sixteen. The fixed local array covers zero through 64 separators. The argument-record output covers 87 widths through 4,096. Each width includes flat, nested, mixed and variadic invocations. Three seeds per build passed 12,000 protected-page scans each, checking both output fields and neighboring storage. Each timing is the median of the paired ratios on three seeds on the locked 9700X. Short sparse records still exceed parity.
+
+| Implementation | Output | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Compressed bytes | Strided argument records | 206/348 | 0.9689 | 1.9408 |
+| Compressed bytes | Local separator offsets | 238/260 | 0.6602 | 1.3134 |
+| Compressed words | Strided argument records | 0/348 | 1.7146 | 2.8678 |
+| Compressed words | Local separator offsets | 143/260 | 0.9820 | 1.3130 |
+
+[Counter samples, output comparisons, tests and measurement scripts](grouped-separator-writes.tar.xz)

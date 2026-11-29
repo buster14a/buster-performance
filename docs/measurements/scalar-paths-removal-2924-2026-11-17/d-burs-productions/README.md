@@ -981,3 +981,15 @@ The packed FMA and conversion grammar at `ae7e3ea62` produced the same strict Ti
 After main changed its canonical loop-unrolling IR, the old and new selectors were traced again on the same source fixtures. Across 99 functions the two traces agree on all 2,225 nodes, candidate ordering and selected indices. The parent independently produced the new ordered-choice digest `e39649049c339976`. The previous fixture had 2,229 nodes and digest `6afd555f95f5ac26`. Commit `54acd005d` adopted the regenerated fixture. Locally the selector passed 1,522,947 checks, the checker-driver shard passed 14,856 checks, and the fixture detected all four deliberate mutations. The timing table above belongs to the packed-rule revision before the fixture update.
 
 [Counter samples, output comparisons, tests and measurement scripts](packed-rules-and-current-ir.tar.xz)
+
+## Debug objects and hosted checks on the corrected selector
+
+The Release compiler at `54acd005dba586df115aada6a011c29f3c919601` and the parent `c1d531dc1` compiled Lua (34 files), SQLite (one amalgamation) and musl (1,336 files) with debug information and one lane. The default Tier 1 passes and `--tier1-passes=+all` each produced 1,371 identical objects and identical standard output and error, including warnings. All 28 hosted jobs selected for this change passed, including the fresh, incremental, failed and switched build regression. These are output comparisons on the cloud host. The 9700X measures process performance independently.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-current-objects.tar.xz)
+
+## Complete project plans after adding the packed floating rules
+
+The native Release compiler at `ae7e3ea62`, which adds the two packed floating-point grammar rules, reproduced 1,006,016 ordered candidate lists and winning rule indices across Lua, SQLite and musl, with the default and all Tier 1 passes. The parent dispatched 396,316 of these through maximal munch. All three projects also matched on 168,864,439 bytes of instruction-selection plans, 2,742 debug objects and both compiler streams. The candidates and selection plans were captured in separate instrumented binaries. The uninstrumented compiler is used for timing.
+
+[Counter samples, output comparisons, tests and measurement scripts](packed-fp-complete-plans.tar.xz)

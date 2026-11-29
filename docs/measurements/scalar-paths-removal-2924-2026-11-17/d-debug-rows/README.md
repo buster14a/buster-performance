@@ -51,3 +51,15 @@ Both variants write the DWARF function header and end-sequence together with the
 | framedeltas | 19/36 | 32/36 | 31/36 | 32/36 | 34/36 |
 
 [Counter samples, output comparisons, tests and measurement scripts](framed-line-programs.tar.xz)
+
+## Eight independent line sequences, empty frames and wide deltas
+
+The writer processes eight independent line sequences in parallel. Their size prefix determines every address relocation and output location. The second version emits a contiguous frame for empty sequences. The third handles one-to-five-byte unsigned PC and signed line operands in each lane. Each implementation passed its independent guarded output and relocation checks (4,800, 6,800 and 8,800 complete line programs, respectively). The 9700X replayed all 36 row counts in five shapes in three paired rounds. The table reports median candidate/parent tick ratios for one-row functions and the count at parity over all 180 cases. Multiple small multirow inputs still exceed parity.
+
+| Writer | Sizes at parity | Simple | Prologue | Occasional file change | Changing file | Wide operands |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Eight short functions | 161/180 | 0.729 | 0.679 | 0.649 | 0.613 | 3.027 |
+| Contiguous empty sequences | 166/180 | 0.731 | 0.677 | 0.652 | 0.621 | 2.995 |
+| Wide single-row operands | 166/180 | 0.740 | 0.683 | 0.664 | 0.638 | 0.469 |
+
+[Counter samples, output comparisons, tests and measurement scripts](grouped-independent-functions.tar.xz)

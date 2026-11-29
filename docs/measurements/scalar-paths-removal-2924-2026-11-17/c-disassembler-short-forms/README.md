@@ -327,3 +327,16 @@ The exact submitted image at `bab880d1a` and its stacked parent `51bdf42ff` were
 | Lua tables | +42.93% | +10.95% | +12.82% | +12.82% | +3.45% |
 
 [Counter samples, output comparisons, tests and measurement scripts](exact-parent-listing-placements.tar.xz)
+
+## Branch misses on short and repeated Lua listings
+
+Seven rotated rounds ran two fresh copies of each binary at the same code placement, using the submitted decoder, its exact stacked parent and a second copy of that parent as a control. The short Lua listings use fewer retired instructions and incur more branch misses and minor faults. Repeating the VM stream 96 times in the same process lowers total cycles despite additional misses. Median major page faults were zero for all builds on all four inputs. These medians identify the short-listing cost. They do not isolate the cost of an individual branch.
+
+| Listing | User cycles | Retired instructions | Branches | Branch misses | Minor faults, parent / PR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| empty | -0.75% | +0.96% | +1.17% | +2.26% | 76 / 75 |
+| ltable | +11.49% | -8.47% | +6.58% | +51.57% | 109 / 117 |
+| lvm | +7.90% | -5.76% | +7.06% | +53.72% | 105 / 117 |
+| repeated | -6.72% | -5.81% | +7.10% | +20.89% | 156 / 168 |
+
+[Counter samples, output comparisons, tests and measurement scripts](fresh-and-repeated-counters.tar.xz)
