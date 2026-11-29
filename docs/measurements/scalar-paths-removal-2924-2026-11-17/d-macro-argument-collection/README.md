@@ -243,3 +243,18 @@ The variant that finishes a packet with an overlapping four-field store reached 
 | tailbit | 606/608 | 0.69834 | 1.01831 |
 
 [Counter samples, output comparisons, tests and measurement scripts](overlapping-final-records.tar.xz)
+
+## Writing final argument records directly in both callers
+
+The 9700X comparison includes writing the complete argument records. The main reference accepts 796 of the 1,044 shapes, widths and caller layouts. The wider reference runs the same caller loops with the earlier expanded-capacity scanner. Each row below summarizes three paired seeds. The first implementation emits groups of three argument ranges. The second emits the first range of a packet using its first two separator positions before grouping the remaining ranges. Both cover dense commas and deep parentheses.
+
+| Implementation | Reference | At parity or faster | Median cycle ratio | Largest cycle ratio |
+| --- | --- | ---: | ---: | ---: |
+| three | main | 796/796 | 0.45524 | 0.85110 |
+| three | wide | 1043/1044 | 0.51300 | 1.00384 |
+| first | main | 796/796 | 0.49585 | 0.80806 |
+| first | wide | 1044/1044 | 0.56368 | 0.94682 |
+
+The timing harness in this run still has the older, larger scan-state declaration. A repeat uses the integrated compiler’s 12-byte declaration. The complete Release compiler with first-range emission passed the Clang-backed preprocessor suite (4,800 child runs), variadic macro tests through 4,095 separators in C17 and C23, and byte comparisons of output and diagnostics on 1,371 Lua, SQLite and musl sources. Independent protected-record tests detected seven deliberately incorrect changes in the integrated implementation. Complete command timings run separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](direct-range-packet-comparisons.tar.xz)

@@ -17,3 +17,15 @@ Release revision `b8bcd929d` names the first section in both GNU-assembled objec
 The ordinary link inputs contained 33 Lua objects, two SQLite objects and six musl objects. All 41 had terminated section-name tables, and none needed an LTO plugin. Together they contained 848 section headers. With one lane and eight lanes, the exact main compiler and revision `b8bcd929d` wrote byte-identical executables and linker streams in all six comparisons. Each executable also reproduced the external reference program’s output. Measurements on the 9700X run separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](six-checked-links.tar.xz)
+
+## Native section-name correctness and timing across 720 inputs
+
+Three 9700X guard sweeps each checked 46,080 objects. The diagnostic correction recovered the earliest matching plugin on all 3,008 objects where the previous default reader chose a later section. The two broader candidate readers handled all 30,720 former section-name fallbacks in each sweep. Both were slower than the exact reader in all 720 per-size comparisons. The diagnostic-only row compares the change in #3731 with the preceding default reader. Each ratio is the median of three paired seeds.
+
+| Change and reference | At parity or faster | Median cycle ratio | Largest cycle ratio |
+| --- | ---: | ---: | ---: |
+| Column gathers | 0/720 | 7.63496 | 9.94840 |
+| Header rows | 0/720 | 7.83975 | 10.38995 |
+| Diagnostic correction vs previous | 360/720 | 1.00002 | 1.10273 |
+
+[Counter samples, output comparisons, tests and measurement scripts](native-section-name-layouts.tar.xz)
