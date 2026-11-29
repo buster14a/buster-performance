@@ -351,3 +351,17 @@ The instrumented compiler reproduced all 771 exit statuses, outputs and diagnost
 | count | missing | 85 | 0 | 4 | 0 | 4 |
 
 [Counter samples, output comparisons, tests and measurement scripts](ordered-alias-collector-census.tar.xz)
+
+## Whole-project preprocessing with ordered argument diagnostics
+
+The native Release compiler for PR #3732 passed all 1,008 Clang comparisons, with 84 corrected diagnostic streams and unchanged preprocessed output. The native preprocessor suite ran 4,800 child oracles, including all 24 raw-error fixtures. The fix and a separate compiler that also collects file-backed macro aliases each reproduced main’s output and diagnostics on 34 Lua files, SQLite and 1,336 musl files.
+
+Each table cell gives the median paired change in user cycles over five rounds of four complete processes per binary label on the exclusive 9700X. Each build ran under two labels. A pair’s ratio divides the sum of the two candidate medians by the sum of the two reference medians.
+
+| Compiler | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| Diagnostic order | +0.193% | +0.572% | +0.193% |
+| Diagnostic order and file-backed aliases | -0.641% | -1.012% | -0.045% |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](native-ordered-diagnostics-and-aliases.tar.xz)
