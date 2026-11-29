@@ -178,3 +178,16 @@ The two gather origins that passed the 720-cell width sweep reproduced all per-p
 | signorigin | tier1 | +0.240% | +0.321% | +0.270% |
 
 [Counter samples, output comparisons, tests and measurement scripts](gather-origin-compilers.tar.xz)
+
+## Sparse operand columns and packed value IDs
+
+The sparse fixture checked all result columns, surrounding rows and extra-operand ownership. Ninety lengths, four opcode distributions and two map extents produced 720 paired cases per method on the locked 9700X. The existing classifier passed in every case. Sparse third-column handling and packed value IDs each missed three sizes, and raw value columns missed thirty.
+
+| Method | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Existing extra-operand classification | 720/720 | 0.74617 | 0.97988 |
+| Sparse third column | 717/720 | 0.72349 | 1.00148 |
+| Raw value columns | 690/720 | 0.71506 | 1.02245 |
+| Packed value IDs | 717/720 | 0.68930 | 1.00156 |
+
+[Counter samples, output comparisons, tests and measurement scripts](sparse-value-columns.tar.xz)

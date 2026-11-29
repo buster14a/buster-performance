@@ -63,3 +63,24 @@ The writer processes eight independent line sequences in parallel. Their size pr
 | Wide single-row operands | 166/180 | 0.740 | 0.683 | 0.664 | 0.638 | 0.469 |
 
 [Counter samples, output comparisons, tests and measurement scripts](grouped-independent-functions.tar.xz)
+
+## Leading advances and irregular line units
+
+Five line writers passed their protected output, relocation and sizing comparisons. The first workload uses 128 functions per unit at each of 36 row counts and five line shapes. The second varies function count from 1 through 128, row count from 0 through 257 and includes irregular function lengths and wide line deltas. All 819 mixed-unit outputs matched in every seed. Ratios are medians of three paired 9700X measurements.
+
+| 128 functions per unit | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| `sizedrows` | 172/180 | 0.48313 | 1.29317 |
+| `groupfunctions` | 128/180 | 0.68674 | 2.85170 |
+| `secondline` | 175/180 | 0.53480 | 1.20254 |
+| `firstadvance` | 177/180 | 0.49276 | 1.07847 |
+| `splitadvance` | 178/180 | 0.48870 | 1.05678 |
+
+| Variable function counts | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| `firstadvance` | 657/819 | 0.74960 | 1.68762 |
+| `splitadvance` | 654/819 | 0.74738 | 1.68762 |
+
+The integrated first-advance compiler also reproduced all 2,742 debug objects and both compiler streams on Lua, SQLite and musl across two tiers. The pinned Release build, baked-table check and debug writer tests passed locally. The local external-consumer run failed its GDB checks and skipped perf. Neither tool is installed in that workspace.
+
+[Counter samples, output comparisons, tests and measurement scripts](wide-and-irregular-line-units.tar.xz)

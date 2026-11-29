@@ -128,3 +128,14 @@ The submitted Release compiler at `23f8f0b321cdc8faaa0f2de9d452786d9e9cd1c2` mat
 The frozen refinement suite passed all 37 fixtures at all 64 source offsets. The mixed LFCR/CRLF fixture caught an omitted second newline. The packet-boundary trigraph fixture caught both the removal of the mask’s high bit and a lost literal prefix. Each mutation was compiled separately and the unchanged suite passed as a control. The 9700X runs the whole-process and per-width timing tests separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-identifier-objects.tar.xz)
+
+## Numeric escapes in the longest submitted identifier
+
+The exact sources of `23f8f0b32` and parent `c1d531dc1` each passed 39,843 guarded name and forced-collision checks per seed. On the locked Ryzen 7 9700X the 65,536-byte input with a physical line splice among the four digits of a numeric universal character name missed parity in both operations. All other 539 width-and-spelling pairs passed for both. The table uses the median of the paired cycle ratios across seeds 1, 133 and 789.
+
+| Operation | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Repeated lookup | 539/540 | 0.67184 | 1.01136 |
+| Insertion batch | 539/540 | 0.64465 | 1.00289 |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-key-exact-widths.tar.xz)

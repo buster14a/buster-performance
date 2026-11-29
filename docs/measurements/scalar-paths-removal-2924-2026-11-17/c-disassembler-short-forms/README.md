@@ -340,3 +340,24 @@ Seven rotated rounds ran two fresh copies of each binary at the same code placem
 | repeated | -6.72% | -5.81% | +7.10% | +20.89% | 156 / 168 |
 
 [Counter samples, output comparisons, tests and measurement scripts](fresh-and-repeated-counters.tar.xz)
+
+## Real decoder routes and complete compilation across four placements
+
+The exact stacked parent, submitted decoder and unchanged control ran 24 fresh compiler processes per build and round (four code placements, two copies and three runs). The table gives the user-cycle changes against the parent in each of three rounds.
+
+| Compilation | PR | Unchanged control |
+| --- | --- | --- |
+| lua | +0.099%, +0.141%, +0.103% | +0.086%, +0.134%, +0.055% |
+| sqlite | +0.003%, -0.016%, +0.141% | +0.057%, -0.133%, -0.096% |
+
+A separate route census decoded three complete raw streams in 256-instruction batches. The last column counts instructions that used either a direct placed-field recipe or the trailing operand recipe.
+
+| Lua file | Instructions | Bytes | Direct or trailing recipe |
+| --- | ---: | ---: | ---: |
+| lvm | 9,055 | 35,311 | 4,499 |
+| lcode | 7,433 | 26,600 | 4,850 |
+| ltable | 2,507 | 8,256 | 1,229 |
+
+Two follow-up implementations share the final row write and move the recipe unpacker out of line, respectively. Both reproduced every decoded field, count, consumed length and status for 210,501 protected slices, covering three input extents at every byte offset.
+
+[Counter samples, output comparisons, tests and measurement scripts](real-routes-and-compilations.tar.xz)

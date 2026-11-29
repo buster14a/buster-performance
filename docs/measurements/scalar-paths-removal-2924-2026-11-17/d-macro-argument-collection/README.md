@@ -154,3 +154,16 @@ Both collectors write all top-level comma offsets present in a token packet. One
 | Compressed words | Local separator offsets | 143/260 | 0.9820 | 1.3130 |
 
 [Counter samples, output comparisons, tests and measurement scripts](grouped-separator-writes.tar.xz)
+
+## Grouped parenthesis depths and expanded field stores
+
+Within each 64-token packet, eight groups of eight maintain their own parenthesis prefix sums. The second implementation populates four strided argument fields per store. Each of two candidates and the parent passed 12,000 guarded scans on each of three seeds. Four invocation shapes cover up to 4,096 separators in the argument-record output and up to 64 in the local offset array. The 9700X still measured losses on short lists.
+
+| Method | Output | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Grouped depth | Argument records | 274/348 | 0.90637 | 1.95024 |
+| Grouped depth | Local offsets | 240/260 | 0.64301 | 1.38225 |
+| Strided field expansion | Argument records | 323/348 | 0.77026 | 1.35664 |
+| Strided field expansion | Local offsets | 238/260 | 0.65421 | 1.38164 |
+
+[Counter samples, output comparisons, tests and measurement scripts](grouped-depth-prefixes.tar.xz)

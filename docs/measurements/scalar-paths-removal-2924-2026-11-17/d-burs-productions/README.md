@@ -993,3 +993,18 @@ The Release compiler at `54acd005dba586df115aada6a011c29f3c919601` and the paren
 The native Release compiler at `ae7e3ea62`, which adds the two packed floating-point grammar rules, reproduced 1,006,016 ordered candidate lists and winning rule indices across Lua, SQLite and musl, with the default and all Tier 1 passes. The parent dispatched 396,316 of these through maximal munch. All three projects also matched on 168,864,439 bytes of instruction-selection plans, 2,742 debug objects and both compiler streams. The candidates and selection plans were captured in separate instrumented binaries. The uninstrumented compiler is used for timing.
 
 [Counter samples, output comparisons, tests and measurement scripts](packed-fp-complete-plans.tar.xz)
+
+## Per-size performance with the corrected canonical fixture
+
+Commit `54acd005d` and its exact parent `c1d531dc1` ran on the locked 9700X after incorporating the new canonical IR fixture. Each row covers 15 widths and three IR shapes. Ratios are medians of three paired runs at each size. Complete emission includes selection, liveness, allocation, frame planning, branch sizing and encoding.
+
+| Phase | Unit | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Selection | TSC ticks | 45/45 | 0.93615 | 0.96079 |
+| Selection | Nanoseconds | 45/45 | 0.93615 | 0.96080 |
+| Complete | TSC ticks | 45/45 | 0.97126 | 0.99674 |
+| Complete | Nanoseconds | 45/45 | 0.97126 | 0.99674 |
+
+The preceding packed-rule revision `ae7e3ea62` also finished six native suites. At each of three seeds the pipeline completed 1,088 native and 1,088 Clang executions with zero failures.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-selector-widths.tar.xz)
