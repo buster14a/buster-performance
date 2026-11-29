@@ -511,3 +511,20 @@ Commit `748039f96` reproduced all 2,742 Lua, SQLite and musl objects and both co
 | tier1 | musl | +0.292% | +0.168% |
 
 [Complete compiler counters, object digests and commands](copied-record-project-compiles.tar.xz)
+
+## Complete compilation of forward branches at both tiers
+
+Six generated C functions per source contain conditional exits and forward targets at distances of seven and twenty-nine source blocks. All three inputs compiled at both tiers. Main and the PR emitted identical objects, output and diagnostics in each case. For every object, a separate C driver checked the result across 4,096 inputs against GCC. The sizes in the timing table give blocks per function.
+
+Three locked rounds timed four fresh processes per executable alias and workload on a single 9700X core. The experiment created two new verified copies of each compiler in every round, rotated all three builds through every position, and included the unchanged timing driver under two labels. The tables give geometric means of paired round ratios against the fresh baseline copies. The final column reports the full range of the candidate’s three cycle changes.
+
+| Workload | Elapsed time | User cycles | Retired instructions | Driver baseline cycles | Candidate cycle range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tier 0 8 blocks | +8.131% | -1.324% | -0.035% | -4.408% | -5.269% to +5.520% |
+| Tier 0 64 blocks | -21.117% | +0.202% | -0.022% | +0.039% | -0.087% to +0.575% |
+| Tier 0 256 blocks | -9.902% | +0.253% | -0.024% | -0.140% | +0.099% to +0.563% |
+| Tier 1 8 blocks | -1.812% | +1.301% | -0.010% | +1.115% | +0.019% to +2.561% |
+| Tier 1 64 blocks | -0.220% | -0.142% | -0.004% | +0.367% | -0.341% to +0.035% |
+| Tier 1 256 blocks | +19.580% | +0.350% | -0.004% | +0.087% | -0.122% to +1.188% |
+
+[Counter samples, output comparisons, tests and measurement scripts](full-forward-branch-inputs.tar.xz)

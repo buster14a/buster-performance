@@ -146,3 +146,25 @@ On revision `24b7d7241`, each round used the compiler harness’s overall median
 | tier1-sqlite | -0.028% | -0.091% | -0.115% | -0.091% | -0.051% |
 
 [Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3683.tar.xz)
+
+## Complete compilations with naturally exhausted record-member indexes
+
+Four valid C17 translation units exercise member access through nested anonymous structs using the production compiler’s default capacities. An instrumented compiler counted every requested access on the exhausted-index route. The production index-building function has identical source in that instrumented revision and both timed compiler trees. The main and PR compilers emitted identical debug objects and diagnostics. The independently compiled GCC program and both objects linked with the same typed C driver all returned the expected field sums.
+
+| Nesting depth | Fields | Queries routed to the walk | Visited member rows in the baseline |
+| ---: | ---: | ---: | ---: |
+| 16 | 257 | 64 | 9,347 |
+| 32 | 513 | 96 | 27,333 |
+| 64 | 1,025 | 192 | 110,729 |
+| 96 | 257 | 256 | 57,242 |
+
+Three locked rounds timed four fresh processes per executable alias and workload on a single 9700X core. The experiment created two new verified copies of each compiler in every round, rotated all three builds through every position, and included the unchanged timing driver under two labels. The tables give geometric means of paired round ratios against the fresh baseline copies. The final column reports the full range of the candidate’s three cycle changes.
+
+| Workload | Elapsed time | User cycles | Retired instructions | Driver baseline cycles | Candidate cycle range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| d16-w257-u64 | +52.582% | +0.680% | -7.586% | -3.002% | -3.616% to +5.866% |
+| d32-w513-u96 | +29.967% | +1.854% | -11.018% | -2.210% | -0.296% to +4.710% |
+| d64-w1025-u192 | +7.383% | -4.958% | -16.689% | -6.185% | -7.830% to -1.216% |
+| d96-w257-u256 | +3.560% | +13.143% | -7.559% | +0.037% | +10.069% to +15.085% |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-default-capacity-inputs.tar.xz)
