@@ -290,6 +290,49 @@ utilize the full core power"). What the one thread does not use, and two ways ar
   six tokens or more that repeat hold 14.3% of the tokens. A memo of whole lines would reuse the statements that
   are already the cheapest. Not built.
 
+## Wide statements: built, run, measured, not landed
+
+`results/wide/`. The owner's question: "have you tried to simd away the mispredictions? you get wide computing plus
+branchless". Not in the generator until this. Two measurements and a build:
+
+- **The pot** (`pot.log`, `scripts/pot.patch`, `scripts/pot.sh`: a time-stamp reading around each outermost run of
+  today's expression compiler, classed by the tokens it took; five processes). The expression compiler is 28% of the
+  process: 360 K of the stream's 716 K tokens at 33 to 44 ticks a token. Expression statements made only of names,
+  integer constants, members, calls, `=` and `+ - & ^ |`: 15,435 statements, 100,882 tokens, 6.9%; with every plain
+  operator: 7,095 more, 66,674 tokens, 5.2%; conditions, returns and initializers of the same kinds: 8.0%; the rest
+  (casts, strings, `sizeof`, `?:`): 8.2%. (The readings themselves cost: the timed build is 69.9 M cycles for 64.2 M.)
+  `regular-statements.txt` (`scripts/regular-statements.py`): by kinds alone, 55% of the body tokens are in
+  statements and heads of plain tokens, 63% with `&&` and `||`.
+- **The build** (`scripts/wide-v0.patch`, on buster `8ccf1012d`): `c_tape_wide.c`, tried at each expression statement
+  before `tape_cc_expr`. A statement's 64 tokens are classed by one `vpermi2b`; masks give its `;`, whether every
+  token is plain, where an operand is expected and whether one stands there, the call's parentheses and the members'
+  names; then code that knows the shape (`lvalue = expression;`, `lvalue op= expression;`, `f(arguments);`,
+  `lvalue = f(arguments);`) compiles it with no operator stack and no jump on a token's kind, the right side first
+  into rax, the left side's pointers through r10. Its code differs from today's and is as good or shorter.
+  `taken-and-refused.txt`: it takes 13,898 of sqlite3.c's 26,400 expression statements, 87,078 tokens; 7,925 are
+  refused for a token of another kind (`[` 3,012, `*` 1,319, a string 815, `sizeof` 378, `++` 338, ...), 1,837 for a
+  unary operator or a grouping, 1,140 for no `;` in 64 tokens (72,960 tokens: the long ones), 695 by names or types.
+  `gates.log`: `test-tape`, the own programs, c-testsuite's 212, sqlite's four scripts in both configurations, the
+  windows of 1, 7 and 100 tokens the same object, 60 fuzz seeds: all pass.
+- **The sweep** (`sweep-w.log`, eight placements, 16 readings a build; w0 is the same sources without the call):
+
+  | | user cycles, mean (least to most) | instructions | mispredicted |
+  | --- | ---: | ---: | ---: |
+  | w0 | 64.278 M (63.772 to 67.273) | 161.361 M | 774.4 K |
+  | w1, the wide statements | 65.949 M (65.280 to 69.610) | 163.551 M | 776.4 K |
+
+  **1.7 M cycles more.** By function (`prof-w0.log`, `prof-w2.log`, w2 the same with its entry out of line):
+  `tape_cc_expr` 12.31% to 9.68%, `tape_cc_call` 3.48% to 2.41%, `tape_cc_store` 1.88% to 1.23%, `tape_cc_reduce`
+  2.50% to 2.01%, about 5.2% in all, 3.3 M cycles; `tape_wide_statement` 4.28%, `tape_wide_chain` 1.53%,
+  `tape_cc_load_into` 0.4% more: 6.2%, 4.1 M. `annotate-w2.log`: no instruction of it stands out; it is some 300
+  instructions a statement.
+- **Why.** The statements masks can class are the plain ones, and for those today's path already costs 237 cycles a
+  statement with few mispredictions (the statement-shape tier found the same); the work a token asks for (a
+  binding, a member's lookup, the classes, an instruction's bytes) is the same either way, and masks don't do it.
+  The mispredictions are in the statements that need the general expression compiler. A path that pays would have
+  to do the same work in a third of the instructions for the plain statements, or take the general grammar without
+  a jump; this build does neither.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
