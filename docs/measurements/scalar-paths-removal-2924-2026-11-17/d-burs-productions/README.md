@@ -1076,3 +1076,15 @@ The five-round extraction for production revision `54acd005d` had found increase
 | All passes | -0.106% | -0.063% | -0.000% | -0.031% |
 
 [Counter samples, output comparisons, tests and measurement scripts](paired-musl-controls.tar.xz)
+
+## Source selection across the complete musl corpus
+
+The source-selector benchmark on commit `537f22c89` handled all 235,334 IR instructions in 2,756 functions across 1,336 musl files. The grammar matched 235,334 nodes compared with 184,644 on main. Both compilers reported zero mismatches or uncovered nodes. Three paired runs measured 1.548% fewer user cycles per IR instruction and 1.291% fewer retired instructions per IR instruction. Each measurement used a Release binary under the Ryzen 9700X exclusive lock.
+
+| Round | Parent cycles/IR | Candidate cycles/IR | Parent instructions/IR | Candidate instructions/IR |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 383.67 | 379.01 | 982.54 | 969.86 |
+| 2 | 383.78 | 377.84 | 982.54 | 969.86 |
+| 3 | 387.59 | 377.58 | 982.54 | 969.86 |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-musl-selector.tar.xz)

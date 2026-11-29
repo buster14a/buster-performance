@@ -238,3 +238,9 @@ Commit `cc477e1bc` compacts complete direct LF, CR, CRLF and LFCR splices in an 
 The independent comparisons matched 480,000 bounded identifier keys and 1,920,000 guarded Unicode reader cases. The integrated Release build passed the 39 permanent fixtures at every alignment, 50,570 generated spellings, four lexer modes at 200,000 fuzz inputs each and Clang comparisons for 1,184 numeric and 1,536 mixed macro expansions. The tests detected all three mutations of newline removal and hashing. Lua, SQLite and musl produced 2,742 byte-identical debug objects and matching compiler output and diagnostics against main across both tiers. Paired process timings on the 9700X run separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](short-splice-packet-native.tar.xz)
+
+## Native identifier tests and debug objects in matching build directories
+
+On `cc477e1bc`, the 9700X reproduced all 2,742 debug objects and both output streams across two compiler tiers. This replay compiled the parent and revision in the same directory for each workload. The original native Lua check compared hashes obtained in different directories. DWARF embedded those two paths in `DW_AT_comp_dir`. Recompiling the same file in the historical directory reproduced the archived parent hash, and the full replay reproduced the original revision hashes. All three refinement seeds, the four lexer modes, 1,536 mixed and 1,184 numeric macro spellings in each dialect and trigraph setting, and the baked tables passed. All 22 hosted checks that ran on the submitted commit passed.
+
+[Counter samples, output comparisons, tests and measurement scripts](native-identifier-matched-working-directories.tar.xz)

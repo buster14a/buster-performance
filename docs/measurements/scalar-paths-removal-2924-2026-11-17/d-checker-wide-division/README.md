@@ -204,3 +204,18 @@ The borrowed compiler reproduced all 2,746 debug objects across both tiers and a
 | tier1 | -26.658% | -24.936% | +0.107% | +0.086% | +0.296% |
 
 [Typed inputs, implementations, complete native samples, compiler checks and reproduction commands](typed-wide-fold-costs.tar.xz)
+
+## Complete compilations at four executable placements
+
+On revision `639389b4e`, each round used the compiler harness’s overall median of 24 fresh process measurements per label across four linker placements and two binary copies. The unchanged control used all four parent placements. Each column reports the cycle change from the same round’s parent median. The last two columns take the median of the three round ratios.
+
+| Configuration | Round 1 | Round 2 | Round 3 | Candidate median | Parent control median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| tier0-lua | -0.225% | -0.048% | -0.298% | -0.225% | -0.030% |
+| tier0-musl | -0.310% | -0.237% | +0.306% | -0.237% | -0.070% |
+| tier0-sqlite | +0.794% | -0.442% | +0.235% | +0.235% | +0.740% |
+| tier1-lua | -0.197% | -0.292% | -0.203% | -0.203% | -0.069% |
+| tier1-musl | -0.185% | +0.204% | +0.197% | +0.197% | -0.026% |
+| tier1-sqlite | -0.158% | -0.317% | -0.107% | -0.158% | +0.044% |
+
+[Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3684.tar.xz)

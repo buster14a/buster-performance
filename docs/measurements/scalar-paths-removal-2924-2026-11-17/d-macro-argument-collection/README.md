@@ -230,3 +230,16 @@ Retaining the first packet’s depth and separator positions reached parity in 6
 | Retain first packet, shifted record fields | 596/608 | 0.72775 | 1.07512 |
 
 [Counter samples, output comparisons, tests and measurement scripts](resumed-first-packet-native.tar.xz)
+
+## Storing all four separator fields at the end of a packet
+
+The variant that finishes a packet with an overlapping four-field store reached parity on all 608 isolated native comparisons, across flat, nested, mixed-depth and variadic invocations, with separate contiguous and argument-record destinations. Median cycles fell 26.97% against the expanded-capacity reference scan. The largest ratio was 0.97675. The reference already supports the wider separator range. This comparison measures the scanner only. Complete preprocessing against main is measured separately. All candidates passed the arbitrary and protected output checks through 4,096 separators.
+
+| First-packet writer | At parity | Median cycle ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| frontfour | 606/608 | 0.73678 | 1.01346 |
+| bitranks | 607/608 | 0.73227 | 1.01102 |
+| lastfour | 608/608 | 0.73031 | 0.97674 |
+| tailbit | 606/608 | 0.69834 | 1.01831 |
+
+[Counter samples, output comparisons, tests and measurement scripts](overlapping-final-records.tar.xz)
