@@ -97,3 +97,20 @@ The line writer packs two rows into eight 64-bit fields, with a file change, add
 | `paircount` | 735/819 | 0.52591 | 1.64414 |
 
 [Counter samples, output comparisons, tests and measurement scripts](paired-variable-dwarf-fields.tar.xz)
+
+## Partial groups of DWARF functions with no rows
+
+The writer compresses adjacent empty sequences with one- or two-byte address advances, including groups smaller than eight functions. Protected function and relocation arrays confirmed 7,776 count, address and byte comparisons for the inline and out-of-line empty-sequence helper. The count-plus-paired-rows implementation matched 21,600 guarded line programs. The independent complete mixed-program gate still favors the previous paired-row candidate (735/819). For one empty function the extra packet setup approximately doubles the total writer time on the native host.
+
+| Writer | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Empty sequences | 622/819 | 0.78302 | 2.16564 |
+| Empty sequences with paired row counts | 708/819 | 0.54684 | 2.10180 |
+
+[Counter samples, output comparisons, tests and measurement scripts](partial-empty-line-sequences.tar.xz)
+
+## Native GDB source breakpoints and sampled call chains
+
+The unchanged compiler and the integrated first-address-advance writer each passed all eight GDB and perf configurations. Single- and two-unit programs preserved the source breakpoint, the three-frame backtrace, sampled DWARF call chains and source lines. The test also compared linked debug sections for the GNU and LLVM linkers. Both complete native commands exited with status zero.
+
+[Counter samples, output comparisons, tests and measurement scripts](native-dwarf-consumers.tar.xz)

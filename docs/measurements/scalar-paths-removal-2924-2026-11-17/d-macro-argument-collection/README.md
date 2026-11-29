@@ -167,3 +167,16 @@ Within each 64-token packet, eight groups of eight maintain their own parenthesi
 | Strided field expansion | Local offsets | 238/260 | 0.65421 | 1.38164 |
 
 [Counter samples, output comparisons, tests and measurement scripts](grouped-depth-prefixes.tar.xz)
+
+## Building raw argument endpoints from strided token bytes
+
+The candidates form the low bytes of four argument end fields directly from ranked separator positions. The native guard checked argument counts through 4,096 across all three implementations and seeds. For four operand shapes, both variants reached parity on 555 of 608 independent record and local-array cases. Remaining losses included one top-level separator.
+
+| Implementation | Destination | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Permuted ranks | Records | 318/348 | 0.81870 | 1.40166 |
+| Permuted ranks | Local separators | 237/260 | 0.68593 | 1.35922 |
+| Permuted masks | Records | 318/348 | 0.81479 | 1.40107 |
+| Permuted masks | Local separators | 237/260 | 0.68367 | 1.35922 |
+
+[Counter samples, output comparisons, tests and measurement scripts](strided-source-field-packets.tar.xz)

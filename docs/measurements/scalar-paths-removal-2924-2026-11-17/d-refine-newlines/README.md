@@ -49,3 +49,24 @@ Commit `1f2b21266` applies the qualified newline gather to parent `c1d531dc1`. A
 Two further source-window experiments check opening markers and final newlines together. Both passed 1,040 complete token-step oracle comparisons in each of three seeds, with protected token columns and source ends. This entry records their semantic checks.
 
 [Counter samples, output comparisons, tests and measurement scripts](current-main-debug-objects.tar.xz)
+
+## Preceding bytes in isolation and in a complete token step
+
+The submitted kernel at `1f2b21266` reached parity with its exact parent `c1d531dc1` at all lane counts, strides and source extents. Three sweeps each included nine interleaved rounds per cell. A second sweep varied the token positions between two separated clusters and evenly spaced positions. Every kernel checked each lane against the source bytes.
+
+A separate three-seed gate exercised the caller with token columns and source bytes ending immediately before protected pages. All four implementations returned the expected leading-space masks. The submitted caller lost at short token counts when tokens were 130 to 139 bytes wide. At two tokens with trigraphs disabled the median ratio was 8.84318. This input reads a partial column immediately before a protected page.
+
+| Operation | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Submitted, isolated lookup | 336/336 | 0.56290 | 0.95307 |
+| Submitted, complete token step | 844/1040 | 0.79843 | 8.84318 |
+| Check both ends of each gap | 429/1040 | 1.03090 | 8.22851 |
+| Check both ends and adjacent newlines | 437/1040 | 1.02648 | 8.74545 |
+| Submitted, even spacing | 336/336 | 0.56109 | 0.90301 |
+| 16-byte source regions, even spacing | 274/336 | 0.70115 | 1.75486 |
+| 64-byte source regions, even spacing | 273/336 | 0.70077 | 1.75391 |
+| Submitted, two clusters | 336/336 | 0.56455 | 0.90301 |
+| 16-byte source regions, two clusters | 336/336 | 0.42359 | 0.90604 |
+| 64-byte source regions, two clusters | 336/336 | 0.45307 | 1.00000 |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-kernels-and-token-steps.tar.xz)

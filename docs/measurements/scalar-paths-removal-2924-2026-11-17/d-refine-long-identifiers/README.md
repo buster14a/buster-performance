@@ -162,3 +162,17 @@ Two readers compact hexadecimal digits across backslash-newline pairs and preser
 The complete direct-digit build matched 2,742 debug objects and both compiler streams for Lua, SQLite and musl at two tiers. Three refinement seeds, four 200,000-input lexer runs and 1,536 Clang-backed macro expansions per configuration in sixteen configurations passed. This entry covers correctness. The exact-source interner sweep records speed separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](translated-numeric-escape-oracles.tar.xz)
+
+## Native lexer and Clang checks on the submitted identifier keys
+
+At `23f8f0b32`, all three native refinement seeds passed 37 fixtures at 64 offsets, 50,570 equivalence spellings, 20,000 randomized inputs and 9,600 protected ends per seed. Four native lexer runs each compared 200,000 randomized inputs with and without digit separators. In C17 and C23, with trigraphs enabled or disabled, Clang and the submitted preprocessor agreed on all 1,536 expanded values in every tested window configuration.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-native-lexer-and-clang.tar.xz)
+
+## Reusing the translated backslash position for identifier escapes
+
+The key builder has already translated each leading backslash and knows its complete physical width. Passing that end to the UCN reader avoids translating it twice. Each of two candidates matched 1,920,000 protected reader outcomes. The complete interner matched its parent for 480,000 comparisons across the two candidates, including malformed spellings and trigraphs. The simpler compiler passed three refinement seeds, four lexer modes and all 2,742 debug objects and streams. Three deliberately wrong reader positions or loose-name choices were caught.
+
+Clang verified 1,536 identifier alias expansions and a separate 1,184-spelling set that places splices before, within and after fixed-width escapes. Each set passed sixteen compiler configurations. These are cloud correctness results. The locked native interner measures the complete lookup and insertion performance independently.
+
+[Counter samples, output comparisons, tests and measurement scripts](reuse-translated-backslash.tar.xz)
