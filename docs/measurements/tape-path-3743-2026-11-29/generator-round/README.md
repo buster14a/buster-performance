@@ -345,6 +345,42 @@ event, 691,189 tokens, 284,270 names; 55,315 blocks of skipped groups (3,482,457
 there. So the lexer is about 40 instructions a token before its names and 42 a name, and a skipped block about 130
 instructions (19,926 of them take the plain way, 11,186 are inside comments, the rest the full masks).
 
+## The front and the kernel taken toward their floors: two changes built, neither lands
+
+`results/front-floor/`. The owner's go-ahead for "the front to its floor, then the kernel". What was built and
+measured on buster `8ccf1012d` (`scripts/front-skip-names.patch` has both changes):
+
+- **Skipped groups** (`skip-blocks.txt`): of the 24,203 blocks that take the scan's general way, 12,535 hold nothing
+  but comments' edges. s1 gives those a way of their own (the comments' mask and the line's carry, a subset of the
+  general way's arithmetic; the front's gates and the skip fuzzers pass).
+- **The names' loop**: in the lexer it reloads four pointers from the stack for each name, because the rare names'
+  calls sit in the same function. s3 is s1 with the lookups in two loops: a first one in a function of its own that
+  calls nothing and has no jump on a name (a name of 16 bytes or fewer found in its pair of slots is written; any
+  other goes on a list), a second for the listed names (the gates pass; a new name keeps its id).
+
+  | sweep | build | user cycles, mean (least to most) | instructions | mispredicted |
+  | --- | --- | ---: | ---: | ---: |
+  | s | s0, the base | 63.979 M (63.747 to 64.288) | 161.361 M | 774.5 K |
+  | s | s1, the comments' way in skipped groups | 63.953 M (63.658 to 64.535) | 160.300 M | 777.9 K |
+  | t | s0 | 64.210 M (63.792 to 65.364) | 161.361 M | 774.6 K |
+  | t | s1 | 63.936 M (63.612 to 64.434) | 160.300 M | 777.7 K |
+  | t | s3, and the names in two loops | 64.660 M (64.447 to 65.184) | 163.364 M | 768.0 K |
+
+  s1: 1.06 M instructions fewer, 3.3 K mispredictions more (one more way a block can go), 0.03 and 0.27 M cycles
+  less in the two sweeps: not told from nothing. s3: 9.7 K mispredictions fewer and 3.06 M instructions more (every
+  name through the first loop, 18.6 K of them again through the second, the selects), 0.72 M cycles more. Neither
+  lands.
+- **The kernel** (`kern-w0.log`, `scripts/kern.sh`): 5.14 M cycles a compile, 926 page faults. By symbol:
+  `clear_page_erms` 11.3%, `_raw_spin_lock` 5.8%, `unmap_page_range` 4.4%, `next_uptodate_folio` 4.2% and nothing
+  else above 2.6%. By address: about 146 faults are the source's mapping (sixteen pages a fault), 60 the program's own
+  pages, and some 670 are fresh base pages spread over more than fifteen spans: the generator's declarations 123,
+  the object's tables at the end 111, the types 80, the members' tables 96, the symbols 77. Each span is a
+  reservation of its own, so their touched pages cannot share a huge page; making each a huge span saves a sixth of
+  a page fault's worth each (a huge page costs what 62 base pages do). No change found that is worth more than
+  0.2 M cycles.
+- **The lexer's blocks**: about 300 instructions a block of which 86 read or write the stack (22 vector compares,
+  24 mask moves); no part of it is large (`../front-instructions/`). Not changed.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build

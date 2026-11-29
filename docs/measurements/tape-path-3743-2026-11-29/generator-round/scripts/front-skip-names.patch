@@ -1,0 +1,852 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 7d459ce75..7d750a047 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -363,6 +363,7 @@ struct TapeFront
+     uint32_t* number_places;   // and its numbers'
+     uint32_t* word_tokens;     // the tokens of the names, in order,
+     uint32_t* number_tokens;   // and of the numbers
++    uint32_t* name_slow;         // the names of a call that its first loop left to the second: their numbers in the call's list
+     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+     bool literal_retracted;    // the last literal took its prefix's identifier back
+     uint32_t raw_pos;          // the next raw token to resolve
+@@ -1811,7 +1812,8 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
+         F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
+         F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+-        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
++        F->name_slow = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
++        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && F->name_slow != NULL && capacity < (UINT64_C(1) << 30);
+         F->word_capacity = ok ? (uint32_t)capacity : 0;
+     }
+     return ok;
+@@ -1868,6 +1870,231 @@ static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, c
+ #define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
+ #define BUSTER_FRONT_MARK_NUMBER BUSTER_FRONT_CODE_DIGIT  // a number's before its conversion
+ 
++// The lexer's first loop over a call's names (front_lex_words_core has the second): a function that calls nothing, so
++// that everything it reads stays in a register from one name to the next.
++typedef struct FrontNames FrontNames;
++struct FrontNames
++{
++    const uint8_t* text;
++    const uint32_t* names;        // a start and an end for each name
++    const uint32_t* word_tokens;  // each name's token
++    const TapeSlot* slots;
++    uint8_t* kinds;
++    uint32_t* data;
++    uint32_t* slow;               // the names left to the second loop
++    const FrontMacro* macros;
++    const uint32_t* macro_of;
++    uint32_t count;
++    uint32_t slot_mask;
++};
++
++static inline __attribute__((always_inline)) uint32_t front_names_first_core(const FrontNames* job, const bool line_mode)
++{
++    const uint8_t* const text = job->text;
++    const uint32_t* const names = job->names;
++    const uint32_t* const word_tokens = job->word_tokens;
++    const TapeSlot* const slots = job->slots;
++    uint8_t* const kinds = job->kinds;
++    uint32_t* const data = job->data;
++    uint32_t* const slow = job->slow;
++    const uint32_t count = job->count;
++    const uint32_t slot_mask = job->slot_mask & ~1u;
++    uint32_t slow_count = 0;
++    for (uint32_t k = 0; k < count; k += 1)
++    {
++        const uint8_t* const q = text + names[k * 2u];
++        const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
++        const uint32_t index = word_tokens[k];
++        const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
++        const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
++        const TapeSlot* const pair = slots + (hash & slot_mask);
++        const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
++        const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
++        const TapeSlot* const slot = pair + (differs_first != 0);
++        const uint32_t found = (uint32_t)((differs_first == 0) | (differs_second == 0)) & (uint32_t)(length <= 16u);
++        uint32_t slot_kind = slot->kind;
++        uint32_t slot_data = slot->data;
++        if (line_mode)
++        {
++            slot_data = slot->id;
++            if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0 && found != 0)
++            {
++                slot_kind = job->macros[job->macro_of[slot_data]].saved_kind;
++            }
++        }
++        slow[slow_count] = k;
++        slow_count += found ^ 1u;
++        kinds[index] = (uint8_t)slot_kind;
++        data[index] = slot_data;
++    }
++    return slow_count;
++}
++
++static __attribute__((noinline)) uint32_t front_names_first_text(const FrontNames* job)
++{
++    return front_names_first_core(job, false);
++}
++
++static __attribute__((noinline)) uint32_t front_names_first_line(const FrontNames* job)
++{
++    return front_names_first_core(job, true);
++}
++
++// What a call of the lexer does once its blocks are done, in a function of its own so that these loops' values have
++// registers (inside the lexer every one of them was kept on the stack and read back for each name): the names looked
++// up, the numbers converted, the front's own tokens listed.
++static inline __attribute__((always_inline)) void front_lex_words_core(TapeFront* F, FrontSink* sink, const uint32_t first, const uint32_t count, const uint32_t name_count, const uint32_t number_count, const bool line_mode)
++{
++    const uint8_t* const text = F->text;
++    uint8_t* const kinds = sink->kinds;
++    uint32_t* const data = sink->data;
++    const uint32_t* const names = F->name_places;
++    const uint32_t* const numbers = F->number_places;
++    const __m512i code_letter = _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER);
++    const __m512i code_digit = _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT);
++    // The words the call lexed: each name's and each number's token is the next of its mark among the new kinds.
++    uint32_t* const word_tokens = F->word_tokens;
++    uint32_t name_tokens = 0;
++    uint32_t number_tokens = 0;
++    // (Both marks are found before any is replaced: a keyword's kind can have a mark's value.)
++    uint32_t* const number_word_tokens = F->number_tokens;
++    for (uint32_t i = first; i < count; i += 64)
++    {
++        const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
++        const __m512i chunk = _mm512_loadu_si512(kinds + i);
++        name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
++        number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
++    }
++    BUSTER_FRONT_COUNT(4, name_tokens);
++    BUSTER_FRONT_COUNT(5, number_tokens);
++    if (!F->bailed && name_tokens * 2u == name_count)
++    {
++        TapeIdents* const idents = &F->tape->idents;
++        const TapeSlot* slots = idents->slots;
++        const uint8_t* const name_bytes = idents->bytes;
++        uint32_t slot_mask = idents->mask;
++        // The names in two loops. The first (front_names_first) has no call and no jump on a name: it takes each
++        // name as one of 16 bytes or fewer that is in its hash's pair of slots, writes what that slot says, and puts
++        // the name on a list where that was not so. The second is the whole lookup for the listed names, in the
++        // text's order, so a new name gets the id it always got.
++        uint32_t* const slow = F->name_slow;
++        const FrontNames job = { .text = text, .names = names, .word_tokens = word_tokens, .slots = slots, .kinds = kinds, .data = data, .slow = slow, .macros = F->macros, .macro_of = F->macro_of, .count = name_tokens, .slot_mask = slot_mask };
++        const uint32_t slow_count = line_mode ? front_names_first_line(&job) : front_names_first_text(&job);
++        for (uint32_t j = 0; j < slow_count; j += 1)
++        {
++            const uint32_t k = slow[j];
++            const uint8_t* const q = text + names[k * 2u];
++            const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
++            const uint32_t index = word_tokens[k];
++            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
++            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
++            // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
++            const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
++            const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
++            const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
++            const TapeSlot* slot = pair + (differs_first != 0);
++            bool found = (differs_first == 0) | (differs_second == 0);
++            if (__builtin_expect(length > 16u, 0))
++            {
++                // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
++                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length - 16u);
++                found = found && length <= 32u && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
++            }
++            if (__builtin_expect(!found, 0))
++            {
++                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
++                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
++                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
++                slot = NULL;
++                while (length <= 16u && slot == NULL && slots[near].id != 0)
++                {
++                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
++                    {
++                        slot = slots + near;
++                    }
++                    near = (near + 1u) & slot_mask;
++                }
++                if (slot == NULL)
++                {
++                    slot = front_ident_slow(F, q, length);
++                    slots = idents->slots;
++                    slot_mask = idents->mask;
++                    if (slot == NULL)
++                    {
++                        slot = slots;
++                    }
++                }
++            }
++            uint32_t slot_kind = slot->kind;
++            uint32_t slot_data = slot->data;
++            if (line_mode)
++            {
++                slot_data = slot->id;
++                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
++                {
++                    slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
++                }
++            }
++            kinds[index] = (uint8_t)slot_kind;
++            data[index] = slot_data;
++        }
++    }
++    else if (!F->bailed)
++    {
++        front_bail(F, "the lexer's names don't pair up");
++    }
++    if (!F->bailed && number_tokens * 2u != number_count)
++    {
++        front_bail(F, "the lexer's numbers don't pair up");
++    }
++    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
++    {
++        const uint8_t* const q = text + numbers[k * 2u];
++        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
++        const uint32_t index = number_word_tokens[k];
++        uint64_t word;
++        memcpy(&word, q, 8);
++        uint32_t value = 0;
++        // A decimal constant of 8 digits or fewer without a branch on its digits; any other by front_number.
++        const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
++        if (__builtin_expect(plain, 1))
++        {
++            kinds[index] = TAPE_INT;
++            data[index] = value;
++        }
++        else
++        {
++            uint8_t number_kind = 0;
++            uint32_t number_data = 0;
++            const uint8_t* const number_end = front_number(F, q, &number_kind, &number_data);
++            kinds[index] = number_end == q + length ? number_kind : TAPE_FRONT_UNTAKEN;
++            data[index] = number_end == q + length ? number_data : (uint32_t)(q - text);
++        }
++    }
++    // The tokens the resolution must look at: the kinds of the front's own.
++    if (!line_mode)
++    {
++        uint32_t hit_count = sink->hit_count;
++        for (uint32_t i = first; i < count; i += 64)
++        {
++            const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
++            const uint64_t own = (uint64_t)_mm512_movepi8_mask(_mm512_loadu_si512(kinds + i)) & valid;
++            hit_count = front_places_append(sink->hits, hit_count, own, i);
++        }
++        sink->hit_count = hit_count;
++    }
++}
++
++static __attribute__((noinline)) void front_lex_words_text(TapeFront* F, FrontSink* sink, uint32_t first, uint32_t count, uint32_t name_count, uint32_t number_count)
++{
++    front_lex_words_core(F, sink, first, count, name_count, number_count, false);
++}
++
++static __attribute__((noinline)) void front_lex_words_line(TapeFront* F, FrontSink* sink, uint32_t first, uint32_t count, uint32_t name_count, uint32_t number_count)
++{
++    front_lex_words_core(F, sink, first, count, name_count, number_count, true);
++}
++
+ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
+ {
+     const uint8_t* p = cursor->cur;
+@@ -2221,128 +2448,14 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+             }
+         }
+     }
+-    // The words the call lexed: each name's and each number's token is the next of its mark among the new kinds.
+-    uint32_t* const word_tokens = F->word_tokens;
+-    uint32_t name_tokens = 0;
+-    uint32_t number_tokens = 0;
+-    // (Both marks are found before any is replaced: a keyword's kind can have a mark's value.)
+-    uint32_t* const number_word_tokens = F->number_tokens;
+-    for (uint32_t i = first; i < count; i += 64)
++    // The words the call lexed, the numbers and the front's own tokens: front_lex_words_core.
++    if (line_mode)
+     {
+-        const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
+-        const __m512i chunk = _mm512_loadu_si512(kinds + i);
+-        name_tokens = front_places_append(word_tokens, name_tokens, _mm512_cmpeq_epi8_mask(chunk, code_letter) & valid, i);
+-        number_tokens = front_places_append(number_word_tokens, number_tokens, _mm512_cmpeq_epi8_mask(chunk, code_digit) & valid, i);
++        front_lex_words_line(F, sink, first, count, name_count, number_count);
+     }
+-    BUSTER_FRONT_COUNT(4, name_tokens);
+-    BUSTER_FRONT_COUNT(5, number_tokens);
+-    if (!F->bailed && name_tokens * 2u == name_count)
+-    {
+-        TapeIdents* const idents = &F->tape->idents;
+-        const TapeSlot* slots = idents->slots;
+-        const uint8_t* const name_bytes = idents->bytes;
+-        uint32_t slot_mask = idents->mask;
+-        for (uint32_t k = 0; k < name_tokens; k += 1)
+-        {
+-            const uint8_t* const q = text + names[k * 2u];
+-            const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+-            const uint32_t index = word_tokens[k];
+-            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+-            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
+-            // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
+-            const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
+-            const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
+-            const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+-            const TapeSlot* slot = pair + (differs_first != 0);
+-            bool found = (differs_first == 0) | (differs_second == 0);
+-            if (__builtin_expect(length > 16u, 0))
+-            {
+-                // A name of 17 to 32 bytes: its tail against the slot's name's, 16 bytes at most.
+-                const __mmask16 rest = (__mmask16)_bzhi_u32(0xffffu, length - 16u);
+-                found = found && length <= 32u && _mm_mask_cmpneq_epi8_mask(rest, _mm_loadu_si128((const __m128i*)(q + 16)), _mm_loadu_si128((const __m128i*)(name_bytes + slot->text + 16u))) == 0;
+-            }
+-            if (__builtin_expect(!found, 0))
+-            {
+-                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
+-                // free one. A new name, or one longer than a slot's 16 bytes, is the table's to find or add.
+-                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
+-                slot = NULL;
+-                while (length <= 16u && slot == NULL && slots[near].id != 0)
+-                {
+-                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length)
+-                    {
+-                        slot = slots + near;
+-                    }
+-                    near = (near + 1u) & slot_mask;
+-                }
+-                if (slot == NULL)
+-                {
+-                    slot = front_ident_slow(F, q, length);
+-                    slots = idents->slots;
+-                    slot_mask = idents->mask;
+-                    if (slot == NULL)
+-                    {
+-                        slot = slots;
+-                    }
+-                }
+-            }
+-            uint32_t slot_kind = slot->kind;
+-            uint32_t slot_data = slot->data;
+-            if (line_mode)
+-            {
+-                slot_data = slot->id;
+-                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
+-                {
+-                    slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
+-                }
+-            }
+-            kinds[index] = (uint8_t)slot_kind;
+-            data[index] = slot_data;
+-        }
+-    }
+-    else if (!F->bailed)
+-    {
+-        front_bail(F, "the lexer's names don't pair up");
+-    }
+-    if (!F->bailed && number_tokens * 2u != number_count)
+-    {
+-        front_bail(F, "the lexer's numbers don't pair up");
+-    }
+-    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
+-    {
+-        const uint8_t* const q = text + numbers[k * 2u];
+-        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
+-        const uint32_t index = number_word_tokens[k];
+-        uint64_t word;
+-        memcpy(&word, q, 8);
+-        uint32_t value = 0;
+-        // A decimal constant of 8 digits or fewer without a branch on its digits; any other by front_number.
+-        const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
+-        if (__builtin_expect(plain, 1))
+-        {
+-            kinds[index] = TAPE_INT;
+-            data[index] = value;
+-        }
+-        else
+-        {
+-            uint8_t number_kind = 0;
+-            uint32_t number_data = 0;
+-            const uint8_t* const number_end = front_number(F, q, &number_kind, &number_data);
+-            kinds[index] = number_end == q + length ? number_kind : TAPE_FRONT_UNTAKEN;
+-            data[index] = number_end == q + length ? number_data : (uint32_t)(q - text);
+-        }
+-    }
+-    // The tokens the resolution must look at: the kinds of the front's own.
+-    if (!line_mode)
++    else
+     {
+-        uint32_t hit_count = sink->hit_count;
+-        for (uint32_t i = first; i < count; i += 64)
+-        {
+-            const uint64_t valid = _bzhi_u64(~UINT64_C(0), count - i < 64u ? count - i : 64u);
+-            const uint64_t own = (uint64_t)_mm512_movepi8_mask(_mm512_loadu_si512(kinds + i)) & valid;
+-            hit_count = front_places_append(sink->hits, hit_count, own, i);
+-        }
+-        sink->hit_count = hit_count;
++        front_lex_words_text(F, sink, first, count, name_count, number_count);
+     }
+     cursor->cur = p;
+     if (!line_mode)
+@@ -4935,8 +5048,9 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
+             BUSTER_FRONT_COUNT(19, 1);
+             // What a block must have for the scan to care: a `#`, a quote, a backslash, a comment's edge, a `//`, a
+             // digraph's `%`.
+-            const uint64_t marks = _mm512_cmpeq_epi8_mask(v, byte_hash) | _mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) |
+-                                   _mm512_cmpeq_epi8_mask(v, byte_backslash) | _mm512_cmpeq_epi8_mask(v, byte_percent) | opens | closes_all | (slash & next_slash);
++            const uint64_t solid_marks = _mm512_cmpeq_epi8_mask(v, byte_hash) | _mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) |
++                                         _mm512_cmpeq_epi8_mask(v, byte_backslash) | _mm512_cmpeq_epi8_mask(v, byte_percent) | (slash & next_slash);
++            const uint64_t marks = solid_marks | opens | closes_all;
+             if (carry.in_comment != 0 && (closes_all | carry.comment_off | spliced_stars) == 0)
+             {
+                 // Inside a comment that doesn't end in this block.
+@@ -4959,236 +5073,267 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
+             }
+             else
+             {
+-                const uint64_t closes = closes_all & ~(opens << 1);
+-                const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
+-                const uint64_t comment = front_comment_mask(opens, (closes << 2) | carry.comment_off, carry.in_comment & 1u);
+-                const uint64_t before = comment ^ toggles;
+-                // (A comment that opens right where another ends is plain: their toggles at that place cancel.)
+-                const uint64_t irregular = (opens & before & ~((closes << 2) | carry.comment_off)) | (closes & ~before);
+-                // Lines: a newline outside the comments that no backslash splices ends one.
+-                const uint64_t newline = _mm512_cmpeq_epi8_mask(v, byte_newline);
+-                const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, byte_backslash) & ~comment;
+-                const uint64_t splices = backslash & _mm512_cmpeq_epi8_mask(v1, byte_newline);
+-                const uint64_t line_ends = newline & ~comment & ~((splices << 1) | carry.spliced);
+-                // A line's first token: where the carry from the line's start stops.
+-                const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
+-                const uint64_t transparent = (blank | comment | splices) & ~line_ends;
+-                const uint64_t starts = line_ends << 1;
+-                unsigned long long fresh_sum = 0;
+-                const uint64_t fresh_out = _addcarry_u64((unsigned char)carry.fresh, transparent, starts, &fresh_sum);
+-                const uint64_t fresh = (((uint64_t)fresh_sum ^ transparent ^ starts) | starts);   // a token here would be its line's first
+-                const uint64_t directives = _mm512_cmpeq_epi8_mask(v, byte_hash) & fresh & ~transparent;
+-                // What a literal or a line comment may hold: the rest of a line after a quote or a `//`.
+-                const uint64_t danger = (_mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) | (slash & next_slash)) & ~comment;
+-                const uint64_t through = ~line_ends;
+-                unsigned long long danger_sum = 0;
+-                const uint64_t danger_out = _addcarry_u64((unsigned char)carry.danger, through, danger, &danger_sum);
+-                const uint64_t held = (((uint64_t)danger_sum ^ through) | danger) & through;
+-                // What scalar code must look at: the first of these ends the block's masks.
+-                const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
+-                const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & ((slash | star) << 1)) | (spliced_stars & comment) |
+-                                     (_mm512_cmpeq_epi8_mask(v, byte_percent) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
+-                                     (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, byte_double) & ~comment : 0);
+-                const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
+-                const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
+-                // The last comment that ended before the limit: where a scalar look at a later line starts from.
+-                const uint64_t ended = closes & below;
+-                if (ended != 0)
+-                {
+-                    cursor->comment_end = q + (63u - (uint32_t)_lzcnt_u64(ended)) + 2u;
+-                }
+-                uint64_t lines = directives & below;
+-                bool moved = false;   // a directive's line was read: the scan goes on from its end
+-                while (lines != 0 && skipping && !F->bailed)
++                // A block whose only marks are comments' edges, more than half of the blocks that are neither plain
++                // nor inside a comment (12,535 of sqlite3.c's 24,203): no directive, no literal and no splice can be
++                // in it, so only the comments' mask and the line's carry move. Where its comments aren't plain ones
++                // the block is the general way's.
++                bool general = true;
++                if ((solid_marks | carry.spliced | carry.danger) == 0 && !raw_strings)
+                 {
+-                    const uint8_t* const at = q + _tzcnt_u64(lines);
+-                    lines &= lines - 1u;
+-                    BUSTER_FRONT_COUNT(21, 1);
+-                    // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
+-                    // splice): most of a skipped group's directives are #define, passed at their first letter.
+-                    const uint8_t* word = at + 1;
+-                    while (front_is_blank(*word))
+-                    {
+-                        word += 1;
+-                    }
+-                    const uint8_t* after = at;
+-                    const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
+-                    if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
++                    const uint64_t closes = closes_all & ~(opens << 1);
++                    const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
++                    const uint64_t comment = front_comment_mask(opens, (closes << 2) | carry.comment_off, carry.in_comment & 1u);
++                    const uint64_t before = comment ^ toggles;
++                    const uint64_t irregular = (opens & before & ~((closes << 2) | carry.comment_off)) | (closes & ~before) | (spliced_stars & comment);
++                    if (irregular == 0)
+                     {
+-                        // (A name that goes on after a splice is clang's whole name.)
+-                        front_bail(F, "a line splice inside a token");
++                        const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, byte_newline) & ~comment;
++                        const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
++                        const uint64_t transparent = (blank | comment) & ~line_ends;
++                        unsigned long long fresh_sum = 0;
++                        const uint64_t fresh_out = _addcarry_u64((unsigned char)carry.fresh, transparent, line_ends << 1, &fresh_sum);
++                        cursor->comment_end = closes != 0 ? q + (63u - (uint32_t)_lzcnt_u64(closes)) + 2u : cursor->comment_end;
++                        carry.in_comment = UINT64_C(0) - (comment >> 63);
++                        carry.comment_off = closes >> 62;
++                        carry.comment_edge = opens >> 63;
++                        carry.fresh = fresh_out | (line_ends >> 63);
++                        q += 64;
++                        general = false;
+                     }
+-                    else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
++                }
++                if (general)
++                {
++                    const uint64_t closes = closes_all & ~(opens << 1);
++                    const uint64_t toggles = opens ^ (closes << 2) ^ carry.comment_off;
++                    const uint64_t comment = front_comment_mask(opens, (closes << 2) | carry.comment_off, carry.in_comment & 1u);
++                    const uint64_t before = comment ^ toggles;
++                    // (A comment that opens right where another ends is plain: their toggles at that place cancel.)
++                    const uint64_t irregular = (opens & before & ~((closes << 2) | carry.comment_off)) | (closes & ~before);
++                    // Lines: a newline outside the comments that no backslash splices ends one.
++                    const uint64_t newline = _mm512_cmpeq_epi8_mask(v, byte_newline);
++                    const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, byte_backslash) & ~comment;
++                    const uint64_t splices = backslash & _mm512_cmpeq_epi8_mask(v1, byte_newline);
++                    const uint64_t line_ends = newline & ~comment & ~((splices << 1) | carry.spliced);
++                    // A line's first token: where the carry from the line's start stops.
++                    const uint64_t blank = _mm512_cmpeq_epi8_mask(v, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, byte_tab), byte_five);
++                    const uint64_t transparent = (blank | comment | splices) & ~line_ends;
++                    const uint64_t starts = line_ends << 1;
++                    unsigned long long fresh_sum = 0;
++                    const uint64_t fresh_out = _addcarry_u64((unsigned char)carry.fresh, transparent, starts, &fresh_sum);
++                    const uint64_t fresh = (((uint64_t)fresh_sum ^ transparent ^ starts) | starts);   // a token here would be its line's first
++                    const uint64_t directives = _mm512_cmpeq_epi8_mask(v, byte_hash) & fresh & ~transparent;
++                    // What a literal or a line comment may hold: the rest of a line after a quote or a `//`.
++                    const uint64_t danger = (_mm512_cmpeq_epi8_mask(v, byte_double) | _mm512_cmpeq_epi8_mask(v, byte_single) | (slash & next_slash)) & ~comment;
++                    const uint64_t through = ~line_ends;
++                    unsigned long long danger_sum = 0;
++                    const uint64_t danger_out = _addcarry_u64((unsigned char)carry.danger, through, danger, &danger_sum);
++                    const uint64_t held = (((uint64_t)danger_sum ^ through) | danger) & through;
++                    // What scalar code must look at: the first of these ends the block's masks.
++                    const uint64_t next_blank = (_mm512_cmpeq_epi8_mask(v1, byte_space) | _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v1, byte_tab), byte_five)) & ~_mm512_cmpeq_epi8_mask(v1, byte_newline);
++                    const uint64_t odd = irregular | (opens & ~before & held) | (backslash & next_blank) | (splices & ((slash | star) << 1)) | (spliced_stars & comment) |
++                                         (_mm512_cmpeq_epi8_mask(v, byte_percent) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':')) & fresh & ~transparent) |
++                                         (raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, byte_double) & ~comment : 0);
++                    const uint32_t limit = odd != 0 ? (uint32_t)_tzcnt_u64(odd) : 64u;
++                    const uint64_t below = _bzhi_u64(~UINT64_C(0), limit);
++                    // The last comment that ended before the limit: where a scalar look at a later line starts from.
++                    const uint64_t ended = closes & below;
++                    if (ended != 0)
+                     {
+-                        depth += 1;
+-                        if (depth >= BUSTER_FRONT_SKIP_DEPTH)
+-                        {
+-                            front_bail(F, "conditionals nested too deep");
+-                        }
+-                        else
+-                        {
+-                            else_bits &= ~(UINT64_C(1) << depth);
+-                        }
++                        cursor->comment_end = q + (63u - (uint32_t)_lzcnt_u64(ended)) + 2u;
+                     }
+-                    else if (directive == FRONT_DIRECTIVE_ENDIF)
++                    uint64_t lines = directives & below;
++                    bool moved = false;   // a directive's line was read: the scan goes on from its end
++                    while (lines != 0 && skipping && !F->bailed)
+                     {
+-                        if (depth != 0)
++                        const uint8_t* const at = q + _tzcnt_u64(lines);
++                        lines &= lines - 1u;
++                        BUSTER_FRONT_COUNT(21, 1);
++                        // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
++                        // splice): most of a skipped group's directives are #define, passed at their first letter.
++                        const uint8_t* word = at + 1;
++                        while (front_is_blank(*word))
+                         {
+-                            depth -= 1;
++                            word += 1;
+                         }
+-                        else
+-                        {
+-                            cursor->cur = after;
+-                            (void)front_line_empty(F, cursor);
+-                            front_guard_closed(F, file);
+-                            skipping = false;
+-                        }
+-                    }
+-                    else if (directive == FRONT_DIRECTIVE_ELSE || directive == FRONT_DIRECTIVE_ELIF)
+-                    {
+-                        if (((else_bits >> depth) & 1u) != 0)
++                        const uint8_t* after = at;
++                        const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
++                        if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
+                         {
+-                            front_bail(F, "a directive after its conditional's #else");
++                            // (A name that goes on after a splice is clang's whole name.)
++                            front_bail(F, "a line splice inside a token");
+                         }
+-                        else if (directive == FRONT_DIRECTIVE_ELSE)
++                        else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
+                         {
+-                            else_bits |= UINT64_C(1) << depth;
++                            depth += 1;
++                            if (depth >= BUSTER_FRONT_SKIP_DEPTH)
++                            {
++                                front_bail(F, "conditionals nested too deep");
++                            }
++                            else
++                            {
++                                else_bits &= ~(UINT64_C(1) << depth);
++                            }
+                         }
+-                        if (depth == 0 && file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
++                        else if (directive == FRONT_DIRECTIVE_ENDIF)
+                         {
+-                            file->guard_state = BUSTER_FRONT_GUARD_NONE;
++                            if (depth != 0)
++                            {
++                                depth -= 1;
++                            }
++                            else
++                            {
++                                cursor->cur = after;
++                                (void)front_line_empty(F, cursor);
++                                front_guard_closed(F, file);
++                                skipping = false;
++                            }
+                         }
+-                        if (depth == 0 && !taken && !F->bailed)
++                        else if (directive == FRONT_DIRECTIVE_ELSE || directive == FRONT_DIRECTIVE_ELIF)
+                         {
+-                            cursor->cur = after;
+-                            const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
+-                            if (active)
++                            if (((else_bits >> depth) & 1u) != 0)
+                             {
+-                                front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
+-                                skipping = false;
++                                front_bail(F, "a directive after its conditional's #else");
+                             }
+-                            else if (!F->bailed)
++                            else if (directive == FRONT_DIRECTIVE_ELSE)
+                             {
+-                                // An #elif that is false: the scan goes on from its line's end.
+-                                moved = true;
+-                                lines = 0;
++                                else_bits |= UINT64_C(1) << depth;
+                             }
++                            if (depth == 0 && file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
++                            {
++                                file->guard_state = BUSTER_FRONT_GUARD_NONE;
++                            }
++                            if (depth == 0 && !taken && !F->bailed)
++                            {
++                                cursor->cur = after;
++                                const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
++                                if (active)
++                                {
++                                    front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
++                                    skipping = false;
++                                }
++                                else if (!F->bailed)
++                                {
++                                    // An #elif that is false: the scan goes on from its line's end.
++                                    moved = true;
++                                    lines = 0;
++                                }
++                            }
++                        }
++                        else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
++                        {
++                            front_bail(F, "#elifdef or #elifndef");
+                         }
+                     }
+-                    else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
++                    if (!skipping || F->bailed)
+                     {
+-                        front_bail(F, "#elifdef or #elifndef");
++                        q = cursor->cur;
+                     }
+-                }
+-                if (!skipping || F->bailed)
+-                {
+-                    q = cursor->cur;
+-                }
+-                else if (moved)
+-                {
+-                    q = cursor->cur;
+-                    memset(&carry, 0, sizeof(carry));
+-                    carry.fresh = q[-1] == '\n';
+-                }
+-                else if (limit == 64u)
+-                {
+-                    carry.in_comment = UINT64_C(0) - (comment >> 63);
+-                    carry.comment_off = closes >> 62;
+-                    carry.comment_edge = opens >> 63;
+-                    carry.fresh = fresh_out | (line_ends >> 63);
+-                    carry.danger = danger_out;
+-                    carry.spliced = splices >> 63;
+-                    q += 64;
+-                }
+-                else
+-                {
+-                    // The odd place: scalar code decides, and the masks start again after it. (The rest of its line
+-                    // counts as after a quote, so that every later `/*` on it is looked at too.)
+-                    const uint8_t* const at = q + limit;
+-                    const uint64_t fresh_here = (fresh >> limit) & 1u;
+-                    const bool inside = (((irregular & opens) >> limit) & 1u) != 0;
+-                    // (A `/*` whose slash ends the comment it seems to be in, as in `*/*`: the comment just ends.)
+-                    const bool closing = ((((closes << 1) | (carry.comment_off >> 1)) >> limit) & 1u) != 0;
+-                    const bool within = !inside && (((spliced_stars & comment & ~opens) >> limit) & 1u) != 0;
+-                    // (The `*` of the comment's own `/*` closes nothing.)
+-                    const uint32_t own_star = (uint32_t)((((opens << 1) | carry.comment_edge) >> limit) & 1u);
+-                    BUSTER_FRONT_COUNT(20, 1);
+-                    memset(&carry, 0, sizeof(carry));
+-                    carry.danger = 1;
+-                    q = at + 1;
+-                    if (at >= end)
++                    else if (moved)
+                     {
+-                        q = end;
++                        q = cursor->cur;
++                        memset(&carry, 0, sizeof(carry));
++                        carry.fresh = q[-1] == '\n';
+                     }
+-                    else if (inside && closing)
++                    else if (limit == 64u)
+                     {
+-                        cursor->comment_end = at + 1;
+-                        carry.fresh = fresh_here;
++                        carry.in_comment = UINT64_C(0) - (comment >> 63);
++                        carry.comment_off = closes >> 62;
++                        carry.comment_edge = opens >> 63;
++                        carry.fresh = fresh_out | (line_ends >> 63);
++                        carry.danger = danger_out;
++                        carry.spliced = splices >> 63;
++                        q += 64;
+                     }
+-                    else if (inside || within || (at[0] == '/' && at[1] == '*' && front_skip_plain_at(cursor, at)))
++                    else
+                     {
+-                        // A comment: one that is open here already (a `/*` inside it, a `*` before a splice), or one
+-                        // that opens here.
+-                        const uint8_t* const close = front_comment_close(within ? at + own_star : inside ? at + 1 : at + 2, end);
+-                        if (close == NULL)
++                        // The odd place: scalar code decides, and the masks start again after it. (The rest of its line
++                        // counts as after a quote, so that every later `/*` on it is looked at too.)
++                        const uint8_t* const at = q + limit;
++                        const uint64_t fresh_here = (fresh >> limit) & 1u;
++                        const bool inside = (((irregular & opens) >> limit) & 1u) != 0;
++                        // (A `/*` whose slash ends the comment it seems to be in, as in `*/*`: the comment just ends.)
++                        const bool closing = ((((closes << 1) | (carry.comment_off >> 1)) >> limit) & 1u) != 0;
++                        const bool within = !inside && (((spliced_stars & comment & ~opens) >> limit) & 1u) != 0;
++                        // (The `*` of the comment's own `/*` closes nothing.)
++                        const uint32_t own_star = (uint32_t)((((opens << 1) | carry.comment_edge) >> limit) & 1u);
++                        BUSTER_FRONT_COUNT(20, 1);
++                        memset(&carry, 0, sizeof(carry));
++                        carry.danger = 1;
++                        q = at + 1;
++                        if (at >= end)
+                         {
+-                            front_bail(F, "an unterminated comment");
++                            q = end;
+                         }
+-                        else
++                        else if (inside && closing)
+                         {
+-                            cursor->comment_end = close;
++                            cursor->comment_end = at + 1;
+                             carry.fresh = fresh_here;
+-                            q = close;
+                         }
+-                    }
+-                    else if (at[0] == '\\')
+-                    {
+-                        // A backslash before white space or after a `/` or `*`: a splice when a newline follows.
+-                        const uint8_t* r = at + 1;
+-                        while (front_is_blank(*r))
++                        else if (inside || within || (at[0] == '/' && at[1] == '*' && front_skip_plain_at(cursor, at)))
+                         {
+-                            r += 1;
+-                        }
+-                        if (*r == '\n')
+-                        {
+-                            const bool plain = r == at + 1 || (r == at + 2 && at[1] == '\r');
+-                            const uint8_t* const next = r + 1 + front_splices_at(r + 1);
+-                            const bool joins = at > cursor->start && (at[-1] == '/' || at[-1] == '*') && (*next == '/' || *next == '*');
+-                            if (!plain)
++                            // A comment: one that is open here already (a `/*` inside it, a `*` before a splice), or one
++                            // that opens here.
++                            const uint8_t* const close = front_comment_close(within ? at + own_star : inside ? at + 1 : at + 2, end);
++                            if (close == NULL)
+                             {
+-                                front_bail(F, "a backslash and its newline apart");
+-                            }
+-                            else if (joins)
+-                            {
+-                                front_bail(F, "a line splice inside a token");
++                                front_bail(F, "an unterminated comment");
+                             }
+                             else
+                             {
++                                cursor->comment_end = close;
+                                 carry.fresh = fresh_here;
+-                                q = r + 1;
++                                q = close;
+                             }
+                         }
+-                    }
+-                    else if (at[0] == '%')
+-                    {
+-                        if (fresh_here != 0)
++                        else if (at[0] == '\\')
+                         {
+-                            front_bail(F, "a digraph");
++                            // A backslash before white space or after a `/` or `*`: a splice when a newline follows.
++                            const uint8_t* r = at + 1;
++                            while (front_is_blank(*r))
++                            {
++                                r += 1;
++                            }
++                            if (*r == '\n')
++                            {
++                                const bool plain = r == at + 1 || (r == at + 2 && at[1] == '\r');
++                                const uint8_t* const next = r + 1 + front_splices_at(r + 1);
++                                const bool joins = at > cursor->start && (at[-1] == '/' || at[-1] == '*') && (*next == '/' || *next == '*');
++                                if (!plain)
++                                {
++                                    front_bail(F, "a backslash and its newline apart");
++                                }
++                                else if (joins)
++                                {
++                                    front_bail(F, "a line splice inside a token");
++                                }
++                                else
++                                {
++                                    carry.fresh = fresh_here;
++                                    q = r + 1;
++                                }
++                            }
+                         }
+-                    }
+-                    else if (at[0] == 'R' && at[1] == '"')
+-                    {
+-                        // R"...", LR"..." and (from C11) u8R, uR, UR: a raw string where a literal may start.
+-                        const uint8_t* w = at;
+-                        while (w > cursor->start && (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
++                        else if (at[0] == '%')
+                         {
+-                            w -= 1;
++                            if (fresh_here != 0)
++                            {
++                                front_bail(F, "a digraph");
++                            }
+                         }
+-                        const uint32_t prefix = (uint32_t)(at - w);
+-                        const bool raw = prefix == 0 || (prefix == 1 && w[0] == 'L') || (F->request->raw_strings > 1 && ((prefix == 1 && (w[0] == 'u' || w[0] == 'U')) || (prefix == 2 && w[0] == 'u' && w[1] == '8')));
+-                        if (raw && front_skip_plain_at(cursor, w))
++                        else if (at[0] == 'R' && at[1] == '"')
+                         {
+-                            front_bail(F, "a raw string literal in a skipped group");
++                            // R"...", LR"..." and (from C11) u8R, uR, UR: a raw string where a literal may start.
++                            const uint8_t* w = at;
++                            while (w > cursor->start && (F->classes[w[-1]] & BUSTER_FRONT_CODE_LETTER) != 0)
++                            {
++                                w -= 1;
++                            }
++                            const uint32_t prefix = (uint32_t)(at - w);
++                            const bool raw = prefix == 0 || (prefix == 1 && w[0] == 'L') || (F->request->raw_strings > 1 && ((prefix == 1 && (w[0] == 'u' || w[0] == 'U')) || (prefix == 2 && w[0] == 'u' && w[1] == '8')));
++                            if (raw && front_skip_plain_at(cursor, w))
++                            {
++                                front_bail(F, "a raw string literal in a skipped group");
++                            }
+                         }
+                     }
+                 }
