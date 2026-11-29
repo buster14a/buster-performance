@@ -259,3 +259,21 @@ For revision `cc477e1bc`, five paired rounds timed three fresh compiler processe
 | musl | Tier 1 | +0.240% | +0.279% | -0.151% | +0.024% |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-short-splice-whole-compilations.tar.xz)
+
+## Shared interner lookups during preprocessing and code generation
+
+An instrumented Release build and the submitted compiler on the cloud host produced identical streams for every workload and identical objects for every complete compilation. The dedicated long or escaped refiner was reached 284 times on a trigraph fixture and zero times on the ordinary workloads. The shared lookup still confirmed 26,404 suffixes in each complete musl compilation. All of those spellings were 32 bytes or shorter. A local lookup replay used synthetic spellings with these observed hit, miss and length counts. Reusing a 64-byte source packet or comparing rounded suffix words gave mixed results across projects.
+
+| Project | Driver mode | Generic lookups | Suffix checks | Suffix checks at 17–32 bytes | Suffix checks at 33–64 bytes | Long or escaped refiner |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| lua | Preprocessing | 18,180 | 5,208 | 4,196 | 444 | 0 |
+| lua | Tier 0 | 16,805 | 3,389 | 2,502 | 222 | 0 |
+| lua | Tier 1 | 16,805 | 3,389 | 2,502 | 222 | 0 |
+| sqlite | Preprocessing | 6,589 | 1,330 | 1,074 | 110 | 0 |
+| sqlite | Tier 0 | 3,814 | 720 | 565 | 55 | 0 |
+| sqlite | Tier 1 | 3,814 | 720 | 565 | 55 | 0 |
+| musl | Preprocessing | 293,957 | 4,855 | 2,778 | 0 | 0 |
+| musl | Tier 0 | 449,410 | 26,404 | 14,110 | 0 | 0 |
+| musl | Tier 1 | 449,410 | 26,404 | 14,110 | 0 | 0 |
+
+[Counter samples, output comparisons, tests and measurement scripts](ordinary-intern-lookup-reach.tar.xz)

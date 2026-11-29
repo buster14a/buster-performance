@@ -1,0 +1,18 @@
+# Foreign DWARF relocation batches (#3453)
+
+## Missing symbols and real partial relocation batches
+
+The ordinary Clang-built Lua, SQLite and musl input set contained 106,828 DWARF relocations in 91 sections. Of those sections, 85 ended with a partial batch, accounting for 204 records. A GCC-built input set contained 50,949 relocations in 139 sections, with 437 records in 128 partial batches. All 82 objects had symbol tables. The complete foreign reader rejected three altered symbol tables before the debug relocation loop. These checks cover the ELF section types and DWARF section names the linker retains.
+
+With no symbols, index zero is also out of bounds. A nonempty relocation section therefore reports its first relocation. An unsupported relocation type takes priority over a missing symbol. Empty sections succeed. Each of three protected 9700X sweeps covered 55,872 inputs through 131,073 relocations and all 64 byte placements. A separate timing sweep used nine type cases at 97 section sizes for each of three seeds. The table reports the paired median across seeds, summarized over all 873 cells. The complete-link and ordinary partial-batch comparisons are separate.
+
+| Implementation | Reference | At parity or faster | Median cycle ratio | Largest cycle ratio |
+| --- | --- | ---: | ---: | ---: |
+| Tail diagnostic | Default | 873/873 | 0.34699 | 0.95200 |
+| Tail diagnostic | Exact | 873/873 | 0.46129 | 0.88148 |
+| Packet type comparison | Default | 873/873 | 0.36341 | 0.95200 |
+| Packet type comparison | Exact | 873/873 | 0.48544 | 0.87879 |
+| Check before batches | Default | 873/873 | 0.29197 | 0.91200 |
+| Check before batches | Exact | 873/873 | 0.38835 | 0.84328 |
+
+[Counter samples, output comparisons, tests and measurement scripts](native-missing-symbols.tar.xz)

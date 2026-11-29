@@ -271,3 +271,37 @@ The 9700X repeat extracted the scanner, final range write and 12-byte scan state
 | First range then three | Expanded capacity | 1044/1044 | 0.56522 | 0.89357 |
 
 [Counter samples, output comparisons, tests and measurement scripts](integrated-range-record-layout.tar.xz)
+
+## Complete project preprocessing with final argument records
+
+All three Release compilers reproduced main’s output and diagnostics across 34 Lua files, SQLite and 1,336 musl files on the 9700X. Five paired rounds used three fresh processes for each compiler label and an unchanged second main label. The first-range writer reduced median cycles by 0.732% on Lua, 0.951% on SQLite and 0.175% on musl.
+
+| Writer | Project | Head vs main cycles | Unchanged control vs main cycles | Head vs main instructions |
+| --- | --- | ---: | ---: | ---: |
+| Final separator writes | Lua | -0.066% | -0.021% | -0.228% |
+| Final separator writes | SQLite | -0.094% | -0.127% | -0.276% |
+| Final separator writes | musl | -0.097% | +0.375% | -0.026% |
+| Three argument ranges | Lua | -0.675% | -0.297% | -0.365% |
+| Three argument ranges | SQLite | -0.658% | +0.577% | -0.460% |
+| Three argument ranges | musl | -0.968% | +0.136% | -0.050% |
+| First range then three | Lua | -0.732% | -0.127% | -0.405% |
+| First range then three | SQLite | -0.951% | -0.112% | -0.477% |
+| First range then three | musl | -0.175% | -0.031% | -0.053% |
+
+[Counter samples, output comparisons, tests and measurement scripts](whole-preprocessor-range-writers.tar.xz)
+
+## Complete commands across macro argument counts and depths
+
+All 771 sources reproduced the unmodified compiler’s output, diagnostics and exit status. Clang agreed on acceptance and on the expected tokens for every valid source. On all 601 valid sources, three rotating rounds timed four new processes for main, the first-range compiler, and unchanged main under a second label. The first-range compiler met main on 111 of 601 complete commands. It missed all 87 nested alias depths. The second main label was also slower in every family median. These complete-command results keep the change below the per-size gate.
+
+| Input family | Shape | At parity or faster | Head vs main cycles | Control vs main cycles | Head vs control cycles | Head vs main instructions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| count | pasted | 16/85 | +8.946% | +4.725% | +3.281% | -0.968% |
+| count | stringized | 16/85 | +8.444% | +4.837% | +2.914% | -0.995% |
+| count | used | 18/85 | +8.243% | +4.965% | +2.670% | -1.027% |
+| count | variadic | 19/85 | +8.042% | +4.863% | +2.555% | -1.041% |
+| depth | nested | 0/87 | +6.400% | +3.147% | +2.744% | +0.063% |
+| depth | outer | 21/87 | +8.106% | +4.208% | +2.853% | -0.100% |
+| depth | variadic | 21/87 | +8.074% | +4.062% | +2.807% | -0.141% |
+
+[Counter samples, output comparisons, tests and measurement scripts](normal-range-counts-and-depths.tar.xz)
