@@ -331,3 +331,23 @@ On main at c1d531dc1 the bulk file collector reported raw-token errors for the e
 The C17 and C23 matrix covers direct calls and aliases, six kinds of tokens in both argument positions, and seven distances from zero to 128 tokens. All 1,008 results matched Clang’s diagnostic order, source locations and exit status. The patch corrected 84 direct-call streams and preserved all 1,008 preprocessed outputs. The preprocessor suite passed with 4,800 child oracle calls. Independently, the experimental alias collector formerly reversed 20 of 162 diagnostic orderings. All 162 now match the existing token collector.
 
 [Counter samples, output comparisons, tests and measurement scripts](source-order-macro-diagnostics.tar.xz)
+
+## Collecting file arguments after an exhausted macro alias
+
+An object-like macro can expand to a function-like macro name whose arguments are still in the source file. Once the invocation is allocated and its expansion history is captured, the candidate removes exhausted expansion contexts and uses the file range containing the opening parenthesis. The ordered diagnostic fix is included.
+
+The instrumented compiler reproduced all 771 exit statuses, outputs and diagnostics. At each of the 87 nesting depths, all 40 invocations reached the general range collector and none entered the per-token collector. Missing closing delimiters continued through the original error handling. All 162 diagnostic-order cases agreed with the existing compiler. A separate native Release build processed 34 Lua files, SQLite and 1,336 musl files with identical output and diagnostics and passed the Clang-backed preprocessor suite. The table gives calls per file.
+
+| Dimension | Shape | Files | Earlier successes | Earlier token entries | Revised successes | Revised token entries |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| depth | outer | 87 | 40 | 0 | 40 | 0 |
+| depth | nested | 87 | 0 | 40 | 40 | 0 |
+| depth | variadic | 87 | 40 | 0 | 40 | 0 |
+| count | used | 85 | 10 | 10 | 20 | 0 |
+| count | stringized | 85 | 10 | 10 | 20 | 0 |
+| count | pasted | 85 | 10 | 10 | 20 | 0 |
+| count | variadic | 85 | 10 | 10 | 20 | 0 |
+| count | invalid | 85 | 20 | 20 | 40 | 0 |
+| count | missing | 85 | 0 | 4 | 0 | 4 |
+
+[Counter samples, output comparisons, tests and measurement scripts](ordered-alias-collector-census.tar.xz)

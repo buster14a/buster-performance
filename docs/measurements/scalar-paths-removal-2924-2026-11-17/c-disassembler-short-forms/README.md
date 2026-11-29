@@ -481,3 +481,22 @@ The combined masked-mnemonic and decimal-pair compiler beat the original scalar 
 | ltable | 86/86 | 0.6327 | 0.6497 | 0.6329 | 0.6498 |
 
 [Counter samples, output comparisons, tests and measurement scripts](combined-formatter-scalar-decode-widths.tar.xz)
+
+## Partial-buffer checks for plain mnemonics and relative branches
+
+A direct writer for plain mnemonics and relative branches uses the mnemonic length from the existing catalogue plan and commits only complete output fragments. An operand-free mnemonic can copy its terminating byte together with its spelling. Dots and signs in a relative expression are separate one-byte fragments. A decimal magnitude is one fragment.
+
+The three seeds decoded 14,169, 14,170 and 14,169 catalogue examples across two address modes, including 852, 853 and 852 instructions with explicitly inserted and decoded address-size prefixes. All examples had formatting plans. A protected destination checked 10,100,407 capacities across the three seeds, including four bytes preceding the output, the complete offered space, null outputs and capacity zero. Return values and visible bytes matched both the current and composed formatters’ respective references.
+
+These exploratory cycle ratios are from the cloud machine. The table gives sizes at or below the comparator and the largest median ratio in parentheses. Each cell uses three seeds. The composed build includes the previously measured masked spelling and decimal writes. Validation on the exclusive 9700X and complete process comparisons are separate.
+
+| Format | Capacities | Current-tree candidate vs scalar | Candidate vs current-tree formatter | Composed vs scalar | Composed vs previous formatter |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mnemonic | 106 | 106/106 (0.556) | 106/106 (0.834) | 106/106 (0.601) | 84/106 (1.122) |
+| Relative target | 170 | 170/170 (0.691) | 170/170 (0.858) | 164/170 (1.334) | 166/170 (1.294) |
+| Address-size mnemonic | 106 | 106/106 (0.577) | 106/106 (0.857) | 106/106 (0.613) | 97/106 (1.027) |
+| Address-size relative target | 170 | 170/170 (0.711) | 170/170 (0.832) | 164/170 (1.433) | 165/170 (1.376) |
+| Displacement-size relative target | 172 | 172/172 (0.638) | 172/172 (0.844) | 161/172 (2.215) | 162/172 (2.126) |
+| Both prefixes and relative target | 172 | 172/172 (0.666) | 172/172 (0.829) | 161/172 (2.192) | 161/172 (2.074) |
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-mnemonic-branch-writes.tar.xz)
