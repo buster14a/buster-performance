@@ -62,6 +62,13 @@ A build's name is a state of the path's sources:
 5.41 M instructions and 17.7 K mispredictions fewer, 1.4 M cycles fewer: 0.26 cycles an instruction with a
 misprediction at 18 cycles (0.2 and 18 fit as well; the two can't be told apart from three points).
 
+**That split is superseded.** [The columns record](../../tape-columns-3743-2026-11-29/README.md) compiled the same
+statements in several orders with the unchanged generator, so that only the mispredictions moved: a misprediction
+of the generator is worth 46 to 52 cycles and an instruction about 0.17. Those two add up to the generator's whole
+(68.7 M instructions and 420 K mispredictions for 31.5 to 32 M cycles), which 0.26 and 18 do not (25 M). The
+readings below that count mispredictions are unchanged; where this page or the document turns them into cycles,
+use the later price.
+
 `results/stat-g3.log` (g2, g3) and `results/stat-g2nj.log` (g2, g2nj):
 
 | build | user cycles | instructions | mispredicted |
