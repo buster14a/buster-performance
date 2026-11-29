@@ -1,6 +1,6 @@
 # Same-block forwarding of values already live at the load
 
-This variant forwards a stored value only across a short same-block interval to a matching load and requires an independent later use of the value. It was compared with the default Tier 1 pipeline on the Ryzen 7 9700X, CPU 2. The memory pass was explicitly enabled for the candidate. The 34 translation units comprise SQLite speedtest1 and Lua 5.4.8. Only speedtest1 and Lua’s string library changed object code in the controlled build.
+This variant reuses the value from an earlier store or load of the same address in the same block. It requires a constant or a value with an independent later use in the block. An intervening store or memory barrier invalidates earlier candidates. It was compared with the default Tier 1 pipeline on the Ryzen 7 9700X, CPU 2. The memory pass was explicitly enabled for the candidate. The 34 translation units comprise SQLite speedtest1 and Lua 5.4.8. Only speedtest1 and Lua’s string library changed object code in the controlled build.
 
 The ordinary driver run (five timed executions and three compiles) used 0.68% fewer generated-program user cycles on speedtest1 and 0.32% fewer on the five Lua scripts. Compilation used 0.24% more cycles for SQLite and 0.37% more for Lua.
 
