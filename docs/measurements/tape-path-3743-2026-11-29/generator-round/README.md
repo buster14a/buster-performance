@@ -412,10 +412,14 @@ cycles are a rough reading and the instructions an exact one):
   them, so a prefetch of the next names' bindings (`scripts/binding-prefetch.patch`, objects unchanged) has little
   to hide. `annotate-gen-w0.log`: the expression loop's time is at its handlers' first instructions (after a jump
   guessed wrong) and at the members' lookup.
-- **Not landed.** A wide path that pays must do a plain statement in a third of 715 instructions. What would: the
-  statement's code as a template (its bytes with the places of each name's displacement and each constant), made the
-  second time a statement of the same token kinds and the same names' types is met and copied with those places
-  filled from then on; sized from the census at 40 to 60 instructions a hit. Not built.
+- **Not landed.** A wide path that pays must do a plain statement in a third of 715 instructions.
+- **Templates, counted and not built** (`templates-census.txt`): a statement's code kept as a template (its bytes
+  with the places of each name's displacement and each symbol) and copied when a statement with the same key comes
+  again would be 40 to 60 instructions a hit. With a key that is certainly right, 25% of the expression
+  statements' tokens are in a statement seen before and 14% in one seen twice; with the loosest key a template
+  could have, 51% and 40%. At the loose end that is some 10 M instructions saved for 3.4 M of keys and 0.9 M of
+  copies, about 2 M cycles with the mispredictions it spares, and it needs every place a statement's code depends
+  on found exactly. Not worth its risk.
 
 ## The product
 
