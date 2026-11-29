@@ -126,3 +126,23 @@ For the wide raw-string follow-up, the production reach counters found zero wide
 An initial vector writer matched Python’s independent UTF-16LE and UTF-32LE encoders on all 1,112,063 nonzero Unicode scalar values in 8,757 groups in all three output encodings. On the 9700X, three seeds each compared the validity, committed prefix and length in 433,800 protected part cases and the return fields, arena position and bytes on 283,966 complete calls. The local Release compiler matched all 462 independently generated GCC symbol payloads (213,444 bytes), 216 mixed and extended compilations, all 1,371 project objects and 107 Clang translation units. It also passed all 838,539 existing checker checks. The new 396 frozen wide-packet expectations passed on the narrow PR and the first wide implementation. Losing a surrogate, truncating a 32-bit code point, and assigning the wrong failing part caused 66, 132 and 99 failures, respectively. The wide per-size measurements are in progress.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-groups-and-wide-code-units.tar.xz)
+
+## Submitted wide raw writer and checker expectations
+
+The submitted implementation at `b4cd711728bf50ef34a2845b3ae800e32247713e` shares its UTF-8 validity and raw delimiter scan with the narrow writer from #3741. UTF-16 supplementary characters commit as a pair even when the caller supplies a nearly exhausted length. The test fixture alternates which token supplies the group encoding and checks every byte offset through 65 at a protected page boundary.
+
+| Local Release comparison | Result |
+| --- | --- |
+| Full checker | 838,935 passed |
+| New protected expectations on parent and head | 396 passed on each |
+| Dropped low surrogate, truncated 32-bit value, wrong failed part | 66, 132 and 99 failures |
+| UTF-16LE and UTF-32LE against Python, including wide mode | All 1,112,063 nonzero scalar values across 8,757 groups |
+| Object symbol payloads against independent GCC and Python outputs | 462 symbols and 213,444 bytes identical |
+| Mixed and extended compiler calls | 216 matching statuses, objects and streams |
+| Lua, SQLite and musl debug compiles | 1,371 matching objects |
+| Independent Clang corpus | 107 translation units passed |
+| Protected part and complete-group comparisons | 433,800 and 283,966 per seed, three seeds |
+
+The native per-size and complete compiler measurements for the submitted commit are separate. An exploratory single native seed on the preceding implementation exposed losses among small multibyte writes. The draft remains subject to those comparisons.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-wide-raw-code-units.tar.xz)
