@@ -66,3 +66,33 @@ An independent eight-lane run pinned complete links to eight physical cores. The
 | musl | +25.783% | +2.731% | -0.485% | +1.087% |
 
 [Counter samples, output comparisons, tests and measurement scripts](observed-address-fields-and-eight-core-links.tar.xz)
+
+## Address-field packets on protected relocations and complete links
+
+Specializing relocation packets for records with an absolute 64-bit symbol address and patches with a section-relative 32-bit address reproduced all 18 linked programs and their 72 command and program streams. The full linker passed 10,517 foreign-command checks, 1,189 DWARF checks and 110 external corpus checks. Three independent sweeps each compared 6,740 protected relocation layouts and 55,872 zero-symbol cases.
+
+| Packet shape | Sizes at parity against main | Median cycle ratio |
+| --- | ---: | ---: |
+| Section-relative 32-bit | 78/78 | 0.8914 |
+| Recorded 64-bit | 78/78 | 0.8888 |
+| One-third recorded | 77/78 | 0.9412 |
+| Variable split | 78/78 | 0.9301 |
+
+| Empty symbol table comparison | Sizes at parity | Median cycle ratio |
+| --- | ---: | ---: |
+| Historical exact reader | 873/873 | 0.3871 |
+| Main | 873/873 | 0.2906 |
+| Zero-symbol PR | 0/873 | 1.0252 |
+
+Complete links on one and eight physical cores used five paired rounds of four commands per label. The implementation increased eight-core elapsed time for Lua and SQLite.
+
+| Project and lanes | Address-field wall | Address-field user cycles | Previous PR wall | Previous PR user cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua 1 | -5.500% | -0.538% | -5.368% | -0.407% |
+| SQLite 1 | -2.250% | +0.205% | -1.924% | -0.404% |
+| musl 1 | -2.721% | -0.656% | -1.250% | -0.380% |
+| Lua 8 | +6.613% | +2.788% | +4.662% | -0.451% |
+| SQLite 8 | +14.217% | +0.379% | +10.706% | +0.605% |
+| musl 8 | -1.815% | +2.387% | -12.740% | +3.731% |
+
+[Counter samples, output comparisons, tests and measurement scripts](address-field-packets-and-complete-links.tar.xz)

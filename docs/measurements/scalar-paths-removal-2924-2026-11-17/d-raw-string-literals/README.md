@@ -37,3 +37,21 @@ The vector delimiter scanner classifies at most 17 opening bytes and compares th
 
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-opening-and-closing-delimiters.tar.xz)
+
+## Direct packet stores on ordinary buffers and protected tails
+
+The checker stores the accepted vector prefix directly into the destination, including a masked final packet. The comparison uses the historical character reader on ordinary buffers and on buffers ending at an unreadable page. Each row comprises 220 lengths, two encodings and both sizing and writing. Each ratio is the median of three runs on the locked 9700X.
+
+| Payload | Ordinary sizes at parity | Median cycles / scalar | Protected-end sizes at parity | Median cycles / scalar |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII | 878/880 | 0.0705 | 711/880 | 0.5197 |
+| UTF-8 | 876/880 | 0.1212 | 708/880 | 0.5659 |
+| Closing parentheses | 877/880 | 0.0525 | 860/880 | 0.0287 |
+| Backslashes | 876/880 | 0.0699 | 714/880 | 0.5144 |
+| Random bytes | 866/880 | 0.9209 | 539/880 | 0.9697 |
+| Invalid continuation | 875/880 | 0.1066 | 670/880 | 0.5502 |
+| Embedded delimiter | 873/880 | 0.1620 | 596/880 | 0.8206 |
+
+Each of three protected sweeps passed 173,520 validity, prefix and length comparisons. The independent byte-pair sweep checked 2,236,416 cases and the bounded delimiter tests checked 615,301. Some ordinary and protected-end lengths still exceed scalar.
+
+[Counter samples, output comparisons, tests and measurement scripts](direct-packet-stores.tar.xz)

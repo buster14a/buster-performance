@@ -453,3 +453,17 @@ When every opening parenthesis precedes every closer, a single ranked closer loc
 
 
 [Counter samples, output comparisons, tests and measurement scripts](ranked-ordered-parenthesis-packets.tar.xz)
+
+## Ordered parenthesis ranks in complete preprocessing commands
+
+The preprocessor combines monotone parenthesis ranks in the first token packet with the existing range and alias collectors. All 1,371 files from Lua, SQLite and musl matched the output and diagnostic streams from main. The complete native Clang-backed preprocessor suite executed 4,800 oracle commands. Five paired rounds of four processes compared two separately placed copies per compiler.
+
+| Project | Wall time | User cycles |
+| --- | ---: | ---: |
+| Lua | -0.715% | -0.515% |
+| SQLite | -1.939% | -0.801% |
+| musl | +0.003% | +0.023% |
+
+The musl user-cycle median was above parity. The complete invocation-depth and argument-count gate is measured separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](ranked-initial-packet-complete-projects.tar.xz)

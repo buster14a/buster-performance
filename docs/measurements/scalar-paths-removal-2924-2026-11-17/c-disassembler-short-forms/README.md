@@ -579,3 +579,15 @@ A standalone relative formatter was built both on main and with the catalogue de
 | Lua table repeated | -1.738% | -1.895% | -20.928% | -21.629% |
 
 [Counter samples, output comparisons, tests and measurement scripts](relative-formatter-separate-builds.tar.xz)
+
+## Opcode placement across the pages used by real decoder lookups
+
+The decoder trace records a table lookup at the first decoded instruction byte after applicable prefixes. Layout search considered every selection of nine index bits per 4 KiB page and three nested index bits per 64-byte line. Rotating the first opcode byte right by three reduced the page count in all three inputs and kept the observed cache-line count. The builder and decoder use the same permutation. All 65,536 canonical entries matched the original table byte for byte. Three real code streams produced identical decoded records through every measured truncation.
+
+| Input | Start-table lookups | Original pages | Rotated pages | Cache lines in both layouts |
+| --- | ---: | ---: | ---: | ---: |
+| Lua code generator | 7,141 | 47 | 42 | 345 |
+| Lua table | 2,413 | 48 | 45 | 271 |
+| Lua VM | 7,276 | 42 | 41 | 277 |
+
+[Counter samples, output comparisons, tests and measurement scripts](start-table-opcode-order.tar.xz)
