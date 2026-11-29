@@ -43,3 +43,14 @@ Each implementation folds the full 128-bit result in the existing action paths. 
 | integerpacket | 338/344 | 0.83654 | 1.06846 | 2, 7 |
 
 [Counter samples, output comparisons, tests and measurement scripts](complete-wide-multiplication.tar.xz)
+
+## Promoting both operand types in one lookup
+
+Each candidate packs the left and right integer type codes in one word, looks up both promotions, and uses their joint index to select the common type. One skips the table lookup when the packet has no eligible pair. The other performs the lookup unconditionally. Three seeds checked 15,240 full action results apiece, including conversion state, warnings and fault locations. Independent locally run mixed-operation fixtures also passed. The native table gives the median of the paired tick ratios in three rotated orders.
+
+| Implementation | At parity | Median cycles / original | Largest ratio | Batch size, shape |
+| --- | ---: | ---: | ---: | --- |
+| paircodes | 326/344 | 0.85899 | 1.14192 | 2, 7 |
+| lookupcodes | 312/344 | 0.84011 | 1.20025 | 2, 7 |
+
+[Counter samples, output comparisons, tests and measurement scripts](paired-operand-type-codes.tar.xz)

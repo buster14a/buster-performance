@@ -1040,3 +1040,9 @@ Each timing cell gives the median paired change over five rounds of three comple
 | all | musl | +0.449% | -0.031% |
 
 [Counter samples, output comparisons, tests and measurement scripts](exact-selector-complete-compilers.tar.xz)
+
+## Validating each selected source function once
+
+Commit `537f22c89` removes a duplicate selector invocation in the shared setup of two benchmark commands. Rebuilding their two-file corpus on both `54acd005d` and this revision gave identical summaries and diagnostic streams. All 22 functions were selected and all 789 nodes matched a grammar production. The certificate command reported 21 certified functions and one straight-line function, with identical instruction, edit, fact and location counts. Against main `c1d531dc1`, every one of the 2,742 debug objects and both compiler streams matched in six complete local builds across Lua, SQLite and musl. The selector and baked-table suites passed locally. The local pipeline harness reported the same three subprocess failures on both commits, including zero external Clang executions. The native pipeline results above apply to `54acd005d`. This archive contains correctness checks for the shared corpus setup.
+
+[Counter samples, output comparisons, tests and measurement scripts](single-source-corpus-validation.tar.xz)

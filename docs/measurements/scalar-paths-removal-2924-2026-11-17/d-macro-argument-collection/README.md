@@ -180,3 +180,14 @@ The candidates form the low bytes of four argument end fields directly from rank
 | Permuted masks | Local separators | 237/260 | 0.68367 | 1.35922 |
 
 [Counter samples, output comparisons, tests and measurement scripts](strided-source-field-packets.tar.xz)
+
+## Writing sparse argument separators directly from their bit positions
+
+The scanner computes the mask before the first closing parenthesis from its lowest set bit. For a packet with one separator the first variant stores its bit position directly. The second handles up to two separators by storing the first and last positions. Three independent seeds each passed 12,000 protected input and output cases per implementation, including every argument count from 0 through 4,096. On the 9700X the first variant beat or matched the original in 557 of 608 size, shape and storage combinations. Both variants still lost on short flat invocations.
+
+| Variant | At parity | Median cycles / original | Largest ratio | Arguments, shape, local storage |
+| --- | ---: | ---: | ---: | --- |
+| First set bit | 557/608 | 0.74482 | 1.29344 | 2, 0, 0 |
+| First and last set bits | 549/608 | 0.79083 | 1.30053 | 1, 0, 0 |
+
+[Counter samples, output comparisons, tests and measurement scripts](sparse-separator-bit-ranks.tar.xz)
