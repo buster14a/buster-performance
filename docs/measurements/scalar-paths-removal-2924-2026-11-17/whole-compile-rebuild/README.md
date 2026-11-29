@@ -158,3 +158,45 @@ Each cell gives the geometric mean of the five paired changes after averaging th
 
 
 [Counter samples, output comparisons, tests and measurement scripts](four-existing-prs-current-main.tar.xz)
+
+## Fresh executable copies and the timing driver
+
+Each timed command ran on the same 9700X core. Before each of 6 independently locked rounds, the runner created two fresh, byte-identical executable files for main and for each PR. It copied the files without reflinks and verified every copy with `cmp`. Separately, two labels invoked the original main executable, the same inode that hosted the timing driver. Every build rotated through every position in each half of the launch order. Each alias ran four complete processes per workload. The archive includes every timing sample, the copy checks and the inode identities.
+
+Both values in each cell compare against the mean of the two fresh baseline copies. The first is elapsed time and the second is user cycles. Figures are geometric means of paired round ratios. The timing-executable column compares an unmodified baseline to its own copies.
+
+| Workload | Timing executable | Branch sizing | Wide division | Identifier interning | Member lookup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tier 0 Lua | -0.726% / -0.039% | -4.873% / +0.200% | -6.312% / +0.116% | -4.133% / +0.244% | -5.826% / +0.237% |
+| Tier 0 SQLite | -0.597% / -0.289% | +0.485% / +0.215% | -0.310% / -0.056% | -0.167% / -0.124% | -0.179% / +0.019% |
+| Tier 0 musl | -1.230% / -0.415% | -0.377% / +0.191% | -1.203% / +0.095% | -0.331% / -0.018% | -0.609% / +0.230% |
+| Tier 1 Lua | -0.048% / -0.084% | +0.264% / +0.315% | +1.398% / +0.223% | +0.186% / +0.603% | +0.818% / +0.249% |
+| Tier 1 SQLite | +0.253% / -0.059% | +0.435% / +0.142% | +0.066% / +0.103% | +0.231% / +0.287% | +0.016% / +0.122% |
+| Tier 1 musl | -0.257% / -0.392% | -0.137% / +0.100% | +0.378% / +0.139% | +0.455% / +0.124% | -0.047% / +0.094% |
+
+### Combined cost of the six ordinary builds
+
+Each project and tier contributes one complete build. The last two columns compare the two executable aliases of each unchanged binary.
+
+| Change | Elapsed time | User cycles | Baseline alias, cycles | Candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Timing executable | -0.265% | -0.228% | +0.283% | -0.009% |
+| Branch sizing | -0.017% | +0.158% | +0.283% | +0.217% |
+| Wide division | -0.138% | +0.117% | +0.283% | +0.377% |
+| Identifier interning | +0.064% | +0.201% | +0.283% | +0.160% |
+| Member lookup | -0.206% | +0.141% | +0.283% | +0.251% |
+
+### Round variation in user cycles
+
+Each cell gives the number of rounds in which the measured compiler took more cycles than the fresh baseline, followed by its full range. The baseline-copy column shows the median absolute difference between two fresh copies of the same binary.
+
+| Workload | Baseline copies | Timing executable | Branch sizing | Wide division | Identifier interning | Member lookup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tier 0 Lua | 0.154% | 3/6 (-0.272% to +0.186%) | 5/6 (-0.031% to +0.437%) | 4/6 (-0.262% to +0.535%) | 5/6 (-0.017% to +0.473%) | 4/6 (-0.113% to +0.671%) |
+| Tier 0 SQLite | 0.496% | 1/6 (-0.676% to +0.237%) | 4/6 (-0.279% to +0.651%) | 3/6 (-0.396% to +0.431%) | 2/6 (-0.637% to +0.316%) | 2/6 (-0.477% to +0.897%) |
+| Tier 0 musl | 0.545% | 1/6 (-0.694% to +0.062%) | 4/6 (-0.386% to +0.643%) | 3/6 (-0.266% to +0.388%) | 3/6 (-0.517% to +0.504%) | 3/6 (-0.316% to +0.922%) |
+| Tier 1 Lua | 0.242% | 2/6 (-0.229% to +0.070%) | 6/6 (+0.224% to +0.443%) | 5/6 (-0.037% to +0.522%) | 6/6 (+0.329% to +0.820%) | 5/6 (-0.120% to +0.459%) |
+| Tier 1 SQLite | 0.105% | 1/6 (-0.175% to +0.072%) | 6/6 (+0.065% to +0.264%) | 4/6 (-0.027% to +0.214%) | 6/6 (+0.181% to +0.436%) | 5/6 (-0.007% to +0.276%) |
+| Tier 1 musl | 0.561% | 0/6 (-0.775% to -0.082%) | 4/6 (-0.251% to +0.471%) | 5/6 (-0.320% to +0.591%) | 4/6 (-0.579% to +0.745%) | 3/6 (-0.418% to +0.728%) |
+
+[Counter samples, output comparisons, tests and measurement scripts](fresh-executable-placements.tar.xz)
