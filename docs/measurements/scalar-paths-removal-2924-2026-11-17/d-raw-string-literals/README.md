@@ -161,3 +161,20 @@ The complete submitted decoder at `83694b264ad667ba9bd7b56529813fef1a3cb9d6` mea
 The independently rebuilt native checker passed all 838,539 checks. GCC and both compiler binaries agreed on 96 symbol payloads containing 18,864 bytes. The two compiler fixture objects and both streams matched. Complete-project clock and cycle measurements are separate.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-guarded-groups-and-gcc.tar.xz)
+
+## Ordinary-buffer size comparisons for the submitted wide writer
+
+The submitted wide raw-string revision `b4cd711728bf50ef34a2845b3ae800e32247713e` was measured over three native seeds. This table uses ordinary buffers, all payload lengths selected by the harness from zero through 2,049, and both sizing and writing calls. Each cell uses the median paired ratio.
+
+| Measurement | At or below comparison | Median ratio | Maximum ratio |
+| --- | ---: | ---: | ---: |
+| Wide part against original default | 13,200/13,200 | 0.14606 | 0.95984 |
+| Wide part against historical scalar | 13,105/13,200 | 0.15131 | 1.48026 |
+| Complete wide group against original default | 8,550/8,550 | 0.16810 | 0.72079 |
+| Complete wide group against historical scalar | 8,550/8,550 | 0.16825 | 0.72121 |
+| Complete wide group against stacked parent #3741 | 8,462/8,550 | 0.16483 | 1.43213 |
+| Narrow part against historical scalar | 6,160/6,160 | 0.08796 | 0.99240 |
+
+The largest wide-part regression was a two-byte multibyte UTF-16 write. The complete call for that case also regressed against the immediate narrow-string parent. The wide draft is held on the size requirement.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-wide-ordinary-sizes.tar.xz)
