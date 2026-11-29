@@ -97,6 +97,12 @@ the functions named in them (`scripts/annotate.sh`). `annotate-m0.log` is where 
 | inline threshold 500 | 66.38 to 66.42 M | 165.63 M | 787 to 788 K |
 | `-fno-inline-functions` | 78.73 to 79.26 M | 209.41 M | 763 K |
 
+- **A profile-guided build** of n5 (`scripts/pgo.sh`, `results/pgo-n5.log`, `results/stat-n5-pgo.log`,
+  `results/fe-n5-pgo.log`): 151.58 M instructions for 166.38 M, and 66.13 to 66.20 M user cycles for 65.56 to
+  65.68 M, with 841 to 842 K mispredicted branches for 787 K. Its front end is worse off, not better: 2.55 M
+  instruction-cache fills from the second-level cache for n3's 1.60 M, 9.96 M op-cache misses for 7.47 M, 35.5 M
+  ops from the decoder for 21.9 M, 105 K first-level instruction-TLB misses for 8.6 K, the op queue empty in
+  20.4 M cycles for 18.7 M.
 - **The emitters out of line** (`results/emitv-n4.log`, `results/stat-n4.log`), for n4's 66.13 to 66.19 M:
   `tape_x_rr` 67.27 to 67.32 M, `tape_x_rb` 66.44 M, `tape_x_rm` 66.09 to 66.10 M, all three 66.22 to 66.28 M.
 
