@@ -1052,3 +1052,16 @@ Commit `537f22c89` removes a duplicate selector invocation in the shared setup o
 The 9700X build of `537f22c89` passed all 6,172 pipeline checks for seed 789 with 1,088 native and 1,088 external Clang executions. The selector passed 1,522,947 checks and the baked tables reproduced exactly. Both shared-corpus commands agreed with `54acd005d` on their complete summaries and diagnostic streams, including all 789 grammar nodes and the program certificate counts. The local subprocess failures recorded in the preceding section did not recur on the native host.
 
 [Counter samples, output comparisons, tests and measurement scripts](native-shared-corpus-tests.tar.xz)
+
+## Selection and emission at fifteen sizes on the revised benchmark compiler
+
+Revision `537f22c89` beat the main compiler in all 180 comparisons on the locked 9700X. Each stage ran on chain, wide and register-pressure functions at fifteen sizes from 1 to 8,192 steps, with three paired rounds. The median selection ratio was 0.93484 in cycles measured by the timestamp counter, and the full emission ratio was 0.97127. Every pair also agreed on instructions, machine records, code bytes, unknown costs, spill slots, stores, reloads and rematerializations.
+
+| Stage | Measurement | At parity | Median revised / main | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Selection | TSC ticks | 45/45 | 0.934839 | 0.958553 |
+| Selection | Nanoseconds | 45/45 | 0.934840 | 0.958545 |
+| Complete | TSC ticks | 45/45 | 0.971274 | 0.998240 |
+| Complete | Nanoseconds | 45/45 | 0.971278 | 0.998235 |
+
+[Counter samples, output comparisons, tests and measurement scripts](single-validation-native-widths.tar.xz)
