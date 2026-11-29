@@ -191,3 +191,18 @@ Both fixed-digit readers matched the original success status, decoded code point
 | Direct hex digits | Insertion | 526/540 | 0.65998 | 1.21020 |
 
 [Counter samples, output comparisons, tests and measurement scripts](numeric-digit-reader-sizes.tar.xz)
+
+## Six complete native compilations on the submitted identifier reader
+
+The exact parent `c1d531dc1` and identifier revision `23f8f0b32` produced identical debug objects and compiler streams on both tiers for Lua, SQLite and musl. Each timing cell gives the median paired change over five rounds, with three processes per build and round. The old reader and the submitted reader used similar cycle counts on SQLite. The largest measured increase was Tier 0 musl at 0.988%. The changes to the translated backslash reader are evaluated separately from this revision.
+
+| Configuration | Project | User cycles | Retired instructions |
+| --- | --- | ---: | ---: |
+| tier0 | lua | -0.033% | +0.068% |
+| tier0 | sqlite | -0.240% | +0.015% |
+| tier0 | musl | +0.988% | +0.033% |
+| tier1 | lua | +0.242% | +0.017% |
+| tier1 | sqlite | -0.013% | +0.002% |
+| tier1 | musl | +0.211% | +0.020% |
+
+[Counter samples, output comparisons, tests and measurement scripts](exact-identifier-complete-compilers.tar.xz)

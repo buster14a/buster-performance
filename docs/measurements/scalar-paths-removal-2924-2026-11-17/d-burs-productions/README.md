@@ -1023,3 +1023,20 @@ The exact parent `c1d531dc1` and submitted selector `54acd005d` produced the sam
 | all | musl | 107,875 | 53,509 | 12,460,094 | 1,336 |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-project-plans.tar.xz)
+
+## Six complete native compilations and pipeline checks on the submitted selector
+
+The exact parent `c1d531dc1` and the submitted selector `54acd005d` reproduced all 2,742 debug objects and both compiler streams. On the locked 9700X, each of three pipeline seeds passed all 6,172 checks with 1,088 native and 1,088 Clang executions. The checker-driver shard passed all 14,856 checks. The six native suites included 1,522,947 selector checks. Strict floating-point objects and external results matched at all three x86-64 targets.
+
+Each timing cell gives the median paired change over five rounds of three complete compiler processes per build. The selector used fewer median user cycles on Lua and SQLite in both configurations. The two musl medians rose by 0.294% and 0.449%.
+
+| Configuration | Project | User cycles | Retired instructions |
+| --- | --- | ---: | ---: |
+| default | lua | -0.109% | -0.037% |
+| default | sqlite | -0.086% | +0.024% |
+| default | musl | +0.294% | -0.021% |
+| all | lua | -0.047% | -0.050% |
+| all | sqlite | -0.105% | -0.016% |
+| all | musl | +0.449% | -0.031% |
+
+[Counter samples, output comparisons, tests and measurement scripts](exact-selector-complete-compilers.tar.xz)

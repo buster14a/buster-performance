@@ -376,3 +376,18 @@ The cells give parent / submitted sample counts.
 | ltable repeated | 27 / 77 | 200 / 235 | 135 / 133 | 466 / 550 |
 
 [Counter samples, output comparisons, tests and measurement scripts](profiled-listing-branch-sites.tar.xz)
+
+## Shared decoded-record writes on short and repeated listings
+
+Both candidates matched the parent’s listings and assembly output for the three Lua streams. Both passed the 10,001-instruction GNU objdump oracle, 113,317 decoder checks and 516 guarded cases. The native measurements rotated two executable copies and took five process samples per copy in each of three rounds. Sharing the final row write improved short inputs relative to the submitted decoder, but each short listing still used more cycles than the exact stacked parent. All three candidates improved on that parent for the repeated streams.
+
+| Listing | Submitted | Shared write | Out-of-line write | Parent control |
+| --- | ---: | ---: | ---: | ---: |
+| VM | +8.66% | +7.29% | +9.11% | +3.48% |
+| Code generator | +6.24% | +3.35% | +3.26% | +0.94% |
+| Tables | +11.90% | +8.14% | +10.35% | +2.01% |
+| VM ×96 | -6.88% | -8.07% | -7.83% | -0.22% |
+| Code generator ×96 | -10.24% | -11.78% | -12.25% | -0.41% |
+| Tables ×96 | -10.52% | -12.23% | -12.23% | -0.14% |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-shared-record-writes.tar.xz)
