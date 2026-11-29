@@ -206,3 +206,18 @@ The exact parent `c1d531dc1` and identifier revision `23f8f0b32` produced identi
 | tier1 | musl | +0.211% | +0.020% |
 
 [Counter samples, output comparisons, tests and measurement scripts](exact-identifier-complete-compilers.tar.xz)
+
+## Native identifier timing after reusing a translated backslash
+
+The complete three-seed sweep compared four interner implementations. Each case used independently checked spellings and forced hash collisions. Both candidates preserved all 1,920,000 guarded Unicode reader results. Reusing the already-translated backslash with the original digit reader (`afterchar`) cut cycles for the longest spliced numeric escapes by 10.30% on lookup and 11.49% on insertion. A five-byte identifier with a direct splice still took 1.96% more cycles on insertion. Combining the digit read as well (`afterpacket`) lost on both operations in that five-byte case. The submitted revision passed all sizes in this repeat. Its preceding exact-source sweep recorded a loss at 65,536 bytes, so both results are retained. The table gives the median of three paired ratios to the original.
+
+| Reader | Operation | At parity | Median of all cases | 65,536-byte spliced numeric escape | Five-byte direct splice |
+| --- | --- | ---: | ---: | ---: | ---: |
+| submitted | Lookup | 540/540 | 0.67740 | 0.98221 | 0.98393 |
+| submitted | Insertion | 540/540 | 0.64270 | 0.97144 | 1.00000 |
+| afterchar | Lookup | 540/540 | 0.66329 | 0.89696 | 0.99889 |
+| afterchar | Insertion | 539/540 | 0.62308 | 0.88513 | 1.01961 |
+| afterpacket | Lookup | 539/540 | 0.61047 | 0.95366 | 1.00850 |
+| afterpacket | Insertion | 539/540 | 0.57465 | 0.94553 | 1.03922 |
+
+[Counter samples, output comparisons, tests and measurement scripts](translated-backslash-native-widths.tar.xz)
