@@ -333,6 +333,18 @@ branchless". Not in the generator until this. Two measurements and a build:
   to do the same work in a third of the instructions for the plain statements, or take the general grammar without
   a jump; this build does neither.
 
+## Where the front executes its instructions
+
+`results/front-instructions/` (`scripts/instr.sh`: `instructions:u`, a sample every 100,003, 300 compiles in a
+process; main's sources, the build w0 of the section above). Of the compile's 161.4 M instructions:
+`front_lex_text` 24.9% (40 M), `front_skip` 4.5%, `front_segment` 3.8%, the generator's refill 3.6%, `front_lex_line`
+2.4%, `front_engine` 2.3%, `tape_intern_slot` 1.9%, `front_substitute` 1.6%, `front_plan_use` 1.5%; `tape_cc_expr`
+9.8% and `tape_cc_function` 6.7% for comparison. The front runs more instructions than the generator.
+`census.txt` (the front's own counters): 69,313 text blocks, 36,725 blocks inside comments, 15,475 blocks with an
+event, 691,189 tokens, 284,270 names; 55,315 blocks of skipped groups (3,482,457 bytes), 9,290 directives' lines read
+there. So the lexer is about 40 instructions a token before its names and 42 a name, and a skipped block about 130
+instructions (19,926 of them take the plain way, 11,186 are inside comments, the rest the full masks).
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
