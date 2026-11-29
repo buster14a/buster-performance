@@ -7,6 +7,10 @@ one core for `sqlite3.c`, or the nearest to it that can be reached.
 path was built: today's compile, what the operating system charges for the source, for memory, for headers, for
 the object and for a process, and what a token's dispatch costs the branch predictor.
 
+**The path as built** is in [`fused/`](fused/README.md): the product run both ways (16.92 ms by the direct path,
+14.2 ms by the tape path), the harness build by build, what bounds it, and the two stages' own harnesses and logs
+([`front/`](front), [`generator/`](generator)).
+
 - **Host:** `benchpress` (Ryzen 7 9700X), every run under `~/buster-fast-bench/exclusive.sh` by itself
   (`scripts/lock.sh`), pinned to CPU 2. The lock's lines that name other sessions are removed from the files.
 - **Unit:** the frozen `sqlite3.c` (9,507,037 bytes) with the corpus's headers and predefines and the 9700X job's
