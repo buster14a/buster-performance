@@ -290,3 +290,51 @@ The identifier reader at `d1cf2b3bbc875e9ae01492d209c8dc84277a0a25` retains the 
 | main | Insertion | 540/540 | 0.63095 | 1.00000 |
 
 [Counter samples, output comparisons, tests and measurement scripts](scoped-lookup-widths.tar.xz)
+
+## Identifier packets with the shared interner restored
+
+Revision `d1cf2b3bbc875e9ae01492d209c8dc84277a0a25` was merged independently onto `e7f9c792e484fcf47113e4988b312b11b6b0a9e4`, producing measured tree `850f1ae18ff92341015dd99f87755dfff665277b`. It limits this change to the handling of identifier spellings. The generic intern-table comparator has the same source as main. All 2,742 ordinary objects and both compiler streams matched the baseline. Three refinement seeds, four 200,000-input lexer modes, baked tables and the Clang macro checks passed. Each of two additional C17 inputs exported 1,024 integer values. The three Buster compilers produced identical debug objects and streams, and all values matched Clang and their expected integers.
+
+| Comparison | Operation | At or below baseline | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| original | Lookup | 540/540 | 0.63572 | 0.96271 |
+| original | Insertion | 540/540 | 0.63250 | 1.00000 |
+| main | Lookup | 540/540 | 0.65061 | 0.96453 |
+| main | Insertion | 540/540 | 0.63095 | 1.00000 |
+
+Four independently locked rounds used fresh byte-verified copies of each compiler on one core. Each build occupied every launch position in each half. Each alias made four complete compilations per workload. The two generated inputs use 1,024 declarations followed by 1,024 uses. Long names use 128–896 repeated ASCII bytes. The escaped input pairs universal character names and spliced spellings with their UTF-8 and physical equivalents. Both use the default language implementation with C17 selected. Entries give geometric-mean changes in elapsed time / user cycles relative to the two fresh main copies. The cycle range covers the four scoped-reader rounds.
+
+| Workload | Original timing executable | Submitted interner | Scoped reader | Scoped reader cycle range |
+| --- | ---: | ---: | ---: | ---: |
+| Tier 0 Lua | -0.329% / -0.081% | +1.946% / +0.244% | -0.065% / -0.042% | -0.234% to +0.233% |
+| Tier 0 SQLite | -1.394% / +0.209% | -1.147% / -0.001% | -0.796% / +0.227% | +0.034% to +0.430% |
+| Tier 0 musl | +0.206% / -0.018% | +0.723% / +0.021% | -0.530% / -0.333% | -0.789% to -0.090% |
+| Tier 1 Lua | -0.423% / +0.175% | +0.246% / +0.580% | -0.459% / -0.153% | -0.260% to +0.016% |
+| Tier 1 SQLite | +0.373% / +0.171% | +0.283% / +0.371% | -0.447% / -0.067% | -0.157% to +0.079% |
+| Tier 1 musl | +0.142% / +0.271% | -0.253% / +0.017% | -1.096% / -0.180% | -0.606% to +0.087% |
+| Long C17 identifiers | -4.987% / -0.457% | -15.366% / -19.833% | +11.252% / -18.644% | -20.672% to -17.317% |
+| Escaped or line-spliced C17 identifiers | -24.551% / -2.663% | -13.915% / -2.939% | -12.125% / -2.864% | -3.417% to -2.512% |
+
+### Combined ordinary compilations
+
+| Change | Elapsed time | User cycles | Baseline alias, cycles | Candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Original timing executable | +0.076% | +0.168% | +0.099% | +0.179% |
+| Submitted interner | +0.136% | +0.210% | +0.099% | +0.148% |
+| Scoped reader | -0.675% | -0.139% | +0.099% | +0.127% |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](scoped-reader-fresh-processes.tar.xz)
+
+## Sixteen identifier translation units per compiler invocation
+
+On one translation unit with long ASCII identifiers, the four fresh-copy comparisons gave elapsed changes of +4.438%, -7.915%, +49.712%, +6.396%. The geometric mean was +11.252% elapsed and -18.644% user cycles. Comparing the two copies of the same compiler across these trials gave +8.134% elapsed on main and +29.131% on the PR.
+
+The follow-up used sixteen distinct file paths containing the same fixture per compiler invocation. Each input had 1,024 declarations and 1,024 uses. Both compilers produced the same 32 debug objects and compiler streams. The timing driver ran four compiles for each copy, for each fixture, in each of three independently locked rounds. The two fresh copies of each compiler rotated through all three positions in their respective halves. Entries compare the two copies of revision `d1cf2b3bb` to the two fresh main copies.
+
+| Input | Elapsed change in each round | Combined elapsed | Combined user cycles |
+| --- | --- | ---: | ---: |
+| Long ASCII identifiers | -19.046%, -19.222%, -19.459% | -19.242% | -21.969% |
+| Escaped and spliced identifiers | -0.243%, -0.989%, -2.066% | -1.102% | -1.334% |
+
+[Counter samples, output comparisons, tests and measurement scripts](identifier-batch-compiles.tar.xz)
