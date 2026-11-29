@@ -70,3 +70,9 @@ A separate three-seed gate exercised the caller with token columns and source by
 | 64-byte source regions, two clusters | 336/336 | 0.45307 | 1.00000 |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-kernels-and-token-steps.tar.xz)
+
+## Repeated token offsets at byte zero
+
+Commit `078229894` clears every active lane whose token begins at byte zero. When the source window used all 128 bytes, earlier code allowed byte 127 to supply a preceding newline for a second token at zero. The preceding revision failed 105 of 20,064 nondecreasing start sets at guarded source ends. The fix passed every case. All three refinement seeds passed the 608 permanent newline-mask checks, including 48 new repeated-zero cases. The final executable reproduced 2,742 parent debug objects and both compiler streams across Tier 0 and Tier 1 for Lua, SQLite and musl. All 22 selected hosted checks passed.
+
+[Counter samples, output comparisons, tests and measurement scripts](leading-zero-offset-masks.tar.xz)

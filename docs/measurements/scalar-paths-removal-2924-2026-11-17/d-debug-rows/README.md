@@ -114,3 +114,14 @@ The writer compresses adjacent empty sequences with one- or two-byte address adv
 The unchanged compiler and the integrated first-address-advance writer each passed all eight GDB and perf configurations. Single- and two-unit programs preserved the source breakpoint, the three-frame backtrace, sampled DWARF call chains and source lines. The test also compared linked debug sections for the GNU and LLVM linkers. Both complete native commands exited with status zero.
 
 [Counter samples, output comparisons, tests and measurement scripts](native-dwarf-consumers.tar.xz)
+
+## Encoding variable-length operands in complete DWARF function frames
+
+Both writers form the variable-length file number and final address advance from their seven-bit groups. Each matched the independent size, emitted bytes and relocation offsets for 21,600 complete programs at protected ends. In three native sweeps the separate-header writer reached parity on 671 of 819 mixed programs. The joined writer reached 648. The largest losses in this experiment occurred in small groups of empty functions. The earlier paired-row writer remains ahead on this matrix.
+
+| Writer | Cases at parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Separate header and trailer | 671/819 | 0.60250 | 1.97382 |
+| Joined empty-function frame | 648/819 | 0.63602 | 2.15445 |
+
+[Counter samples, output comparisons, tests and measurement scripts](variable-width-function-frames.tar.xz)

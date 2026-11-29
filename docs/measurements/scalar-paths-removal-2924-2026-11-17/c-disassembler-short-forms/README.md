@@ -361,3 +361,18 @@ A separate route census decoded three complete raw streams in 256-instruction ba
 Two follow-up implementations share the final row write and move the recipe unpacker out of line, respectively. Both reproduced every decoded field, count, consumed length and status for 210,501 protected slices, covering three input extents at every byte offset.
 
 [Counter samples, output comparisons, tests and measurement scripts](real-routes-and-compilations.tar.xz)
+
+## Sampled branch misses along the complete listing path
+
+The native profiles sampled one user-mode branch miss per 337 events. Each fresh profile started 64 CLI processes on the ordinary Lua text. Each repeated profile started two processes on a stream concatenated 96 times. All eight recordings reported zero lost samples. The decoder itself accumulated more samples at the submitted revision in all four comparisons. The operand formatter also accounted for a substantial share. The symbol-level samples complement the independent seven-round counter totals.
+
+The cells give parent / submitted sample counts.
+
+| Listing | Decoder | Operand formatter | Listing driver | Total |
+| --- | ---: | ---: | ---: | ---: |
+| lvm fresh | 54 / 112 | 407 / 435 | 252 / 245 | 1,003 / 1,097 |
+| lvm repeated | 203 / 310 | 867 / 1,051 | 593 / 628 | 1,906 / 2,297 |
+| ltable fresh | 6 / 29 | 99 / 113 | 66 / 62 | 387 / 421 |
+| ltable repeated | 27 / 77 | 200 / 235 | 135 / 133 | 466 / 550 |
+
+[Counter samples, output comparisons, tests and measurement scripts](profiled-listing-branch-sites.tar.xz)

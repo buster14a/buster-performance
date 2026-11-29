@@ -176,3 +176,18 @@ The key builder has already translated each leading backslash and knows its comp
 Clang verified 1,536 identifier alias expansions and a separate 1,184-spelling set that places splices before, within and after fixed-width escapes. Each set passed sixteen compiler configurations. These are cloud correctness results. The locked native interner measures the complete lookup and insertion performance independently.
 
 [Counter samples, output comparisons, tests and measurement scripts](reuse-translated-backslash.tar.xz)
+
+## Contiguous hexadecimal digits in full identifier lookup and insertion
+
+Both fixed-digit readers matched the original success status, decoded code point and physical end across three seeds of 640,000 protected universal-character-name inputs. Each full intern sweep checked 39,843 guarded names and collision cases before measuring 90 widths and six spellings. In this independent run neither candidate met the per-size requirement. The largest increases occurred on contiguous numeric escapes such as `\u00e9`. The results include the unchanged submitted reader measured alongside them.
+
+| Implementation | Operation | Cases at parity | Median ratio | Largest ratio |
+| --- | --- | ---: | ---: | ---: |
+| Submitted | Lookup | 539/540 | 0.66873 | 1.00151 |
+| Submitted | Insertion | 538/540 | 0.65796 | 1.01961 |
+| Packed hex digits | Lookup | 523/540 | 0.69406 | 1.25054 |
+| Packed hex digits | Insertion | 525/540 | 0.66201 | 1.24496 |
+| Direct hex digits | Lookup | 525/540 | 0.68982 | 1.22068 |
+| Direct hex digits | Insertion | 526/540 | 0.65998 | 1.21020 |
+
+[Counter samples, output comparisons, tests and measurement scripts](numeric-digit-reader-sizes.tar.xz)
