@@ -87,3 +87,27 @@ Each cell counts the input lengths, encodings and sizing or writing calls at or 
 The paired-quote reader met scalar on all 6,160 protected comparisons and 6,151 ordinary comparisons. Seven ordinary misses had a one-byte UTF-8 payload. The other two were random-byte inputs of 40 and 385 bytes. The protected maximum ratio across the seven shapes was 0.8405. The separate guard and exhaustive checks for each implementation are included.
 
 [Counter samples, output comparisons, tests and measurement scripts](protected-embedded-delimiters.tar.xz)
+
+## Raw delimiter windows and whole literal groups
+
+Each raw part was measured in sizing and writing modes, in ordinary and UTF-8 encodings, over seven payload shapes and 220 payload lengths up to 2,049 bytes. The 9700X ran each reader over the same input in seven interleaved passes and three seeded runs under the host lock. Each ratio is the median of the three paired cycle ratios against the historical character reader.
+
+| Closing delimiter reader | Buffer | At or below scalar | Median ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| Word comparisons | ordinary | 6,157/6,160 | 0.0891 | 1.0074 |
+| Word comparisons | protected end | 6,160/6,160 | 0.0690 | 0.4279 |
+| 16-byte window with short-word case | ordinary | 6,160/6,160 | 0.0924 | 0.9837 |
+| 16-byte window with short-word case | protected end | 6,160/6,160 | 0.0748 | 0.4470 |
+
+The second comparison calls the complete decoder and includes the group-wide validation, allocation, sizing, writing and terminator. Single parts cover the same lengths and seven payload shapes. The concatenation test uses one to 65 independently backed parts. The two variants below cache the first validated span. Both reproduced the public results, failing part index, arena position and all output bytes in 126,016 protected calls per seed. The table reports ordinary-buffer command-internal calls on the 9700X.
+
+| Closing delimiter reader | Group | At or below scalar | Median ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| Word comparisons | single part | 3,080/3,080 | 0.0860 | 0.5429 |
+| Word comparisons | concatenated | 910/910 | 0.2131 | 0.7833 |
+| 16-byte window with short-word case | single part | 3,080/3,080 | 0.0888 | 0.5373 |
+| 16-byte window with short-word case | concatenated | 910/910 | 0.2151 | 0.8070 |
+
+Commit `83694b264` uses a single bounded suffix window even for the shortest delimiters. Its new permanent test froze 198 expected results across the first 66 byte offsets. Both the parent and the submitted implementation passed all 198. Independently removing the embedded-delimiter check, omitting the fourth UTF-8 byte check, and assigning the wrong failing part caused 66, 66 and 132 failures respectively. Three native seeds each reproduced 126,016 complete protected calls with the submitted functions. The local integrated checker also reproduced 216 mixed and extended command-line results, 1,371 project objects, and all 96 GCC fixture-symbol payloads (18,864 bytes). The tables above describe the two measured design iterations. The submitted uniform-window source has its own native width and complete-compiler runs.
+
+[Counter samples, output comparisons, tests and measurement scripts](raw-delimiter-windows-and-group-decoding.tar.xz)
