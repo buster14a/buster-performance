@@ -360,3 +360,68 @@ On revision `934dade20`, each round used the compiler harness’s overall median
 | tier1-sqlite | -0.234% | -0.273% | -0.058% | -0.234% | -0.072% |
 
 [Counter samples, output comparisons, tests and measurement scripts](four-compiler-placements-3704.tar.xz)
+
+## Balanced project builds and missing-brace commands on the submitted recovery revision
+
+The submitted recovery compiler at `934dade201e659fa201e1cd8312c80af199f566f` was merged independently onto main `e7f9c792e484fcf47113e4988b312b11b6b0a9e4` (tree `b71b7e7c37ea6692990a564f65037484aac3fb01`). It reproduced all 2,742 ordinary debug objects and both compiler streams, passed 31,901 Clang-backed checks and matched all 28 diagnostic commands on exit status, output and diagnostics. Those include all 25 parse- and designator-recovery sources plus three missing-brace inputs.
+
+Each executable had two aliases. Four locked Ryzen 7 9700X rounds moved each alias into every position and timed four runs per alias and workload per round. Each figure is the geometric mean of the four per-round candidate-to-baseline ratios. The alias comparison uses the two names of the unchanged main executable. The last column gives the full range across rounds.
+
+| Workload | Elapsed time | User cycles | Main alias cycles | Candidate cycle range |
+| --- | ---: | ---: | ---: | ---: |
+| Tier 0 Lua | -0.220% | +0.173% | -0.153% | -0.222% to +0.555% |
+| Tier 0 SQLite | +0.620% | -0.061% | +0.245% | -0.245% to +0.151% |
+| Tier 0 musl | +0.166% | -0.059% | +0.042% | -0.630% to +0.492% |
+| Tier 1 Lua | +0.152% | +0.495% | +0.032% | +0.387% to +0.597% |
+| Tier 1 SQLite | +0.434% | +0.456% | -0.024% | +0.357% to +0.620% |
+| Tier 1 musl | +0.296% | +0.269% | +0.055% | +0.048% to +0.402% |
+| Missing brace after 8 expressions | -0.112% | +1.479% | -0.004% | -19.463% to +27.357% |
+| Missing brace after 1,024 declarations | +1.223% | -5.647% | -0.432% | -9.590% to -0.749% |
+| Missing brace after 8,192 expressions | -5.773% | -7.833% | -0.361% | -8.743% to -6.962% |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-recovery-project-crossover.tar.xz)
+
+## Recovery builds with fresh executable copies and a baseline control
+
+Each timed command ran on the same 9700X core. Before each of 3 independently locked rounds, the runner created two fresh, byte-identical executable files for main and for each PR. It copied the files without reflinks and verified every copy with `cmp`. Separately, two labels invoked the original main executable, the same inode that hosted the timing driver. Every build rotated through every position in each half of the launch order. Each alias ran four complete processes per workload. The archive includes every timing sample, the copy checks and the inode identities.
+
+Both values in each cell compare against the mean of the two fresh baseline copies. The first is elapsed time and the second is user cycles. Figures are geometric means of paired round ratios. The timing-executable column compares an unmodified baseline to its own copies.
+
+| Workload | Timing executable | Parser recovery |
+| --- | ---: | ---: |
+| Tier 0 Lua | -0.278% / +0.144% | +7.341% / +0.313% |
+| Tier 0 SQLite | +1.106% / -0.339% | +0.601% / -0.090% |
+| Tier 0 musl | -1.431% / -0.194% | -0.533% / -0.133% |
+| Tier 1 Lua | -0.973% / +0.040% | -0.143% / +0.302% |
+| Tier 1 SQLite | -0.776% / +0.010% | -0.484% / +0.154% |
+| Tier 1 musl | +0.159% / -0.024% | +0.793% / +0.087% |
+| Missing brace after 8 expressions | -13.178% / -23.085% | -17.004% / +1.387% |
+| Missing brace after 1,024 declarations | -9.753% / +0.375% | +10.332% / -4.292% |
+| Missing brace after 8,192 expressions | -14.287% / -1.288% | -25.939% / -9.410% |
+
+### Combined cost of the six ordinary builds
+
+Each project and tier contributes one complete build. The last two columns compare the two executable aliases of each unchanged binary.
+
+| Change | Elapsed time | User cycles | Baseline alias, cycles | Candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Timing executable | -0.504% | -0.042% | -0.179% | -0.010% |
+| Parser recovery | +0.139% | +0.095% | -0.179% | +0.169% |
+
+### Round variation in user cycles
+
+Each cell gives the number of rounds in which the measured compiler took more cycles than the fresh baseline, followed by its full range. The baseline-copy column shows the median absolute difference between two fresh copies of the same binary.
+
+| Workload | Baseline copies | Timing executable | Parser recovery |
+| --- | ---: | ---: | ---: |
+| Tier 0 Lua | 0.181% | 2/3 (-0.203% to +0.604%) | 3/3 (+0.264% to +0.369%) |
+| Tier 0 SQLite | 0.269% | 0/3 (-0.479% to -0.256%) | 2/3 (-0.400% to +0.102%) |
+| Tier 0 musl | 0.697% | 1/3 (-0.644% to +0.294%) | 1/3 (-0.394% to +0.314%) |
+| Tier 1 Lua | 0.074% | 2/3 (-0.053% to +0.100%) | 3/3 (+0.160% to +0.493%) |
+| Tier 1 SQLite | 0.066% | 1/3 (-0.015% to +0.055%) | 3/3 (+0.095% to +0.192%) |
+| Tier 1 musl | 0.271% | 2/3 (-0.266% to +0.117%) | 2/3 (-0.281% to +0.473%) |
+| Missing brace after 8 expressions | 2.667% | 0/3 (-35.935% to -2.206%) | 2/3 (-1.727% to +3.630%) |
+| Missing brace after 1,024 declarations | 1.113% | 2/3 (-2.608% to +3.779%) | 0/3 (-7.263% to -1.400%) |
+| Missing brace after 8,192 expressions | 5.331% | 2/3 (-6.095% to +2.259%) | 0/3 (-10.235% to -7.789%) |
+
+[Counter samples, output comparisons, tests and measurement scripts](recovery-fresh-executable-placements.tar.xz)
