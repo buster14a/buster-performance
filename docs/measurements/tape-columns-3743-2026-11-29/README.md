@@ -10,7 +10,10 @@ In one paragraph: statements with an exact like hold 16.5% of the tape generator
 statement up costs as much as stamping those saves; the unchanged generator is 30 to 36% cheaper on `sqlite3.c`'s
 own expression statements and conditions when they are sorted by shape (half their mispredictions gone, the same
 instructions), and the sort, the column of bindings and the gather cost about that; a misprediction of the generator
-is worth 46 to 52 cycles where only the order changes.
+is worth 46 to 52 cycles where only the order changes. A later round looked for an order that is cheap to produce
+and found one (a key of a statement's first eight token kinds, sorted in batches of 2,048 to 8,192 statements: 21 to
+30 cycles a statement); with it the design was emulated in the generator, and compiling a statement away from its
+place costs what the order saves: 32.1 M cycles against today's 31.9 M.
 
 ## Protocol
 
@@ -157,11 +160,98 @@ token; a mask 1.28 to 1.29 M; gathers 2.18 to 2.21 M.
   The whole units (`reorder-plain.log`, 15 compiles in a process) are not comparable to one another: the orders
   declare different numbers of locals.
 
+## A cheap order, and a statement's place
+
+The question after the first rounds: an order of statements that is cheap to produce, and whether compiling
+statements in it pays once they have to be compiled away from their places.
+
+- **`scripts/cheap/`, `run-cheap1.sh`**: `mkorders.py` writes the 34,804 kept statements' kinds as streams sorted
+  inside runs of 64 to 16,384 statements of the source order, bucketed by their first 1 to 8 kinds inside runs of
+  2,048 and 8,192, and sorted inside each function; `table1.py` reads the dispatch program's log
+  (`results/cheap1-dispatch.txt`; 20 processes a stream and round, two rounds, 355,020 tokens, less the empty
+  stream's counts). Mispredictions a token:
+
+  | source | each function | runs of 64 | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | whole unit |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 0.454 | 0.353 | 0.340 | 0.278 | 0.250 | 0.226 | 0.204 | 0.186 | 0.169 | 0.152 | 0.132 |
+
+  | key: the first | 1 kind | 2 | 3 | 4 | 6 | 8 | every kind |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | runs of 2,048 | 0.384 | 0.346 | 0.316 | 0.274 | 0.229 | 0.213 | 0.204 |
+  | runs of 8,192 | 0.381 | 0.340 | 0.306 | 0.260 | 0.206 | 0.183 | 0.169 |
+
+- **`run-cheap2.sh`, `scripts/cheap/statements.py`**: `reorder.py`'s units for seven of those orders (its sixth
+  and seventh arguments: `mkorders.py`'s `orders.txt` and the orders' names), through the unchanged generator with
+  the marks, source order, runs of 2,048 and the whole-unit sort read again beside them (`results/cheap2.txt` is
+  `analyze.py`'s output; `results/cheap2/NAME-statements.txt.gz` has each statement's own interval: 16 processes of
+  one compile for cycles and for mispredictions, 3 for instructions; `cheap-units.sha256` the units' and the
+  streams' hashes):
+
+  | the 34,804 statements | cycles | mispredicted | expression statements (23,902) | `if` heads (10,902) |
+  | --- | ---: | ---: | ---: | ---: |
+  | where they stand in `sqlite3.c` | 17.96 M | 255.3 K | 12.43 M | 5.53 M |
+  | side by side, source order | 16.25 M | 222.3 K | 11.21 M | 5.05 M |
+  | sorted inside each function | 15.02 M | 196.2 K | 10.36 M | 4.66 M |
+  | inside runs of 256 | 13.86 M | 175.4 K | 9.59 M | 4.27 M |
+  | inside runs of 512 | 13.52 M | 166.3 K | 9.36 M | 4.16 M |
+  | runs of 2,048, by the first 2 kinds | 14.65 M | 193.6 K | 10.02 M | 4.63 M |
+  | runs of 2,048, by the first 4 kinds | 13.69 M | 172.9 K | 9.52 M | 4.17 M |
+  | runs of 2,048, by the first 8 kinds | 12.88 M | 153.8 K | 8.94 M | 3.94 M |
+  | runs of 2,048, by every kind | 12.76 M | 150.6 K | 8.84 M | 3.93 M |
+  | runs of 8,192, by every kind | 12.27 M | 135.8 K | 8.47 M | 3.80 M |
+  | the whole unit, by every kind | 11.46 M | 115.3 K | 7.85 M | 3.62 M |
+
+  Instructions are 36.65 to 36.83 M in every row.
+
+- **`scripts/defer/`, `run-defer1.sh`, `run-defer2.sh`, `run-defer3.sh`**: the design emulated in the generator.
+  `patch.py SRC` puts the hooks into a copy of the generator's sources (the marks' patch already in);
+  `col_defer.c` is the defer step, the sort, the second pass and the link, and its head says what is real and what
+  is emulated; `col_main.c` is the instrument with `--defer BATCH` (`--defer-source`: the second pass in source
+  order; `--defer-first`: the first pass alone; `--defer-no-ifs`; `--defer-prefetch N`; `--defer-key N`;
+  `--defer-order 0..3`; `--defer-dump FILE`). `table.py` reads the plain runs (`results/defer1.txt`, `defer2.txt`,
+  `defer3.txt`: 16 processes of one compile a variant and round, two rounds; the flush's parts by the cycle counter
+  read around them); `marks.py` the first pass by the marks (`results/defer2-marks.txt`; the marks' means are in
+  `results/defer2/`). 24,132 expression statements and 10,788 `if` heads are set aside (346,605 tokens, 110,802
+  names), 93 and 176 stay (longer than 64 tokens, or a brace or a record's keyword inside); 669,912 of `.text`'s
+  960,278 bytes are theirs. `results/defer-fragments.txt.gz` has each one's first token and its code's length from
+  the second pass: all 34,920 are the length the statement's code has in the unchanged compile (this check was
+  made on the session's own machine, where the counters can't be read; the generator's output is the same on any).
+
+  The three rounds, M cycles of user time for the generator alone on the stream:
+
+  | | total | first pass | sort | second pass | link |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | the unchanged generator | 31.88 to 31.94 | | | | |
+  | the patched build, nothing set aside | 32.40 to 32.54 | | | | |
+  | round 1, batches of 2,048 | 34.22 | 17.80 | 1.25 | 14.57 | 0.60 |
+  | round 1, the second pass in source order | 35.14 | 17.74 | | 16.82 | 0.58 |
+  | round 1, a batch a function | 40.73 | 18.35 | 4.57 | 16.67 | 1.14 |
+  | round 1, one batch | 38.50 | 18.33 | 1.19 | 18.15 | 0.82 |
+  | round 2 (the shadow kept to a batch's tokens), the first pass alone | 16.97 | 16.97 | | | |
+  | round 2, batches of 2,048 | 33.82 | 17.16 | 1.31 | 14.75 | 0.61 |
+  | round 2, with the tokens asked for 4 statements ahead | 32.65 | 17.12 | 1.30 | 13.63 | 0.60 |
+  | round 3, batches of 2,048, the whole key in four 12-bit passes | 32.37 | 17.09 | 1.06 | 13.64 | 0.59 |
+  | round 3, batches of 8,192, the same | **32.12** | 17.32 | 0.91 | 13.24 | 0.65 |
+  | round 3, batches of 8,192, four kinds and a hash, three passes | 32.14 | 17.30 | 0.74 | 13.47 | 0.63 |
+  | round 3, batches of 8,192, two kinds and a hash, two passes | 32.34 | 17.32 | 0.48 | 13.90 | 0.65 |
+  | round 3, batches of 8,192, the second pass in source order | 34.96 | 17.33 | | 17.02 | 0.61 |
+
+  The first pass by the marks (round 2's build): the 24,132 expression statements' turns are 12.62 M where the
+  statements are compiled in place (522.8 cycles, 1,076 instructions and 7.53 mispredictions each) and 1.68 M where
+  they are set aside (69.5, 125 and 0.77); the 10,788 `if` heads' 5.33 M (493.9, 989, 6.48) and 1.13 M (105.2,
+  211, 0.94); everything else 14.38 M and 14.04 M.
+
+- **A register that stays taken.** With the second pass in the hashed orders and batches of 8,192, three fragments
+  were a byte shorter than in the unchanged compile. The generator keeps a temporary's register marked taken after
+  a statement like `x = n > 4 ? (n - 4) / 2 : (n - 1) / 3;` (a conditional whose arms divide; four statements of
+  `sqlite3.c`), until the function ends. The unchanged generator does the same in place: after that statement
+  `p->a = q->b++;` copies the old value into `rcx`, not `r8`. The code is correct either way.
+
 ## Scripts
 
 `lock.sh`, `mkstream.sh`, and a `run-*.sh` for each set of runs in the order they were made: `run-trace.sh`,
 `run-classify.sh`, `run-stamp.sh`, `run-order.sh` (the second stamp build, the one-compile-a-process marks and the
 grouped and shuffled forms), `run-stamp3.sh`, `run-stamp4.sh`, `run-sorted.sh`, `run-reorder.sh`, `run-sorted8.sh`
-(the sort pass and the two cheaper orders), `run-reorder2.sh`. The captures themselves are not kept (29 MB for
+(the sort pass and the two cheaper orders), `run-reorder2.sh`, `run-cheap1.sh`, `run-cheap2.sh`, `run-defer1.sh`, `run-defer2.sh`, `run-defer3.sh`. The captures themselves are not kept (29 MB for
 `sqlite3.i`'s): `results/capture.sha256` and `capture-all.sha256` have their files' hashes, and a capture is the
 same bytes from the same sources and stream on any machine.

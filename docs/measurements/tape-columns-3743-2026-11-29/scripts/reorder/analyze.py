@@ -34,6 +34,9 @@ rows = [(I[body_at[b]][2] - I[body_at[b]][1], orig['cycles'][body_at[b]], orig['
 report('all', rows)
 report('key seen once', [r for r, b in zip(rows, kept) if tpl[b] == 0])
 report('key seen twice or more', [r for r, b in zip(rows, kept) if tpl[b] != 0])
+is_if = {b: S.names[S.kinds[I[body_at[b]][1]]] == 'if' for b in kept}
+report('expression statements', [r for r, b in zip(rows, kept) if not is_if[b]])
+report('if heads', [r for r, b in zip(rows, kept) if is_if[b]])
 base = None
 ORDERS = sys.argv[8].split(',') if len(sys.argv) > 8 else ['source', 'shuffled', 'windowed', 'sorted']
 for name in ORDERS:
@@ -57,5 +60,7 @@ for name in ORDERS:
     c, m = report('all', rows)
     report('key seen once', [r for r, (b, n, f) in zip(rows, st) if tpl[b] == 0])
     report('key seen twice or more', [r for r, (b, n, f) in zip(rows, st) if tpl[b] != 0])
+    report('expression statements', [r for r, (b, n, f) in zip(rows, st) if not is_if[b]])
+    report('if heads', [r for r, (b, n, f) in zip(rows, st) if is_if[b]])
     if base is None: base = (c, m)
     else: print('  against source order: %.2f of the cycles, %.2f of the mispredictions; a misprediction less is %.1f cycles less' % (c / base[0], m / base[1], (base[0] - c) / (base[1] - m) if base[1] != m else 0.0))

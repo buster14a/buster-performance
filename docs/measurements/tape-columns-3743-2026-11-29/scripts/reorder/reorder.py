@@ -1,4 +1,4 @@
-# reorder.py CAPTURE STREAM.i OUT [COL_TRACE]: sqlite3.c's own expression statements and `if` heads as a valid unit
+# reorder.py CAPTURE STREAM.i OUT [COL_TRACE [ORDERS.txt NAME,NAME...]]: sqlite3.c's own expression statements and `if` heads as a valid unit
 # in several orders, for the unchanged tape generator.
 #
 # The unit is STREAM.i as it is, then functions appended that hold the statements (1,000 a function), each
@@ -203,5 +203,14 @@ write('windowed', w)
 # sorted by kinds, and where two statements' kinds are the same by their names' binding kinds and types' classes
 cp_of = {i: I_body_cp[cands[i][0]] for i in kept}
 write('sorted2', sorted(kept, key=lambda i: (kinds_of[i], tuple(repr(steps.word(S, t, 2, cp_of[i])) for t in range(cands[i][1], cands[i][2])))))
+# more orders, from mkorders.py's orders.txt (a line an order: its name, then the kept statements' body indices)
+if len(sys.argv) > 6:
+    by_body = {cands[i][0]: i for i in kept}
+    wanted = set(sys.argv[6].split(','))
+    for l in open(sys.argv[5]):
+        name, rest = l.split(' ', 1)
+        if name in wanted:
+            write(name, [by_body[int(b)] for b in rest.split()])
+            print('wrote', name)
 with open(out + '/kept.txt', 'w') as f:
     for i in kept: f.write('%d\n' % cands[i][0])
