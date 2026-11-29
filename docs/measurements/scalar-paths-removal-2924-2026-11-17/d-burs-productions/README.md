@@ -1046,3 +1046,9 @@ Each timing cell gives the median paired change over five rounds of three comple
 Commit `537f22c89` removes a duplicate selector invocation in the shared setup of two benchmark commands. Rebuilding their two-file corpus on both `54acd005d` and this revision gave identical summaries and diagnostic streams. All 22 functions were selected and all 789 nodes matched a grammar production. The certificate command reported 21 certified functions and one straight-line function, with identical instruction, edit, fact and location counts. Against main `c1d531dc1`, every one of the 2,742 debug objects and both compiler streams matched in six complete local builds across Lua, SQLite and musl. The selector and baked-table suites passed locally. The local pipeline harness reported the same three subprocess failures on both commits, including zero external Clang executions. The native pipeline results above apply to `54acd005d`. This archive contains correctness checks for the shared corpus setup.
 
 [Counter samples, output comparisons, tests and measurement scripts](single-source-corpus-validation.tar.xz)
+
+## Native Clang execution on the single-validation benchmark commit
+
+The 9700X build of `537f22c89` passed all 6,172 pipeline checks for seed 789 with 1,088 native and 1,088 external Clang executions. The selector passed 1,522,947 checks and the baked tables reproduced exactly. Both shared-corpus commands agreed with `54acd005d` on their complete summaries and diagnostic streams, including all 789 grammar nodes and the program certificate counts. The local subprocess failures recorded in the preceding section did not recur on the native host.
+
+[Counter samples, output comparisons, tests and measurement scripts](native-shared-corpus-tests.tar.xz)

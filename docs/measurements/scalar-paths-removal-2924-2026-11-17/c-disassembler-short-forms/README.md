@@ -415,3 +415,14 @@ The first comparison bounds the mnemonic and decimal copies with byte masks. The
 | Lua tables ×96 | -10.76% | -10.75% | -12.34% | +1.51% |
 
 [Counter samples, output comparisons, tests and measurement scripts](complete-formatting-strategies.tar.xz)
+
+## Address and byte prefixes across real instruction counts
+
+The two prefix writers preserved the address, spaces and hexadecimal bytes of 18,995 Lua instructions. Each also passed 108,864 comparisons at protected capacities and source offsets. The native runs measured 268 real instruction-count windows across the three streams. Neither writer beat the submitted prefix at every count. The timings here cover just the 56-byte prefix.
+
+| Writer | At parity | Median ticks / submitted | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Place nibble positions | 260/268 | 0.99886 | 1.00456 |
+| Shift the source bytes | 239/268 | 1.00000 | 1.10057 |
+
+[Counter samples, output comparisons, tests and measurement scripts](nibble-order-listing-prefixes.tar.xz)
