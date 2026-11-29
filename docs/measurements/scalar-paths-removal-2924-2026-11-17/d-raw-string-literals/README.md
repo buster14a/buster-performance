@@ -111,3 +111,18 @@ The second comparison calls the complete decoder and includes the group-wide val
 Commit `83694b264` uses a single bounded suffix window even for the shortest delimiters. Its new permanent test froze 198 expected results across the first 66 byte offsets. Both the parent and the submitted implementation passed all 198. Independently removing the embedded-delimiter check, omitting the fourth UTF-8 byte check, and assigning the wrong failing part caused 66, 66 and 132 failures respectively. Three native seeds each reproduced 126,016 complete protected calls with the submitted functions. The local integrated checker also reproduced 216 mixed and extended command-line results, 1,371 project objects, and all 96 GCC fixture-symbol payloads (18,864 bytes). The tables above describe the two measured design iterations. The submitted uniform-window source has its own native width and complete-compiler runs.
 
 [Counter samples, output comparisons, tests and measurement scripts](raw-delimiter-windows-and-group-decoding.tar.xz)
+
+## Complete submitted groups and independently encoded wide code units
+
+On the 9700X, the complete decoder from PR #3741 sizes the group, allocates it and writes its bytes on each call. All ordinary-buffer single-part and concatenation medians used fewer cycles than the historical scalar entry. Each table entry combines three native seeds, each with seven interleaved passes. The one-part group sizes span zero to 2,049 payload bytes and the concatenated groups contain one to 65 parts.
+
+| Group | Combinations at parity | Median cycle ratio | Maximum cycle ratio |
+| --- | ---: | ---: | ---: |
+| Single part | 3,080/3,080 | 0.0862 | 0.5223 |
+| Concatenated | 910/910 | 0.2058 | 0.7009 |
+
+For the wide raw-string follow-up, the production reach counters found zero wide raw parts in the 1,371 Lua, SQLite and musl files. The dedicated source produced 32 raw-part visits in each of UTF-16, UTF-32 and wide mode at the part entry, with 32 more in each at the historical character reader. Each group includes sizing and writing.
+
+An initial vector writer matched Python’s independent UTF-16LE and UTF-32LE encoders on all 1,112,063 nonzero Unicode scalar values in 8,757 groups in all three output encodings. On the 9700X, three seeds each compared the validity, committed prefix and length in 433,800 protected part cases and the return fields, arena position and bytes on 283,966 complete calls. The local Release compiler matched all 462 independently generated GCC symbol payloads (213,444 bytes), 216 mixed and extended compilations, all 1,371 project objects and 107 Clang translation units. It also passed all 838,539 existing checker checks. The new 396 frozen wide-packet expectations passed on the narrow PR and the first wide implementation. Losing a surrogate, truncating a 32-bit code point, and assigning the wrong failing part caused 66, 132 and 99 failures, respectively. The wide per-size measurements are in progress.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-groups-and-wide-code-units.tar.xz)

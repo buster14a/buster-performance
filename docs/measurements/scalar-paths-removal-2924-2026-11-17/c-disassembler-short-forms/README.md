@@ -686,3 +686,13 @@ Both register-pair writers were measured at six destination placements across ei
 
 
 [Counter samples, output comparisons, tests and measurement scripts](six-register-output-placements.tar.xz)
+
+## Listing failure offsets and truncation precedence
+
+The streamed decoder at `bab880d1a` reported output failures at the end of a different decode packet than its parent. For 2,048 one-byte NOPs writing a listing to `/dev/full`, the parent reported byte 0x400 and the streamed decoder reported 0x500. In assembly mode the streamed decoder reported 0x800. For 1,279 NOPs followed by a truncated VEX prefix, the parent reported an output failure at 0x400. The old PR head instead reported the later truncated instruction at 0x4ff.
+
+Commit `539898c25` retains the 256-record working set and flushes at the original 1,024-instruction output boundary. The decoder completes the current logical group when a write fails, preserving its byte offset and diagnostic precedence.
+
+Inputs at 21 lengths and three truncations were run in listing and assembly modes. The comparison covers regular output, `/dev/full` and a closed pipe with default and ignored SIGPIPE. It checks exit status or signal, the output digest and the complete diagnostic. In the local build, the previous PR head matched 424 of 504 outcomes and the fix matched 504 of 504. All 15 permanent CLI expectations passed on the PR parent and the fix. The previous head failed the two new expectations. The native complete-command measurements run separately. Run `CC=clang python3 reproduce.py /path/to/buster /path/to/output` from the extracted archive to rerun the comparison.
+
+[Counter samples, output comparisons, tests and measurement scripts](failed-listing-output-and-truncation.tar.xz)
