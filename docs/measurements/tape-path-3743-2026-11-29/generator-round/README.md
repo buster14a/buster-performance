@@ -133,6 +133,61 @@ isn't one the loop pushes whole. 25 shapes: assignments of simple operands (`i =
   conditions, calls, declarations: some 24 K statements, 14 M instructions) and code that emits each directly, the
   saving is at best about 2 M cycles against a lookup of 0.75 to 1.5 M.
 
+## Selects for the tests that follow no pattern: built, measured, not landed
+
+After [the columns record](../../tape-columns-3743-2026-11-29/README.md) priced a misprediction at 46 to 52 cycles,
+the conditional branches `results/misses2-g2.log` names looked like 4 M cycles. Each was made a select or an unrolled
+masked step, with the oracle's 2,518 objects unchanged (`scripts/same.sh`) and the front's gates passing for the two
+changes in `c_tape_front.c`. A build is a patch against main `34903942f` (h0; its tape sources are `4d6d00b3e`'s):
+
+| build | patch | what |
+| --- | --- | --- |
+| h1 | `scripts/selects-h1.patch` | `tape_cc_load_into`: the instruction with a memory operand and the constant's move both made and one kept by masks; the member table's lookup compares two slots and picks without a jump; a scope's undo is four masked steps and a loop for more |
+| h2 | `scripts/selects-h2.patch` | h1 with the load's forms from a table of plans and its rest out of line, and the member table's rehash by a compress |
+| h3 | `scripts/selects-h3.patch` | the lean forms (one line for a local and a register's operand in the load; two undo steps; the two-slot lookup; the rehash by a compress) and, in the lexer, the long name's tail compared for every name |
+| h4 | `scripts/selects-h4.patch` | the lean forms without the long names', and the token copy 64 tokens a step |
+
+A mask is put out of the compiler's sight by an empty `asm` with the value as an in-out register operand: without
+that clang turned `a ^ ((a ^ b) & mask)`, `x & -cond` and groups of `cond ? a : b` back into jumps wherever an arm
+had a load or a few instructions it could sink.
+
+`results/selects/misses2-h1.log`: at h1 the load's test has 0.6% of the mispredictions (3.0% at h0), and the
+member's compare and the scope's loop are off the list; the rehash (`c_tape_types.c:419`, `:422`) is still 2.3%.
+
+**One placement** (`stat-h1.log`, `stat-h2.log`, each against h0 in the same hold):
+
+| build | user cycles | instructions | mispredicted |
+| --- | ---: | ---: | ---: |
+| h0 | 64.22 to 64.33 M | 160.97 M | 769.7 to 770.1 K |
+| h1 | 64.16 to 64.23 M | 166.00 M | 749.7 to 749.8 K |
+| h2 | 64.54 to 64.58 M | 165.19 M | 747.1 K |
+
+**Eight placements** (`scripts/sweep.sh`, `padstat.sh`: `tape_main.c` built with `-DPLACEMENT_PAD=` 0, 528, ... 3,696
+bytes of nops ahead of all the code; a hold for each build and each placement's timing; 20 whole processes a
+reading, two readings a build and placement; `sweep-a.log`, `sweep-b.log`, `sweep-c.log` are the summaries and
+`sweep-*-pN.log` the readings):
+
+| sweep | build | user cycles, mean (least to most) | instructions | mispredicted |
+| --- | --- | ---: | ---: | ---: |
+| a | h0 | 64.377 M (64.038 to 64.661) | 160.973 M | 771.5 K |
+| a | h1 | 64.489 M (64.303 to 65.099) | 165.999 M | 750.9 K |
+| a | h2 | 64.419 M (64.140 to 64.840) | 165.186 M | 747.6 K |
+| b | h0 | 64.439 M (64.076 to 65.101) | 160.973 M | 771.6 K |
+| b | h3 | 66.124 M (65.855 to 66.410) | 168.300 M | 746.0 K |
+| c | h0 | 64.425 M (64.204 to 64.967) | 160.973 M | 771.6 K |
+| c | h4 | 64.417 M (64.087 to 65.019) | 163.013 M | 750.1 K |
+
+- **20 to 24 K mispredictions fewer and the same cycles.** h4 has 21.5 K fewer for 2.04 M instructions more and
+  reads 0.008 M under h0; h1 and h2, with 4 to 5 M instructions more, read 0.04 to 0.11 M over it. Fitted to
+  those three, an added instruction is under 0.1 cycles and a misprediction taken out of these tests under 10:
+  nothing like the 0.17 and 46 to 52 of the columns record's order experiment. These tests resolve at once from
+  registers, and the selects' instructions run beside the rest.
+- **The lexer's long names.** h3's 5.3 M instructions over h4's are the tail compare for every name: the name loop
+  of `front_lex_text` runs for about a million names a `sqlite3.c` (476 K outside comments in the file itself, the
+  rest in its headers; 6.8% of them longer than 16 bytes). 1.7 M cycles more.
+- **A placement is 1%.** One build's readings span 0.6 to 1.0 M cycles over the eight offsets, and h1 and h2 at
+  the default one read 0.13 M under and 0.36 M over h0.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build

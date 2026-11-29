@@ -90,7 +90,22 @@ static inline unsigned long long cg_cmplt_epu8_mask512(cg_m512i a, cg_m512i b)
 }
 static inline cg_m512i cg_zext128(__m128i a) { cg_m512i r; memset(r.b, 0, 64); memcpy(r.b, &a, 16); return r; }
 static inline __m128i cg_cast128(cg_m512i a) { __m128i r; memcpy(&r, a.b, 16); return r; }
+static inline unsigned cg_test_epi64_mask(cg_m512i a, cg_m512i b)
+{
+    unsigned long long x[8], y[8]; unsigned k = 0; memcpy(x, a.b, 64); memcpy(y, b.b, 64);
+    for (int i = 0; i < 8; i += 1) { k |= (unsigned)((x[i] & y[i]) != 0) << i; }
+    return k;
+}
+static inline cg_m512i cg_maskz_compress_64(unsigned k, cg_m512i a)
+{
+    unsigned long long x[8], y[8] = { 0 }; int n = 0; memcpy(x, a.b, 64);
+    for (int i = 0; i < 8; i += 1) { if (((k >> i) & 1u) != 0) { y[n++] = x[i]; } }
+    cg_m512i r; memcpy(r.b, y, 64); return r;
+}
 #define __m512i cg_m512i
+#define _mm512_test_epi64_mask(a, b) cg_test_epi64_mask((a), (b))
+#define _mm512_maskz_compress_epi64(k, a) cg_maskz_compress_64((k), (a))
+#define __mmask8 unsigned
 #define _mm512_set1_epi32(x) cg_set1_32((x))
 #define _mm512_setr_epi32(...) cg_setr_32(__VA_ARGS__)
 #define _mm512_add_epi32(a, b) cg_add_32((a), (b))
