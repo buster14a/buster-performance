@@ -627,3 +627,46 @@ The original 65,536-entry decode-start table occupies 512 KiB. A four-byte layou
 
 
 [Counter samples, output comparisons, tests and measurement scripts](packed-decode-start-records.tar.xz)
+
+## ModRM roles and command buffer sizes on short and repeated listings
+
+The formatter decodes the named ModRM operand roles directly and emits their registers, memory operands and immediates in plan order. Its 13,319 catalogue and 10,001 generated instructions matched GNU objdump, and the native decoder checked 113,317 cases and 516 guarded cases. The real listing sweep covered 268 truncation lengths. The complete-command comparison uses five rotated rounds, two process copies and five runs per copy on the 9700X. Changes are relative to the mean of two parent labels in each round.
+
+| Listing | Operand formatter wall | Cycles | With rotated opcode table wall | Cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua VM short | -2.069% | -9.314% | +0.334% | -5.475% |
+| Lua code generator short | -3.244% | -8.984% | -2.956% | -8.140% |
+| Lua table short | +3.575% | +4.229% | +3.579% | -0.231% |
+| Lua VM repeated | -24.871% | -25.186% | -22.980% | -23.289% |
+| Lua code generator repeated | -28.597% | -29.031% | -26.443% | -26.837% |
+| Lua table repeated | -28.669% | -29.823% | -26.343% | -27.449% |
+
+Changing the CLI text buffer on the preceding register-pair implementation also left the short Lua table command over parity. All four variants reproduced the GNU checks and complete listing and assembly streams.
+
+| Buffer | Short Lua table wall | Short Lua table cycles | Repeated Lua table wall | Repeated Lua table cycles |
+| --- | ---: | ---: | ---: | ---: |
+| 8 KiB | +5.717% | +3.361% | -18.523% | -22.463% |
+| 16 KiB | +3.966% | +1.344% | -21.356% | -23.764% |
+| 32 KiB | +3.991% | +1.473% | -23.250% | -24.651% |
+| 64 KiB | +4.442% | +1.407% | -24.050% | -24.995% |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](modrm-roles-and-command-buffers.tar.xz)
+
+## Bounded register operands at protected page ends
+
+The encoder can omit an address-size prefix on a register-only instruction. This harness inserts the actual prefix and decodes it again before measuring. All eight operand-order, address-size and encoding classes contain records. Each bounded spelling was compared with the independent reference, including the bytes before and after the destination and null-output calls.
+
+Both writers shift or copy bytes that would otherwise issue a masked store across a protected page. The aligned writer expands the live bytes into the final mapped cache line. The copy writer first packs the spelling in a local array. Each listed placement has 1,814 class/capacity combinations. The table uses the median of three paired seeds on the 9700X.
+
+| Output placement | Writer | At or below scalar | Median cycles / scalar | Maximum |
+| --- | --- | ---: | ---: | ---: |
+| Immediately before protected page | aligned | 1814/1814 | 0.2876 | 0.7316 |
+| Immediately before protected page | copied | 1814/1814 | 0.3190 | 0.7985 |
+| Page-aligned ordinary output | aligned | 1814/1814 | 0.2935 | 0.6951 |
+| Page-aligned ordinary output | copied | 1814/1814 | 0.3170 | 0.8004 |
+| Ordinary output at offset one | aligned | 1814/1814 | 0.3019 | 0.7036 |
+| Ordinary output at offset one | copied | 1814/1814 | 0.3139 | 0.8044 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](register-stores-at-page-ends.tar.xz)

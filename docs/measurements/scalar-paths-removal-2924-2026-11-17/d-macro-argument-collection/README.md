@@ -512,3 +512,11 @@ All 1,068 comment-mode cases, 162 exceptional diagnostic pairs and 1,008 Clang c
 
 
 [Counter samples, output comparisons, tests and measurement scripts](retained-comment-storage-limits.tar.xz)
+
+## Retained argument columns with eager expansion history
+
+Two collectors use the retained-token mask to write the four argument columns. One compacts complete stores in place. The other compresses each value and source location directly to its destination. Both produced identical diagnostics and output to PR #3736 in 1,068 command-line cases and all nine project/comment-mode combinations across 1,371 translation units. Each integrated Release executable passed the Clang-backed preprocessor suite with 4,800 oracle children.
+
+The direct writer also ran against the original token reader in the same instrumented executable. With eager expansion history enabled, 1,813 of 3,060 origin-capacity probes produced the expected allocation failure and 1,247 succeeded. With the argument stack independently limited, 3,627 of 7,272 commands succeeded and 3,645 failed. Status and both output streams matched on every command. Each of three seeds checked 3,520 protected token arrays, including the retained token kinds, spacing, values, locations, origin writes, separator positions and final count. These checks cover zero-length through 2,049-token ranges and both history settings.
+
+[Counter samples, output comparisons, tests and measurement scripts](compacted-argument-columns-and-origins.tar.xz)
