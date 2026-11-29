@@ -500,3 +500,20 @@ These exploratory cycle ratios are from the cloud machine. The table gives sizes
 | Both prefixes and relative target | 172 | 172/172 (0.666) | 172/172 (0.829) | 161/172 (2.192) | 161/172 (2.074) |
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-mnemonic-branch-writes.tar.xz)
+
+## Relative decimal formatting at protected and ordinary destinations
+
+The formatter constructs the ten decimal positions for a 32-bit relative magnitude in SIMD registers, stores them into local memory, then copies exactly the significant digits that fit. The destination can end at a protected page or at any of five tested ordinary alignments. All 5,376 capacity and placement combinations beat the historical scalar formatter. Of 4,104 relative-branch combinations, 4,103 beat the previous masked-spelling and decimal formatter and one tied. Operand-free mnemonics still lost to the previous formatter at some larger capacities.
+
+Each of three seeds used the real template decoder and explicitly initialized the encoder tables used by the generator, as the repository’s disassembler test does. The generated examples covered 10,100,407 protected capacities in total, including explicit address-size overrides in both ordinary and displacement-prefixed instructions. The returned lengths and the entire output buffers matched. The scalar and previous-formatter timings are independent function calls and include the work of writing the result. Each cell is a median of three interleaved seeds on the exclusive Ryzen 7 9700X. The relative-column medians use candidate cycles divided by the previous formatter’s cycles.
+
+| Destination | At or below scalar | Worst scalar ratio | Relative sizes at or below previous | Median relative ratio | Operand-free sizes at or below previous |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Protected page end | 896/896 | 0.574 | 684/684 | 0.489 | 169/212 |
+| Aligned | 896/896 | 0.565 | 684/684 | 0.488 | 169/212 |
+| Offset 1 | 896/896 | 0.570 | 684/684 | 0.489 | 169/212 |
+| Offset 15 | 896/896 | 0.569 | 684/684 | 0.491 | 168/212 |
+| Offset 31 | 896/896 | 0.573 | 684/684 | 0.490 | 169/212 |
+| Offset 63 | 896/896 | 0.570 | 684/684 | 0.486 | 168/212 |
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-relative-decimal-copies.tar.xz)

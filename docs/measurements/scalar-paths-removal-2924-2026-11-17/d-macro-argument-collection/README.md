@@ -365,3 +365,20 @@ Each table cell gives the median paired change in user cycles over five rounds o
 
 
 [Counter samples, output comparisons, tests and measurement scripts](native-ordered-diagnostics-and-aliases.tar.xz)
+
+## File token runs across macro argument boundaries
+
+A separate set of 47 widths exercises function-like macro arguments that start in an expansion buffer, continue after a directive, contain nested delimiters and comments, or have no closing delimiter. Each was checked in the default, -C and -CC modes. The table shows invocations of the buffer/file token collector per command before changing the collector.
+
+| Input | Default | -C | -CC |
+| --- | ---: | ---: | ---: |
+| whole | 0/0 | 0/1 | 0/0 |
+| buffer | 1/1 | 1/1 | 1/1 |
+| directive | 0/2, 0/3 | 0/2, 0/3 | 0/2, 0/3 |
+| nested | 1/1 | 1/1 | 1/1 |
+| commas | 0/0 | 0/1 | 0/0 |
+| missing | 2/4 | 2/4 | 2/4 |
+
+The candidate classifies file token kinds in 64-token packets and copies ordinary spans through the existing token and origin writer. It handles the delimiters and comment events in order and processes an exhausted argument stack at the same token. All 846 output streams, diagnostic streams and statuses matched the previous file-range compiler. Clang agreed on success or failure for every case and on preprocessing token spellings for the 705 successful inputs. Another 450 combinations covered poisoned names, malformed raw tokens, comments, C17, C23 and directive boundaries. The full Release preprocessor suite passed with 4,800 Clang child calls. Complete native timings are separate.
+
+[Counter samples, output comparisons, tests and measurement scripts](interrupted-file-argument-spans.tar.xz)
