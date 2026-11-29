@@ -1,0 +1,376 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index bb70577e..eea12663 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -1889,6 +1889,9 @@ _Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are
+ 
+ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
+ {
++#ifdef BUSTER_TAPE_DEBUG_REGISTERS
++    tape_debug_reg_function = name;
++#endif
+     TapeCompiled* const compiled = cc->compiled;
+     const TapeType* const function = cc->types + (type >> BUSTER_TAPE_TYPE_SHIFT);
+     const uint32_t result_class = tape_cc_class(cc, function->inner);
+@@ -1948,6 +1951,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     while (running && cc->bail == NULL)
+     {
+         cc->temps = cc->locals;
++        BUSTER_TAPE_DEBUG_REG_STATEMENT(cc);
+         if (__builtin_expect(cc->cp > cc->text_limit, 0))
+         {
+             tape_cc_bail(cc, ".text is full");
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index dc4a5d7d..4d29826f 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -1531,6 +1531,10 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
+                 const uint32_t xr = op.c & 0xffu;
+                 const uint32_t cx = (op.c >> 8) & 0xffu;
+                 const uint32_t x_type = x->type;
++#ifdef REGAUDIT_FIX_LEAK
++                // Audit only: the registers the second arm moved the first arm's value to.
++                const uint32_t x_moved = ((BUSTER_TAPE_KINDS_GP >> x->kind) & 1u) != 0 ? ((1u << x->reg) | (x->index != 0 ? 1u << (x->index & 15u) : 0u)) & ~(1u << xr) & BUSTER_TAPE_GP_TEMPS : 0u;
++#endif
+                 uint32_t cy = tape_cc_decay(cc, y);
+                 if (cx == TAPE_CLASS_VOID || cy == TAPE_CLASS_VOID)
+                 {
+@@ -1659,6 +1663,9 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
+                 {
+                     tape_cc_bail(cc, "a conditional whose arms' types the path doesn't join");
+                 }
++#ifdef REGAUDIT_FIX_LEAK
++                cc->gp_free |= x_moved;
++#endif
+                 cc->vtop = x;
+             }
+             break;
+@@ -1685,6 +1692,7 @@ static __attribute__((noinline)) void tape_cc_reduce(TapeCC* cc)
+             tape_cc_bail(cc, "an expression that ends inside parentheses, brackets or a call");
+             break;
+     }
++    BUSTER_TAPE_DEBUG_REG_CHECK(cc, op.kind | ((uint32_t)op.token << 8));
+ }
+ 
+ typedef enum TapeExprState
+@@ -1720,6 +1728,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_close_paren
+     else if (kind == TAPE_OP_CALL)
+     {
+         tape_cc_call(cc);
++        BUSTER_TAPE_DEBUG_REG_CHECK(cc, 200);
+         state = TAPE_EXPR_OPERATOR;
+     }
+     return state;
+@@ -1851,6 +1860,7 @@ static __attribute__((noinline)) void tape_expr_question(TapeCC* cc)
+     }
+     cc->vtop -= 1;
+     tape_cc_push_op(cc, op);
++    BUSTER_TAPE_DEBUG_REG_CHECK(cc, 202);
+ }
+ 
+ // `:`: a conditional's first arm ends, or the expression does (the colon is a label's or a case's).
+@@ -1944,6 +1954,7 @@ static __attribute__((noinline)) TapeExprState tape_expr_colon(TapeCC* cc)
+         }
+         op->prec = 3;
+         op->flags |= BUSTER_TAPE_OP_ELSE;
++        BUSTER_TAPE_DEBUG_REG_CHECK(cc, 203);
+     }
+     return state;
+ }
+@@ -2759,6 +2770,7 @@ static void tape_cc_expr(TapeCC* cc, uint32_t mode)
+                     if (cc->otop->kind == TAPE_OP_CALL && cc->otop->a == (uint32_t)(cc->vtop - cc->values))
+                     {
+                         tape_cc_call(cc);
++                        BUSTER_TAPE_DEBUG_REG_CHECK(cc, 201);
+                         pos += 1;
+                         state = TAPE_EXPR_OPERATOR;
+                     }
+diff --git a/src/buster/compiler/c_tape_values.c b/src/buster/compiler/c_tape_values.c
+index f5d35d15..34f1b062 100644
+--- a/src/buster/compiler/c_tape_values.c
++++ b/src/buster/compiler/c_tape_values.c
+@@ -1665,6 +1665,9 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
+         }
+         tape_cc_release(cc, b);
+         cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
++#ifdef REGAUDIT_FIX_STALE
++        b->kind = TAPE_VALUE_VOID;
++#endif
+         if (size > 1 && (size & (size - 1)) == 0)
+         {
+             tape_x_rr(cc, 0xc1 | BUSTER_TAPE_X_W, 7, a->reg);
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 7a802b4b..256853cf 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -520,6 +520,213 @@ struct TapeCC
+ static uint32_t tape_cc_debug_bail_pos;
+ #endif
+ 
++#ifdef BUSTER_TAPE_DEBUG_REGISTERS
++#include <stdio.h>
++
++// A test harness's: the register bookkeeping checked against the values that hold registers (#3743). Each finding
++// goes to stderr with the function and the statement it was in; the counts are the harness's to read.
++enum
++{
++    TAPE_DEBUG_REG_LEAK_STATEMENT,  // a statement's start with a register neither free nor held
++    TAPE_DEBUG_REG_LOST,            // after an operator, a register newly neither free nor held
++    TAPE_DEBUG_REG_FREE_HELD,       // after an operator, a register marked free that a value holds
++    TAPE_DEBUG_REG_HELD_TWICE,      // after an operator, a register two values hold
++    TAPE_DEBUG_REG_ALLOC_HELD,      // a register handed out that a value holds
++    TAPE_DEBUG_REG_R11_HELD,        // after an operator, a value in r11, the emitters' scratch
++    TAPE_DEBUG_REG_STACKS,          // a statement's start with values or operators left
++    TAPE_DEBUG_REG_EVICT_TWICE,     // a register evicted that two values hold (one of them is stale)
++    TAPE_DEBUG_REG_SPILL_FREE,      // a value spilled whose register is marked free (a stale value)
++    TAPE_DEBUG_REG_KINDS
++};
++static const char* const tape_debug_reg_names[TAPE_DEBUG_REG_KINDS] = {
++    "leak at a statement's start", "lost after an operator", "free but held", "held twice", "handed out but held", "held in r11", "stacks not empty",
++    "evicted but held twice", "spilled but free",
++};
++static uint64_t tape_debug_reg_counts[TAPE_DEBUG_REG_KINDS];
++static uint32_t tape_debug_reg_printed;
++static const void* tape_debug_reg_site;
++static const char* tape_debug_reg_unit;   // the input's path, set by the harness
++static uint32_t tape_debug_reg_function;  // the function being compiled: its name's id
++static uint32_t tape_debug_reg_lost_gp;   // the registers already reported lost in this statement
++static uint32_t tape_debug_reg_lost_xmm;
++static bool tape_debug_reg_reset = true;  // false: the free sets stay as the product leaves them at a statement's start
++static uint8_t tape_debug_reg_kinds[48];   // the current statement's first tokens
++static uint32_t tape_debug_reg_data[48];
++
++static void tape_debug_reg_print_tokens(const TapeCC* cc)
++{
++    const uint8_t* const kinds = tape_debug_reg_kinds;
++    const uint32_t* const data = tape_debug_reg_data;
++    for (uint32_t i = 0; i < 48u && kinds[i] != TAPE_END && kinds[i] != TAPE_EOF; i += 1)
++    {
++        const uint32_t kind = kinds[i];
++        if (kind == TAPE_IDENT)
++        {
++            fprintf(stderr, " %s", tape_ident_text(&cc->tape->idents, data[i]));
++        }
++        else if (kind == TAPE_INT)
++        {
++            fprintf(stderr, " %u", data[i]);
++        }
++        else
++        {
++            fprintf(stderr, " %s", kind < TAPE_KIND_COUNT && tape_kind_spellings[kind] != NULL ? tape_kind_spellings[kind] : "?");
++        }
++        if (kind == TAPE_SEMI || kind == TAPE_LBRACE)
++        {
++            i = 48;
++        }
++    }
++}
++
++static __attribute__((noinline, cold)) void tape_debug_reg_report(const TapeCC* cc, uint32_t what, uint32_t gp, uint32_t xmm, uint32_t detail)
++{
++    tape_debug_reg_counts[what] += 1;
++    if (tape_debug_reg_printed < 100000u)
++    {
++        tape_debug_reg_printed += 1;
++        fprintf(stderr, "regcheck: %s: %s in %s: gp %#x xmm %#x (free gp %#x xmm %#x, detail %u):", tape_debug_reg_names[what], tape_debug_reg_unit != NULL ? tape_debug_reg_unit : "?",
++                tape_debug_reg_function != 0 ? tape_ident_text(&cc->tape->idents, tape_debug_reg_function) : "?", gp, xmm, cc->gp_free, cc->xmm_free, detail);
++        tape_debug_reg_print_tokens(cc);
++        if (tape_debug_reg_site != NULL)
++        {
++            fprintf(stderr, " @site %p", tape_debug_reg_site);
++        }
++        fputc('\n', stderr);
++    }
++}
++
++// The general and vector registers a value holds (rbp and r11 are no temporaries; r11 is reported on its own).
++static inline uint32_t tape_debug_reg_gp_of(const TapeValue* v)
++{
++    uint32_t held = 0;
++    if (((BUSTER_TAPE_KINDS_GP >> v->kind) & 1u) != 0)
++    {
++        held = 1u << v->reg;
++        if (v->index != 0)
++        {
++            held |= 1u << (v->index & 15u);
++        }
++    }
++    return held;
++}
++
++// After an operator: every temporary is either free or held by exactly one value of the expression.
++static void tape_debug_reg_check(const TapeCC* cc, uint32_t detail)
++{
++    if (cc->dead == 0 && cc->bail == NULL)
++    {
++        uint32_t gp_held = 0;
++        uint32_t gp_twice = 0;
++        uint32_t xmm_held = 0;
++        uint32_t xmm_twice = 0;
++        uint32_t r11 = 0;
++        for (const TapeValue* v = cc->values; v <= cc->vtop; v += 1)
++        {
++            const uint32_t gp = tape_debug_reg_gp_of(v);
++            gp_twice |= gp_held & gp & BUSTER_TAPE_GP_TEMPS;
++            gp_held |= gp;
++            r11 |= gp & (1u << TAPE_R11);
++            if (v->kind == TAPE_VALUE_XMM)
++            {
++                const uint32_t xmm = 1u << v->reg;
++                xmm_twice |= xmm_held & xmm;
++                xmm_held |= xmm;
++            }
++        }
++        gp_held &= BUSTER_TAPE_GP_TEMPS;
++        const uint32_t gp_free_held = gp_held & cc->gp_free;
++        const uint32_t xmm_free_held = xmm_held & cc->xmm_free;
++        if ((gp_free_held | xmm_free_held) != 0)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_FREE_HELD, gp_free_held, xmm_free_held, detail);
++        }
++        if ((gp_twice | xmm_twice) != 0)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_HELD_TWICE, gp_twice, xmm_twice, detail);
++        }
++        if (r11 != 0)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_R11_HELD, r11, 0, detail);
++        }
++        const uint32_t gp_lost = BUSTER_TAPE_GP_TEMPS & ~gp_held & ~cc->gp_free;
++        const uint32_t xmm_lost = BUSTER_TAPE_XMM_TEMPS & ~xmm_held & ~cc->xmm_free;
++        if (((gp_lost & ~tape_debug_reg_lost_gp) | (xmm_lost & ~tape_debug_reg_lost_xmm)) != 0)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_LOST, gp_lost & ~tape_debug_reg_lost_gp, xmm_lost & ~tape_debug_reg_lost_xmm, detail);
++        }
++        tape_debug_reg_lost_gp |= gp_lost;
++        tape_debug_reg_lost_xmm |= xmm_lost;
++    }
++}
++
++// A register about to be handed out: no value of the expression may hold it. The detail is the holder's depth
++// under the top and its kind; the site, the allocation's return address, goes to the report.
++
++static void tape_debug_reg_alloc(const TapeCC* cc, uint32_t reg, bool xmm, const void* site)
++{
++    if (cc->dead == 0 && cc->bail == NULL)
++    {
++        const TapeValue* holder = NULL;
++        for (const TapeValue* v = cc->values; v <= cc->vtop; v += 1)
++        {
++            const bool holds = xmm ? v->kind == TAPE_VALUE_XMM && v->reg == reg : ((tape_debug_reg_gp_of(v) >> reg) & 1u) != 0;
++            holder = holds ? v : holder;
++        }
++        if (holder != NULL)
++        {
++            tape_debug_reg_site = site;
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_ALLOC_HELD, xmm ? 0 : 1u << reg, xmm ? 1u << reg : 0, (uint32_t)(cc->vtop - holder) | ((uint32_t)holder->kind << 8));
++            tape_debug_reg_site = NULL;
++        }
++    }
++}
++
++// A statement's start: nothing of an expression is left, and every register is free. The registers are made free
++// after a report, so that each statement that leaks is reported on its own.
++static void tape_debug_reg_statement(TapeCC* cc)
++{
++    if (cc->bail == NULL)
++    {
++        if (cc->vtop != cc->values || cc->otop != cc->ops || cc->dead != 0)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_STACKS, (uint32_t)(cc->vtop - cc->values), (uint32_t)(cc->otop - cc->ops), cc->dead);
++        }
++        if (cc->gp_free != BUSTER_TAPE_GP_TEMPS || cc->xmm_free != BUSTER_TAPE_XMM_TEMPS)
++        {
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_LEAK_STATEMENT, BUSTER_TAPE_GP_TEMPS & ~cc->gp_free, BUSTER_TAPE_XMM_TEMPS & ~cc->xmm_free, 0);
++            if (tape_debug_reg_reset)
++            {
++                cc->gp_free = BUSTER_TAPE_GP_TEMPS;
++                cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
++            }
++        }
++        // What is still lost here was reported where it was lost.
++        tape_debug_reg_lost_gp = BUSTER_TAPE_GP_TEMPS & ~cc->gp_free;
++        tape_debug_reg_lost_xmm = BUSTER_TAPE_XMM_TEMPS & ~cc->xmm_free;
++        // This statement's first tokens, for the reports made in it and at the next statement's start.
++        uint32_t i = 0;
++        while (i < 48u && cc->kinds[cc->pos + i] != TAPE_END)
++        {
++            tape_debug_reg_kinds[i] = cc->kinds[cc->pos + i];
++            tape_debug_reg_data[i] = cc->data[cc->pos + i];
++            i += 1;
++        }
++        if (i < 48u)
++        {
++            tape_debug_reg_kinds[i] = TAPE_END;
++        }
++    }
++}
++#define BUSTER_TAPE_DEBUG_REG_CHECK(cc, detail) tape_debug_reg_check(cc, detail)
++#define BUSTER_TAPE_DEBUG_REG_ALLOC(cc, reg, xmm) tape_debug_reg_alloc(cc, reg, xmm, __builtin_return_address(0))
++#define BUSTER_TAPE_DEBUG_REG_STATEMENT(cc) tape_debug_reg_statement(cc)
++#else
++#define BUSTER_TAPE_DEBUG_REG_CHECK(cc, detail) ((void)0)
++#define BUSTER_TAPE_DEBUG_REG_ALLOC(cc, reg, xmm) ((void)0)
++#define BUSTER_TAPE_DEBUG_REG_STATEMENT(cc) ((void)0)
++#endif
++
+ // A value's 16 bytes moved whole (see tape_expr_push_ident for why not by fields).
+ static inline __attribute__((always_inline)) void tape_value_copy(TapeValue* to, const TapeValue* from)
+ {
+@@ -993,6 +1200,14 @@ static __attribute__((noinline)) void tape_cc_spill_value(TapeCC* cc, TapeValue*
+         tape_cc_release_registers(cc, v);
+         return;
+     }
++#ifdef BUSTER_TAPE_DEBUG_REGISTERS
++    if (cc->bail == NULL && (tape_debug_reg_gp_of(v) & BUSTER_TAPE_GP_TEMPS & cc->gp_free) != 0)
++    {
++        tape_debug_reg_site = __builtin_return_address(0);
++        tape_debug_reg_report(cc, TAPE_DEBUG_REG_SPILL_FREE, tape_debug_reg_gp_of(v) & BUSTER_TAPE_GP_TEMPS & cc->gp_free, 0, (uint32_t)(cc->vtop - v) | ((uint32_t)v->kind << 8));
++        tape_debug_reg_site = NULL;
++    }
++#endif
+     if (v->kind == TAPE_VALUE_IND)
+     {
+         // The address in one register first.
+@@ -1095,6 +1310,7 @@ static inline uint32_t tape_cc_gp_alloc(TapeCC* cc)
+     const uint32_t lowest = (uint32_t)__builtin_ctz(temps | 0x80000000u);
+     uint32_t reg = (temps & 1u) == 0 && high != 0 ? 31u - (uint32_t)__builtin_clz(high | 1u) : lowest;
+     reg = temps == 0 ? (uint32_t)TAPE_RAX : reg;
++    BUSTER_TAPE_DEBUG_REG_ALLOC(cc, reg, false);
+     cc->gp_free = free_mask & ~(1u << reg);
+     return reg;
+ }
+@@ -1120,6 +1336,7 @@ static inline uint32_t tape_cc_xmm_alloc(TapeCC* cc)
+     }
+     // The high registers first: the low ones are the arguments'.
+     const uint32_t reg = 31u - (uint32_t)__builtin_clz(cc->xmm_free);
++    BUSTER_TAPE_DEBUG_REG_ALLOC(cc, reg, true);
+     cc->xmm_free &= ~(1u << reg);
+     return reg;
+ }
+@@ -1148,6 +1365,25 @@ static inline void tape_cc_release(TapeCC* cc, const TapeValue* v)
+ // value of the expression holds it moves to another register or to a slot.
+ static __attribute__((noinline)) void tape_cc_gp_evict(TapeCC* cc, uint32_t reg)
+ {
++#ifdef BUSTER_TAPE_DEBUG_REGISTERS
++    if (cc->dead == 0 && cc->bail == NULL && ((cc->gp_free >> reg) & 1u) == 0)
++    {
++        uint32_t holders = 0;
++        uint32_t depth = 0;
++        for (const TapeValue* v = cc->values; v <= cc->vtop; v += 1)
++        {
++            const bool holds = ((tape_debug_reg_gp_of(v) >> reg) & 1u) != 0;
++            holders += holds;
++            depth = holds ? (uint32_t)(cc->vtop - v) : depth;
++        }
++        if (holders > 1u)
++        {
++            tape_debug_reg_site = __builtin_return_address(0);
++            tape_debug_reg_report(cc, TAPE_DEBUG_REG_EVICT_TWICE, 1u << reg, 0, depth);
++            tape_debug_reg_site = NULL;
++        }
++    }
++#endif
+     if (cc->dead != 0)
+     {
+         cc->gp_free |= 1u << reg;
