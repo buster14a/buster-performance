@@ -591,3 +591,25 @@ The decoder trace records a table lookup at the first decoded instruction byte a
 | Lua VM | 7,276 | 42 | 41 | 277 |
 
 [Counter samples, output comparisons, tests and measurement scripts](start-table-opcode-order.tar.xz)
+
+## Two-operand register and memory forms in complete listings
+
+For two-operand ModRM instructions the listing plan records which operand comes first. Undecorated plans then use the existing register and memory writers directly. The formatter agreed with the previous revision on all 10,100,407 protected capacities. Both complete compilers passed the GNU oracle on 13,319 catalogue and 10,001 generated instructions, 113,317 decoder cases and 516 guarded cases. The listing and assembly streams matched for each input.
+
+| Real listing window comparison | Faster widths | Median cycle ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| Submitted PR | 268/268 | 0.8244 | 0.8881 |
+| Inline mnemonic | 268/268 | 0.8835 | 0.9803 |
+
+Complete commands ran under the 9700X lock in five rotated rounds with two separately placed labels, two executable copies per label and five runs per copy. Both new builds reduced cycles on the three repeated inputs. The short Lua table listing exceeded the parent in elapsed time and cycles.
+
+| Listing | Pair wall | Pair cycles | Pair and rotated table wall | Pair and rotated table cycles | Previous inline wall | Previous inline cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lua VM short | -2.318% | -9.152% | +0.545% | -5.219% | +2.335% | -1.707% |
+| Lua generator short | -3.474% | -9.972% | -3.917% | -10.842% | +0.509% | -2.900% |
+| Lua table short | +3.961% | +1.482% | +3.132% | +0.493% | +5.428% | +6.153% |
+| Lua VM repeated | -23.260% | -23.554% | -21.659% | -21.788% | -14.857% | -14.971% |
+| Lua generator repeated | -27.103% | -27.352% | -24.927% | -25.306% | -18.506% | -18.705% |
+| Lua table repeated | -26.771% | -27.814% | -24.718% | -25.587% | -18.364% | -19.006% |
+
+[Counter samples, output comparisons, tests and measurement scripts](paired-modrm-complete-listings.tar.xz)

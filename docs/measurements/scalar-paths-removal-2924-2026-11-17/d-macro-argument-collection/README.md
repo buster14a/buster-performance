@@ -467,3 +467,31 @@ The preprocessor combines monotone parenthesis ranks in the first token packet w
 The musl user-cycle median was above parity. The complete invocation-depth and argument-count gate is measured separately.
 
 [Counter samples, output comparisons, tests and measurement scripts](ranked-initial-packet-complete-projects.tar.xz)
+
+## Retained comments in file-backed macro argument lists
+
+The file argument collector classifies up to 64 token kinds, checks the spelling of possible comment tokens and copies the remaining spans. Recording the number of deleted comments before each separator preserves argument ranges. Raw-error, poison, interrupted and storage-limited calls retain their existing diagnostic order. The trace counts calls that reached the new file collector in the three real projects with -C.
+
+| Project | Argument lists without a dropped comment | Lists with a dropped comment | Tokens visited | Comments dropped |
+| --- | ---: | ---: | ---: | ---: |
+| lua | 7595 | 1 | 39473 | 2 |
+| sqlite | 12215 | 9 | 72905 | 36 |
+| musl | 9475 | 0 | 56971 | 0 |
+
+All nine project/option combinations produced identical preprocessing streams and status. The 1,068 fixtures covered 89 widths in four shapes under ordinary preprocessing, -C and -CC. The candidate and its exact PR parent agreed on output, diagnostics and status for every case. Clang agreed on tokens for accepted cases and rejected all 88 invalid comment pastes. These fixtures also passed on the 9700X alongside 4,800 Clang oracle children. The separate 1,008 source-order comparisons and 162 exceptional diagnostic pairs passed.
+
+[Counter samples, output comparisons, tests and measurement scripts](comment-modes-and-real-file-arguments.tar.xz)
+
+## Exposing file-backed alias arguments after history capture
+
+The alias-only change exposes the file containing an opening parenthesis after an exhausted macro expansion. It preserves the opening context until invocation allocation and expansion-history capture are complete. Across 771 boundary commands, 162 exceptional diagnostic pairs and 1,008 Clang source-order cases, the output and diagnostics agree with the diagnostic-order PR. Lua, SQLite and musl produced identical preprocessing output on all 1,371 sources.
+
+| Project | Wall against main | Cycles against main | Wall against PR #3732 | Cycles against PR #3732 |
+| --- | ---: | ---: | ---: | ---: |
+| Lua | +1.120% | +0.309% | -2.036% | +0.158% |
+| SQLite | -0.653% | +0.127% | +0.443% | +0.067% |
+| musl | -0.026% | +0.263% | +0.009% | -0.018% |
+
+The alias implementation took more user cycles than main on all three projects in these five paired rounds. Two executable labels per compiler ran four processes per round.
+
+[Counter samples, output comparisons, tests and measurement scripts](isolated-alias-file-collector.tar.xz)

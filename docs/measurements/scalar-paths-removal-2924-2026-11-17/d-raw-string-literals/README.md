@@ -55,3 +55,20 @@ The checker stores the accepted vector prefix directly into the destination, inc
 Each of three protected sweeps passed 173,520 validity, prefix and length comparisons. The independent byte-pair sweep checked 2,236,416 cases and the bounded delimiter tests checked 615,301. Some ordinary and protected-end lengths still exceed scalar.
 
 [Counter samples, output comparisons, tests and measurement scripts](direct-packet-stores.tar.xz)
+
+## Protected tails, invalid UTF-8 leads and matching closing quotes
+
+Two protected-load implementations were compared across every size. Using an aligned source packet when a masked load would straddle a page improved protected ASCII. The random-byte shape remained above parity at many lengths. Each cell counts 880 comparisons with the historical character reader. The table also shows two subsequent implementations on ordinary buffers.
+
+| Reader and placement | ASCII | UTF-8 | Closing parentheses | Backslashes | Random bytes | Invalid continuation | Embedded delimiter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Page-aligned tail ordinary | 871 | 871 | 872 | 871 | 426 | 871 | 843 |
+| Page-aligned tail protected | 869 | 869 | 873 | 869 | 204 | 860 | 584 |
+| Bounded suffix ordinary | 875 | 875 | 876 | 875 | 724 | 873 | 865 |
+| Bounded suffix protected | 714 | 711 | 856 | 714 | 451 | 668 | 595 |
+| Early invalid lead ordinary | 880 | 880 | 880 | 880 | 880 | 880 | 879 |
+| Paired closing quotes ordinary | 878 | 878 | 879 | 878 | 878 | 880 | 880 |
+
+The full paired-quote compiler passed 838,341 checker checks, the independent Clang symbol comparison on 107 translation units, 216 mixed acceptance and diagnostic cases and the GCC object comparison on 96 symbols totaling 18,864 bytes. It reproduced the 1,371 project objects. The native fixture sweeps each covered 173,520 guarded comparisons per seed, 2,236,416 independent byte-pair cases and 615,301 delimiters.
+
+[Counter samples, output comparisons, tests and measurement scripts](guarded-loads-and-early-invalid-bytes.tar.xz)
