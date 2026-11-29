@@ -182,11 +182,51 @@ reading, two readings a build and placement; `sweep-a.log`, `sweep-b.log`, `swee
   those three, an added instruction is under 0.1 cycles and a misprediction taken out of these tests under 10:
   nothing like the 0.17 and 46 to 52 of the columns record's order experiment. These tests resolve at once from
   registers, and the selects' instructions run beside the rest.
-- **The lexer's long names.** h3's 5.3 M instructions over h4's are the tail compare for every name: the name loop
-  of `front_lex_text` runs for about a million names a `sqlite3.c` (476 K outside comments in the file itself, the
-  rest in its headers; 6.8% of them longer than 16 bytes). 1.7 M cycles more.
+- **The lexer's long names.** h3's 5.3 M instructions over h4's are the tail compare for every name: 19
+  instructions for each of the 284,270 names the name loop of `front_lex_text` looks up a `sqlite3.c` (the front's
+  own counter, `count names` of a `-DBUSTER_FRONT_CENSUS` build; this line first said "about a million names", an
+  inference from the instructions that the counter does not bear out). 1.7 M cycles more.
 - **A placement is 1%.** One build's readings span 0.6 to 1.0 M cycles over the eight offsets, and h1 and h2 at
   the default one read 0.13 M under and 0.36 M over h0.
+
+## The handler ahead (landed), and the lexer measured again
+
+`results/ahead/`. The builds, each a state of the tape path's sources over main `34903942f` (h0):
+
+| build | sources |
+| --- | --- |
+| d1 | buster `c62f0a949`: each hot handler of the expression loop's two states loads the next handler's address, from a table of labels, as it starts, and jumps there from a register |
+| d2 | d1 with `scripts/statement-ahead.patch`: the same for the statement loop (the next statement's handler loaded before what ends the statement runs) |
+| n1 | d1 with `scripts/names-ahead.patch`: in the lexer, a batch of 32 names hashed and each one's pair of slots prefetched before the first lookup |
+
+Three sweeps of eight placements (`sweep-d.log`, `sweep-e.log`, `sweep-f.log`; the readings in `sweep-*-pN.log`):
+
+| sweep | build | user cycles, mean (least to most) | instructions | mispredicted |
+| --- | --- | ---: | ---: | ---: |
+| d | h0 | 64.342 M (63.920 to 64.637) | 160.973 M | 771.7 K |
+| d | d1 | 63.952 M (63.706 to 64.220) | 161.356 M | 776.0 K |
+| e | h0 | 64.387 M (64.162 to 64.599) | 160.973 M | 771.6 K |
+| e | d1 | 64.009 M (63.732 to 64.680) | 161.356 M | 775.8 K |
+| e | d2 | 64.036 M (63.842 to 64.210) | 162.136 M | 776.1 K |
+| f | h0 | 64.352 M (63.971 to 64.670) | 160.973 M | 771.3 K |
+| f | d1 | 63.974 M (63.723 to 64.632) | 161.356 M | 776.2 K |
+| f | n1 | 64.779 M (64.507 to 65.131) | 170.612 M | 791.8 K |
+
+- **d1 is 0.38 to 0.39 M cycles under h0 in each sweep**, on 0.38 M instructions and 4.5 K mispredictions more: the
+  one change of the generator's round after its tables that pays. d2 adds 0.78 M instructions and no cycles. n1
+  adds 9.26 M instructions (32 for each of 284,270 names), 15.6 K mispredictions and 0.8 M cycles.
+- **The product at `c62f0a949`** (`tree-c62f0a949.log`, `prod-5.log`; one placement): `-c --tape` 12.68 ms elapsed,
+  64.20 to 64.22 M user cycles, 4.74 to 4.76 M kernel, 161.44 M instructions, 782 to 783 K mispredictions; `-c`
+  16.88 ms, 84.19 M, 232.56 M instructions (the second turn; the first 21.1 ms +- 14% after the build).
+  `selfcheck-c62f0a949.log` (`scripts/selfcheck.sh`): buster's own `parse` and `-fsyntax-only -Wall -Werror` of
+  `main.c`, which read the labels as values, both status 0; `test-call-graph` 38 cases; `test-tape`.
+  `check-call-graph`: 0 cycles.
+- **The lexer at h0** (`prof-h0.log`, `annotate-h0.log`, `annotate-h0b.log`): `front_lex_text` 20.40% of the
+  compile's cycles, `front_skip` 4.60%, `front_segment` 3.45%, the front's refill (`tape_cc_refill`) 3.20%,
+  `front_lex_line` 2.28%, `tape_intern_slot` 1.87%. Of `front_lex_text`'s samples the name lookup's lines
+  (`c_tape_front.c:2250` to `:2290`) are 28.9%, 3.8 M cycles for 284,270 names; the long name's jump and second
+  compare (`:2258`, `:2262`) 3.9%, 0.5 M; no other line is above 2.3%. Of the refill's, the token copies
+  (`:3062` to `:3066`) are 16.6%, 0.34 M, and a macro invocation's argument scan (`:6632` to `:6656`) 23%.
 
 ## The product
 
