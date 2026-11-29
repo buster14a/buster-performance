@@ -539,3 +539,21 @@ These measurements call the live argument spelling writer in the preprocessor tr
 Each alternative passed the independent protected-state oracle in all 3,520 cases per seed. Both improved the median in every input shape. Each also lost at some short or sparse input sizes. The complete file-backed invocation and the project preprocessing measurements use a separate harness.
 
 [Counter samples, output comparisons, tests and measurement scripts](retained-argument-spelling-cycles.tar.xz)
+
+## Full-project preprocessing with the submitted comment-mode collector
+
+At submitted head `2593861ccd9ea20cdc04be7820c79952f162de1c`, the complete preprocessor reproduced its parent’s output and diagnostics for all 1,371 project inputs in the three comment modes. Each result compares two aliases of each executable, four processes per alias and five locked rounds.
+
+| Workload | Elapsed time | User cycles | Unchanged baseline alias, cycles | Unchanged candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua default | +0.809% | +0.078% | +0.167% | +0.414% |
+| Lua -C | +0.415% | +0.654% | -0.006% | +0.172% |
+| Lua -CC | +0.558% | +0.580% | -0.033% | -0.102% |
+| SQLite default | -0.492% | +0.244% | +0.039% | -0.067% |
+| SQLite -C | -0.667% | -0.733% | -0.342% | -0.069% |
+| SQLite -CC | +2.331% | +0.377% | +0.408% | +0.179% |
+| musl default | -0.490% | -0.467% | -0.143% | +0.015% |
+| musl -C | +0.500% | +1.034% | -0.003% | -0.121% |
+| musl -CC | +0.296% | +1.238% | +0.002% | -0.185% |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-comment-mode-project-clocks.tar.xz)
