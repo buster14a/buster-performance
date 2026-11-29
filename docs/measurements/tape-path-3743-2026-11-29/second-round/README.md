@@ -102,7 +102,10 @@ the functions named in them (`scripts/annotate.sh`). `annotate-m0.log` is where 
   65.68 M, with 841 to 842 K mispredicted branches for 787 K. Its front end is worse off, not better: 2.55 M
   instruction-cache fills from the second-level cache for n3's 1.60 M, 9.96 M op-cache misses for 7.47 M, 35.5 M
   ops from the decoder for 21.9 M, 105 K first-level instruction-TLB misses for 8.6 K, the op queue empty in
-  20.4 M cycles for 18.7 M.
+  20.4 M cycles for 18.7 M. Split by the same profile (`-fsplit-machine-functions -ffunction-sections`, and that with
+  functions aligned to 64 bytes: `scripts/pgosplit.sh`, `results/pgosplit-n5.log`, `results/stat-n5-split.log`,
+  `results/fe-n5-split.log`) it reads the same: 65.79 to 65.96 M user cycles in a turn where n5 read 65.68 to
+  65.77 M and the unsplit profile-guided build 65.83 to 65.91 M, with 2.62 M instruction-cache fills.
 - **The emitters out of line** (`results/emitv-n4.log`, `results/stat-n4.log`), for n4's 66.13 to 66.19 M:
   `tape_x_rr` 67.27 to 67.32 M, `tape_x_rb` 66.44 M, `tape_x_rm` 66.09 to 66.10 M, all three 66.22 to 66.28 M.
 
