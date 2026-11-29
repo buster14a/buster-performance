@@ -532,3 +532,18 @@ This revision of the template decoder selects the new decimal writer only for re
 | 63 | 684/684 | 0.4595 | 0.5098 | 0.4715 | 0.9522 |
 
 [Counter samples, output comparisons, tests and measurement scripts](relative-only-native-qualification.tar.xz)
+
+## Whole listing processes with the relative-target writer
+
+The relative-target writer passed all 4,104 per-capacity comparisons on the 9700X and preserved the 48 assembly and listing streams. The table compares the complete compiler processes against the PR parent in five paired rounds of five runs per alias with two simultaneous copies. Negative values use less wall time or fewer user cycles. The short Lua table listing still used 3.602% more user cycles than the PR parent.
+
+| Listing | Relative writer wall | Relative writer cycles | Previous optimized wall | Previous optimized cycles | Submitted wall | Submitted cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| lvm (short) | +1.000% | -5.002% | -0.539% | -6.237% | +4.453% | +1.321% |
+| lcode (short) | +0.217% | -3.550% | -3.035% | -9.608% | +3.947% | +2.281% |
+| ltable (short) | +6.136% | +3.602% | +3.390% | +0.723% | +6.568% | +7.945% |
+| lvm (repeated) | -14.272% | -14.401% | -16.100% | -16.057% | -7.186% | -7.096% |
+| lcode (repeated) | -18.535% | -18.758% | -20.796% | -21.035% | -11.035% | -10.887% |
+| ltable (repeated) | -18.456% | -18.979% | -20.140% | -20.794% | -10.856% | -11.044% |
+
+[Counter samples, output comparisons, tests and measurement scripts](relative-target-processes.tar.xz)

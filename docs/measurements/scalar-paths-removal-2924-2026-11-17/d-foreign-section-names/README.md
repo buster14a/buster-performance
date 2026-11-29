@@ -29,3 +29,9 @@ Three 9700X guard sweeps each checked 46,080 objects. The diagnostic correction 
 | Diagnostic correction vs previous | 360/720 | 1.00002 | 1.10273 |
 
 [Counter samples, output comparisons, tests and measurement scripts](native-section-name-layouts.tar.xz)
+
+## Physical-core timings for the ELF diagnostic-order fix
+
+Both candidate compilers and their common Release parent reproduced the six linked executables byte for byte, including both linker streams and the programs’ output. The measurements used CPUs 0 through 7 on eight physical cores of the 9700X. Each build ran under two aliases, in five paired rounds of four complete processes per label. Each cell gives the median of the within-round ratios, with both aliases averaged before comparing builds. The eight-lane SQLite link took 3.660% longer while Lua and musl took 0.474% and 3.018% less wall time.
+
+[All six comparisons, output hashes, CPU topology and original process samples](../d-foreign-debug-relocations/#one-lane-and-eight-lane-links-on-eight-physical-cores)

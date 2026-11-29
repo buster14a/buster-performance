@@ -382,3 +382,15 @@ A separate set of 47 widths exercises function-like macro arguments that start i
 The candidate classifies file token kinds in 64-token packets and copies ordinary spans through the existing token and origin writer. It handles the delimiters and comment events in order and processes an exhausted argument stack at the same token. All 846 output streams, diagnostic streams and statuses matched the previous file-range compiler. Clang agreed on success or failure for every case and on preprocessing token spellings for the 705 successful inputs. Another 450 combinations covered poisoned names, malformed raw tokens, comments, C17, C23 and directive boundaries. The full Release preprocessor suite passed with 4,800 Clang child calls. Complete native timings are separate.
 
 [Counter samples, output comparisons, tests and measurement scripts](interrupted-file-argument-spans.tar.xz)
+
+## Preserving ordinary argument collection order
+
+Commit `a75adf7b10` limits the argument-specific poison lookup to the exceptional raw-error reader. It preserves all 1,008 Clang comparisons, including the 84 corrected diagnostics, passes the 4,800-oracle preprocessor suite, and reproduces all output and diagnostics for 1,371 project files. Five paired rounds of four complete preprocessing processes each compared the revised compiler, the preceding PR revision, and main. Both main and the revised compiler ran under two labels.
+
+| Project | Revised wall | Revised user cycles | Preceding PR wall | Preceding PR user cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua | -0.787% | -0.077% | -0.194% | -0.031% |
+| SQLite | +0.192% | -0.005% | +0.660% | -0.169% |
+| musl | -0.211% | -0.040% | -0.173% | -0.403% |
+
+[Counter samples, output comparisons, tests and measurement scripts](cold-raw-argument-diagnostics.tar.xz)

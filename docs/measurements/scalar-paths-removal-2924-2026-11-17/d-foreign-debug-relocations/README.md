@@ -29,3 +29,20 @@ The native 9700X comparison covered 97 sizes and nine type cases at each size fo
 | exact | 873/873 | 0.37540 | 0.92857 |
 
 [Counter samples, output comparisons, tests and measurement scripts](zero-symbol-order-qualification.tar.xz)
+
+## One-lane and eight-lane links on eight physical cores
+
+Both candidate compilers and their common Release parent reproduced the six linked executables byte for byte, including both linker streams and the programs’ output. The measurements used CPUs 0 through 7 on eight physical cores of the 9700X. Each build ran under two aliases, in five paired rounds of four complete processes per label. Each cell gives the median of the within-round ratios, with both aliases averaged before comparing builds.
+
+| Program | ELF order wall time | ELF order user cycles | DWARF first error wall time | DWARF first error user cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua (1 lane) | +1.827% | -0.570% | -1.495% | -0.153% |
+| SQLite (1 lane) | +0.210% | -0.513% | -2.041% | +0.076% |
+| musl (1 lane) | -0.648% | -0.783% | -2.882% | -0.663% |
+| Lua (8 lanes) | -0.474% | +0.128% | +0.608% | +3.216% |
+| SQLite (8 lanes) | +3.660% | +0.488% | +11.125% | +0.939% |
+| musl (8 lanes) | -3.018% | +0.575% | +10.724% | +2.200% |
+
+The DWARF change increased eight-lane SQLite and musl wall time by 11.125% and 10.724%. Its zero-symbol kernel passed all 873 native comparisons. The external objects used for linking contain debug relocations with nonempty symbol tables. The whole-link experiment includes threads, loading and executable writing. It measures their combined cost.
+
+[Counter samples, output comparisons, tests and measurement scripts](eight-core-complete-link-processes.tar.xz)
