@@ -734,3 +734,25 @@ The measurements use five separately locked rounds on one 9700X core, comparing 
 | Repeated Lua table | -27.974% / -29.249% | -28.367% / -29.882% | -27.984% / -29.516% | -28.406% / -29.673% | -27.929% / -29.408% |
 
 [Counter samples, output comparisons, tests and measurement scripts](original-boundary-short-input.tar.xz)
+
+## Two-operand decoder call sizes and complete project compilations
+
+Both two-operand catalogue formatter experiments were compared to the historical scalar decoder in five instruction streams at 86 call counts, from 1 through 1,024. Median paired ratios cover three locked rounds. Each implementation met or beat the scalar reference in every comparison on both nanoseconds and core cycles per instruction.
+
+| Implementation | Cases | Largest time ratio | Largest cycle ratio |
+| --- | ---: | ---: | ---: |
+| pairs | 430/430 | 0.95459 | 0.95454 |
+| rotated | 430/430 | 0.95667 | 0.95569 |
+
+Both experimental compilers matched the integration parent on all 2,742 project objects and both compiler streams. Five locked rounds measured four complete compilations per executable alias, with two aliases for each compiler. Each cell gives the median paired change in elapsed time / user cycles. The complete short Lua table listing previously took 3.961% longer with the paired formatter and 3.132% longer with the rotated table.
+
+| Project | Paired formatter | Paired formatter with rotated table |
+| --- | ---: | ---: |
+| tier0-lua | +0.032% / -0.088% | -0.219% / -0.217% |
+| tier0-sqlite | +0.100% / -0.025% | +1.110% / -0.229% |
+| tier0-musl | -0.107% / -0.380% | -0.010% / +0.012% |
+| tier1-lua | +0.142% / +0.107% | +0.164% / +0.085% |
+| tier1-sqlite | +0.186% / +0.031% | +0.113% / -0.011% |
+| tier1-musl | -0.340% / -0.448% | -0.435% / -0.405% |
+
+[Counter samples, output comparisons, tests and measurement scripts](two-operand-decoder-and-projects.tar.xz)

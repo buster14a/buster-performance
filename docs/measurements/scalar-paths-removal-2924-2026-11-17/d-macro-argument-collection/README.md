@@ -557,3 +557,15 @@ At submitted head `2593861ccd9ea20cdc04be7820c79952f162de1c`, the complete prepr
 | musl -CC | +0.296% | +1.238% | +0.002% | -0.185% |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-comment-mode-project-clocks.tar.xz)
+
+## Complete preprocessing at every measured argument width
+
+The submitted collector at `2593861ccd9ea20cdc04be7820c79952f162de1c` and its diagnostic-order parent ran as complete preprocessors on 89 widths from 0 through 1,025 in four input shapes. Both programs produced identical status and output for all 1,068 inputs and modes. The 88 dense cases already rejected under `-CC` were excluded from timing. Each of the other 980 cases ran with two aliases per executable, five process runs per alias and three independently locked rounds. The table counts cases where the median paired change met or beat the parent.
+
+| Mode | Elapsed | User cycles | Both | Largest cycle increase |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 254/356 | 50/356 | 46/356 | +1.622% (nested, width 43) |
+| `-C` | 248/356 | 118/356 | 103/356 | +2.565% (location, width 46) |
+| `-CC` | 163/268 | 34/268 | 25/268 | +3.228% (location, width 54) |
+
+[Counter samples, output comparisons, tests and measurement scripts](all-comment-mode-widths.tar.xz)
