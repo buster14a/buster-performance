@@ -34,11 +34,12 @@ for march in marches:
         def med(name, pad):
             v = t.get((march, k, name, pad))
             return statistics.median(v) if v else float('nan')
+        present = [p for p in pads if (march, k, 'head', p) in t and (march, k, 'base', p) in t]
         def over(name):
-            return statistics.median([med(name, p) for p in pads])
+            return statistics.median([med(name, p) for p in present])
         def ratios(a, b):
-            r = [med(b, p) / med(a, p) for p in pads]
-            return f'{min(r):.3f}..{max(r):.3f}'
+            r = [med(b, p) / med(a, p) for p in present if (march, k, a, p) in t and (march, k, b, p) in t]
+            return f'{min(r):.3f}..{max(r):.3f}' if r else '-'
         def cyc(name):
             p = perf.get((march, name, 'pad0', k))
             if not p:
