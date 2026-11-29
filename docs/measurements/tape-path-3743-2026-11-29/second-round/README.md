@@ -106,6 +106,9 @@ the functions named in them (`scripts/annotate.sh`). `annotate-m0.log` is where 
   `-DBUSTER_FRONT_CENSUS`; counts, from a machine that is not the 9700X): 313 plans made and 19 refused, 3,783 uses
   and 108 refused, 5,315 names met by the engine (18,780 at main), 4,382 calls of the line lexer (7,666 at n3, 3,337
   of them pastes).
+- `results/skipmix-c8538956d.log`: the 24,183 skipped blocks that take every mask, by what they hold (a throwaway
+  tally, the same machine): 6,908 carry a comment's state in, 6,779 hold only a comment's edge, 3,898 only a `#`,
+  2,121 only quotes and 656 quotes and a `%`.
 - `front/fgates.sh` is every gate a change of the front was held to: the same tokens as clang on `sqlite3.c`,
   `shell.c`, c-testsuite's 220 units and `tests/preprocessor/cases`; the first record's fuzzers; `front/plans/*.c`,
   eleven units of macros that invoke macros and paste, each written against one check of a plan's use; the plans'
