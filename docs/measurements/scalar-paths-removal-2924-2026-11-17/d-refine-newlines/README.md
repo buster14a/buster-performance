@@ -96,3 +96,18 @@ Revision `078229894` passed the isolated lookup on all 336 lane, stride and page
 | Expand source bytes | 128 bytes of padding | 271/1040 | 1.06282 | 1.34761 |
 
 [Counter samples, output comparisons, tests and measurement scripts](corrected-kernel-and-complete-steps.tar.xz)
+
+## Token columns ending at protected pages
+
+On the 9700X, keeping short token-column loads within their occupied page reached parity in 988 of 1,040 guarded caller cases. The largest ratio fell from 8.42 to 1.27. With 128 bytes of accessible padding the same version reached 426 of 1,040. Each result is the median of three seeds on the complete step. All 20,064 independent kernel cases and every complete caller result agreed.
+
+| Reader | Accessible padding in bytes | At parity out of 1,040 | Median ticks / old reader | Maximum ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Submitted | 0 | 842 | 0.81848 | 8.41929 |
+| Submitted | 128 | 334 | 1.03160 | 1.27896 |
+| Bounded token columns | 0 | 988 | 0.52195 | 1.26884 |
+| Bounded token columns | 128 | 426 | 1.00966 | 1.23778 |
+| Bounded columns and one active gap | 0 | 957 | 0.51613 | 1.29146 |
+| Bounded columns and one active gap | 128 | 313 | 1.02413 | 1.30733 |
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-column-crossings.tar.xz)
