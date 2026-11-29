@@ -5,7 +5,7 @@ On 2026-11-29 the owner asked for the class of miscompiles that
 values with `long`, which the tape path (`-c --tape`) got wrong with every register check silent. 57 of the audit's
 850 random programs still differed from clang with buster#3755 and buster#3757 applied. [The
 claim](https://github.com/buster14a/buster/issues/3743#issuecomment-7263683498) is on the issue; the fix is the pull
-request from `claude/upbeat-keller-ex3fs5`.
+request [buster#3760](https://github.com/buster14a/buster/pull/3760) (`claude/upbeat-keller-ex3fs5`).
 
 ## The cause
 
@@ -59,7 +59,10 @@ All runs were on `benchpress` (Ryzen 7 9700X), each under `~/buster-fast-bench/e
   `shell.c` with the 9700X job's options; a line a unit and mode with the harness's status and the object's hash.
   10,346 lines, 2,502 objects. (The generator round's oracle counts 2,518 over its own list of units: 4,918 test
   files then and 22 of the path's own.)
-- **The gates** (`scripts/gates.sh pr`): buster `3c81242b7` with the pull request's commit, built for Release.
+- **The gates** (`scripts/gates.sh pr`): buster `3c81242b7` with the pull request's commit, built for Release; then
+  again at the pull request's head `b2829e090` after buster#3755 merged (`main` `2dd943bfa`, the commit rebased onto
+  it, `test-tape`'s count 46).
+- **The objects again** at the new `main`: `main2` (`2dd943bfa`) and `pr2` (`b2829e090`).
 
 ## Results
 
@@ -113,9 +116,13 @@ unit's status. `sqlite3.c` and `shell.c` are the same bytes. The unit is
 `n ? (n ? w(n) : w(n)) : w(n)` (`results/f2-main.dis`, `results/f2-mainfix.dis`): the inner conditional's `int` is
 now dirty (the call's result in the result's register), and the outer colon cleans its first arm as it does any
 dirty one, `mov %eax,%eax`, 2 bytes. (`objs-main-base.diff`: the 71 lines that buster#3755 changes in this corpus.)
+At the new `main` (`results/objs-main2-pr2.diff`) the same unit's 2 objects change and nothing else; `main2`'s lines
+are `base`'s and `pr2`'s are `fix`'s, so buster#3757 changes none of these objects.
 
 **The gates** (`results/gates-pr.log`): the Release build; the self-parse and the `-Wall -Werror` self-check of
 `main.c`, status 0; `test-call-graph` 0 failed and `check-call-graph` 0 cycles; `test-tape` 45 programs with their
 results at 4 window sizes, 11 refusals, 2 generated units; `cases/r154.c` through the product's own `-c --tape`
 (`buster tape` in `.comment`) the same as clang; `test-tape` alone (`scripts/tt_main.c`) built for CI's `vector`
 target and under ASan+UBSan, MSan and TSan, all passing; the static analyzer's command over `c_tape.c`, 0 findings.
+`results/gates-pr2.log`, at the pull request's head after the rebase: the same, with `test-tape`'s 46 programs and
+its 3 pairs of functions in another order.
