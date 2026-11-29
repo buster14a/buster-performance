@@ -338,3 +338,16 @@ The follow-up used sixteen distinct file paths containing the same fixture per c
 | Escaped and spliced identifiers | -0.243%, -0.989%, -2.066% | -1.102% | -1.334% |
 
 [Counter samples, output comparisons, tests and measurement scripts](identifier-batch-compiles.tar.xz)
+
+## Compiling identifier-heavy projects with the merge commit and its main parent
+
+Buster merge-queue commit `c4491d9b6408aabfacd09c99e6d4ba9e143fa460` was compiled separately from its immediate main parent `6cef2ce60f1619edf52b1c5c8ff926573a05933e`. Source hashes were checked before each Release build. Each compiler processed the same sixteen C17 translation units per input. Both compilers produced identical debug objects for all 32 files and matching output and diagnostics.
+
+Each of the three locked rounds used a single 9700X core. Four processes per executable copy compiled all sixteen units. Two fresh copies per compiler rotated through each launch position alongside the original unmodified main executable. The table gives changes relative to the two fresh main copies.
+
+| Input | Elapsed changes by round | Combined elapsed | Combined user cycles |
+| --- | --- | ---: | ---: |
+| Long ASCII identifiers | -20.835%, -20.307%, -18.308% | -19.824% | -22.381% |
+| Escaped and spliced identifiers | +1.730%, -3.615%, -0.860% | -0.939% | -1.076% |
+
+[Counter samples, output comparisons, tests and measurement scripts](queued-identifier-compilers.tar.xz)
