@@ -467,3 +467,17 @@ At 268 actual instruction counts and three starting-position seeds from the Lua 
 | packeddecimal | 264/268 | 0.92693 | 1.03682 |
 
 [Counter samples, output comparisons, tests and measurement scripts](listing-windows-decimal-mnemonics.tar.xz)
+
+## Combined decoder across every measured scalar call size
+
+The combined masked-mnemonic and decimal-pair compiler beat the original scalar decoder in all 430 paired stream-size comparisons, on both nanoseconds and cycles per instruction. Each cell is the median of three paired Release runs on the 9700X. The compiler and vector instruction pools and three dense Lua streams each supplied 86 call sizes, from one to 1,024 instructions per call. These counters time decoding after initialization. In the separate benchmark that starts a fresh process and prints one listing, the Lua table listing still takes 3.86% more cycles than the exact PR parent.
+
+| Stream | Sizes at parity or faster | Median time ratio | Largest time ratio | Median cycle ratio | Largest cycle ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| compiler | 86/86 | 0.8646 | 0.9424 | 0.8645 | 0.9422 |
+| vector | 86/86 | 0.3931 | 0.5490 | 0.3932 | 0.5493 |
+| lvm | 86/86 | 0.6859 | 0.7635 | 0.6864 | 0.7637 |
+| lcode | 86/86 | 0.7257 | 0.7489 | 0.7261 | 0.7490 |
+| ltable | 86/86 | 0.6327 | 0.6497 | 0.6329 | 0.6498 |
+
+[Counter samples, output comparisons, tests and measurement scripts](combined-formatter-scalar-decode-widths.tar.xz)

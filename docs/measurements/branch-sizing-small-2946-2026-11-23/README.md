@@ -454,3 +454,23 @@ Three candidate writers preserve the eight instruction operand and decoration by
 The submitted writer took 1.68 cycles per branch in the Tier 0 2,000-record write against the historical scalar 1.66. The three alternatives took 1.96, 2.53 and 2.35 respectively. The submitted implementation had the fewest sizing cycles in ten workloads and tied or beat each individual alternative in at least ten. Its remaining write gate stays open.
 
 [Source, GNU comparisons, reproducer and timing logs](masked-final-branch-forms.tar.xz)
+
+## Preserving other operands during the final branch record write
+
+The candidate copies an instruction record, updates its displacement and form, and writes the resulting record. All other operands and decoration bytes retain their input values. Three independent 404-function GNU assembler comparisons and 4,609 guard-page checks per seed passed for each alternative. The native standalone benchmark used 21 samples per seed and three seeds. On the remaining Tier 0 2,000-record row the submitted writer took 1.70, the explicit 128-bit add and blend took 1.90 and 1.90, and the copied record took 1.65 cycles per branch. The historical scalar write took 1.66. The copied record met both historical phase values for all eleven rows. Negative phase estimates on very small functions come from subtracting separately timed stages. The complete compiler measurement is a separate qualification.
+
+| Workload | Scalar rank | Copied record rank | Scalar write | Copied record write |
+| --- | ---: | ---: | ---: | ---: |
+| tier0-40 | 2.39 | -0.15 | 3.13 | 1.99 |
+| optimized-40 | 3.38 | -0.20 | 3.01 | 2.08 |
+| tier0-250 | 5.60 | 1.86 | 2.82 | 2.27 |
+| optimized-250 | 5.13 | 1.93 | 2.67 | 2.16 |
+| tier0-2000 | 5.59 | 2.93 | 1.66 | 1.65 |
+| optimized-2000 | 5.20 | 2.68 | 1.87 | 1.71 |
+| tier0-10000 | 4.59 | 2.93 | 2.61 | 2.29 |
+| optimized-10000 | 5.34 | 2.75 | 2.52 | 2.28 |
+| tier0-mix | 7.49 | 1.05 | 3.75 | 2.51 |
+| chain-forward | 5.87 | 3.41 | 2.68 | 2.49 |
+| chain-backward | 5.64 | 3.40 | 2.91 | 2.51 |
+
+[Source, protected cases, assembler checks and measurement logs](copied-branch-records.tar.xz)
