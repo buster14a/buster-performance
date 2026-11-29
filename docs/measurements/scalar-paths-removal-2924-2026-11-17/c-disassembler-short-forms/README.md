@@ -702,3 +702,18 @@ Inputs at 21 lengths and three truncations were run in listing and assembly mode
 The full Release build of `539898c25531983d35474fd680a06018efdb5d66` reproduced all 504 parent outcomes across file, closed-pipe and failed-device output. The previous submitted commit reproduced 424. The native suite passed 113,317 checks, all 516 guarded cases, all 15 CLI expectations and 7,290,722 guarded formatter capacities. GNU objdump and reassembly independently matched 13,319 catalogue instructions and 10,001 generated instructions. Complete-command timings on the same commit are separate.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-listing-native-error-order.tar.xz)
+
+## Complete listings with the submitted output-error fix
+
+The decoder and output-error fix at `539898c25531983d35474fd680a06018efdb5d66` were compared with the decoder integration parent. Each exclusive 9700X round ran two executable copies per alias and five complete commands per copy on the same core. Each table entry is the median across five rounds. All three short and repeated inputs use the standard CLI listing.
+
+| Workload | Elapsed time | User cycles | Unchanged baseline alias, cycles | Unchanged candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Short Lua VM | +5.687% | +2.364% | +1.757% | +5.096% |
+| Short Lua code generator | +4.045% | +1.560% | -0.420% | -2.596% |
+| Short Lua table | +7.860% | +8.932% | +0.026% | +0.272% |
+| Repeated Lua VM | -7.170% | -7.396% | +0.453% | +0.457% |
+| Repeated Lua code generator | -10.780% | -11.005% | -0.147% | +0.045% |
+| Repeated Lua table | -10.220% | -10.949% | +0.086% | +0.091% |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-output-order-listing-clocks.tar.xz)
