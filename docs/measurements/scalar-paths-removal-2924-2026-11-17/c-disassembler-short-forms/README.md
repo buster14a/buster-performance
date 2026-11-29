@@ -547,3 +547,35 @@ The relative-target writer passed all 4,104 per-capacity comparisons on the 9700
 | ltable (repeated) | -18.456% | -18.979% | -20.140% | -20.794% | -10.856% | -11.044% |
 
 [Counter samples, output comparisons, tests and measurement scripts](relative-target-processes.tar.xz)
+
+## Inline mnemonic plans across real listing windows and full commands
+
+The listing plan stores short mnemonics inline. Across three seeds the candidate matched the preceding formatter on 10,100,407 guarded capacities. The complete GNU round-trip tests passed for 13,319 catalogue instructions and 10,001 generated instructions. All twelve listing and assembly output streams from each compiler matched. At all 268 real listing widths the revised implementation used fewer cycles than the submitted PR. The median ratio was 0.9240.
+
+Each complete command ran five times per alias in each of five rounds. The driver interleaved two executable copies. The short Lua table command used more cycles than the parent in spite of the improved already-decoded listing windows.
+
+| Input | Inline wall | Inline cycles | Earlier formatter wall | Earlier formatter cycles | Relative writer wall | Relative writer cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lua VM short | +0.475% | -4.292% | +0.404% | -5.820% | +0.797% | -4.510% |
+| Lua code generator short | +0.293% | -4.285% | -2.131% | -8.703% | +0.514% | -4.044% |
+| Lua table short | +5.702% | +3.872% | +3.947% | +1.650% | +4.823% | +2.265% |
+| Lua VM repeated | -15.033% | -15.059% | -16.173% | -16.215% | -14.458% | -14.500% |
+| Lua code generator repeated | -18.787% | -19.017% | -20.576% | -20.729% | -18.601% | -18.806% |
+| Lua table repeated | -18.898% | -19.371% | -19.251% | -20.389% | -18.228% | -18.972% |
+
+[Counter samples, output comparisons, tests and measurement scripts](inline-mnemonic-complete-listings.tar.xz)
+
+## Standalone and stacked relative-target formatters
+
+A standalone relative formatter was built both on main and with the catalogue decoder and prior formatter changes. All six builds agreed on the 72 captured stream digests for assembly and listing mode. The non-stacked compiler used fewer cycles on each repeated input. The table gives median paired changes across five rounds. The comparison for the stacked compiler uses its own PR parent.
+
+| Input | Main-based wall | Main-based cycles | Stacked wall | Stacked cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua VM short | -0.325% | -0.128% | -0.271% | -6.065% |
+| Lua code generator short | -0.091% | +0.150% | -0.448% | -5.676% |
+| Lua table short | +0.610% | +0.004% | +3.905% | +1.884% |
+| Lua VM repeated | -1.547% | -1.450% | -15.674% | -15.671% |
+| Lua code generator repeated | -1.286% | -1.493% | -20.514% | -20.700% |
+| Lua table repeated | -1.738% | -1.895% | -20.928% | -21.629% |
+
+[Counter samples, output comparisons, tests and measurement scripts](relative-formatter-separate-builds.tar.xz)

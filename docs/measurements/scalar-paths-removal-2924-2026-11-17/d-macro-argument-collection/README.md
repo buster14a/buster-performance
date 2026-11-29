@@ -437,3 +437,19 @@ The interrupted-file collector matched both preceding compilers on all 846 combi
 Across all sizes, 581/705 met main and 613/705 met the preceding alias collector.
 
 [Counter samples, output comparisons, tests and measurement scripts](interrupted-file-argument-sizes.tar.xz)
+
+## Separators in packets with ordered parentheses
+
+When every opening parenthesis precedes every closer, a single ranked closer locates the first return to the outer argument list. Two vector implementations applied this rule to the initial packet or every packet. Each passed three 15,000-case protected sweeps of the complete records. The historical fixed collector supports a subset of the measured inputs.
+
+| Candidate | Reference | Sizes at parity | Median cycle ratio | Worst ratio |
+| --- | --- | ---: | ---: | ---: |
+| First packet | Historical fixed collector | 796/796 | 0.50091 | 0.79707 |
+| First packet | Wide collector | 1044/1044 | 0.56626 | 0.91292 |
+| First packet | Preceding range collector | 797/1044 | 0.99562 | 1.05072 |
+| All packets | Historical fixed collector | 796/796 | 0.50810 | 0.79932 |
+| All packets | Wide collector | 1044/1044 | 0.56747 | 0.91638 |
+| All packets | Preceding range collector | 533/1044 | 1.00000 | 1.09305 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](ranked-ordered-parenthesis-packets.tar.xz)

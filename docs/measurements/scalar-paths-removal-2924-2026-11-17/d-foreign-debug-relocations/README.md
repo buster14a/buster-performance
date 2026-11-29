@@ -46,3 +46,23 @@ Both candidate compilers and their common Release parent reproduced the six link
 The DWARF change increased eight-lane SQLite and musl wall time by 11.125% and 10.724%. Its zero-symbol kernel passed all 873 native comparisons. The external objects used for linking contain debug relocations with nonempty symbol tables. The whole-link experiment includes threads, loading and executable writing. It measures their combined cost.
 
 [Counter samples, output comparisons, tests and measurement scripts](eight-core-complete-link-processes.tar.xz)
+
+## Address fields in linked projects and independent eight-lane results
+
+The instrumented linker counted the full eight-relocation packets whose lanes were all either recorded ABS64 symbol addresses or section-relative ABS32 values. For every project the same count was obtained at one and eight lanes. Each linked executable, both linker streams and both program streams matched main. No input debug section had an empty symbol table.
+
+| Program | Debug relocation sections | Relocations | Full packets | Matching full packets | Tail relocations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| lua | 70 | 29157 | 3625 | 3625 | 157 |
+| sqlite | 4 | 77449 | 9680 | 9680 | 9 |
+| musl | 17 | 222 | 23 | 23 | 38 |
+
+An independent eight-lane run pinned complete links to eight physical cores. The two patches were timed separately against main, using two labels per compiler in five rounds of four processes each. The DWARF fix passed 10,517 foreign-command checks, 1,189 DWARF checks and 110 external corpus checks.
+
+| Project | DWARF wall | DWARF cycles | ELF order wall | ELF order cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Lua | +1.163% | +0.252% | +0.893% | -1.057% |
+| SQLite | +3.012% | +0.685% | +2.752% | -0.279% |
+| musl | +25.783% | +2.731% | -0.485% | +1.087% |
+
+[Counter samples, output comparisons, tests and measurement scripts](observed-address-fields-and-eight-core-links.tar.xz)

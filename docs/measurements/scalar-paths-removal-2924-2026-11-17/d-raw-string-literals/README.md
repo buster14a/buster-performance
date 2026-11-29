@@ -20,3 +20,20 @@ The 9700X size matrix covers 220 lengths from zero to 2,049 bytes, seven input s
 
 
 [Counter samples, output comparisons, tests and measurement scripts](raw-byte-validity-and-widths.tar.xz)
+
+## Bounded raw-string delimiters on ordinary and protected buffers
+
+The vector delimiter scanner classifies at most 17 opening bytes and compares the closing delimiter in a bounded load. All 615,301 guarded delimiters agreed with the original span reader. Three seeds also checked 173,520 payload and length cases each, plus an independent 2,236,416 byte-pair and boundary enumeration. Each table cell covers 220 lengths, two encodings and both measurement and writing passes, relative to the scalar reader.
+
+| Input | Ordinary buffer sizes at parity | Median ratio | Protected edge sizes at parity | Median ratio |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII | 879/880 | 0.0729 | 688/880 | 0.5946 |
+| UTF-8 | 879/880 | 0.1034 | 698/880 | 0.5699 |
+| Closing parentheses | 879/880 | 0.0461 | 858/880 | 0.0299 |
+| Backslashes | 879/880 | 0.0731 | 687/880 | 0.5964 |
+| Random bytes | 593/880 | 0.9809 | 584/880 | 0.9886 |
+| Isolated continuation | 880/880 | 0.1129 | 662/880 | 0.5980 |
+| Embedded closing delimiter | 880/880 | 0.1747 | 568/880 | 0.8665 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](bounded-opening-and-closing-delimiters.tar.xz)
