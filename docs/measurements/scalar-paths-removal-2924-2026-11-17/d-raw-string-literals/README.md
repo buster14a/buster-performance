@@ -178,3 +178,31 @@ The submitted wide raw-string revision `b4cd711728bf50ef34a2845b3ae800e32247713e
 The largest wide-part regression was a two-byte multibyte UTF-16 write. The complete call for that case also regressed against the immediate narrow-string parent. The wide draft is held on the size requirement.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-wide-ordinary-sizes.tar.xz)
+
+## Project builds and all part sizes for the narrow raw-string decoder
+
+PR #3741 at `83694b264ad667ba9bd7b56529813fef1a3cb9d6` and its parent `7806ca23b5b47bf72c9a522fab45d6a55ec4d93b` produced identical debug objects, standard output and diagnostics for every Lua, SQLite and musl translation unit at both tiers. The native manifests cover 2,742 objects.
+
+Each input was compiled under two aliases of each Release executable. Each table entry is the median over five exclusive 9700X rounds, each of which timed four processes per alias on the same core. Alias columns compare two labels for the identical executable.
+
+| Workload | Elapsed time | User cycles | Unchanged baseline alias, cycles | Unchanged candidate alias, cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Tier 0 Lua | -0.499% | -0.221% | -0.244% | -0.448% |
+| Tier 0 SQLite | -3.270% | -0.181% | +0.056% | +0.028% |
+| Tier 0 musl | -2.489% | -0.490% | -0.954% | -0.332% |
+| Tier 1 Lua | -1.324% | -0.221% | -0.100% | +0.084% |
+| Tier 1 SQLite | -0.113% | -0.061% | +0.038% | -0.026% |
+| Tier 1 musl | +0.476% | -0.292% | -0.151% | +0.360% |
+
+Tier 1 musl used fewer cycles in each of the five rounds. Its +0.476% elapsed-time change was within the differences between aliases of the same executables. The baseline aliases differed by −2.517% in median elapsed time and the candidate aliases by +6.016%.
+
+The following results cover the individual sizing and writing calls. Ratios are the medians of three seeded ratios for each case.
+
+| Buffer | At or below both baselines | Worst against default | Worst against scalar |
+| --- | ---: | ---: | ---: |
+| Ordinary | 6,160/6,160 | 0.64916 | 0.99609 |
+| Protected | 6,160/6,160 | 0.28970 | 0.45218 |
+
+Together with the 7,980 complete-group comparisons recorded above, the submitted source passed all 20,300 size cases against both baselines.
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-narrow-landing.tar.xz)
