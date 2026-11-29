@@ -1088,3 +1088,18 @@ The source-selector benchmark on commit `537f22c89` handled all 235,334 IR instr
 | 3 | 387.59 | 377.58 | 982.54 | 969.86 |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-musl-selector.tar.xz)
+
+## Six complete compiler workloads on the submitted selector
+
+The submitted compiler at `537f22c89` used fewer median user cycles for all six project and pass configurations. Each of five paired rounds compared two labels per compiler and three fresh processes per label. The table uses the mean of each compiler’s two label medians within each round, then takes the median of the five paired ratios. Each compile emitted complete objects with debug information, at one lane. The previous source and pipeline checks cover the same compiler revision.
+
+| Corpus | Tier 1 configuration | User cycles | Retired instructions | Second parent label | Second candidate label |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Lua | Default | -0.286% | -0.037% | +0.198% | +0.097% |
+| Lua | All passes | -0.213% | -0.050% | +0.115% | +0.060% |
+| SQLite | Default | -0.224% | +0.024% | +0.048% | -0.087% |
+| SQLite | All passes | -0.180% | -0.016% | -0.022% | -0.021% |
+| musl | Default | -0.013% | -0.018% | +0.042% | +0.149% |
+| musl | All passes | -0.078% | -0.031% | +0.129% | +0.178% |
+
+[Counter samples, output comparisons, tests and measurement scripts](submitted-six-compiler-workloads.tar.xz)

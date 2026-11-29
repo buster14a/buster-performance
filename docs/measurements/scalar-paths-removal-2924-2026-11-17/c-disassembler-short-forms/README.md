@@ -454,3 +454,16 @@ Each candidate reproduced both listing and assembly streams and passed GNU objdu
 | Lua tables ×96 | -11.498% | -20.195% | +0.349% |
 
 [Counter samples, output comparisons, tests and measurement scripts](pair-decimals-complete-processes.tar.xz)
+
+## Formatting real instruction windows with decimal digit pairs
+
+At 268 actual instruction counts and three starting-position seeds from the Lua VM, code generator and table objects, the masked-mnemonic and decimal-pair implementation reduced formatting cycles in all 268 comparisons against the submitted formatter. The harness decodes each source before timing and verifies the output length. The separate short fresh-process table listing still took 3.86% more cycles than the PR parent.
+
+| Formatter | At parity | Median ratio | Largest ratio |
+| --- | ---: | ---: | ---: |
+| digitlanes | 3/268 | 1.03400 | 1.09031 |
+| pairlanes | 265/268 | 0.94101 | 1.03748 |
+| maskedpairs | 268/268 | 0.89187 | 0.98794 |
+| packeddecimal | 264/268 | 0.92693 | 1.03682 |
+
+[Counter samples, output comparisons, tests and measurement scripts](listing-windows-decimal-mnemonics.tar.xz)
