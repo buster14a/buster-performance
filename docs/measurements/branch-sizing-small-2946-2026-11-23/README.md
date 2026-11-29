@@ -496,3 +496,18 @@ Commit `748039f96a` passed the complete compiler comparison against the historic
 The independent scheduling experiment retained the same final record representation. Explicit two-, four- and eight-way unrolling and the alternative growth arithmetic took 1.85, 1.78, 1.67, 1.76 cycles per branch on the target write. None improved the selected implementation.
 
 [Native compiler and GNU results, phase timings and source](full-compiler-copied-records.tar.xz)
+
+## Project builds with the copied branch record
+
+Commit `748039f96` reproduced all 2,742 Lua, SQLite and musl objects and both compiler streams across complete Tier 0 and Tier 1 debug compiles. Each measurement used five rounds of four fresh processes under two labels for each compiler. The table gives median paired changes. All eleven isolated sizing workloads and all eleven with encoding used fewer cycles than main.
+
+| Tier | Project | Wall time | User cycles |
+| --- | --- | ---: | ---: |
+| tier0 | lua | -0.575% | -0.553% |
+| tier0 | sqlite | -0.111% | -0.108% |
+| tier0 | musl | -0.100% | -0.354% |
+| tier1 | lua | +0.013% | +0.005% |
+| tier1 | sqlite | +0.008% | +0.082% |
+| tier1 | musl | +0.292% | +0.168% |
+
+[Complete compiler counters, object digests and commands](copied-record-project-compiles.tar.xz)

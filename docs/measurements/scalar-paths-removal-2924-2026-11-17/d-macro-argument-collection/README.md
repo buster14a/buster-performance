@@ -394,3 +394,46 @@ Commit `a75adf7b10` limits the argument-specific poison lookup to the exceptiona
 | musl | -0.211% | -0.040% | -0.173% | -0.403% |
 
 [Counter samples, output comparisons, tests and measurement scripts](cold-raw-argument-diagnostics.tar.xz)
+
+## Complete preprocessing at every measured alias count and depth
+
+The ordered alias collector matched the default compiler’s exit status, standard output and diagnostics on 771 sources. Clang agreed on every successful token stream and all 170 rejections. The native compiler met or beat main in 557 of the 601 complete preprocessing commands. All 340 argument-count cases and all 87 nested alias depths passed. Each row used three rounds and four fresh processes under two labels per build.
+
+| Dimension | Shape | Within main | Median cycle ratio | Worst ratio |
+| --- | --- | ---: | ---: | ---: |
+| count | pasted | 85/85 | 0.95010 | 0.99394 |
+| count | stringized | 85/85 | 0.94916 | 0.98901 |
+| count | used | 85/85 | 0.93134 | 0.99429 |
+| count | variadic | 85/85 | 0.93003 | 0.98097 |
+| depth | nested | 87/87 | 0.77043 | 0.90207 |
+| depth | outer | 63/87 | 0.99366 | 1.02305 |
+| depth | variadic | 67/87 | 0.99489 | 1.00954 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](file-backed-alias-complete-widths.tar.xz)
+
+## Complete preprocessing with interrupted file token runs
+
+The interrupted-file collector matched both preceding compilers on all 846 combinations of invocation, size and comment mode. Clang confirmed all 705 accepted token sequences in the local token dump. Five successful invocation shapes were measured at 47 widths and in all three comment modes. A cell gives the median of three paired ratios using three complete processes per build in each round.
+
+| Invocation | Comments | Sizes | Within main | Median vs main | Worst vs main | Within ordered aliases | Median vs aliases | Worst vs aliases |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| buffer | all | 47 | 46 | 0.98242 | 1.00138 | 44 | 0.98314 | 1.01256 |
+| buffer | default | 47 | 39 | 0.99085 | 1.01037 | 46 | 0.98449 | 1.00438 |
+| buffer | keep | 47 | 40 | 0.98529 | 1.00718 | 41 | 0.98387 | 1.01090 |
+| commas | all | 47 | 42 | 0.98734 | 1.00747 | 37 | 0.99234 | 1.01956 |
+| commas | default | 47 | 29 | 0.99809 | 1.02358 | 33 | 0.99531 | 1.00993 |
+| commas | keep | 47 | 43 | 0.97970 | 1.00695 | 44 | 0.97668 | 1.00589 |
+| directive | all | 47 | 46 | 0.98059 | 1.00723 | 43 | 0.98734 | 1.01976 |
+| directive | default | 47 | 36 | 0.98910 | 1.01805 | 44 | 0.98252 | 1.01607 |
+| directive | keep | 47 | 40 | 0.98932 | 1.01984 | 44 | 0.98424 | 1.00784 |
+| nested | all | 47 | 44 | 0.98996 | 1.00757 | 42 | 0.98657 | 1.02958 |
+| nested | default | 47 | 34 | 0.99364 | 1.01435 | 43 | 0.98610 | 1.00291 |
+| nested | keep | 47 | 38 | 0.98613 | 1.01614 | 43 | 0.98249 | 1.02450 |
+| whole | all | 47 | 37 | 0.98711 | 1.00954 | 35 | 0.99215 | 1.01612 |
+| whole | default | 47 | 27 | 0.99893 | 1.02737 | 34 | 0.99344 | 1.01611 |
+| whole | keep | 47 | 40 | 0.98713 | 1.00715 | 40 | 0.98165 | 1.01614 |
+
+Across all sizes, 581/705 met main and 613/705 met the preceding alias collector.
+
+[Counter samples, output comparisons, tests and measurement scripts](interrupted-file-argument-sizes.tar.xz)

@@ -535,7 +535,7 @@ This revision of the template decoder selects the new decimal writer only for re
 
 ## Whole listing processes with the relative-target writer
 
-The relative-target writer passed all 4,104 per-capacity comparisons on the 9700X and preserved the 48 assembly and listing streams. The table compares the complete compiler processes against the PR parent in five paired rounds of five runs per alias with two simultaneous copies. Negative values use less wall time or fewer user cycles. The short Lua table listing still used 3.602% more user cycles than the PR parent.
+The relative-target writer passed all 4,104 per-capacity comparisons on the 9700X and preserved the 48 assembly and listing streams. The table compares the complete compiler processes against the PR parent in five paired rounds of five runs per alias with two interleaved executable copies. Negative values use less wall time or fewer user cycles. The short Lua table listing still used 3.602% more user cycles than the PR parent.
 
 | Listing | Relative writer wall | Relative writer cycles | Previous optimized wall | Previous optimized cycles | Submitted wall | Submitted cycles |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
