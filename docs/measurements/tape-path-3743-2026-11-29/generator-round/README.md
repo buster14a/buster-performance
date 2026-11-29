@@ -228,6 +228,68 @@ Three sweeps of eight placements (`sweep-d.log`, `sweep-e.log`, `sweep-f.log`; t
   compare (`:2258`, `:2262`) 3.9%, 0.5 M; no other line is above 2.3%. Of the refill's, the token copies
   (`:3062` to `:3066`) are 16.6%, 0.34 M, and a macro invocation's argument scan (`:6632` to `:6656`) 23%.
 
+## A register left taken after a conditional (fixed; the oracle's lines change)
+
+`results/registers/`. The columns session reported it on buster#3743: after `x = n > 4 ? (n - 4) / 2 : (n - 1) / 3;`
+the next statement gets other registers. The first arm's value stayed on the value stack while the second arm was
+compiled; the second arm's division evicted it from `rax` to another register, and the join overwrote the value
+without freeing that register. Correct code (the values under a conditional are spilled before its branch), and a
+call or a `return` freed everything; several in a row took up to four registers and then stored the dead value to a
+slot each time (twelve in a row: 706 bytes of code, 628 after).
+
+- **The fix** (`c_tape_expr.c`, the colon): once the first arm's value is in the result's register and the jump over
+  the second arm is written, the register is free for the second arm's code and the value is no value of the
+  expression there; the join puts the second arm's value in the register and takes it back. A second arm now
+  computes straight into the result's register, and a call in it no longer stores the first arm's value.
+- **Every statement, checked** (`scripts/registers-left.patch`, a throwaway check at a statement's end that the
+  temporaries are all free): 4 statements of `sqlite3.c` before, as reported; none after, in the whole corpus
+  (`tests/**/*.c`, c-testsuite, the path's own, `sqlite3.c`, `shell.c`).
+- **The oracle.** 79 of the 2,518 objects change (`objects-changed.txt`), no unit's status. `sqlite3.c`'s text
+  1,099,201 to 1,098,577 bytes. The lines of `scripts/same.sh`'s base are the fixed generator's from here on.
+- **Run** (`gates.log`, not the 9700X): the generator's six own programs with clang's output, c-testsuite's 212 with
+  their expected output, sqlite's four scripts in both configurations the same as clang's build, the windows of 1, 7 and 100
+  tokens the same object, 60 fuzz seeds; `fuzz-61-500.log`: 440 more, all the same as clang's. `sanitizers.log`: `test-tape`
+  for CI's `vector` target, the analyzer's command (0 findings), ASan+UBSan, MSan, TSan.
+- **The compile** (`instructions.txt`, callgrind on the generator's harness): 4.4 K instructions more of 217.1 M.
+- **The test** (`test-tape`'s orders): two functions of the same statements in another order must have the same
+  size. Two of its three units fail on the generator before (110 and 111 bytes; 130 and 131).
+
+## What one thread leaves idle: three measurements (nothing built)
+
+`results/one-thread/`. The owner asked for far more speed, on one hardware thread ("a thread is useless if we fully
+utilize the full core power"). What the one thread does not use, and two ways around the dispatch that do not work:
+
+- **The core's second thread** (`smt-h0b.log`, `scripts/smt.sh`; main's harness, 40 whole compiles a turn, twice).
+  Alone on CPU 4: 12.57 and 12.68 ms, 64.2 M user cycles, 5.0 M in the kernel. Two such loops at once on CPUs 4 and
+  12, the two threads of one core: 18.93 ms each, 92.1 M user cycles, 10.3 to 10.7 M in the kernel, 844 to 851 K
+  mispredicted. On two cores (4 and 6): 13.72 to 13.78 ms each, 65.6 to 66.0 M, 7.1 to 7.5 M in the kernel. So the
+  one core does 1.33 times the compiles with its second thread: a quarter of it is idle while one thread compiles,
+  which is the 18.7 M cycles the harness's own counter has the front end stalled (`ahead/prof-h0.log`), 770 K
+  mispredictions at 22 to 24 cycles. (`smt-h0.log`: CPU 2, the jobs' CPU, has its sibling offline; that run has no
+  pair.) Not to be used: the measure of what one thread can still take.
+- **A dispatch the processor is told** (`dispatch4.log`, `scripts/gen4.py`, `scripts/dispatch4.sh`; the programs of
+  `../dispatch/` beside it, sqlite3.c's 716,157 token kinds seen once a process). For a window of the stream a line
+  of `call` instructions is written, one a token, and run once: a direct call's target is in its bytes and its
+  return is the return stack's.
+
+  | | cycles | instructions | mispredicted |
+  | --- | ---: | ---: | ---: |
+  | a jump at each handler's end | 11.34 M | 8.04 M | 312.0 K |
+  | its target loaded a handler ahead | 9.28 M | 9.47 M | 313.0 K |
+  | a jump for each pair of tokens, its target a handler ahead | 6.04 M | 4.89 M | 214.8 K |
+  | a line of calls, the whole stream at once | 22.53 M | 14.95 M | 0.8 K |
+  | a line of calls for 16,384 tokens, one buffer or two or eight | 23.69 to 23.88 M | 15.73 M | 1.0 K |
+  | a line of calls for 1,024 tokens, eight buffers | 21.56 M | 15.77 M | 2.1 K |
+  | a call for each pair, 8,192 pairs a line | 14.03 M | 7.59 M | 0.9 K |
+
+  Nothing is mispredicted and it costs twice as much: a call the processor has not met is about 30 cycles (fetched
+  as if no branch were there, found when it is decoded, from bytes written a moment ago), more than the 22 to 24 of
+  a misprediction, and there is one a token where the jump misses 0.43 times a token. Not built.
+- **Lines that repeat** (`repeated-lines.txt`, `scripts/repeated-lines.py`): 45.4% of sqlite3.c's code lines are an
+  earlier line token for token, with 25.9% of the tokens; most are `}`, `} else {`, `break;`, `return rc;`. Lines of
+  six tokens or more that repeat hold 14.3% of the tokens. A memo of whole lines would reuse the statements that
+  are already the cheapest. Not built.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
