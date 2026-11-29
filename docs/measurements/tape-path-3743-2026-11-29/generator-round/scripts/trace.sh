@@ -4,7 +4,7 @@
 cd /home/user/work/gen2/shapes
 S=/home/user/buster/src/buster/compiler
 valgrind --tool=callgrind --callgrind-out-file=/tmp/claude-0/tr.out /home/user/work/gen/gen-cg $1.i -o /dev/null > /dev/null 2>&1
-callgrind_annotate --auto=yes --show-percs=no /tmp/claude-0/tr.out $S/c_tape_expr.c $S/c_tape_values.c $S/c_tape_x86.c $S/c_tape_types.c $S/c_tape_cc.c 2>/dev/null > /tmp/claude-0/tr-lines.txt
+callgrind_annotate --auto=yes --show-percs=no /tmp/claude-0/tr.out $S/c_tape_expr.c $S/c_tape_values.c $S/c_tape_x86.c $S/c_tape_types.c $S/c_tape_cc.c $S/c_tape_shapes.c 2>/dev/null > /tmp/claude-0/tr-lines.txt
 python3 - "${2:-2}" <<'PY'
 import re, sys
 minimum = float(sys.argv[1])

@@ -13,7 +13,7 @@ for l in open('/tmp/claude-0/cg-all.txt'):
     m = re.match(r'\s*([\d,]+) \(\s*[\d.]+%\)\s+(\S+?):(\S+)', l)
     if not m: continue
     n = int(m.group(1).replace(',', '')); f = m.group(2); fn = m.group(3)
-    if re.match(r'c_tape_(cc|expr|values|types|x86|elf)\.c$', f): gen += n; byfn[fn] += n; byfile[f] += n
+    if re.match(r'c_tape_(cc|expr|values|types|x86|elf|shapes)\.c$', f): gen += n; byfn[fn] += n; byfile[f] += n
 print('%s: generator %.3f M instructions (%.1f a token); %s' % (sys.argv[1], gen / 1e6, gen / 716157, ', '.join('%s %.2f' % (f.replace('c_tape_', '').replace('.c', ''), n / 1e6) for f, n in byfile.most_common())))
 print('   ' + ', '.join('%s %.2f' % (fn.replace('tape_cc_', ''), n / 1e6) for fn, n in byfn.most_common(12)))
 PY

@@ -17,6 +17,8 @@ A build's name is a state of the path's sources:
 | g2 | `4d6d00b3e`: a plain store's instructions; every token pair's case by vectors at a refill |
 | g3 | g2 with `scripts/seed.patch`: the statement's shape hashed into the branch history (the patch's comment is shorter than the built one's; the code is the same) |
 | g2nj | g2 built with `-fno-jump-tables` |
+| g4 | g2 with the statement-shape tier, its lookup's last select a jump |
+| g5 | g2 with `scripts/shapes.patch`: the same tier, the lookup without a jump |
 
 ## The oracle and the counts (not the 9700X)
 
@@ -88,6 +90,41 @@ branch records; the flagged ones sum to 10.7% at g2, so a line's share of the mi
 
 `results/misses2-g3.log`, with the seed: the seed's jump (`c_tape_cc.c:1909`) 1.50%, the statement's switch 0.91%,
 the operand's 1.54%, the operator's 0.56%; the flagged records sum to 11.3%.
+
+## A statement-shape tier: built, measured, not landed
+
+The owner's go-ahead for "one jump a statement on its whole shape" was taken as far as a measurement.
+`scripts/shapes.patch` (against `4d6d00b3e`) is the tier: `tape_cc_stmts_of` looks every piece of a window up at
+each refill (the positions of `;`, `{` and `}` by a compare and a `vpcompressd`; a piece's kinds, with the compound
+assignments as one class and `++`/`--` as one, as a 16-byte key; a CRC; a two-way bucket; the shape written beside
+the piece's first token through a masked store), and the statement loop jumps on that byte, a shape or a kind. A
+shape's code pushes the operands and calls what the expression loop would have called (`tape_cc_member`,
+`tape_cc_assign`, `tape_cc_incdec`), without the loop's jumps; it leaves a statement to the general way where a name
+isn't one the loop pushes whole. 25 shapes: assignments of simple operands (`i = n ;`, `i -> i = i ;`,
+`i = i -> i . i ;`, `* i = n ;`, the compound ones) and `i ++ ;`. By the census they take 7,337 of the stream's
+79,621 pieces. The 2,518 objects stay the same bytes.
+
+`results/stat-g4.log`, `results/stat-g5.log` (each against g2 in the same hold), `results/misses2-g5.log`:
+
+| build | user cycles | instructions | mispredicted |
+| --- | ---: | ---: | ---: |
+| g2 | 64.18 to 64.24 M, and 64.57 to 64.77 M in g5's hold | 160.97 M | 769.7 to 770.5 K |
+| g4, the lookup's select a jump | 65.82 to 65.87 M | 165.10 M | 779.0 to 779.3 K |
+| g5, the lookup without a jump | 66.15 M | 166.20 M | 770.4 to 771.1 K |
+
+- **The mispredictions did not move.** With 7,337 statements taking one jump where they took four or five, g5 has
+  g2's count. By the branch: the operand switch from 16.4% of the mispredictions to 14.9%, the statement's jump
+  (now on a shape or a kind) from 10.5% to 10.9%, the rest as they were. The jumps inside the commonest statements
+  were already predicted; what is mispredicted is in the statements a table of shapes does not hold.
+- **The lookup costs more than the shapes save.** 5.23 M instructions more: the piece loop is 42 instructions a
+  piece over the stream's 90,796 pieces, the ends' loop 38 a block of 64 tokens, and the statement loop's turn grew.
+  The shapes' code saves about 100 instructions a statement it takes (`results/shapes.log`, the lines `shapes-f1`
+  and `shapes-f1b`: `x = 5;` 415 to 313 without the tier's own lines, 332 with its handler's). g4's 9 K more
+  mispredictions were the lookup's own jump on "is this piece in the table", one piece in ten.
+- **What it would take to pay.** The 7,337 statements cost about 4 M instructions in all at g2, 1 M cycles: less
+  than the lookup's 1.5 M even if they compiled for nothing. With every family the census suggests (returns,
+  conditions, calls, declarations: some 24 K statements, 14 M instructions) and code that emits each directly, the
+  saving is at best about 2 M cycles against a lookup of 0.75 to 1.5 M.
 
 ## The product
 
