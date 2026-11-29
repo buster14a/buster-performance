@@ -323,3 +323,11 @@ The first-range compiler used an instrumented build to count entries to the borr
 | count | missing | 85 | 0 | 2 | 4 |
 
 [Counter samples, output comparisons, tests and measurement scripts](file-and-buffer-collector-census.tar.xz)
+
+## Source order of diagnostics in file-backed macro arguments
+
+On main at c1d531dc1 the bulk file collector reported raw-token errors for the entire argument before checking its poisoned identifiers. A poisoned identifier followed by an invalid universal character name therefore produced the later diagnostic first. Clang and the existing token collector for an alias agreed on source order. The correction emits earlier poisoned identifiers before each sparse raw-error token, checks raw errors on that token first and checks the remaining identifiers once.
+
+The C17 and C23 matrix covers direct calls and aliases, six kinds of tokens in both argument positions, and seven distances from zero to 128 tokens. All 1,008 results matched Clang’s diagnostic order, source locations and exit status. The patch corrected 84 direct-call streams and preserved all 1,008 preprocessed outputs. The preprocessor suite passed with 4,800 child oracle calls. Independently, the experimental alias collector formerly reversed 20 of 162 diagnostic orderings. All 162 now match the existing token collector.
+
+[Counter samples, output comparisons, tests and measurement scripts](source-order-macro-diagnostics.tar.xz)

@@ -16,3 +16,16 @@ With no symbols, index zero is also out of bounds. A nonempty relocation section
 | Check before batches | Exact | 873/873 | 0.38835 | 0.84328 |
 
 [Counter samples, output comparisons, tests and measurement scripts](native-missing-symbols.tar.xz)
+
+## Qualifying the first relocation diagnostic against both readers
+
+The selected implementation handles an empty relocation section first. Otherwise an object with zero symbols can use the first relocation alone to report its error. The historical exact reader checks the relocation type before the symbol index. An unknown type wins even when the index is zero.
+
+The native 9700X comparison covered 97 sizes and nine type cases at each size for three seeds, with 55,872 guarded correctness comparisons per seed. The direct first-record implementation beat both references at every size and type, including sections of 131,073 records. Four representative ratios are shown below. The independent local Release compiler passed its foreign-link and GCC/ld.lld corpus suites. The complete executables, linker streams, and program exit output for Lua, SQLite and musl matched main at one and eight lanes.
+
+| Reference | Cases at parity or faster | Median cycle ratio | Largest cycle ratio |
+| --- | ---: | ---: | ---: |
+| main | 873/873 | 0.28293 | 0.91935 |
+| exact | 873/873 | 0.37540 | 0.92857 |
+
+[Counter samples, output comparisons, tests and measurement scripts](zero-symbol-order-qualification.tar.xz)
