@@ -305,3 +305,21 @@ All 771 sources reproduced the unmodified compiler’s output, diagnostics and e
 | depth | variadic | 21/87 | +8.074% | +4.062% | +2.807% | -0.141% |
 
 [Counter samples, output comparisons, tests and measurement scripts](normal-range-counts-and-depths.tar.xz)
+
+## Where macro invocations collect their arguments
+
+The first-range compiler used an instrumented build to count entries to the borrowed slice, general range collector, nested and direct file collectors, and the token collector. Exit status, stdout and stderr matched the uninstrumented binary in all 771 commands. Every file in a row had the counts shown. In the nested depth cases an object-like macro expands to the name of a function-like macro. The range scan saw the end of the object-like expansion buffer. The next read popped the exhausted buffer, then the token collector consumed the invocation from the file one token at a time. Each ordinary outer and variadic depth command entered the general range collector successfully 40 times.
+
+| Dimension | Input | Files | Successful general scans per file | Failed general scans per file | Entries to the file token collector per file |
+| --- | --- | ---: | ---: | ---: | ---: |
+| depth | outer | 87 | 40 | 0 | 0 |
+| depth | nested | 87 | 0 | 40 | 40 |
+| depth | variadic | 87 | 40 | 0 | 0 |
+| count | used | 85 | 10 | 10 | 10 |
+| count | stringized | 85 | 10 | 10 | 10 |
+| count | pasted | 85 | 10 | 10 | 10 |
+| count | variadic | 85 | 10 | 10 | 10 |
+| count | invalid | 85 | 20 | 20 | 20 |
+| count | missing | 85 | 0 | 2 | 4 |
+
+[Counter samples, output comparisons, tests and measurement scripts](file-and-buffer-collector-census.tar.xz)

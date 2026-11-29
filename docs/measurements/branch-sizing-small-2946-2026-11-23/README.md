@@ -438,3 +438,19 @@ All 2,742 debug objects and both compiler streams matched in five paired rounds 
 | musl | -0.356% | -0.331% |
 
 [Source, native checks and every raw timing](short-displacement-whole-compiler.tar.xz)
+
+## Complete branch-form writers with masked final lanes
+
+Three candidate writers preserve the eight instruction operand and decoration bytes while updating the branch form and displacement. Their relaxation rounds must mask lanes beyond the final branch in both the production solver and the benchmark’s window comparison. Without that mask the comparison disagreed on generated function 5 at seed 1. With it all three writers matched GNU as on 404 functions for each of three seeds and passed the guarded-column cases. Each timing cell uses three seeds and 21 samples per seed. The table counts workloads at or below the corresponding reference median.
+
+| Writer | Rank phase vs scalar | Write phase vs scalar | Sizing vs original | Including encode vs original | Sizing vs submitted | Including encode vs submitted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| original | 9/11 | 4/11 | 11/11 | 11/11 | 0/11 | 0/11 |
+| submitted | 11/11 | 10/11 | 11/11 | 11/11 | 11/11 | 11/11 |
+| validform | 11/11 | 9/11 | 6/11 | 9/11 | 0/11 | 2/11 |
+| validpair | 11/11 | 7/11 | 5/11 | 7/11 | 0/11 | 0/11 |
+| validsplit | 11/11 | 7/11 | 7/11 | 8/11 | 1/11 | 1/11 |
+
+The submitted writer took 1.68 cycles per branch in the Tier 0 2,000-record write against the historical scalar 1.66. The three alternatives took 1.96, 2.53 and 2.35 respectively. The submitted implementation had the fewest sizing cycles in ten workloads and tied or beat each individual alternative in at least ten. Its remaining write gate stays open.
+
+[Source, GNU comparisons, reproducer and timing logs](masked-final-branch-forms.tar.xz)
