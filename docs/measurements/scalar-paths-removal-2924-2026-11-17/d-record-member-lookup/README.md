@@ -168,3 +168,18 @@ Three locked rounds timed four fresh processes per executable alias and workload
 | d96-w257-u256 | +3.560% | +13.143% | -7.559% | +0.037% | +10.069% to +15.085% |
 
 [Counter samples, output comparisons, tests and measurement scripts](complete-default-capacity-inputs.tar.xz)
+
+## Independent member flag loads in naturally exhausted indexes
+
+The experimental walk loads the member flag bytes and name words independently. Both loads are masked by the number of live members. This removes the dependency of the flag load on the name comparison when traversing nested anonymous records. The alternate compiler passed the type suite, including 6,025 Clang comparisons. It produced the same four object files and compiler streams as main and passed each GCC-built execution check.
+
+Two fresh copies of each compared compiler and the original main timing executable were rotated in three locked rounds. Each copy made four complete compilations per input per round. The following changes are paired against the two fresh main copies.
+
+| Nesting depth | Leaf fields | Member reads | Median elapsed | Median user cycles | User cycles in each round |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 16 | 257 | 64 | -6.832% | -0.678% | -8.392%, -0.678%, +6.577% |
+| 32 | 513 | 96 | -1.464% | -1.645% | +3.599%, -1.645%, -3.503% |
+| 64 | 1025 | 192 | -1.902% | -2.163% | -1.711%, -3.285%, -2.163% |
+| 96 | 257 | 256 | +6.538% | +12.477% | +12.477%, +8.555%, +14.983% |
+
+[Counter samples, output comparisons, tests and measurement scripts](independent-member-flags.tar.xz)
