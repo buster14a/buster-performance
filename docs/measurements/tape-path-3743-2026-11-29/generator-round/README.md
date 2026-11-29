@@ -285,6 +285,13 @@ utilize the full core power"). What the one thread does not use, and two ways ar
   Nothing is mispredicted and it costs twice as much: a call the processor has not met is about 30 cycles (fetched
   as if no branch were there, found when it is decoded, from bytes written a moment ago), more than the 22 to 24 of
   a misprediction, and there is one a token where the jump misses 0.43 times a token. Not built.
+- **A jump for fewer of the tokens** (`dispatch5.log`, `scripts/dispatch5.sh`; the owner's "did you try simd where
+  actual mispredictions happen?"): the same programs on the stream with part of it taken out, as if masks had classed
+  it and no jump were made for it. All 716,157 kinds: 314.8 K mispredictions. Without `( ) , ;` (466,770 left):
+  227.7 K. Without those and the operands (223,960 left, operators and keywords): 139.8 K. The generator's jump on
+  pairs (217 K in `../results/dispatch3.log`) is already where the second row is: a pair's handler pushes the
+  operand without a jump of its own. The third row is a bound no generator reaches, since a call's `)` and `,` and
+  a statement's `;` are work that a handler does. Between the two lie at most some 77 K mispredictions, 1.8 M cycles.
 - **Lines that repeat** (`repeated-lines.txt`, `scripts/repeated-lines.py`): 45.4% of sqlite3.c's code lines are an
   earlier line token for token, with 25.9% of the tokens; most are `}`, `} else {`, `break;`, `return rc;`. Lines of
   six tokens or more that repeat hold 14.3% of the tokens. A memo of whole lines would reuse the statements that
