@@ -4,7 +4,7 @@
 #define _GNU_SOURCE
 #define BUSTER_TAPE_DEBUG_BAIL 1
 #define BUSTER_TAPE_DEBUG_STATS 1
-#include "buster/compiler/c_tape_scalar_front.c"
+#include "c_tape_scalar_front.c"
 #include "buster/compiler/c_tape_cc.c"
 
 #include <linux/perf_event.h>

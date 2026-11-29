@@ -1,5 +1,7 @@
 # The tape path (buster#3743): what was measured for its design on the 9700X
 
+**[`second-round/`](second-round/README.md)** has what [buster#3747](https://github.com/buster14a/buster/pull/3747) took out after the path merged (13.07 ms a product compile for 14.2 ms), each change's reading, and the front end's counters that say what bounds it now.
+
 The owner asked on 2026-11-29 for a redesign of a plain `-c` of one C file with one goal: several GB/s of source on
 one core for `sqlite3.c`, or the nearest to it that can be reached.
 [buster#3743](https://github.com/buster14a/buster/issues/3743) has the claim and
