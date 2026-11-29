@@ -96,3 +96,28 @@ Complete links on one and eight physical cores used five paired rounds of four c
 | musl 8 | -1.815% | +2.387% | -12.740% | +3.731% |
 
 [Counter samples, output comparisons, tests and measurement scripts](address-field-packets-and-complete-links.tar.xz)
+
+## Reusing the section header for relocation failures
+
+An ELF relocation section without symbols must diagnose its first relocation without accessing the symbol table or an output column. The relocated section header has already supplied the file offset required by this diagnostic. Three versions reuse that offset at different points in the reader. All versions returned identical diagnostics and output on 55,872 protected empty-symbol cases per seed and 7,600 general cases per seed.
+
+| Header-offset calculation | Comparator | Sizes at parity | Median cycle ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| Before symbol resolution | Historical scalar | 873/873 | 0.3746 | 0.8414 |
+| Before symbol resolution | Main | 873/873 | 0.2819 | 1.0000 |
+| After header checks | Historical scalar | 873/873 | 0.4423 | 0.9091 |
+| After header checks | Main | 864/873 | 0.3350 | 1.0811 |
+| Out-of-line failure | Historical scalar | 873/873 | 0.8914 | 0.9850 |
+| Out-of-line failure | Main | 864/873 | 0.6675 | 1.0360 |
+
+A separate valid-packet experiment checked each patch width against the following relocation’s offset. The table covers guarded full packets with eight or more relocations. Each ratio uses three paired seeds. The mixed-width case still has lengths above parity.
+
+| Successor bounds against main | Sizes at parity | Median cycle ratio | Maximum ratio |
+| --- | ---: | ---: | ---: |
+| 32-bit section-relative patches | 78/78 | 0.8977 | 0.9806 |
+| 64-bit recorded addresses | 78/78 | 0.8988 | 0.9770 |
+| Mixed widths in each packet | 73/78 | 0.9620 | 1.0352 |
+| Varying number of recorded addresses | 78/78 | 0.9387 | 0.9758 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](first-error-offset-and-patch-limits.tar.xz)

@@ -613,3 +613,17 @@ Complete commands ran under the 9700X lock in five rotated rounds with two separ
 | Lua table repeated | -26.771% | -27.814% | -24.718% | -25.587% | -18.364% | -19.006% |
 
 [Counter samples, output comparisons, tests and measurement scripts](paired-modrm-complete-listings.tar.xz)
+
+## Decoding real instructions with four-byte start records
+
+The original 65,536-entry decode-start table occupies 512 KiB. A four-byte layout reconstructs the register fields and descriptor flags after each lookup. The bake step checks every expanded entry against the canonical eight-byte record. Real code streams were also checked at every measured truncation.
+
+| 256 KiB table ordering | Real code window | Widths at parity with canonical table | Median cycle ratio | Maximum ratio |
+| --- | --- | ---: | ---: | ---: |
+| Opcode order | Decoded records | 0/268 | 1.2257 | 1.3567 |
+| Opcode order | Decoded records and listing | 0/268 | 1.0950 | 1.1412 |
+| Rotated opcode order | Decoded records | 0/268 | 1.3280 | 1.4858 |
+| Rotated opcode order | Decoded records and listing | 0/268 | 1.1357 | 1.1932 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](packed-decode-start-records.tar.xz)

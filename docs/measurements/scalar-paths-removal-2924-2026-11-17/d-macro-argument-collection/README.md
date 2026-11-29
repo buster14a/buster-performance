@@ -495,3 +495,20 @@ The alias-only change exposes the file containing an opening parenthesis after a
 The alias implementation took more user cycles than main on all three projects in these five paired rounds. Two executable labels per compiler ran four processes per round.
 
 [Counter samples, output comparisons, tests and measurement scripts](isolated-alias-file-collector.tar.xz)
+
+## Argument-stack capacity and history when file calls drop comments
+
+The earlier file collector retained the commas separating macro arguments under `-C`. With a 23-token argument stack, `ALL(EX(1,2,3),X,Y,Z,W,T,Q,H)` then failed during nested expansion. The existing token reader produced `2 1 3 X Y Z W T Q H`. A second correction retains the original invocation-close operation for expansion history. The new collector drops each argument separator, preserves commas belonging to a variadic argument and maps each raw range to the tokens actually stored.
+
+Across 7,272 commands with nine nesting and comment shapes, 14 expansion widths and stack capacities from zero to 192, the corrected reader matched the existing reader on exit status, stdout and stderr. All 880 differences with the previous candidate were false rejections. The in-process regression exercises capacities 17, 18, 23 and 32. It passed on the exact PR parent and corrected compiler and failed on the previous candidate. No environment-variable instrumentation is required by that test.
+
+All 1,068 comment-mode cases, 162 exceptional diagnostic pairs and 1,008 Clang comparisons passed. The complete local Clang-backed preprocessor suite executed 4,800 oracle children. All nine project and comment-mode runs produced the same exit status, preprocessing bytes and diagnostics as PR #3732.
+
+| Project | Sources | Ordinary output bytes | Output bytes with -C | Output bytes with -CC |
+| --- | ---: | ---: | ---: | ---: |
+| lua | 34 | 2,670,315 | 9,948,555 | 9,991,920 |
+| sqlite | 1 | 2,607,361 | 5,901,907 | 6,237,619 |
+| musl | 1336 | 23,690,562 | 25,054,338 | 25,056,865 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](retained-comment-storage-limits.tar.xz)

@@ -72,3 +72,18 @@ Two protected-load implementations were compared across every size. Using an ali
 The full paired-quote compiler passed 838,341 checker checks, the independent Clang symbol comparison on 107 translation units, 216 mixed acceptance and diagnostic cases and the GCC object comparison on 96 symbols totaling 18,864 bytes. It reproduced the 1,371 project objects. The native fixture sweeps each covered 173,520 guarded comparisons per seed, 2,236,416 independent byte-pair cases and 615,301 delimiters.
 
 [Counter samples, output comparisons, tests and measurement scripts](guarded-loads-and-early-invalid-bytes.tar.xz)
+
+## Paired closing quotes on ordinary buffers and protected ends
+
+Each cell counts the input lengths, encodings and sizing or writing calls at or below the historical character reader’s median cycle count on the 9700X. Each placement has 6,160 comparisons. Parentheses in the payload can mark the end of a raw literal only when the closing quote follows at the exact delimiter distance. Reusing quote bits from the same packet reduces additional loads reaching an unreadable page.
+
+| Reader and placement | ASCII | UTF-8 | Parentheses | Backslashes | Random bytes | Invalid continuation | Embedded delimiter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Early invalid lead ordinary | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 879/880 |
+| Early invalid lead protected | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 769/880 |
+| Paired closing quotes ordinary | 878/880 | 878/880 | 879/880 | 878/880 | 878/880 | 880/880 | 880/880 |
+| Paired closing quotes protected | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 | 880/880 |
+
+The paired-quote reader met scalar on all 6,160 protected comparisons and 6,151 ordinary comparisons. Seven ordinary misses had a one-byte UTF-8 payload. The other two were random-byte inputs of 40 and 385 bytes. The protected maximum ratio across the seven shapes was 0.8405. The separate guard and exhaustive checks for each implementation are included.
+
+[Counter samples, output comparisons, tests and measurement scripts](protected-embedded-delimiters.tar.xz)
