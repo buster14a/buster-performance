@@ -670,3 +670,19 @@ Both writers shift or copy bytes that would otherwise issue a masked store acros
 
 
 [Counter samples, output comparisons, tests and measurement scripts](register-stores-at-page-ends.tar.xz)
+
+## Register spellings at six destination placements
+
+Both register-pair writers were measured at six destination placements across eight real encoding classes, including explicitly decoded address-size prefixes. For each seed, repeated samples at the same class and capacity were combined before the three paired seed ratios. Each comparison includes every capacity zero through the complete spelling and the additional large output capacities in the harness.
+
+| Output position | Aligned writer at parity with scalar | Median ratio | Maximum | Local copy at parity with scalar | Median ratio | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Immediately before protected page | 1814/1814 | 0.2876 | 0.7316 | 1814/1814 | 0.3190 | 0.7985 |
+| Ordinary buffer +0 | 1814/1814 | 0.2935 | 0.6951 | 1814/1814 | 0.3170 | 0.8004 |
+| Ordinary buffer +1 | 1814/1814 | 0.3019 | 0.7036 | 1814/1814 | 0.3139 | 0.8044 |
+| Ordinary buffer +15 | 1814/1814 | 0.2878 | 0.7012 | 1814/1814 | 0.3098 | 0.7845 |
+| Ordinary buffer +31 | 1814/1814 | 0.2959 | 0.6931 | 1814/1814 | 0.3145 | 0.8004 |
+| Ordinary buffer +63 | 1814/1814 | 0.2914 | 0.6981 | 1814/1814 | 0.3291 | 0.7979 |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](six-register-output-placements.tar.xz)

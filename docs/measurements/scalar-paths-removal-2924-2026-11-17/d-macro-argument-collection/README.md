@@ -520,3 +520,22 @@ Two collectors use the retained-token mask to write the four argument columns. O
 The direct writer also ran against the original token reader in the same instrumented executable. With eager expansion history enabled, 1,813 of 3,060 origin-capacity probes produced the expected allocation failure and 1,247 succeeded. With the argument stack independently limited, 3,627 of 7,272 commands succeeded and 3,645 failed. Status and both output streams matched on every command. Each of three seeds checked 3,520 protected token arrays, including the retained token kinds, spacing, values, locations, origin writes, separator positions and final count. These checks cover zero-length through 2,049-token ranges and both history settings.
 
 [Counter samples, output comparisons, tests and measurement scripts](compacted-argument-columns-and-origins.tar.xz)
+
+## Native cycles for retained argument tokens and expansion origins
+
+These measurements call the live argument spelling writer in the preprocessor translation unit. They include writes to token kinds, spacing, values, locations, separator positions and expansion origins. The inputs end at a protected page. Each row covers 220 lengths from zero through 2,049 tokens with history enabled and disabled. Each cell compares seven interleaved passes across three native seeds with the exact writer in #3736.
+
+| Argument shape | In-place compaction at parity | Median ratio | Maximum | Direct column writes at parity | Median ratio | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| All tokens retained | 431/440 | 0.7518 | 1.0500 | 435/440 | 0.7478 | 1.0222 |
+| Separators only | 348/440 | 0.4922 | 1.3889 | 356/440 | 0.3890 | 1.0770 |
+| All comments | 431/440 | 0.9345 | 1.0235 | 430/440 | 0.9016 | 1.0155 |
+| Comment every third token | 440/440 | 0.1264 | 0.8734 | 440/440 | 0.1161 | 0.8625 |
+| Commas and comment runs | 387/440 | 0.3043 | 1.0991 | 356/440 | 0.2577 | 1.0987 |
+| Single final comment | 388/440 | 0.8047 | 2.1102 | 410/440 | 0.7987 | 1.4068 |
+| Commas, comments and other unknowns | 388/440 | 0.2388 | 1.0996 | 354/440 | 0.2116 | 1.0958 |
+| Comments at packet ends | 265/440 | 0.7972 | 2.2639 | 326/440 | 0.7755 | 1.4709 |
+
+Each alternative passed the independent protected-state oracle in all 3,520 cases per seed. Both improved the median in every input shape. Each also lost at some short or sparse input sizes. The complete file-backed invocation and the project preprocessing measurements use a separate harness.
+
+[Counter samples, output comparisons, tests and measurement scripts](retained-argument-spelling-cycles.tar.xz)

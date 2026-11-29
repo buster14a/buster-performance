@@ -121,3 +121,21 @@ A separate valid-packet experiment checked each patch width against the followin
 
 
 [Counter samples, output comparisons, tests and measurement scripts](first-error-offset-and-patch-limits.tar.xz)
+
+## Complete links with the parsed relocation offset
+
+Reusing the parsed relocation-section offset passed 10,517 foreign-driver checks, 1,189 DWARF checks and the corpus cross-check against GCC and ld.lld. Lua, SQLite and musl were each linked with one and eight lanes on physical cores 0–7. All 90 SHA-256 entries matched across the three compilers for each executable, both linker streams and both program streams.
+
+Five rotated rounds compared four complete processes per build label. Each compiler had two labels and the reference was the mean of the two main labels in each round. The table reports median paired changes relative to main. All 873 empty-symbol kernel sizes met scalar. The eight-lane Lua command still exceeded main on both measures.
+
+| Link | Lanes | Parsed offset wall | Cycles | Submitted #3733 wall | Cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Lua | 1 | +1.715% | -0.714% | +0.923% | -0.931% |
+| SQLite | 1 | -1.019% | -0.434% | -0.783% | -0.492% |
+| musl | 1 | -2.596% | -1.425% | -0.702% | -1.088% |
+| Lua | 8 | +5.525% | +3.068% | -2.318% | -0.724% |
+| SQLite | 8 | +1.051% | -0.407% | +2.030% | -0.148% |
+| musl | 8 | -0.654% | -5.489% | +2.290% | -3.868% |
+
+
+[Counter samples, output comparisons, tests and measurement scripts](parsed-offset-complete-links.tar.xz)
