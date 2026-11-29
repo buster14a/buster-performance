@@ -224,3 +224,18 @@ The same submitted wide-string revision `b4cd711728bf50ef34a2845b3ae800e32247713
 The submitted wide change missed 248 complete-group cases against its immediate parent on protected buffers. The ordinary-buffer misses are recorded in the preceding section.
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-wide-protected-sizes.tar.xz)
+
+## Two short wide-string writers on ordinary and protected inputs
+
+Both short-input implementations matched the Python Unicode oracle for 1,112,063 Unicode scalar values in UTF-16, UTF-32 and wide literals. Each passed 433,800 guarded comparisons at each of three seeds. The performance sweep covered 1,560 combinations of length, spelling, output encoding and sizing or writing for each placement. Each cell uses the median of three paired candidate/scalar cycle ratios.
+
+| Implementation | Input | Matched or beat historical scalar | Worst ratio |
+| --- | --- | ---: | ---: |
+| Leading bytes and packed surrogate output | Ordinary | 1,540/1,560 | 1.14286 |
+| Leading bytes and packed surrogate output | Protected | 1,560/1,560 | 0.37215 |
+| Aligned dword windows | Ordinary | 1,515/1,560 | 1.10266 |
+| Aligned dword windows | Protected | 1,560/1,560 | 0.37118 |
+
+Both variants still have short inputs above the scalar time.
+
+[Counter samples, output comparisons, tests and measurement scripts](two-short-wide-writers.tar.xz)

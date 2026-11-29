@@ -717,3 +717,20 @@ The decoder and output-error fix at `539898c25531983d35474fd680a06018efdb5d66` w
 | Repeated Lua table | -10.220% | -10.949% | +0.086% | +0.091% |
 
 [Counter samples, output comparisons, tests and measurement scripts](submitted-output-order-listing-clocks.tar.xz)
+
+## Preserving original write boundaries in short listing processes
+
+The decoder and ModR/M formatter were combined with the integration parent’s original 1,024-record output loop, preserving its error and flush order. A second set tried reading regular inputs up to 16 KiB into a local buffer, with the original mapping for other inputs. All five variants reproduced 504 reference exit-status and stream outcomes, both GNU objdump/reassembly suites (13,319 catalogue encodings and 10,001 generated encodings), all 113,317 native decoder checks and all six real listing and assembly streams.
+
+The measurements use five separately locked rounds on one 9700X core, comparing the programs as complete CLI invocations with two copies of each executable label. Each pair gives elapsed time / user cycles relative to the decoder integration parent.
+
+| Input | Original output loop | Specialized output | Prefaulted input map | Both changes | Bounded read |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Short Lua VM | +1.175% / -4.483% | -0.678% / -6.608% | -1.162% / -7.719% | +0.615% / -7.139% | -1.633% / -9.631% |
+| Short Lua code generator | -2.878% / -10.265% | -6.116% / -13.861% | -5.188% / -13.869% | -6.326% / -14.651% | -2.535% / -9.299% |
+| Short Lua table | +3.680% / -1.004% | +3.359% / -0.304% | +2.709% / -3.283% | +4.570% / -1.572% | +3.888% / -0.979% |
+| Repeated Lua VM | -24.609% / -25.122% | -25.097% / -25.669% | -24.690% / -25.303% | -24.727% / -25.510% | -24.774% / -25.267% |
+| Repeated Lua code generator | -27.344% / -28.080% | -28.035% / -28.759% | -27.418% / -28.164% | -27.859% / -28.641% | -27.511% / -28.152% |
+| Repeated Lua table | -27.974% / -29.249% | -28.367% / -29.882% | -27.984% / -29.516% | -28.406% / -29.673% | -27.929% / -29.408% |
+
+[Counter samples, output comparisons, tests and measurement scripts](original-boundary-short-input.tar.xz)
