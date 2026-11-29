@@ -381,6 +381,42 @@ measured on buster `8ccf1012d` (`scripts/front-skip-names.patch` has both change
 - **The lexer's blocks**: about 300 instructions a block of which 86 read or write the stack (22 vector compares,
   24 mask moves); no part of it is large (`../front-instructions/`). Not changed.
 
+## The wide statements again, lean: counted against the general path, statement for statement
+
+`results/wide-lean/`. The owner's "try the other ideas you mentioned", after the floor work. The first build lost
+because it ran more instructions than it replaced, so the second (`scripts/wide-lean.patch`, on buster `8ccf1012d`)
+loads operands by one instruction built as one word (`tape_x_rb_plain` with the class's load, no call of
+`tape_cc_load_into`), has its operand's chain inline, and leaves objects at symbols to the general path. It takes
+13,817 statements, 86,655 tokens; `gates.log`: every run gate passes.
+
+One source built three ways (`dry-w4b.log`; ten processes each through the harness's wrapper, one placement, so the
+cycles are a rough reading and the instructions an exact one):
+
+| | instructions | user cycles | mispredicted |
+| --- | ---: | ---: | ---: |
+| the general path alone | 163.753 M | 67.22 M | 802.0 K |
+| the wide statements compiled, thrown away, then the general path | 174.830 M | 71.30 M | 841.7 K |
+| the wide statements | 164.956 M | 67.96 M | 798.9 K |
+
+- **What the wide statements cost**: 11.08 M instructions, 4.07 M cycles and 39.7 K mispredictions for 26.4 K
+  statements tried, 13.8 K of them taken.
+- **What they replace**: 9.88 M instructions, about 3.3 M cycles and about 43 K mispredictions: the general path is
+  **715 instructions, 240 cycles and three mispredictions a plain statement** of 6.3 tokens.
+- So the lean build executes about as much as the general path does for the same statements, and mispredicts about
+  as often (`misses2-w2.log`, the first build: the taken-or-refused test, the members' loop, the arguments' loop, name
+  or constant). Classing a statement by masks removes the jumps on its tokens and none of what a token asks for: its
+  binding, its type's class, a member's lookup, the conversion, the instruction's bytes. That work is the 700
+  instructions, in either path.
+- `l1-w0.log` (`scripts/l1.sh`): the compile's first-level cache load misses by function: the lexer 28% (the text
+  and the names' slots), the generator's refill 10%, `tape_cc_expr` 6.7%; the bindings' loads are about 2.5% of
+  them, so a prefetch of the next names' bindings (`scripts/binding-prefetch.patch`, objects unchanged) has little
+  to hide. `annotate-gen-w0.log`: the expression loop's time is at its handlers' first instructions (after a jump
+  guessed wrong) and at the members' lookup.
+- **Not landed.** A wide path that pays must do a plain statement in a third of 715 instructions. What would: the
+  statement's code as a template (its bytes with the places of each name's displacement and each constant), made the
+  second time a statement of the same token kinds and the same names' types is met and copied with those places
+  filled from then on; sized from the census at 40 to 60 instructions a hit. Not built.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
