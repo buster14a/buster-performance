@@ -391,3 +391,27 @@ Both candidates matched the parent’s listings and assembly output for the thre
 | Tables ×96 | -10.52% | -12.23% | -12.23% | -0.14% |
 
 [Counter samples, output comparisons, tests and measurement scripts](complete-shared-record-writes.tar.xz)
+
+## Mnemonic writes and register operands in complete disassembler processes
+
+The first comparison bounds the mnemonic and decimal copies with byte masks. The second experiment packs the register operand spellings. Every candidate passed the 10,001-instruction GNU objdump comparison, 113,317 decoder checks and 516 guarded cases. The native runs rotated two executable copies and measured five fresh CLI processes per copy in each of three rounds. Each cell is the median paired cycle change against the exact stacked parent. Masked writes lowered cycles on the short Lua VM and code-generator listings by 3.42% and 4.51%, respectively. The short Lua table listing still cost 3.10% more. All six repeated-stream comparisons of those two formatter variants beat the parent.
+
+| Listing | Submitted | Masked writes | Precomputed prefixes | Parent control |
+| --- | ---: | ---: | ---: | ---: |
+| Lua VM | +5.26% | -3.42% | -0.17% | +1.67% |
+| Lua code generator | +3.51% | -4.51% | -3.49% | +0.71% |
+| Lua tables | +9.47% | +3.10% | +3.61% | +0.27% |
+| Lua VM ×96 | -7.92% | -14.69% | -11.01% | -0.07% |
+| Lua code generator ×96 | -10.93% | -18.05% | -14.45% | +0.15% |
+| Lua tables ×96 | -11.59% | -17.75% | -12.74% | -0.11% |
+
+| Listing | Submitted | Gathered registers | Packed registers | Parent control |
+| --- | ---: | ---: | ---: | ---: |
+| Lua VM | +2.53% | +2.42% | +0.73% | +2.53% |
+| Lua code generator | +5.21% | +3.16% | +1.64% | +0.20% |
+| Lua tables | +9.58% | +9.31% | +6.07% | +1.02% |
+| Lua VM ×96 | -7.09% | -7.60% | -8.82% | +0.46% |
+| Lua code generator ×96 | -11.11% | -11.25% | -11.64% | -0.45% |
+| Lua tables ×96 | -10.76% | -10.75% | -12.34% | +1.51% |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-formatting-strategies.tar.xz)

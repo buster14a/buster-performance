@@ -125,3 +125,14 @@ Both writers form the variable-length file number and final address advance from
 | Joined empty-function frame | 648/819 | 0.63602 | 2.15445 |
 
 [Counter samples, output comparisons, tests and measurement scripts](variable-width-function-frames.tar.xz)
+
+## Short DWARF sequences for functions with zero or one line row
+
+Each implementation reproduced the counted length, emitted bytes and relocation offsets in 21,600 independent guarded programs. Native timing ran the count and write together for 819 mixed programs in each of three seeds. The empty-function writer reached 729 cases at parity. Adding the single-row encoding reached 726. The largest measured losses for both were groups of empty functions in the third input shape.
+
+| Writer | At parity | Median / original | Largest ratio | Functions, nominal rows, shape |
+| --- | ---: | ---: | ---: | --- |
+| Short empty-function sequence | 729/819 | 0.53659 | 1.64970 | 16, 0, 2 |
+| Short empty- or single-row function sequence | 726/819 | 0.54420 | 1.71318 | 32, 0, 2 |
+
+[Counter samples, output comparisons, tests and measurement scripts](short-dwarf-function-sequences.tar.xz)

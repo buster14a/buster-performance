@@ -191,3 +191,14 @@ The scanner computes the mask before the first closing parenthesis from its lowe
 | First and last set bits | 549/608 | 0.79083 | 1.30053 | 1, 0, 0 |
 
 [Counter samples, output comparisons, tests and measurement scripts](sparse-separator-bit-ranks.tar.xz)
+
+## Vector scanning of complete flat invocations
+
+The first packet can finish the invocation when it contains a closing parenthesis with no preceding nested opener. Both variants classify that packet directly and check variadic bounds and caller capacity before writing. The first writes the first and last bit positions directly for up to two separators. Each passed 36,000 protected scans across three seeds. Its 579 passing size, shape and storage combinations improve on the preceding scanner’s 557. Short nested inputs still exceed parity.
+
+| Separator stores | At parity | Median / original | Largest ratio | Separator count, shape, local storage |
+| --- | ---: | ---: | ---: | --- |
+| First and last bit for at most two fields | 579/608 | 0.77659 | 1.18259 | 0, 1, 1 |
+| Packed byte positions throughout | 569/608 | 0.76589 | 1.28217 | 3, 3, 0 |
+
+[Counter samples, output comparisons, tests and measurement scripts](complete-flat-invocations.tar.xz)
