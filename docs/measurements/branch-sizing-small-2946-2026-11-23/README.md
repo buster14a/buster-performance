@@ -474,3 +474,25 @@ The candidate copies an instruction record, updates its displacement and form, a
 | chain-backward | 5.64 | 3.40 | 2.91 | 2.51 |
 
 [Source, protected cases, assembler checks and measurement logs](copied-branch-records.tar.xz)
+
+## Full compiler qualification of copied branch records
+
+Commit `748039f96a` passed the complete compiler comparison against the historical scalar rank and write phases at all eleven workload sizes. The Tier 0 2,000-record write tied scalar at 1.66 cycles per branch. Sizing alone and sizing followed by encoding also used fewer cycles than current main in all eleven rows. The two source files used by the full Release build match the PR commit by SHA-256. GNU as agreed on all 404 generated functions in each of three seeds.
+
+| Workload | Candidate rank | Scalar rank | Candidate write | Scalar write | Sizing vs main | With encode vs main |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tier0-40 | -0.19 | 2.39 | 1.86 | 3.13 | -6.899% | -2.774% |
+| optimized-40 | -0.25 | 3.38 | 2.47 | 3.01 | -6.381% | -1.381% |
+| tier0-250 | 1.78 | 5.6 | 2.37 | 2.82 | -2.034% | -1.248% |
+| optimized-250 | 1.88 | 5.13 | 2.15 | 2.67 | -2.536% | -1.815% |
+| tier0-2000 | 2.9 | 5.59 | 1.66 | 1.66 | -1.333% | -1.473% |
+| optimized-2000 | 2.65 | 5.2 | 1.74 | 1.87 | -0.935% | -0.125% |
+| tier0-10000 | 2.92 | 4.59 | 2.34 | 2.61 | -1.337% | -1.535% |
+| optimized-10000 | 2.75 | 5.34 | 2.3 | 2.52 | -1.2% | -0.749% |
+| tier0-mix | 1.05 | 7.49 | 2.54 | 3.75 | -2.688% | -1.506% |
+| chain-forward | 3.41 | 5.87 | 2.52 | 2.68 | -0.17% | -0.345% |
+| chain-backward | 3.37 | 5.64 | 2.52 | 2.91 | -0.005% | -0.025% |
+
+The independent scheduling experiment retained the same final record representation. Explicit two-, four- and eight-way unrolling and the alternative growth arithmetic took 1.85, 1.78, 1.67, 1.76 cycles per branch on the target write. None improved the selected implementation.
+
+[Native compiler and GNU results, phase timings and source](full-compiler-copied-records.tar.xz)

@@ -517,3 +517,18 @@ Each of three seeds used the real template decoder and explicitly initialized th
 | Offset 63 | 896/896 | 0.570 | 684/684 | 0.486 | 168/212 |
 
 [Counter samples, output comparisons, tests and measurement scripts](bounded-relative-decimal-copies.tar.xz)
+
+## Native qualification of the relative-only decimal writer
+
+This revision of the template decoder selects the new decimal writer only for relative branch targets. It handles the bare, address-size, displacement-size and combined prefix forms. All 4,104 input-capacity and destination-placement comparisons beat both the historical scalar implementation and the previous optimized formatter. The complete Release compiler passed its GNU disassembly and reassembly tests and matched the assembly and annotated listings for all three Lua input streams.
+
+| Destination offset | Relative comparisons | Median vs scalar | Worst vs scalar | Median vs previous | Worst vs previous |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| edge | 684/684 | 0.4603 | 0.5106 | 0.4703 | 0.9510 |
+| 0 | 684/684 | 0.4615 | 0.5160 | 0.4702 | 0.9508 |
+| 1 | 684/684 | 0.4569 | 0.5129 | 0.4704 | 0.9508 |
+| 15 | 684/684 | 0.4607 | 0.5175 | 0.4715 | 0.9603 |
+| 31 | 684/684 | 0.4580 | 0.5122 | 0.4731 | 0.9509 |
+| 63 | 684/684 | 0.4595 | 0.5098 | 0.4715 | 0.9522 |
+
+[Counter samples, output comparisons, tests and measurement scripts](relative-only-native-qualification.tar.xz)
