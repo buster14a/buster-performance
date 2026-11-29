@@ -277,3 +277,16 @@ An instrumented Release build and the submitted compiler on the cloud host produ
 | musl | Tier 1 | 449,410 | 26,404 | 14,110 | 0 | 0 |
 
 [Counter samples, output comparisons, tests and measurement scripts](ordinary-intern-lookup-reach.tar.xz)
+
+## Identifier comparison after restoring the generic intern-table lookup
+
+The identifier reader at `d1cf2b3bbc875e9ae01492d209c8dc84277a0a25` retains the generic intern-table lookup used by main. The native comparison combined the exact PR sources with main `e7f9c792e484fcf47113e4988b312b11b6b0a9e4` (tree `850f1ae18ff92341015dd99f87755dfff665277b`). Separate Release executables measured the original reader, current main and the scoped change on the locked 9700X. Three seeds each exercised 39,843 guarded names and forced hash collisions. The sweep covers six spellings at ninety widths through 65,536 bytes. Ratios are paired within each seed and a median is taken at each width.
+
+| Baseline | Operation | Cases at or below baseline | Median ratio | Slowest ratio |
+| --- | --- | ---: | ---: | ---: |
+| original | Lookup | 540/540 | 0.63572 | 0.96271 |
+| original | Insertion | 540/540 | 0.63250 | 1.00000 |
+| main | Lookup | 540/540 | 0.65061 | 0.96453 |
+| main | Insertion | 540/540 | 0.63095 | 1.00000 |
+
+[Counter samples, output comparisons, tests and measurement scripts](scoped-lookup-widths.tar.xz)
