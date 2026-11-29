@@ -221,3 +221,20 @@ The complete three-seed sweep compared four interner implementations. Each case 
 | afterpacket | Insertion | 539/540 | 0.57465 | 0.94553 | 1.03922 |
 
 [Counter samples, output comparisons, tests and measurement scripts](translated-backslash-native-widths.tar.xz)
+
+## Compacting short identifier splices before hashing
+
+Commit `cc477e1bc` compacts complete direct LF, CR, CRLF and LFCR splices in an identifier of up to 64 physical bytes, then hashes the resulting spelling. In the same native run, the preceding source missed insertion at five bytes and the single-splice alternative missed insertion at one byte. The packet implementation reached parity in all 1,080 native comparisons across three seeds. Each ratio is the median of the candidate and original cycles paired by seed.
+
+| Reader | Operation | At parity | Median ratio | Largest ratio | 65,536-byte spliced numeric escape |
+| --- | --- | ---: | ---: | ---: | ---: |
+| submitted | Lookup | 540/540 | 0.67720 | 0.99207 | 0.98762 |
+| submitted | Insertion | 539/540 | 0.64187 | 1.01923 | 0.99392 |
+| singleslice | Lookup | 540/540 | 0.64544 | 0.90674 | 0.90674 |
+| singleslice | Insertion | 539/540 | 0.61818 | 1.03704 | 0.90722 |
+| packetsplice | Lookup | 540/540 | 0.62605 | 0.92577 | 0.90800 |
+| packetsplice | Insertion | 540/540 | 0.59599 | 1.00000 | 0.90695 |
+
+The independent comparisons matched 480,000 bounded identifier keys and 1,920,000 guarded Unicode reader cases. The integrated Release build passed the 39 permanent fixtures at every alignment, 50,570 generated spellings, four lexer modes at 200,000 fuzz inputs each and Clang comparisons for 1,184 numeric and 1,536 mixed macro expansions. The tests detected all three mutations of newline removal and hashing. Lua, SQLite and musl produced 2,742 byte-identical debug objects and matching compiler output and diagnostics against main across both tiers. Paired process timings on the 9700X run separately.
+
+[Counter samples, output comparisons, tests and measurement scripts](short-splice-packet-native.tar.xz)

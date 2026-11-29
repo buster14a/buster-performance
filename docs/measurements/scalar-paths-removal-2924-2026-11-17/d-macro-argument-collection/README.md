@@ -213,3 +213,9 @@ Each scan returned the expected offsets on 80,000 independent arbitrary token ru
 | Parity with depth for further nesting | 601/608 | 0.77708 | 1.04476 |
 
 [Counter samples, output comparisons, tests and measurement scripts](nested-first-packet.tar.xz)
+
+## Complete preprocessing with a retained first packet
+
+The experimental argument scan carries the delimiter depth and the positions already written when an invocation continues beyond its first 64 tokens. In a full Release build based on `c1d531dc1`, its preprocessed output and diagnostic streams matched main across 34 Lua files, SQLite and 1,336 musl files. The Clang-backed preprocessor suite ran 4,800 child processes. The variadic boundary checks covered direct calls, rescan, empty tails and invalid calls through 4,095 separators in C17 and C23. The isolated per-size gate for this revision runs separately on the 9700X.
+
+[Counter samples, output comparisons, tests and measurement scripts](resumed-macro-projects.tar.xz)
