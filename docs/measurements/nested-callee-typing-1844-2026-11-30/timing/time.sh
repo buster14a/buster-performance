@@ -5,7 +5,7 @@ d=~/buster-fast-bench/1844-claude-nested
 cd $d/repro
 echo "== before: $(cat /proc/loadavg)"; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -6
 printf 'file\ttree\tmin_ms\tmedian_ms\texit\tbytes\n'
-for f in comma-500 comma-1000 comma-2000 comma-4000 generic-500 generic-1000 generic-2000 generic-4000 stmt-500 stmt-1000 stmt-2000 stmt-4000 comma-4000-nofall generic-4000-nofall stmt-4000-nofall; do
+for f in proof-500 proof-1000 proof-2000 proof-4000 comma-500 comma-1000 comma-2000 comma-4000 generic-500 generic-1000 generic-2000 generic-4000 stmt-500 stmt-1000 stmt-2000 stmt-4000 comma-4000-nofall generic-4000-nofall stmt-4000-nofall; do
   for tree in main new; do
     times=""
     for r in 1 2 3 4 5; do
