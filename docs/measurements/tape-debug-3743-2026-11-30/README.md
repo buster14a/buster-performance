@@ -117,9 +117,153 @@ Each step came from a profile:
   added and passes `llvm-dwarfdump --verify` with no error and no warning (973 to 2,623 functions' entries, 93 to
   209 files in the line program).
 
+## The RAD Debugger's converter reads it
+
+When the first part landed, RAD's units had been compiled with `-g` and nothing of RAD run, and the owner asked:
+"i want it checked". So `radbin`, RAD's converter from DWARF to the format its debugger loads, was built by clang
+as RAD's `build.sh` builds it, and run on programs the tape path built with `-g`; and what it made of each was
+compared with what it makes of clang's `-g -O0` build of the same unit. What differed and was the path's is fixed
+in [buster#3822](https://github.com/buster14a/buster/pull/3822).
+
+**The check** is `scripts/rad-rdi.sh RAD COMPILER OUT`: for each of RAD's four units that need no library's
+headers, clang's program and the path's (its `-g` object linked by clang with the same libraries), `radbin --rdi`
+of both, `radbin --dump` of both RDI files, and `scripts/rdi-compare.py` over the two dumps: the procedures with
+their types and frame bases, their parameters and locals with types and locations, the unit's objects, the
+records' and enums' members, and each procedure's lines. `results/rad-rdi/before/` is main `5665f48f` (the first
+part as merged), `results/rad-rdi/after/` the fix; `summary.txt` in each has a line a unit, `UNIT-compare.txt` the
+comparison and `UNIT-compare-all.txt` every difference.
+
+The converter takes every one of the path's programs without a word (it prints nothing and exits 0, as for
+clang's), and `llvm-dwarfdump --verify` has no error and no warning for the four objects.
+
+| over the four units | before | after |
+| --- | ---: | ---: |
+| procedures of clang's that the path's conversion has | 2,742 of 2,742 | 2,742 of 2,742 |
+| ... whose type is spelled otherwise | 3 | 2 |
+| ... whose parameters and locals have the same names and types | 2,665 | 2,669 |
+| objects of the unit's that clang has, with the same type | 261 of 261 | 261 of 261 |
+| records and enums with a name in both | 2,360 | 2,463 |
+| ... of which one of clang's has members no like-named one of the path's has | 62 | 0 |
+| records without a name of clang's with members no nameless one of the path's has | 53 | 0 |
+| names of records, enums and typedefs that clang's conversion alone has | 173 | 70 |
+
+(By unit, `radbin`, `raddbg_server`, `radlink`, `metagen`: 553, 368, 1,616 and 205 procedures.)
+
+**What differed and was the path's:**
+
+- *An anonymous member's members.* The converter takes a record's members from every `DW_TAG_member` in its
+  entry's whole subtree (`rdi_from_dwarf.c`). clang writes the entry of a record or an enum that a member's
+  declaration defines without a tag as the record's entry's child, after that member's, so an anonymous union's
+  members are under the record's entry too, and the converter lists them as the record's (`DateTime`'s `week_day`
+  and `wday`). The path wrote every type as the unit's child: valid, and what gdb and lldb read the same, but those
+  members were missing from the converted record. It writes them as clang does now (`results/gdb-nested-types.txt`
+  is gdb's `ptype` of the test's program; lldb's `type lookup` shows the same).
+- *A type only a cast names.* clang keeps the type of a cast it compiles (and of one in an initializer's
+  constant), so that a debugger can cast to it: `MemUnalignedPtr16`, `ptrdiff_t`, the thirty-eight
+  `RDI_SectionElementType_*`. The path wrote entries only for what a declaration named.
+- *`__uint128_t`, `__int128_t`, `__builtin_va_list`* were their types, not typedefs' names.
+- *A declaration's later declarators.* The spelled type of a declarator's base was "the last specifiers read", and
+  an initializer that named a type (a cast, `sizeof`) or a bit-field's width came between: `T a = (char)x, b;`
+  gave `b` the type `long`, not `T`. In a statement expression, `__typeof__(expression)`'s object took the name of
+  whatever specifiers were read before it where their type was the expression's (`ssize_t` for a `long`). Found by
+  the comparison's one procedure whose local had a typedef's name clang's had not.
+- *Qualifiers' order.* `const` and `restrict` on one pointer were two entries in the other order than clang's.
+- *Entries written twice.* A pointer or a typedef's name reached again under itself through a record that waited
+  (`typedef struct S S; struct S { S* next; }`) had two entries. `sqlite3.c`'s `-g` object has 46 typedef entries
+  fewer for it.
+
+**What differs still, and whose it is** (`results/rad-rdi/after/`):
+
+- The path's conversions hold more: it compiles the static functions nothing calls (1,136 more procedures in
+  `radbin`), with their locals and the types they name.
+- 56 procedures have a result object that clang returns in place: clang gives it a location list, and the
+  converter lists such an object among the thread variables. The path's is a frame's local.
+- One function a unit (`raddbg_vsprintfcb`) declares objects before a `switch`'s first label; clang writes no
+  entry for those, the path does.
+- 13 procedures have an object declared by `__typeof__(expression)`: the path spells its type without the
+  typedef's name the expression's type has in clang's (`long` for `ssize_t`): the generator's values carry a
+  type's handle, not its spelling. In `docs/tape-path.md`'s list of what the debug information does not have.
+- 2 procedures of `radlink` are defined with another spelling of their type than their first declaration has
+  (`MSCRT_FeatFlags` for `U32`): clang's entry has the declaration's, the path's the definition's.
+- 70 names are clang's alone: its own name for an array's bound's type in each unit, and sixteen or seventeen a
+  unit from the intrinsic headers, whose `nodebug` functions cast to them (`__m128i_u`, `__loadu_si128`). The path
+  writes nothing for a body without debug information.
+- Lines: each common procedure's rows share their file; clang has more lines where it expanded `always_inline`
+  functions into the procedure (radsort.h's in `d2r_convert`), the path more where a statement spans lines.
+- Not the path's and not clang's: the converter makes one type node of all the arrays of one element type, so a
+  dump's count for an array is that of whichever it met first (`rdi-compare.py` spells arrays without counts); and
+  at a change of file it gives the row before an empty range.
+
+**The tests** (buster's `test-tape`): the reader checks that a record's other children are the types without a
+tag that the members before them name; a sixth probe program has every shape above (the nested types through a
+pointer, an array, a qualifier and a function's result, one asked for before its record, a record written through
+its own member's type, an enum no member has, the cast's type, the compiler's typedefs, the later declarators),
+and its frozen text has the unit's typedefs, records and enums as a tree. `results/gdb-nested.txt` is gdb's
+reading at the probe's stop. `scripts/planted_faults_nested.py` has 27 faults for what the fix added,
+planted one at a time by `scripts/plant-faults.py TREE planted_faults_nested`: each fails the test
+(`results/faults-planted-nested.txt`). The first round's test missed eight of them; the probe program got the
+shapes that were missing (a member declared first as an array, a `volatile` one, a pointer to a qualified one, a
+function's result, bit-fields after a width that names a type, a typedef's entry's line), and the checks that back
+one another are listed in the file, not planted. The last round's one miss was a mask left off a record's place:
+a write past a table's end that happened to land on mapped memory and gave the line program a file twice. An
+entry's file is now the sixteen bits of its place by construction, and the reader refuses a file listed twice. `results/gcheck-summary-nested.txt` is `scripts/gcheck.sh` again
+over c-testsuite's programs and the 4,992 C files of buster's `tests/`: 213 and 1,181 units the path takes, each
+`-g` object its plain one with debug sections added, and clean to `llvm-dwarfdump --verify`.
+
+**What it cost.** A compile without `-g` is main's still: `scripts/plain-unchanged.sh` finds every function's
+instructions and relocations main's (231 functions), and on the 9700X (`scripts/measure-g.sh`,
+`results/results-nested3.txt`, twenty rounds, each `perf stat -r 10` of main's compiler and the branch's, plain and
+`-g`, the order rotating):
+
+| | main `5665f48f` | the branch `364d841f` | main, `-g` | the branch, `-g` |
+| --- | ---: | ---: | ---: | ---: |
+| a whole process | 12.33 ms | 12.30 ms | 14.11 ms | 14.08 ms |
+| user cycles | 63.27 M | 63.17 M | 71.24 M | 71.17 M |
+| the kernel's cycles | 4.99 M | 4.94 M | 6.95 M | 6.91 M |
+| instructions | 157,606,755 | 157,606,753 | 175,988,311 | 176,296,238 |
+| mispredicted branches | 757,744 | 757,473 | 826,333 | 827,275 |
+| page faults | 920 | 916 | 1,164 | 1,172 |
+| the object | 1,449,024 bytes | 1,449,024 bytes | 2,210,864 bytes | 2,211,200 bytes |
+
+The two plain objects are the same file, and each `-g` object without its debug sections is that file. Round by
+round the branch's plain compile is between 1.09 M user cycles under main's and 1.15 M over it (the median 0.06 M
+under), and between 292 instructions under and 288 over. Its `-g` compile runs 307,900 instructions more than
+main's `-g` (0.17%), in the same cycles (round by round from 3.5 M under to 2.3 M over, the median 0.001 M over)
+and the same time (the median of the rounds' differences 0.00 ms): 71 more types have entries (the casts' ones),
+46 typedefs' entries are no longer written twice, and `.debug_info` is 324 bytes larger.
+
+The fix's first shape (`results/results-nested.txt`, the branch at `51bad4b4`) ran 350,800 instructions more than
+main's `-g`. `scripts/variants.sh` built that shape four more times on the 9700X, each with one of
+`scripts/variants/`'s patches (against `51bad4b4`) taking one thing out, and counted each
+(`results/results-variants.txt`; a count repeats to a few hundred instructions): the cast's hook and the 71
+entries it writes 126.0 K (`sqlite3.c` has 3,680 casts), the base type given back before every declarator 92.3 K,
+a mark carried from a type's definition to its member through the specifiers' reader 53.2 K, and the walk's
+question whether a type is a record's child 48.6 K. The two that were on every declaration's way were moved off
+it: the base is given back at a comma, and a record's own place says that its body defined a type, so its entry
+alone looks at its members' types (`results/results-nested2.txt`, `9a41590b`: 286,700 more than main's; the counts
+don't add, the two together gave back 64 K and not 145 K, as the reader they are inlined into was laid out
+again). The last change makes an entry's file the sixteen bits of its place that hold it, whatever mark is above
+them, for 21 K more: before it, one forgotten mask would have been a write past a table's end that no test saw
+(the last fault round found that).
+
+**After main's type names that define a record (buster#3811) were merged into the branch**, the same again,
+twelve rounds (`results/results-nested-merged.txt`): main `c4b00fb2` against the merged head (built as
+`6cc41662`; the PR's merge commit `87eefd2e` is that tree with its message written), whose plain unit is again
+instruction for instruction main's (235 functions).
+
+| | main `c4b00fb2` | the merged head | main, `-g` | the merged head, `-g` |
+| --- | ---: | ---: | ---: | ---: |
+| a whole process | 12.51 ms | 12.50 ms | 14.15 ms | 14.18 ms |
+| user cycles | 64.19 M | 64.08 M | 71.34 M | 71.46 M |
+| instructions | 157,629,237 | 157,629,295 | 175,739,841 | 176,048,035 |
+| page faults | 915 | 921 | 1,159 | 1,177 |
+
+The plain objects are the same file again; `-g` runs 308,200 instructions more than main's, and round by round
+between 2.1 M user cycles under it and 1.7 M over (the median 0.15 M over, the mean 0.09 M under). The comparison
+of the converter's readings at the merged head is `results/rad-rdi/after/`'s to the byte.
+
 ## Not done here
 
-`raddbg_main.c` was not compiled (it wants FreeType's headers, which the container this ran in did not have). The
-RAD units were compiled, not linked or run: nothing of that checkout was built or executed in the session that did
-this work, so its converter (`radbin --rdi`) has not read the path's DWARF yet. `docs/tape-path.md` says what the
-debug information does not have.
+`raddbg_main.c` was not compiled with `-g` here (it wants FreeType's and X11's headers, which the container this
+ran in did not have), so the converter read four of RAD's five units. `docs/tape-path.md` says what the debug
+information does not have.
