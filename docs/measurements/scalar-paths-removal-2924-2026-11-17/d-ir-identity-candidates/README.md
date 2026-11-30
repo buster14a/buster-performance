@@ -49,3 +49,18 @@ Both builds received the same per-function TSC probe and reproduced identical ob
 | 8,192 and above | 0.9993 | 0.7811 | 0.9941 | 0.8258 |
 
 The identity pass improved in every bin. Four all-pass pipeline medians exceeded the parent. The archive contains the probe, raw samples, object manifests and summary.
+
+## All-pass repeat with an identical-binary control
+
+Each control pair ran the parent probe on both sides. The repeat ran the original parent and candidate probes. The complete compiler outputs matched throughout. The table reports ratios of summed pipeline ticks, with the same six bins and five paired rounds.
+
+| IR instructions | Parent against itself | Candidate repeat |
+| --- | ---: | ---: |
+| 0–31 | 1.0044 | 1.0110 |
+| 32–127 | 1.0016 | 1.0076 |
+| 128–511 | 1.0037 | 1.0071 |
+| 512–2,047 | 1.0026 | 1.0011 |
+| 2,048–8,191 | 1.0122 | 0.9973 |
+| 8,192 and above | 1.0003 | 0.9968 |
+
+The small-bin pipeline difference repeated. The identity pass itself still improved in every bin.
