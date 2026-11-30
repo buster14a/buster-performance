@@ -1,0 +1,193 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 28bab20bd..bdb7c20b8 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -777,6 +777,40 @@ static inline bool front_kind_is_name(uint32_t kind)
+     return kind == TAPE_IDENT || (kind >= TAPE_KW_FIRST && kind <= TAPE_KW_LAST);
+ }
+ 
++// The first byte at or after `q` that is no character of a word (a letter, a digit, `_`, `$`), 64 bytes a step: a
++// directive's short words end without a loop over their bytes, whose exit no branch predicts.
++static inline const uint8_t* front_word_end(const TapeFront* F, const uint8_t* q)
++{
++    uint64_t other = 0;
++    while (other == 0)
++    {
++        const __m512i v = _mm512_loadu_si512(q);
++        const __m512i code = _mm512_permutex2var_epi8(F->normal_low, v, F->normal_high);
++        // (A byte past ASCII has an ASCII byte's code in the tables: it is no word's.)
++        other = ~((uint64_t)_mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~(uint64_t)_mm512_movepi8_mask(v));
++        q += other != 0 ? (uint32_t)_tzcnt_u64(other) : 64u;
++    }
++    return q;
++}
++
++// The first byte at or after `q` that is no blank: no space or tab, and with `wide` no carriage return, vertical tab
++// or form feed either (front_is_blank's), with `lines` no newline either.
++static inline const uint8_t* front_blanks_end(const uint8_t* q, const bool wide, const bool lines)
++{
++    uint64_t other = 0;
++    while (other == 0)
++    {
++        const __m512i v = _mm512_loadu_si512(q);
++        const uint64_t space = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' '));
++        const uint64_t tab = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t'));
++        const uint64_t newline = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
++        const uint64_t controls = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('\t')), _mm512_set1_epi8(5));
++        other = ~(space | (wide ? controls & ~newline : tab) | (lines ? newline : 0));
++        q += other != 0 ? (uint32_t)_tzcnt_u64(other) : 64u;
++    }
++    return q;
++}
++
+ // The bytes of the line splices that start at `s` (a backslash, a carriage return or none, a newline; any number).
+ static inline uint32_t front_splices_at(const uint8_t* s)
+ {
+@@ -2741,32 +2775,14 @@ static const uint8_t* front_line_rest(const FrontCursor* cursor, const uint8_t*
+ // line's end, or false with nothing changed (the line's lexer reads every other shape).
+ static bool front_define_simple(TapeFront* F, FrontCursor* cursor)
+ {
+-    const uint8_t* q = cursor->cur;
+-    while (*q == ' ' || *q == '\t')
+-    {
+-        q += 1;
+-    }
+-    const uint8_t* const name = q;
+-    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+-    {
+-        q += 1;
+-    }
++    const uint8_t* const name = front_blanks_end(cursor->cur, false, false);
++    const uint8_t* q = front_word_end(F, name);
+     const uint32_t name_length = (uint32_t)(q - name);
+     bool ok = name_length != 0 && name != cursor->cur && !front_is_digit(*name) && (*q == ' ' || *q == '\t' || *q == '\n');
+-    while (*q == ' ' || *q == '\t')
+-    {
+-        q += 1;
+-    }
+-    const uint8_t* const body = q;
+-    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+-    {
+-        q += 1;
+-    }
++    const uint8_t* const body = front_blanks_end(q, false, false);
++    q = front_word_end(F, body);
+     const uint32_t body_length = (uint32_t)(q - body);
+-    while (*q == ' ' || *q == '\t')
+-    {
+-        q += 1;
+-    }
++    q = front_blanks_end(q, false, false);
+     q = ok ? front_line_rest(cursor, q) : NULL;
+     ok = q != NULL && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 2, sizeof(FrontTok), 0);
+     uint32_t count = 0;
+@@ -4685,42 +4701,41 @@ typedef enum FrontDirective
+ } FrontDirective;
+ 
+ // The directive whose `#` is at `at`: its name's kind, and the first byte after the name.
++// The directives' names, each at the place its first eight bytes hash to (front_directive_name), and their directives.
++static const uint8_t front_directive_names[16][16] = {
++    { 0xff }, "if", "undef", "ifdef", "endif", { 0xff }, "pragma", "include_next", "ifndef", { 0xff }, "elif", "line", "define", "else", { 0xff }, "include",
++};
++
++static const uint8_t front_directive_kinds[16] = {
++    FRONT_DIRECTIVE_OTHER, FRONT_DIRECTIVE_IF, FRONT_DIRECTIVE_UNDEF, FRONT_DIRECTIVE_IFDEF, FRONT_DIRECTIVE_ENDIF, FRONT_DIRECTIVE_OTHER, FRONT_DIRECTIVE_PRAGMA, FRONT_DIRECTIVE_INCLUDE_NEXT,
++    FRONT_DIRECTIVE_IFNDEF, FRONT_DIRECTIVE_OTHER, FRONT_DIRECTIVE_ELIF, FRONT_DIRECTIVE_LINE, FRONT_DIRECTIVE_DEFINE, FRONT_DIRECTIVE_ELSE, FRONT_DIRECTIVE_OTHER, FRONT_DIRECTIVE_INCLUDE,
++};
++
++// The directive whose `#` is at `at`, and where its name ends. The name, of lower-case letters and `_`, is looked up
++// whole: sixteen bytes compared with the one name its first eight hash to, with no test of a letter or a length for a
++// branch to mispredict (a compile of sqlite3.c reads 15,000 of them, of a dozen names).
+ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** after)
+ {
+-    const uint8_t* q = at + 1;
+-    while (front_is_blank(*q))
++    const uint8_t* const word = front_blanks_end(at + 1, true, false);
++    const __m128i v = _mm_loadu_si128((const __m128i*)word);
++    const uint32_t lower = (uint32_t)_mm_cmple_epu8_mask(_mm_sub_epi8(v, _mm_set1_epi8('a')), _mm_set1_epi8(25)) | (uint32_t)_mm_cmpeq_epi8_mask(v, _mm_set1_epi8('_'));
++    uint32_t length = (uint32_t)_tzcnt_u32(~lower);
++    const __m128i key = _mm_maskz_mov_epi8((__mmask16)_bzhi_u32(0xffffu, length), v);
++    const uint32_t place = (uint32_t)(((uint64_t)_mm_cvtsi128_si64(key) * UINT64_C(0x43d87a9738b079e1)) >> 60);
++    const bool named = _mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)front_directive_names[place])) == 0;
++    // (No directive has sixteen letters: a longer word ends where its letters do.)
++    const uint8_t* q = word + length;
++    while (length == 16u && ((*q >= 'a' && *q <= 'z') || *q == '_'))
+     {
+         q += 1;
+     }
+-    const uint8_t* const word = q;
+-    while ((*q >= 'a' && *q <= 'z') || *q == '_')
+-    {
+-        q += 1;
+-    }
+-    const uint32_t length = (uint32_t)(q - word);
+-    FrontDirective directive = FRONT_DIRECTIVE_OTHER;
+     // A name is the whole word: `#ifdefx` is no directive the front knows.
+     const bool whole = !((*q >= 'A' && *q <= 'Z') || front_is_digit(*q) || *q == '$');
++    FrontDirective directive = named && whole && length != 16u ? (FrontDirective)front_directive_kinds[place] : FRONT_DIRECTIVE_OTHER;
+     if (length == 0)
+     {
+         directive = *q == '\n' || *q == 0 ? FRONT_DIRECTIVE_NULL : FRONT_DIRECTIVE_OTHER;
+     }
+-    else if (!whole)
+-    {
+-        directive = FRONT_DIRECTIVE_OTHER;
+-    }
+-    else if (length == 2 && memcmp(word, "if", 2) == 0) { directive = FRONT_DIRECTIVE_IF; }
+-    else if (length == 5 && memcmp(word, "ifdef", 5) == 0) { directive = FRONT_DIRECTIVE_IFDEF; }
+-    else if (length == 6 && memcmp(word, "ifndef", 6) == 0) { directive = FRONT_DIRECTIVE_IFNDEF; }
+-    else if (length == 4 && memcmp(word, "elif", 4) == 0) { directive = FRONT_DIRECTIVE_ELIF; }
+-    else if (length == 4 && memcmp(word, "else", 4) == 0) { directive = FRONT_DIRECTIVE_ELSE; }
+-    else if (length == 5 && memcmp(word, "endif", 5) == 0) { directive = FRONT_DIRECTIVE_ENDIF; }
+-    else if (length == 6 && memcmp(word, "define", 6) == 0) { directive = FRONT_DIRECTIVE_DEFINE; }
+-    else if (length == 5 && memcmp(word, "undef", 5) == 0) { directive = FRONT_DIRECTIVE_UNDEF; }
+-    else if (length == 7 && memcmp(word, "include", 7) == 0) { directive = FRONT_DIRECTIVE_INCLUDE; }
+-    else if (length == 12 && memcmp(word, "include_next", 12) == 0) { directive = FRONT_DIRECTIVE_INCLUDE_NEXT; }
+-    else if (length == 6 && memcmp(word, "pragma", 6) == 0) { directive = FRONT_DIRECTIVE_PRAGMA; }
+-    else if (length == 4 && memcmp(word, "line", 4) == 0) { directive = FRONT_DIRECTIVE_LINE; }
+     *after = q;
+     return directive;
+ }
+@@ -4756,21 +4771,10 @@ static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
+ // 0 when the line has more (a comment, a splice, an error): the line's lexer reads it then.
+ static uint32_t front_line_name(TapeFront* F, FrontCursor* cursor)
+ {
+-    const uint8_t* q = cursor->cur;
+-    while (front_is_blank(*q))
+-    {
+-        q += 1;
+-    }
+-    const uint8_t* const word = q;
+-    while ((F->classes[*q] & BUSTER_FRONT_CODE_LETTER) != 0)
+-    {
+-        q += 1;
+-    }
++    const uint8_t* const word = front_blanks_end(cursor->cur, true, false);
++    const uint8_t* q = front_word_end(F, word);
+     const uint32_t length = (uint32_t)(q - word);
+-    while (front_is_blank(*q))
+-    {
+-        q += 1;
+-    }
++    q = front_blanks_end(q, true, false);
+     uint32_t id = 0;
+     if (length != 0 && !front_is_digit(*word) && *q == '\n' && q[-1] != '\\' && q < cursor->end)
+     {
+@@ -6297,13 +6301,10 @@ static bool front_segment(TapeFront* F, bool inside)
+             if (!F->bailed && !F->unit_done && F->pending == FRONT_STOP_BUDGET && F->file_depth != 0)
+             {
+                 FrontCursor* const cursor = &F->files[F->file_depth - 1u].cursor;
+-                const uint8_t* q = cursor->cur;
+-                bool fresh = q == cursor->start || q[-1] == '\n';
+-                while (front_is_blank(*q) || *q == '\n')
+-                {
+-                    fresh = fresh || *q == '\n';
+-                    q += 1;
+-                }
++                const uint8_t* const from = cursor->cur;
++                const uint8_t* const q = front_blanks_end(from, true, true);
++                // (A newline among the white space: the last one is right before `q`, or blanks and then `q`.)
++                const bool fresh = from == cursor->start || from[-1] == '\n' || memchr(from, '\n', (size_t)(q - from)) != NULL;
+                 if (*q == '#' && fresh && q < cursor->end)
+                 {
+                     cursor->cur = q;

@@ -1,0 +1,346 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 28bab20bd..a33b6faeb 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -4894,6 +4894,97 @@ struct FrontSkipCarry
+     uint64_t spliced;      // bit 0: the block's first byte is a newline that the last block's backslash splices
+ };
+ 
++// What a skipped group's scan keeps between its directives.
++typedef struct FrontSkipState FrontSkipState;
++struct FrontSkipState
++{
++    uint64_t else_bits;    // bit d: the conditional d levels in has had its #else
++    uint32_t depth;
++    bool skipping;
++    bool moved;            // a directive's line was read: the scan goes on from its end (the cursor)
++};
++
++// The directive at `at`, a line's first token in a skipped group: a conditional's opens a level or closes one, and at
++// the group's own level an #endif, an #else or an #elif that is true ends the scan with the cursor after it.
++static inline __attribute__((always_inline)) void front_skip_directive(TapeFront* F, FrontFile* file, FrontSkipState* state, const uint8_t* at, const bool taken)
++{
++    FrontCursor* const cursor = &file->cursor;
++    // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
++    // splice): most of a skipped group's directives are #define, passed at their first letter.
++    const uint8_t* word = at + 1;
++    while (front_is_blank(*word))
++    {
++        word += 1;
++    }
++    const uint8_t* after = at;
++    const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
++    if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
++    {
++        // (A name that goes on after a splice is clang's whole name.)
++        front_bail(F, "a line splice inside a token");
++    }
++    else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
++    {
++        state->depth += 1;
++        if (state->depth >= BUSTER_FRONT_SKIP_DEPTH)
++        {
++            front_bail(F, "conditionals nested too deep");
++        }
++        else
++        {
++            state->else_bits &= ~(UINT64_C(1) << state->depth);
++        }
++    }
++    else if (directive == FRONT_DIRECTIVE_ENDIF)
++    {
++        if (state->depth != 0)
++        {
++            state->depth -= 1;
++        }
++        else
++        {
++            cursor->cur = after;
++            (void)front_line_empty(F, cursor);
++            front_guard_closed(F, file);
++            state->skipping = false;
++        }
++    }
++    else if (directive == FRONT_DIRECTIVE_ELSE || directive == FRONT_DIRECTIVE_ELIF)
++    {
++        if (((state->else_bits >> state->depth) & 1u) != 0)
++        {
++            front_bail(F, "a directive after its conditional's #else");
++        }
++        else if (directive == FRONT_DIRECTIVE_ELSE)
++        {
++            state->else_bits |= UINT64_C(1) << state->depth;
++        }
++        if (state->depth == 0 && file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
++        {
++            file->guard_state = BUSTER_FRONT_GUARD_NONE;
++        }
++        if (state->depth == 0 && !taken && !F->bailed)
++        {
++            cursor->cur = after;
++            const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
++            if (active)
++            {
++                front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
++                state->skipping = false;
++            }
++            else if (!F->bailed)
++            {
++                // An #elif that is false: the scan goes on from its line's end.
++                state->moved = true;
++            }
++        }
++    }
++    else if (directive == FRONT_DIRECTIVE_OTHER && state->depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
++    {
++        front_bail(F, "#elifdef or #elifndef");
++    }
++}
++
+ // The first mark of a skipped group at or after `q`, 64 bytes a step: a `#`, which a directive starts with; a `%:`,
+ // the digraph for one; with raw strings, an `R"` that may start one (after a word's letter it starts none, as in
+ // "INTEGER"; L, u, U and u8's 8 are a raw string's prefixes). At `end` or past it: there is none.
+@@ -4950,14 +5041,14 @@ static inline __attribute__((always_inline)) const uint8_t* front_skip_mark(cons
+ // The scan's state after a stretch of a skipped group that it passed without following (`from`, past the text's
+ // `start`, where no comment was open, to `at`): the start of a line at or before `at` that is a line's start for
+ // certain, the byte after a newline that no backslash splices, with no block comment open there. NULL when the bytes
+-// don't say (the scan then follows the stretch from `from` after all).
++// don't say (the scan then follows the stretch from `from` after all). `known`: `from` is such a line's start itself.
+ //
+ // The nearest comment edge before the line decides. After a `*/` no comment is open, whatever came before: one was
+ // open and ended there, or none was and none is; a string or a line comment that held the `*/` ends with its line.
+ // After a `/*` one may be open (not if a literal or a line comment holds it): the line asked about becomes that
+ // `/*`'s own, which the scan then reads. What the pairs' masks can't see says nothing: a `/` before a backslash
+ // (a splice may put a `*` after it), a `*/` whose `*` follows a `/` or a splice, a `*/` before a `*`.
+-static __attribute__((noinline)) const uint8_t* front_skip_line(const uint8_t* start, const uint8_t* from, const uint8_t* at)
++static __attribute__((noinline)) const uint8_t* front_skip_line(const uint8_t* start, const uint8_t* from, const uint8_t* at, const bool known)
+ {
+     const __m512i byte_newline = _mm512_set1_epi8('\n');
+     const __m512i byte_slash = _mm512_set1_epi8('/');
+@@ -5004,6 +5095,8 @@ static __attribute__((noinline)) const uint8_t* front_skip_line(const uint8_t* s
+         }
+         if (line == NULL)
+         {
++            // No newline between: the line is `from`'s own.
++            result = known ? from : NULL;
+             tries = 0;
+         }
+         else if (s > start && s[-1] == '\\')
+@@ -5082,6 +5175,31 @@ static __attribute__((noinline)) const uint8_t* front_skip_line(const uint8_t* s
+     return result;
+ }
+ 
++// The start of the line after the directive's at `at`, when that is a line's start for certain with no comment
++// open: the directive's line ends among the 64 bytes at `at`, has no backslash, and its last comment edge, if it has
++// one, is a `*/` (after which none is open, as front_skip_line has it); with raw strings, no `R"` is on it (the rest
++// of a skipped directive's line is text as any other, where a raw string may start and run on). NULL for any other
++// line.
++static inline const uint8_t* front_skip_simple_line(const uint8_t* at, const uint8_t* end, const bool raw_strings)
++{
++    const __m512i v = _mm512_loadu_si512(at);
++    const __m512i v1 = _mm512_loadu_si512(at + 1);
++    const uint64_t newline = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
++    const uint64_t below = _blsmsk_u64(newline) >> 1;   // (with no newline: every byte but the last)
++    const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
++    const uint64_t star = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
++    const uint64_t opens = slash & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('*')) & below;
++    const uint64_t closes = star & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('/')) & below;
++    const uint64_t backslash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) & below;
++    const uint64_t raws = raw_strings ? _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('R')) & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('"')) & below : 0;
++    // (A `/*/` opens a comment or ends one: its `*/` is no edge to go by. An edge is never the block's first byte, the `#`.)
++    const uint64_t edges = opens | closes;
++    const uint64_t top = edges != 0 ? UINT64_C(1) << (63u - (uint32_t)_lzcnt_u64(edges)) : 0;
++    const bool closed = edges == 0 || ((closes & top) != 0 && (opens & (top >> 1)) == 0);
++    const uint8_t* const next = at + _tzcnt_u64(newline) + 1;
++    return newline != 0 && (backslash | raws) == 0 && closed && next <= end ? next : NULL;
++}
++
+ // A group that isn't read, from the file's cursor: a scan for the lines that are directives and for the comments that
+ // could hide one, nothing else, 64 bytes a step. The comments are a mask (the prefix XOR of their opens and closes); a
+ // line's first token is where a carry from the line's start stops after the white space and comments it runs through;
+@@ -5109,42 +5227,68 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
+     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_SKIP);
+     const uint8_t* q = cursor->cur;
+     const uint8_t* const skip_from = q;
+-    uint64_t else_bits = else_seen ? 1u : 0u;   // bit d: the conditional d levels in has had its #else
+-    uint32_t depth = 0;
+-    bool skipping = true;
++    FrontSkipState state = { .else_bits = else_seen ? 1u : 0u, .depth = 0, .skipping = true, .moved = false };
+     FrontSkipCarry carry = { 0 };
+     // The scan starts after a directive's line: at its newline, or at the next line's first byte.
+     carry.fresh = q == cursor->start || q[-1] == '\n';
+     const uint8_t* hold = cursor->start;   // the scan follows every block up to here
+-    while (skipping && !F->bailed)
++    const uint8_t* known = NULL;           // a line's start for certain, with no comment open: where the scan is, or NULL
++    while (state.skipping && !F->bailed)
+     {
+         // A quiet stretch: with no comment open, the blocks up to the next mark are passed without being followed,
+         // and the state at the mark's line is read off the bytes before it (front_skip_line). Of sqlite3.c's 55,315
+-        // skipped blocks 48,495 have no mark.
++        // skipped blocks 48,495 have no mark. A mark that is a directive on a line of its own is read there and
++        // then, and the scan goes on from the next line; any other is the scan's from its line's start.
+         // (A comment whose edge or end reaches into the block is open by its carry too.)
++        bool read = false;
+         if (q < end && q > hold && carry.in_comment == 0)
+         {
+             const uint8_t* const mark = front_skip_mark(F, cursor, q, raw_strings);
+-            if (mark - q >= 64)
+-            {
+-                const uint8_t* const line = mark < end ? front_skip_line(cursor->start, q, mark) : NULL;
+-                hold = mark < end ? mark : end;
+-                BUSTER_FRONT_COUNT(line != NULL ? 31 : 32, 1);
+-                BUSTER_FRONT_COUNT(33, (uint64_t)(mark - q) >> 6);
+-                if (line != NULL)
++            const uint8_t* const line = mark >= end ? NULL : mark == q && known == q ? q : front_skip_line(cursor->start, q, mark, known == q);
++            hold = mark < end ? mark : end;
++            BUSTER_FRONT_COUNT(line != NULL ? 31 : 32, 1);
++            BUSTER_FRONT_COUNT(33, (uint64_t)(mark - q) >> 6);
++            if (line != NULL)
++            {
++                const uint8_t* blank = line;
++                while (blank < mark && front_is_blank(*blank))
+                 {
+-                    q = line;
+-                    memset(&carry, 0, sizeof(carry));
+-                    carry.fresh = 1;
++                    blank += 1;
++                }
++                const uint8_t* const next = blank == mark && *mark == '#' ? front_skip_simple_line(mark, end, raw_strings) : NULL;
++                memset(&carry, 0, sizeof(carry));
++                carry.fresh = 1;
++                q = line;
++                known = line;
++                if (next != NULL)
++                {
++                    BUSTER_FRONT_COUNT(21, 1);
++                    BUSTER_FRONT_COUNT(34, 1);
++                    front_skip_directive(F, file, &state, mark, taken);
++                    read = true;
++                    q = next;
++                    known = next;
++                    if (!state.skipping || F->bailed || state.moved)
++                    {
++                        // The scan's end, or an #elif that is false: on from its line's end.
++                        state.moved = false;
++                        q = cursor->cur;
++                        carry.fresh = q[-1] == '\n';
++                    }
+                 }
+             }
+         }
+-        if (q >= end)
++        if (read)
++        {
++            // (The directive's line is behind the scan.)
++        }
++        else if (q >= end)
+         {
+             front_bail(F, "a conditional without its #endif");
+         }
+         else
+         {
++            known = NULL;
+             const __m512i v = _mm512_loadu_si512(q);
+             const __m512i v1 = _mm512_loadu_si512(q + 1);
+             const uint64_t slash = _mm512_cmpeq_epi8_mask(v, byte_slash);
+@@ -5224,94 +5368,21 @@ static void front_skip(TapeFront* F, FrontFile* file, bool taken, bool else_seen
+                     cursor->comment_end = q + (63u - (uint32_t)_lzcnt_u64(ended)) + 2u;
+                 }
+                 uint64_t lines = directives & below;
+-                bool moved = false;   // a directive's line was read: the scan goes on from its end
+-                while (lines != 0 && skipping && !F->bailed)
++                while (lines != 0 && state.skipping && !F->bailed)
+                 {
+                     const uint8_t* const at = q + _tzcnt_u64(lines);
+                     lines &= lines - 1u;
+                     BUSTER_FRONT_COUNT(21, 1);
+-                    // Only a conditional's directive matters here, and its name starts with `i` or `e` (or after a
+-                    // splice): most of a skipped group's directives are #define, passed at their first letter.
+-                    const uint8_t* word = at + 1;
+-                    while (front_is_blank(*word))
+-                    {
+-                        word += 1;
+-                    }
+-                    const uint8_t* after = at;
+-                    const FrontDirective directive = *word == 'i' || *word == 'e' || *word == '\\' ? front_directive_name(at, &after) : FRONT_DIRECTIVE_NULL;
+-                    if (*after == '\\' && (after[1] == '\n' || after[1] == '\r'))
+-                    {
+-                        // (A name that goes on after a splice is clang's whole name.)
+-                        front_bail(F, "a line splice inside a token");
+-                    }
+-                    else if (directive == FRONT_DIRECTIVE_IF || directive == FRONT_DIRECTIVE_IFDEF || directive == FRONT_DIRECTIVE_IFNDEF)
+-                    {
+-                        depth += 1;
+-                        if (depth >= BUSTER_FRONT_SKIP_DEPTH)
+-                        {
+-                            front_bail(F, "conditionals nested too deep");
+-                        }
+-                        else
+-                        {
+-                            else_bits &= ~(UINT64_C(1) << depth);
+-                        }
+-                    }
+-                    else if (directive == FRONT_DIRECTIVE_ENDIF)
+-                    {
+-                        if (depth != 0)
+-                        {
+-                            depth -= 1;
+-                        }
+-                        else
+-                        {
+-                            cursor->cur = after;
+-                            (void)front_line_empty(F, cursor);
+-                            front_guard_closed(F, file);
+-                            skipping = false;
+-                        }
+-                    }
+-                    else if (directive == FRONT_DIRECTIVE_ELSE || directive == FRONT_DIRECTIVE_ELIF)
+-                    {
+-                        if (((else_bits >> depth) & 1u) != 0)
+-                        {
+-                            front_bail(F, "a directive after its conditional's #else");
+-                        }
+-                        else if (directive == FRONT_DIRECTIVE_ELSE)
+-                        {
+-                            else_bits |= UINT64_C(1) << depth;
+-                        }
+-                        if (depth == 0 && file->guard_state == BUSTER_FRONT_GUARD_OPEN && F->conditional_count + 1u == file->guard_depth)
+-                        {
+-                            file->guard_state = BUSTER_FRONT_GUARD_NONE;
+-                        }
+-                        if (depth == 0 && !taken && !F->bailed)
+-                        {
+-                            cursor->cur = after;
+-                            const bool active = directive == FRONT_DIRECTIVE_ELSE ? front_line_empty(F, cursor) : front_condition(F, cursor, (uint32_t)(at - F->text));
+-                            if (active)
+-                            {
+-                                front_conditional_push(F, directive == FRONT_DIRECTIVE_ELSE);
+-                                skipping = false;
+-                            }
+-                            else if (!F->bailed)
+-                            {
+-                                // An #elif that is false: the scan goes on from its line's end.
+-                                moved = true;
+-                                lines = 0;
+-                            }
+-                        }
+-                    }
+-                    else if (directive == FRONT_DIRECTIVE_OTHER && depth == 0 && after - at >= 8 && (memcmp(after - 7, "elifdef", 7) == 0 || memcmp(after - 8, "elifndef", 8) == 0))
+-                    {
+-                        front_bail(F, "#elifdef or #elifndef");
+-                    }
++                    front_skip_directive(F, file, &state, at, taken);
++                    lines = state.moved ? 0 : lines;
+                 }
+-                if (!skipping || F->bailed)
++                if (!state.skipping || F->bailed)
+                 {
+                     q = cursor->cur;
+                 }
+-                else if (moved)
++                else if (state.moved)
+                 {
++                    state.moved = false;
+                     q = cursor->cur;
+                     memset(&carry, 0, sizeof(carry));
+                     carry.fresh = q[-1] == '\n';

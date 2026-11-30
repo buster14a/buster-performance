@@ -420,6 +420,10 @@ cycles are a rough reading and the instructions an exact one):
   to hide. `annotate-gen-w0.log`: the expression loop's time is at its handlers' first instructions (after a jump
   guessed wrong) and at the members' lookup.
 - **Not landed.** A wide path that pays must do a plain statement in a third of 715 instructions.
+- **The two sweeps** (`sweep-v.log`, `sweep-u.log`; eight placements, 16 readings a build): the base 64.232 M user
+  cycles and the lean wide statements (w3) 65.611 M, 1.38 M more on 1.20 M more instructions with the mispredictions
+  equal (775.0 K and 774.3 K); the base 64.324 M and the bindings' prefetch (p1) 64.393 M, on 0.88 M more
+  instructions.
 - **Templates, counted and not built** (`templates-census.txt`): a statement's code kept as a template (its bytes
   with the places of each name's displacement and each symbol) and copied when a statement with the same key comes
   again would be 40 to 60 instructions a hit. With a key that is certainly right, 25% of the expression
@@ -427,6 +431,78 @@ cycles are a rough reading and the instructions an exact one):
   could have, 51% and 40%. At the loose end that is some 10 M instructions saved for 3.4 M of keys and 0.9 M of
   copies, about 2 M cycles with the mispredictions it spares, and it needs every place a statement's code depends
   on found exactly. Not worth its risk.
+
+## Skipped groups, passed without being followed (landed: buster#3769)
+
+`results/quiet/`. The owner's "keep optimizing the recommended way" (the front and the kernel, by changes that keep
+the tokens and the objects). Buster `9eb915459` over main `568d0ba38` (the tape path's sources of `dc92d31ae`).
+
+**What was counted first** (the front's harness in the session's container, on its copy of the corpus, whose headers
+give 13 tokens fewer than the 9700X's; `census-main.txt`): of `sqlite3.c`'s 55,340 skipped blocks, 11,170 are passed
+inside a comment, 19,923 hold no mark of the scan's, and 24,203 take every mask; 48,495 of the 55,340 hold no `#`,
+no `%:` and no `R"` that could start a raw string, 17,402 of them among the ones that take every mask. Also counted:
+the names that leave their pair of slots in the lexer are 20,452 a compile, of which 11,767 are first sights, 6,593
+are found in the probe after the pair (426 names, `yymsp` and `minor` 1,778 of them) and 2,092 are names of more
+than 16 bytes that share their first 16 with another (`sqlite3VdbeAddOp1` to `4`): moving a found name into its pair
+was sized at 0.2 M cycles and not built.
+
+**The builds** (each the tape path's sources; `scripts/skip-direct-directives.patch` and
+`scripts/directive-runs.patch` are the two not kept, over k2):
+
+| build | sources |
+| --- | --- |
+| m0, n0 | main `dc92d31ae` |
+| k1 | the quiet stretches and the two misses' fixes, before the proof's byte walks were bounded by the text's start |
+| k2, j2 | buster `9eb915459`: k1, a comment's rest of a directive's line without the line's lexer, `#undef`'s name read as `#ifdef`'s |
+| k3 | k2 and a directive read at its mark (`skip-direct-directives.patch`) |
+| k4, j4 | k2 and the directive lines' byte loops as 64-byte runs, a directive's name looked up whole (`directive-runs.patch`) |
+| k5 | k2 and the huge spans taken as every mapping gets them where the system's mode is `always` (below) |
+
+**Sweeps** (`sweep-x.log`, `sweep-y.log`, `sweep-q.log`, eight placements, 16 readings a build; three ran at once
+with other sessions' work on the machine, which is why some placements' highest readings stand apart):
+
+| sweep | build | user cycles, mean (least to most) | instructions | mispredicted |
+| --- | --- | ---: | ---: | ---: |
+| x | m0 | 64.470 M (63.858 to 66.218) | 161.361 M | 774.7 K |
+| x | k1 | 63.256 M (62.678 to 66.082) | 157.716 M | 759.3 K |
+| y | n0 | 64.125 M (63.837 to 65.407) | 161.361 M | 774.6 K |
+| y | k2 | 62.869 M (62.469 to 63.706) | 157.334 M | 757.9 K |
+| q | j2 | 62.946 M (62.416 to 63.686) | 157.334 M | 757.6 K |
+| q | j4 | 62.982 M (62.661 to 63.567) | 156.356 M | 734.3 K |
+
+- **k2 is 1.26 M cycles under main, 2.0%** (k1 1.21 M): 4.03 M instructions and 16.7 K mispredictions fewer.
+  `census-quiet.txt`: the masks follow 8,476 blocks, 46,376 are passed in 2,258 stretches, 19 stretches don't
+  settle; the line's lexer is called 3,331 times where it was 4,368. `prof-k2.log`: `front_skip` 2.39% of the
+  compile's cycles (4.60% at main), `front_lex_text` 20.69%, the front 47.6% and the generator 49.6%.
+- **k3** (`stat-k3.log`, one placement): the masks follow 1,504 blocks and 8,334 of 9,310 directives are read at
+  their marks; 157.156 M instructions, 0.18 M fewer than k2, the mispredictions and the cycles k2's. A proof of the
+  state for each directive costs what the block's masks did. Not kept.
+- **k4**: 0.98 M instructions and 23.3 K mispredictions fewer than k2, and 0.04 M cycles more. The mispredictions it
+  removes are short byte loops' exits and a chain of compares on a word's length, a few instructions of wrong path
+  each. Not kept.
+
+**The fuzzer and its faults.** `scripts/quietfuzz.py`: units of `#if 0`, a stretch of random text with no `#`
+(comment edges, literals, line comments, splices, the bytes that make marks), a line that is an `#else` or isn't, a
+declaration that shows which, a comment's end and the `#endif`; clang's tokens through the front's oracle.
+`fuzz.txt`: seven runs' tallies, 3,100 units, none differs (the runs after the fixes; about a third end the same
+as clang's, the rest are refused by one or both). Two units of the first runs differed **on main**: the two misses
+the pull request fixes (a `/` as a block's last byte before a splice and a `*`; an `R` as the last byte of a block
+without a mark, before a quote). `scripts/quiet-faults.py` plants a fault in a check and builds the harness;
+`faults.txt`: of 21 planted in the first round the fuzzer found 12 in 500 units each; `scripts/quietcases.py`, 89
+directed units with the status each must have, finds every fault that changes a token (one fault left only makes a
+stretch not settle: slower, the same tokens). Two checks that no fault could show were removed (a carry that an
+open comment's carry implies; a case that the scan's eligibility excludes).
+
+**The kernel, with the machine's memory in pieces** (`kern-k2.log`, 01:01 UTC on 2026-11-30; `/proc/buddyinfo` had
+one free block of 2 MB and none larger, 51 GB of 64 in the page cache): the tape path's compile spent 10.57 M
+cycles in the kernel where it has 5.1 M, with 1,312 page faults for 926 and `isolate_migratepages_block`,
+`free_pcppages_bulk`, `__rmqueue_pcplist` and `set_pfnblock_bit` at the top of the kernel's profile. The spans
+that ask for huge pages (`MADV_HUGEPAGE`) make each fault wait for a compaction that fails, and are then faulted in
+as base pages. `prod-9eb915459.log`, `prod-9eb915459-b.log`: the product's turns that hour read 63.2 to 64.6 M user
+cycles and 5.3 to 8.9 M in the kernel. k5 maps such a span afresh and asks for nothing where the system's mode is
+`always`, so that a fault takes a huge page when one is at hand and a base page at once when none is;
+`stat-k5.log`, taken when the machine had huge pages again, reads k2 and k5 alike (926 faults, 5.0 to 5.7 M and
+5.1 M). `scripts/fragwatch.sh` waits for the pieces to come back and reads both.
 
 ## The product
 
