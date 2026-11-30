@@ -89,4 +89,19 @@ At x86-64, `main` and `cand` are the same code, and the rows match within 0.01.
 
 `full/r3-one-layout/` holds the 8 KB harness at one layout: one binary per variant, three rounds, under the lock. The 19-loop geometric means over clang are 1.2883 (`main`) and 1.3053 (`cand`) at znver5, and 1.9867 and 1.9928 at x86-64. The issue's targets are 1.32 and 2.04. All outputs agree with clang's.
 
-`cand`'s 1.3% over `main` at znver5 is `scale_u8`, at 1.62 times `main` (0.024 against 0.015 ns an element). `main`'s vector loop starts on a 64-byte boundary in its binary (0x403380). `cand`'s starts 18 bytes into a line and crosses into the next, because its shorter entry moves the loop up. Their instructions are the same. A sweep with the kernels' object at 0, 16, 32 and 48 bytes past a 64-byte boundary (`full/run-full5.sh`) is running; its results follow.
+`cand`'s 1.3% over `main` at znver5 is `scale_u8`, at 1.62 times `main` (0.024 against 0.015 ns an element). `main`'s vector loop starts on a 64-byte boundary in its binary (0x403380). `cand`'s starts 18 bytes into a line and crosses into the next, because its shorter entry moves the loop up. Their instructions are the same. `full/run-full5.sh` sweeps the placements (`full/placements.tar.xz`). It puts the kernels' object at 0, 16, 32 and 48 bytes past a 64-byte boundary, so each kernel sees four residues, for `main`, `cand` and clang at both targets. That is three rounds of 24 images, each image one locked run. Every output agrees with clang's.
+
+The 19-loop geometric means at each placement:
+
+| znver5 | 0 | 16 | 32 | 48 |
+| --- | ---: | ---: | ---: | ---: |
+| `main` / clang | 1.2836 | 1.2967 | 1.2870 | 1.2863 |
+| `cand` / clang | 1.3105 | 1.2806 | 1.2882 | 1.3180 |
+| `cand` / `main` | 1.0209 | 0.9876 | 1.0009 | 1.0247 |
+
+`scale_u8`'s `cand` / `main` is 1.081, 0.938, 0.932 and 1.597 at the four placements. With each kernel's time taken as its median over the placements, the means are:
+
+- znver5: `main` / clang 1.2890, `cand` / clang 1.2775, `cand` / `main` 0.991.
+- x86-64: `main` / clang 2.0007, `cand` / clang 2.0038. There the two are the same code, and `cand` / `main` is 1.0002–1.0034 at each placement.
+
+At x86-64, `main` and `cand` alike are above the issue's 2.04 at placements 0 and 32 (2.044 and 2.047): the issue's figure came from one layout.
