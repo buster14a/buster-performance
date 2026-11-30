@@ -502,7 +502,15 @@ as base pages. `prod-9eb915459.log`, `prod-9eb915459-b.log`: the product's turns
 cycles and 5.3 to 8.9 M in the kernel. k5 maps such a span afresh and asks for nothing where the system's mode is
 `always`, so that a fault takes a huge page when one is at hand and a base page at once when none is;
 `stat-k5.log`, taken when the machine had huge pages again, reads k2 and k5 alike (926 faults, 5.0 to 5.7 M and
-5.1 M). `scripts/fragwatch.sh` waits for the pieces to come back and reads both.
+5.1 M). `scripts/fragwatch.sh` waits for the pieces to come back and reads both; `fragwatch.log`: twice it saw one
+free block, and by the time it held the lock (a CI job had it) the machine had 45 and then 6, so both readings are
+of the ordinary state: 926 faults and 4.9 to 5.4 M in the kernel for either build. What k5 costs when no huge page
+is to be had and nobody waits is bounded from above by a compile with huge pages off for its process
+(`scripts/nothp.c`, `nothp.sh`; `nothp.log`): 2,729 faults, 7.40 to 7.45 M cycles in the kernel and 64.2 to 64.3 M
+in user mode (1.4 M more than with huge pages: the identifier table's and the heap's addresses miss the TLB),
+13.0 ms where the compile is 12.34 ms with huge pages and was 13.74 ms when it waited for them and got few
+(64.35 M and 10.57 M). `scripts/huge-way.patch` is k5 with its test (`test-tape` compiles each program both ways
+whatever the system's mode, and the generated unit once each way: the objects must be the same bytes).
 
 ## The product
 
