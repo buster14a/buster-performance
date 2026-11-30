@@ -29,3 +29,10 @@ distinguish layout or noise from a repeatable difference.
 A fused AVX-512 cleaner cleared 1,357 of 1,760 timing cells. It matched the
 existing cleaner on the guarded differential cases but lost on short
 widths and raw-string shapes. The cleaner still handles genuine splices.
+
+The controlled eleven-round repeat reported changes in median wall time
+and user cycles of +0.637% and +0.241% for Lua, +0.768% and +0.362% for
+SQLite, and −0.181% and −0.064% for musl. These changes are inside the
+observed same-binary ranges. Retired instructions changed by +0.021%,
+−0.010% and −0.049%, respectively. The broader isolated timing misses
+remain.
