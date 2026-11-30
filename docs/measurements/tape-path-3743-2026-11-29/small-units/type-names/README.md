@@ -59,6 +59,13 @@ sweep of eight placements of the tape harness (`results/sweep`, 16 readings a bu
 (62.997 to 63.816), 157.661 M instructions; the change 63.254 M (62.933 to 63.520), 157.691 M. The same cycles;
 30 K instructions more.
 
+**Merged with the tape path's `-g`** (buster#3810, which landed first and took the pull request out of the merge
+queue): `results/prod-f21383c3c.log` and `prod-type-names-2.log`, `scripts/chain-tn3.sh`. `main` at `f21383c3c`
+157,608,794 instructions and 63.19 to 63.27 M user cycles; the branch merged with it 157,631,254 and 63.42 to
+63.53 M at its one placement. The same 22 K as before the merge: the generator alone reads 217,074,239 for `main`
+and 217,096,742 merged. (The count is taken again after every merge since
+[`long double`'s](../long-double/README.md), where two changes that each cost nothing cost 332 K together.)
+
 ## Where the 30 K instructions are
 
 The generator alone on `sqlite3.c`'s tokens under callgrind: 217,074,216 at the head.
