@@ -6,6 +6,8 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cc -std=c17 -O2 -Wall -Wextra -Werror "$here/observe.c" -o "$work/observe"
+cc -std=c17 -O2 -Wall -Wextra -Werror "$here/observe_test.c" -o "$work/observe-test"
+cc -std=c17 -O2 -Wall -Wextra -Werror "$here/scenario_test.c" -o "$work/scenario-test"
 cd -- "$work"
 export NINJA_STATUS='buster-edge %f/%t '
 
@@ -34,7 +36,7 @@ buster-edge 3/4 : && /tools/clang main.o part.o -o Release/compiler.link && :
 buster-edge 4/4 cd /build && cmake -DBAKE=1 -DOUTPUT=/build/Release/compiler -P /source/cmake/BusterPostLink.cmake
 LOG
 "$work/observe" inspect commands.log > work.tsv
-for record in $'compiles\t2' $'links\t1' $'post_links\t1' $'bakes\t1' \
+for record in $'compiler_invocations\t3' $'compiles\t2' $'compile_and_links\t0' $'links\t1' $'post_links\t1' $'bakes\t1' \
     $'compile_output\tRelease/object path.c.o' $'compile_output\tpart.o'; do
     grep -Fx "$record" work.tsv
 done
@@ -62,7 +64,10 @@ awk -F '\t' 'NR == 2 { good = ($1 == 7 && $2 >= 0 && $3 >= 0 && $4 >= 0 && $5 >=
     END { exit !good }' usage.tsv
 bash "$here/run.sh" profile author > author
 bash "$here/run.sh" profile nightly > nightly
-grep -Fx 'clean-unity' author
-grep -Fx 'checker-shared' nightly
-test -z "$(comm -23 <(sort -u author) <(sort -u nightly))"
+printf '%s\n' clean-unity no-op leaf checker-private > author.expected
+printf '%s\n' clean-unity no-op leaf shared-header checker-private checker-shared generated-input build-option link-input > nightly.expected
+cmp author.expected author
+cmp nightly.expected nightly
+"$work/observe-test" "$work/observe"
+"$work/scenario-test" "$here/run.sh"
 printf 'Build scenario observer and profiles passed\n'
