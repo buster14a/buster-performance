@@ -1,0 +1,129 @@
+diff --git a/src/buster/compiler/ir_optimize_memory.c b/src/buster/compiler/ir_optimize_memory.c
+index 1bbe8ef9..6716fd11 100644
+--- a/src/buster/compiler/ir_optimize_memory.c
++++ b/src/buster/compiler/ir_optimize_memory.c
+@@ -950,6 +950,21 @@ static __attribute__((noinline)) uint32_t ir_memory_walk(IrMemoryWork* m, IrMemo
+     return forwarded;
+ }
+ 
++// EXPERIMENT (#2826, not for commit): stop points by BUSTER_MEMORY_POLICY: 1 after the forward column, 4 after the
++// keys, 8 after the clear entries; 2 makes the forward column only where the walk forwards something.
++static uint32_t ir_memory_policy(void)
++{
++    static int read = 0;
++    static uint32_t policy = 0;
++    if (!read)
++    {
++        const char* text = getenv("BUSTER_MEMORY_POLICY");
++        policy = text != NULL ? (uint32_t)strtoul(text, NULL, 0) : 0;
++        read = 1;
++    }
++    return policy;
++}
++
+ // Value numbering with memory on the optimizer's work, after SCCP and the identities: the loads it forwards go to
+ // work->forward (made here where the identities made none), their number to `forwarded`. Its other columns are scratch's
+ // and go before it returns. A function with no load or a single access stops after the scan, one whose every key is one
+@@ -962,7 +977,17 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+     bool ok = true;
+     // The identities' forwards (#2554), which may name a load this pass forwards: then the forwards are resolved again.
+     const bool identities = work->forward != 0;
+-    if (work->forward == 0 && n != 0)
++    const uint32_t policy = ir_memory_policy();
++    if ((policy & 1) != 0 && work->forward == 0 && n != 0)
++    {
++        work->forward = ir_memory_push(scratch, n, sizeof(uint32_t), &ok);
++        if (ok)
++        {
++            memset(work->forward, 0xff, (uint64_t)n * sizeof(uint32_t));
++        }
++        return ok;
++    }
++    if ((policy & 2) == 0 && work->forward == 0 && n != 0)
+     {
+         work->forward = ir_memory_push(scratch, n, sizeof(uint32_t), &ok);
+         if (ok)
+@@ -971,6 +996,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         }
+     }
+     const uint64_t mark = scratch->length;
++    uint64_t n_kept_mark = mark;
+     IrMemoryWork m = { .ir = work };
+     // The compressed lists are stored 64 bytes at a time past their counts: room for a whole vector past the last.
+     m.events = ir_memory_push(scratch, (uint64_t)n + 16, sizeof(uint32_t), &ok);
+@@ -1048,6 +1074,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         accesses = ir_memory_keys(&m, heads, key_heads, symbols, buckets - 1, &narrowed, &crowded);
+         // Where every key is one access's and no byte or word load may take an extension, no load has a source.
+         live = m.key_count < accesses || narrowed;
++        live = live && (policy & 4) == 0;
+         m.key_overlapped[m.key_count] = 0;
+         ok = !live || !crowded || ir_memory_overlaps(&m, scratch);
+     }
+@@ -1064,10 +1091,38 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+             entries[key] = (IrMemoryEntry){ .epoch = UINT32_MAX };
+         }
+         ok = ir_memory_clear(&m, scratch);
++        live = live && (policy & 8) == 0;
+     }
+     if (ok && live)
+     {
+-        *forwarded += ir_memory_walk(&m, entries, class_counts, family_counts, undo, frames);
++        // Policy 2: the forward column made here, above the pass's columns, and moved below them if the walk forwards.
++        uint32_t* made = 0;
++        if ((policy & 2) != 0 && work->forward == 0)
++        {
++            made = ir_memory_push(scratch, n, sizeof(uint32_t), &ok);
++            if (made != 0)
++            {
++                memset(made, 0xff, (uint64_t)n * sizeof(uint32_t));
++                work->forward = made;
++            }
++        }
++        const uint32_t walked = ok ? ir_memory_walk(&m, entries, class_counts, family_counts, undo, frames) : 0;
++        *forwarded += walked;
++        if (made != 0)
++        {
++            arena_pop_to(scratch, mark);
++            work->forward = 0;
++            if (walked != 0)
++            {
++                uint32_t* kept = ir_memory_push(scratch, n, sizeof(uint32_t), &ok);
++                if (kept != 0)
++                {
++                    memmove(kept, made, (uint64_t)n * sizeof(uint32_t));
++                    work->forward = kept;
++                }
++            }
++            n_kept_mark = scratch->length;
++        }
+         // An identity's operand may be a load forwarded since: each forward names a value that isn't forwarded.
+         for (uint32_t i = 0; identities && i < n; i += 1)
+         {
+@@ -1079,6 +1134,6 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+             work->forward[i] = root;
+         }
+     }
+-    arena_pop_to(scratch, mark);
++    arena_pop_to(scratch, n_kept_mark);
+     return ok;
+ }
+diff --git a/src/buster/compiler/main.c b/src/buster/compiler/main.c
+index 56051c59..528fc8ff 100644
+--- a/src/buster/compiler/main.c
++++ b/src/buster/compiler/main.c
+@@ -2833,6 +2833,15 @@ void* __wrap___deregister_frame_info(const void* begin)
+ 
+ int main(int argc, char** argv)
+ {
++    // EXPERIMENT (#2826, not for commit): --tier1-memory-policy=N sets BUSTER_MEMORY_POLICY and stands for --tier1-passes=+memory.
++    for (int k = 1; argc > 1 && strncmp(argv[1], "measure-", 8) != 0 && strcmp(argv[1], "time-runs") != 0 && k < argc; k += 1)
++    {
++        if (strncmp(argv[k], "--tier1-memory-policy=", 22) == 0)
++        {
++            setenv("BUSTER_MEMORY_POLICY", argv[k] + 22, 1);
++            argv[k] = "--tier1-passes=+memory";
++        }
++    }
+     int result;
+ #if BUSTER_FUZZ_AVAILABLE
+     // The no-main engine takes over before normal command dispatch. Keep its
