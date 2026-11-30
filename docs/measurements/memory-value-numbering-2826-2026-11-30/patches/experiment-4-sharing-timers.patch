@@ -1,0 +1,392 @@
+diff --git a/src/buster/compiler/ir_optimize_memory.c b/src/buster/compiler/ir_optimize_memory.c
+index 0da40da4..ac01baf0 100644
+--- a/src/buster/compiler/ir_optimize_memory.c
++++ b/src/buster/compiler/ir_optimize_memory.c
+@@ -174,6 +174,7 @@ struct IrMemoryWork
+     // private: no path from its immediate dominator's end to its start writes that memory).
+     uint8_t* dirty;
+     uint8_t* clear;
++    uint8_t* gained;
+ };
+ 
+ // Scratch columns that are written whole before they're read: unlike ir_allocate, not zeroed.
+@@ -969,6 +970,149 @@ static uint32_t ir_memory_narrow_load(const IrMemoryWork* m, uint32_t load, uint
+     return value;
+ }
+ 
++static bool ir_memory_pure(uint8_t op)
++{
++    return (op >= IR_COPY && op <= IR_PTRTOINT) || op == IR_ADDRESS || op == IR_LOAD;
++}
++
++// EXPERIMENT (#2826): whether `w` reaches an instruction that isn't pure (a store, a call, a branch) within a few
++// levels of users, as dead-code removal would keep it; past the bound it is taken as kept.
++static bool ir_memory_kept_value(const IrOptimizeWork* work, uint32_t w)
++{
++    const IrUses* u = &work->uses;
++    uint32_t stack[16];
++    uint32_t depth[16];
++    uint32_t count = 1;
++    bool kept = false;
++    stack[0] = w;
++    depth[0] = 0;
++    while (!kept && count != 0)
++    {
++        count -= 1;
++        const uint32_t v = stack[count];
++        const uint32_t level = depth[count];
++        if (!ir_memory_pure(work->function->op[v]) || level >= 4)
++        {
++            kept = true;
++        }
++        for (uint32_t k = u->offsets[v]; !kept && k < u->offsets[(uint64_t)v + 1]; k += 1)
++        {
++            if (count == 16)
++            {
++                kept = true;
++            }
++            else
++            {
++                stack[count] = u->uses[k].instruction;
++                depth[count] = level + 1;
++                count += 1;
++            }
++        }
++    }
++    return kept;
++}
++
++// EXPERIMENT (#2826): the one user of `v` that dead-code removal and the identities leave, or BUSTER_IR_NONE.
++static uint32_t ir_memory_one_user(const IrOptimizeWork* work, uint32_t v)
++{
++    const IrUses* u = &work->uses;
++    uint32_t user = BUSTER_IR_NONE;
++    uint32_t count = 0;
++    for (uint32_t k = u->offsets[v]; k < u->offsets[(uint64_t)v + 1]; k += 1)
++    {
++        const uint32_t w = u->uses[k].instruction;
++        if ((work->forward == NULL || work->forward[w] == BUSTER_IR_NONE) && ir_memory_kept_value(work, w))
++        {
++            count += user != w ? 1u : 0u;
++            user = w;
++        }
++    }
++    return count == 1 ? user : BUSTER_IR_NONE;
++}
++
++// EXPERIMENT (#2826): whether Tier 1 would fold load `s` into its one consumer in its block: a comparison or a binary
++// operation, or a comparison through one extension of one use.
++static bool ir_memory_folded(const IrOptimizeWork* work, uint32_t s)
++{
++    const IrFunction* f = work->function;
++    bool folded = false;
++    if (work->uses.offsets != NULL)
++    {
++        const uint32_t block = work->cfg.instruction_blocks[s];
++        uint32_t user = ir_memory_one_user(work, s);
++        uint32_t op = user != BUSTER_IR_NONE ? f->op[user] : IR_INVALID;
++        if (op == IR_ZEXT || op == IR_SEXT)
++        {
++            // movzx or movsx: the extension is the load.
++            folded = true;
++        }
++        else
++        {
++            folded = op == IR_ICMP || op == IR_ADD || op == IR_SUB || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_MUL || op == IR_FADD ||
++                     op == IR_FSUB || op == IR_FMUL || op == IR_FDIV || op == IR_FCMP;
++        }
++        folded = folded && work->cfg.instruction_blocks[user] == block;
++    }
++    return folded;
++}
++
++static uint32_t ir_memory_policy(void)
++{
++    static int read = 0;
++    static uint32_t policy = 0;
++    if (!read)
++    {
++        const char* text = getenv("BUSTER_MEMORY_POLICY");
++        policy = text != NULL ? (uint32_t)strtoul(text, NULL, 0) : 0;
++        read = 1;
++    }
++    return policy;
++}
++
++// EXPERIMENT (#2826): a forwarded load's extensions take its value's equal extension where one dominates them, so that
++// one extension (a movzx or movsx of the value's load) serves both and no copy is made of a second one.
++static uint32_t ir_memory_share_extensions(IrMemoryWork* m)
++{
++    IrOptimizeWork* work = m->ir;
++    const IrFunction* f = work->function;
++    const IrUses* u = &work->uses;
++    const uint32_t* enter = work->dominators.preorder;
++    const uint32_t* leave = work->dominators.subtree_end;
++    const uint32_t* blocks = work->cfg.instruction_blocks;
++    uint32_t shared = 0;
++    for (uint32_t access = 0; u->offsets != NULL && access < m->access_count; access += 1)
++    {
++        const uint32_t load = m->accesses[access];
++        const uint32_t value = f->op[load] == IR_LOAD ? work->forward[load] : BUSTER_IR_NONE;
++        for (uint32_t k = value != BUSTER_IR_NONE ? u->offsets[load] : 0; value != BUSTER_IR_NONE && k < u->offsets[(uint64_t)load + 1]; k += 1)
++        {
++            const uint32_t user = u->uses[k].instruction;
++            const uint8_t op = f->op[user];
++            if ((op == IR_ZEXT || op == IR_SEXT || op == IR_TRUNC) && work->forward[user] == BUSTER_IR_NONE)
++            {
++                uint32_t found = BUSTER_IR_NONE;
++                for (uint32_t q = u->offsets[value]; found == BUSTER_IR_NONE && q < u->offsets[(uint64_t)value + 1]; q += 1)
++                {
++                    const uint32_t other = u->uses[q].instruction;
++                    const uint32_t a = blocks[other];
++                    const uint32_t b = blocks[user];
++                    const bool dominates = a == b ? other < user : leave[a] != 0 && leave[b] != 0 && enter[a] <= enter[b] && leave[b] <= leave[a];
++                    if (other != user && f->op[other] == op && f->type[other] == f->type[user] && work->forward[other] == BUSTER_IR_NONE && dominates)
++                    {
++                        found = other;
++                    }
++                }
++                if (found != BUSTER_IR_NONE)
++                {
++                    work->forward[user] = found;
++                    shared += 1;
++                }
++            }
++        }
++    }
++    return shared;
++}
++
+ // The decision: the dominator tree in preorder, each block's events in order (`access_first[b]` the first of block b's
+ // accesses among them). A write adds to general memory's
+ // count, a marker to its slot's class's (or general memory's), a store to its class's and its family's and enters its
+@@ -986,6 +1130,9 @@ static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t
+     IrOptimizeWork* work = m->ir;
+     const IrFunction* f = work->function;
+     const Dominators* d = &work->dominators;
++    const uint32_t policy = ir_memory_policy();
++    uint8_t* gained = m->gained;
++
+     // These columns and their sizes are fixed during the walk. Only the entries, counts and optimizer forwards change.
+     const uint32_t* const tree_offsets = d->tree_offsets;
+     const uint32_t* const tree_children = d->tree_children;
+@@ -1060,7 +1207,42 @@ static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t
+                         const uint32_t writes = class_counts[class] - entry.class_count;
+                         taken = key_overlapped[key] != 0 ? writes == 0 : writes == family_counts[family] - entry.family_count;
+                     }
++                    if (taken && (policy & 4) != 0)
++                    {
++                        const uint32_t sv = entry.value;
++                        const uint32_t uc = work->uses.offsets != NULL ? work->uses.offsets[sv + 1] - work->uses.offsets[sv] : 99;
++                        fprintf(stderr, "fwd load %u <- %u op %u uses %u blocks %u %u fw %u %u %u %u", i, sv, f->op[sv], uc, work->cfg.instruction_blocks[sv], block, work->forward ? work->forward[12] : 7, work->forward ? work->forward[15] : 7, work->forward ? work->forward[20] : 7, work->forward ? work->forward[23] : 7);
++                        for (uint32_t q = 0; uc != 99 && q < uc; q += 1)
++                        {
++                            const uint32_t us = work->uses.uses[work->uses.offsets[sv] + q].instruction;
++                            fprintf(stderr, " [user %u op %u blk %u", us, f->op[us], work->cfg.instruction_blocks[us]);
++                            const uint32_t uc2 = work->uses.offsets[us + 1] - work->uses.offsets[us];
++                            for (uint32_t q2 = 0; q2 < uc2; q2 += 1)
++                            {
++                                const uint32_t us2 = work->uses.uses[work->uses.offsets[us] + q2].instruction;
++                                fprintf(stderr, " {user %u op %u blk %u a %u b %u}", us2, f->op[us2], work->cfg.instruction_blocks[us2], f->a[us2], f->b[us2]);
++                            }
++                            fprintf(stderr, "]");
++                        }
++                        fprintf(stderr, " folded %d\n", ir_memory_folded(work, sv));
++                    }
++                    if (taken && (policy & 1) != 0 && f->op[entry.value] == IR_LOAD && gained[entry.value] == 0 && ir_memory_folded(work, entry.value))
++                    {
++                        taken = false;
++                    }
++                    if (taken && (policy & 2) != 0 && f->op[entry.value] == IR_LOAD && ir_memory_folded(work, i))
++                    {
++                        taken = false;
++                    }
++                    if ((policy & 16) != 0)
++                    {
++                        taken = false;
++                    }
+                     uint32_t value = taken ? entry.value : i;
++                    if (taken)
++                    {
++                        gained[value] = 1;
++                    }
+                     if (!taken)
+                     {
+                         if (kind == BUSTER_IR_MEMORY_STORE)
+@@ -1139,11 +1321,58 @@ static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t
+ // work->forward (made here where the identities made none), their number to `forwarded`. Its other columns are scratch's
+ // and go before it returns. Its vector phases run at every size: they have no set-up that small functions don't repay
+ // (the verifier's rule too, #786). Returns false where scratch has no room for them.
++static uint64_t ir_memory_ticks;
++static uint64_t ir_memory_phase[16];
++static uint64_t ir_memory_count[8];
++#define BUSTER_MEMORY_LAP(k) do { const uint64_t now_ = __rdtsc(); __atomic_fetch_add(&ir_memory_phase[k], now_ - lap_, __ATOMIC_RELAXED); lap_ = now_; } while (0)
++static uint64_t ir_memory_calls;
++static uint64_t ir_memory_instructions;
++
++static void ir_memory_report(void)
++{
++    if ((ir_memory_policy() & 32) != 0)
++    {
++        fprintf(stderr, "memory-pass ticks %llu calls %llu instructions %llu\n", (unsigned long long)ir_memory_ticks, (unsigned long long)ir_memory_calls,
++                (unsigned long long)ir_memory_instructions);
++        static const char* const names[] = { "setup", "classify", "derive", "escapes", "events", "firsts", "count", "push", "classes+addresses+symbols", "hash+group", "overlaps", "entries+dirty+clear", "walk", "identities", "end", "" };
++        fprintf(stderr, "memory-counts blocks %llu events %llu accesses %llu keys %llu families %llu live %llu loads %llu\n", (unsigned long long)ir_memory_count[0],
++                (unsigned long long)ir_memory_count[1], (unsigned long long)ir_memory_count[2], (unsigned long long)ir_memory_count[3], (unsigned long long)ir_memory_count[4],
++                (unsigned long long)ir_memory_count[5], (unsigned long long)ir_memory_count[6]);
++        for (uint32_t k = 0; k < 15; k += 1)
++        {
++            fprintf(stderr, "memory-phase %-28s %llu\n", names[k], (unsigned long long)ir_memory_phase[k]);
++        }
++    }
++}
++
++static bool ir_optimize_memory_body(IrOptimizeWork* work, Arena* scratch, uint32_t* forwarded);
++
+ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* forwarded)
++{
++    static int registered = 0;
++    const bool timed = (ir_memory_policy() & 32) != 0;
++    if (timed && !registered)
++    {
++        registered = 1;
++        atexit(ir_memory_report);
++    }
++    const uint64_t start = timed ? __rdtsc() : 0;
++    const bool ok = ir_optimize_memory_body(work, scratch, forwarded);
++    if (timed)
++    {
++        __atomic_fetch_add(&ir_memory_ticks, __rdtsc() - start, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&ir_memory_calls, 1, __ATOMIC_RELAXED);
++        __atomic_fetch_add(&ir_memory_instructions, work->function->instruction_count, __ATOMIC_RELAXED);
++    }
++    return ok;
++}
++
++static bool ir_optimize_memory_body(IrOptimizeWork* work, Arena* scratch, uint32_t* forwarded)
+ {
+     const IrFunction* f = work->function;
+     const uint32_t n = f->instruction_count;
+     bool ok = true;
++    uint64_t lap_ = __rdtsc();
+     // The identities' forwards (#2554), which may name a load this pass forwards: then the forwards are resolved again.
+     const bool identities = work->forward != 0;
+     if (work->forward == 0 && n != 0)
+@@ -1171,6 +1400,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+     m.slot_volatile = ir_memory_push(scratch, f->slot_count, sizeof(uint32_t), &ok);
+     m.dirty = ir_allocate(scratch, f->block_count, sizeof(uint8_t), &ok);
+     m.clear = ir_memory_push(scratch, f->block_count, sizeof(uint8_t), &ok);
++    m.gained = ir_allocate(scratch, n, sizeof(uint8_t), &ok);
+     for (uint32_t s = 0; ok && s < f->slot_count; s += 1)
+     {
+         m.slot_first[s] = BUSTER_IR_NONE;
+@@ -1181,10 +1411,15 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+     {
+         if (!scalar)
+         {
++            BUSTER_MEMORY_LAP(0);
+             ir_memory_classify_vector(&m);
++            BUSTER_MEMORY_LAP(1);
+             ok = ir_memory_derive_vector(&m, scratch);
++            BUSTER_MEMORY_LAP(2);
+             ir_memory_escapes_vector(&m);
++            BUSTER_MEMORY_LAP(3);
+             ir_memory_events_vector(&m);
++            BUSTER_MEMORY_LAP(4);
+         }
+         else
+         {
+@@ -1211,6 +1446,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         m.event_first[b] = e;
+         access_first[b] = k;
+     }
++    BUSTER_MEMORY_LAP(5);
+     const uint32_t a = m.access_count;
+     // The loads among the accesses, and the byte and word loads, which may take a wider store's extended operand
+     // (ir_memory_narrow_load): 16 accesses' info words at a time. A function with no load or a single access forwards
+@@ -1238,6 +1474,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         narrow += load && (type == IR_I8 || type == IR_I16) ? 1u : 0u;
+     }
+     bool live = loads != 0 && a >= 2;
++    BUSTER_MEMORY_LAP(6);
+     m.roots = ir_memory_push(scratch, a, sizeof(uint32_t), &ok);
+     m.indices = ir_memory_push(scratch, a, sizeof(uint32_t), &ok);
+     m.scales = ir_memory_push(scratch, a, sizeof(uint32_t), &ok);
+@@ -1261,6 +1498,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+     uint32_t* heads = ir_memory_push(scratch, buckets, sizeof(uint32_t), &ok);
+     // A symbol's first address among the accesses' roots (#2826), by an open-addressed table of its symbol.
+     uint32_t* symbols = ir_memory_push(scratch, buckets, sizeof(uint32_t), &ok);
++    BUSTER_MEMORY_LAP(7);
+     if (ok && live)
+     {
+         memset(symbols, 0xff, buckets * sizeof(uint32_t));
+@@ -1286,6 +1524,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+                 m.roots[access] = symbols[bucket];
+             }
+         }
++        BUSTER_MEMORY_LAP(8);
+         for (uint32_t pass = 0; pass < 2; pass += 1)
+         {
+             if (!scalar)
+@@ -1307,7 +1546,9 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         }
+         // Where every key is one access's and no byte or word load may take an extension, no load has a source.
+         live = m.key_count < a || narrow != 0;
++        BUSTER_MEMORY_LAP(9);
+         ok = !live || ir_memory_overlaps(&m, scratch);
++        BUSTER_MEMORY_LAP(10);
+     }
+     IrMemoryEntry* entries = ir_memory_push(scratch, m.key_count, sizeof(IrMemoryEntry), &ok);
+     uint32_t* class_counts = ir_allocate(scratch, (uint64_t)f->slot_count + 1, sizeof(uint32_t), &ok);
+@@ -1323,9 +1564,15 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+         ir_memory_dirty(&m);
+         ok = ir_memory_clear(&m, scratch);
+     }
++    BUSTER_MEMORY_LAP(11);
+     if (ok && live)
+     {
+         *forwarded += ir_memory_walk(&m, entries, class_counts, family_counts, undo, frames, access_first);
++        if ((ir_memory_policy() & 64) != 0)
++        {
++            (void)ir_memory_share_extensions(&m);
++        }
++        BUSTER_MEMORY_LAP(12);
+         // An identity's operand may be a load forwarded since: each forward names a value that isn't forwarded.
+         for (uint32_t i = 0; identities && i < n; i += 1)
+         {
+@@ -1337,6 +1584,15 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+             work->forward[i] = root;
+         }
+     }
++    BUSTER_MEMORY_LAP(13);
++    __atomic_fetch_add(&ir_memory_count[0], f->block_count, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[1], m.event_count, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[2], m.access_count, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[3], m.key_count, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[4], m.family_count, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[5], live ? 1u : 0u, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&ir_memory_count[6], loads, __ATOMIC_RELAXED);
+     arena_pop_to(scratch, mark);
++    BUSTER_MEMORY_LAP(14);
+     return ok;
+ }
+diff --git a/src/buster/compiler/main.c b/src/buster/compiler/main.c
+index 990836e7..6d998040 100644
+--- a/src/buster/compiler/main.c
++++ b/src/buster/compiler/main.c
+@@ -2802,6 +2802,15 @@ void* __wrap___deregister_frame_info(const void* begin)
+ 
+ int main(int argc, char** argv)
+ {
++    // EXPERIMENT (#2826, not for commit): --tier1-memory-policy=N sets BUSTER_MEMORY_POLICY and stands for --tier1-passes=+memory.
++    for (int k = 1; argc > 1 && strncmp(argv[1], "measure-", 8) != 0 && strcmp(argv[1], "time-runs") != 0 && k < argc; k += 1)
++    {
++        if (strncmp(argv[k], "--tier1-memory-policy=", 22) == 0)
++        {
++            setenv("BUSTER_MEMORY_POLICY", argv[k] + 22, 1);
++            argv[k] = "--tier1-passes=+memory";
++        }
++    }
+     int result;
+ #if BUSTER_FUZZ_AVAILABLE
+     // The no-main engine takes over before normal command dispatch. Keep its
