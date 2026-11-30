@@ -66,3 +66,10 @@ Removing the cold annotation while retaining a separate helper measured
 measured −0.078% and −0.167%, with median wall time also lower on both.
 The inline form is submitted at `bbbe9b0a9f95f5cbf99f31be099f7b2282e10347`.
 Its exact whole-compiler qualification is underway.
+
+The exact inline revision passed 389,646 optimizer checks and hosted CI.
+It matched all 2,742 objects and both streams. Its `.text` section and
+the earlier inline prototype both hash to
+`f088018bfe5a3aed021c0c02a8f97b0a4d0e01351ad9a9b7c1f1306155cf89a0`.
+Controlled median wall time fell by 0.158% to 0.927% across the six
+workloads, and median cycles fell by 0.125% to 0.396%.
