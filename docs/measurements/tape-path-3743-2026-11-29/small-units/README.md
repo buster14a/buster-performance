@@ -117,6 +117,12 @@ constant, 30 others) and writes 958.
   was in smaller pieces by now (`/proc/buddyinfo`'s line is in `small9.log`), and the paths behind the tape path
   ask for huge pages. tcc reads the same in every hold. The path's user cycles on all of musl went from 5.15 G
   (409 units its own) to 4.18 to 4.40 G.
+- **typeof, narrowed after the pull request's first head.** These readings were made with a `typeof` that took a
+  type name or an expression. CI's call-graph check refused it (`tape_cc_declarator` to `tape_cc_spec_token` to
+  `tape_cc_type_name` and back: the style has no recursion), and `b2bff6935` takes a declared name alone, which is
+  every `typeof` musl's units have: the census is the same 397 and 958, the `libc.a`'s checksum the same, and of
+  the object oracle's units 11 more than main's compile (9 that clang compiles, with clang's global symbols, and 2
+  it rejects), where the wider one compiled the 32 below.
 - **Against clang on the repository's own sources.** Of the object oracle's 5,162 units 32 more compile and no
   other object changes. The 23 of those that clang compiles have clang's global symbols (name, kind, binding,
   visibility, defined or not); the other 9 are sources clang has an error for that the path doesn't check (a
