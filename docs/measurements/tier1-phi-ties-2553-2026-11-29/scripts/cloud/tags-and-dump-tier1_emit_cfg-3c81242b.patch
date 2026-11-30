@@ -1,0 +1,119 @@
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index a07ce4b0c..9c8fc5f1b 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -52,6 +52,10 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <string.h>
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++#include <stdio.h>
++#include <stdlib.h>
++#endif
+ 
+ // A pending jump's goal: a block, or with this bit an edge's stub.
+ #define BUSTER_TIER1_EMIT_CFG_STUB 0x80000000u
+@@ -5569,6 +5573,90 @@ static void tier1_emit_cfg_vector_constraints(const Tier1SelectPlan* plan, const
+ 
+ // The CFG consumer's whole function: problem, allocation, frame and records, out of line, so that tier1_emit_function's
+ // straight-line path compiles as it did without it.
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++// #2553's diagnosis: with BUSTER_TIER1_DUMP_BLOCKS=N and BUSTER_TIER1_DUMP_FILE, a function of N blocks or more prints its
++// blocks, intervals (with hints) and edge moves.
++static void tier1_emit_cfg_dump(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted, Arena* scratch)
++{
++    const char* setting = getenv("BUSTER_TIER1_DUMP_BLOCKS");
++    const Tier1CfgInput* in = &emitted->cfg_input;
++    const Tier1CfgAllocation* cfg = &emitted->cfg;
++    const char* path = getenv("BUSTER_TIER1_DUMP_FILE");
++    FILE* out = setting != NULL && path != NULL && in->block_count >= (uint32_t)atoi(setting) ? fopen(path, "a") : NULL;
++    if (out != NULL)
++    {
++        const IrFunction* function = plan->function;
++        fprintf(out, "DUMP function instructions=%u blocks=%u values=%u intervals=%u records=%u\n", function->instruction_count, in->block_count, in->value_count, cfg->intervals.count, emitted->code.count);
++        if (getenv("BUSTER_TIER1_DUMP_IR") != NULL)
++        {
++            ir_print(function, scratch, out);
++        }
++        for (uint32_t b = 0; b < in->block_count; b += 1)
++        {
++            fprintf(out, "B %u [%u,%u) preds", b, in->block_starts[b], in->block_starts[b + 1]);
++            for (uint32_t p = in->predecessor_offsets[b]; p < in->predecessor_offsets[b + 1] && p < in->predecessor_offsets[b] + 12; p += 1)
++            {
++                fprintf(out, " %u", in->predecessors[p]);
++            }
++            fprintf(out, " (%u) succs", in->predecessor_offsets[b + 1] - in->predecessor_offsets[b]);
++            for (uint32_t e = in->successor_offsets[b]; e < in->successor_offsets[b + 1] && e < in->successor_offsets[b] + 12; e += 1)
++            {
++                fprintf(out, " %u", in->successors[e]);
++            }
++            fprintf(out, " (%u) phis", in->successor_offsets[b + 1] - in->successor_offsets[b]);
++            for (uint32_t k = in->phi_offsets[b]; k < in->phi_offsets[b + 1]; k += 1)
++            {
++                fprintf(out, " v%u(", in->phi_values[k]);
++                for (uint32_t o = in->phi_operand_offsets[k]; o < in->phi_operand_offsets[k + 1] && o < in->phi_operand_offsets[k] + 8; o += 1)
++                {
++                    fprintf(out, "%s%d", o == in->phi_operand_offsets[k] ? "" : ",", (int)in->phi_operands[o]);
++                }
++                fprintf(out, ")");
++            }
++            fprintf(out, "\n");
++        }
++        for (uint32_t v = 0; v < in->value_count; v += 1)
++        {
++            const uint32_t node = emitted->value_nodes[v];
++            fprintf(out, "V v%u node=%u rule=%u op=%u class=%u def=%u remat=%u ties=%d,%d uses=%u", v, node, (unsigned)plan->patterns[node].rule, (unsigned)function->op[node], in->classes[v], in->definitions[v], in->rematerializable != 0 ? in->rematerializable[v] : 0,
++                    in->ties != 0 ? (int)in->ties[2 * (uint64_t)v] : -2, in->ties != 0 ? (int)in->ties[2 * (uint64_t)v + 1] : -2, in->use_offsets[v + 1] - in->use_offsets[v]);
++            for (uint32_t i = cfg->value_interval_offsets[v]; i < cfg->value_interval_offsets[v + 1]; i += 1)
++            {
++                const uint32_t hv = cfg->intervals.hint_values != 0 ? cfg->intervals.hint_values[i] : UINT32_MAX;
++                const uint32_t hi = cfg->intervals.hint_intervals != 0 ? cfg->intervals.hint_intervals[i] : UINT32_MAX;
++                const uint32_t ai = cfg->intervals.alternate_intervals != 0 ? cfg->intervals.alternate_intervals[i] : UINT32_MAX;
++                const int rh = cfg->intervals.register_hints != 0 ? (int)cfg->intervals.register_hints[i] : -1;
++                fprintf(out, " I%u[%u,%u)", i, cfg->intervals.starts[i], cfg->intervals.ends[i]);
++                fprintf(out, "<hv=%d hi=%d%s ai=%d rh=%d>", (int)hv, hi == UINT32_MAX ? -1 : (int)(hi & ~BUSTER_TIER1_ALLOCATE_HINT_EXIT), hi != UINT32_MAX && (hi & BUSTER_TIER1_ALLOCATE_HINT_EXIT) != 0 ? "x" : "", (int)ai, rh);
++                for (uint32_t f = cfg->allocation.fragment_offsets[i]; f < cfg->allocation.fragment_offsets[i + 1]; f += 1)
++                {
++                    const uint8_t kind = cfg->allocation.kinds[f];
++                    fprintf(out, "%s%u:%c%d", f == cfg->allocation.fragment_offsets[i] ? "{" : ",", cfg->allocation.starts[f], kind == BUSTER_TIER1_ALLOCATE_REGISTER ? 'r' : kind == BUSTER_TIER1_ALLOCATE_SPILL ? 's' : 'm', kind == BUSTER_TIER1_ALLOCATE_REGISTER ? (int)cfg->allocation.registers[f] : -1);
++                }
++                fprintf(out, "}");
++            }
++            fprintf(out, "\n");
++        }
++        for (uint32_t b = 0; b < in->block_count; b += 1)
++        {
++            for (uint32_t e = in->successor_offsets[b]; e < in->successor_offsets[b + 1]; e += 1)
++            {
++                if (cfg->edge_move_offsets[e] != cfg->edge_move_offsets[e + 1])
++                {
++                    fprintf(out, "E %u->%u place=%u", b, in->successors[e], cfg->edge_placements[e]);
++                    for (uint32_t m = cfg->edge_move_offsets[e]; m < cfg->edge_move_offsets[e + 1]; m += 1)
++                    {
++                        fprintf(out, " v%u:%d>%d", cfg->move_values[m], (int)cfg->move_sources[m], (int)cfg->move_destinations[m]);
++                    }
++                    fprintf(out, "\n");
++                }
++            }
++        }
++        fclose(out);
++    }
++}
++#endif
++
+ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Tier1SelectPlan* plan, const IrCfg* verified_cfg, const Tier1EmitOptions* options, const uint8_t* allowed_forms, Arena* output, Arena* scratch, Tier1EmitResult* emitted, uint32_t* error_node)
+ {
+     emitted->general = true;
+@@ -5626,6 +5714,12 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
+     {
+         error = tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (error == TIER1_EMIT_OK)
++    {
++        tier1_emit_cfg_dump(plan, emitted, scratch);
++    }
++#endif
+     return error;
+ }
+ 
