@@ -70,3 +70,12 @@ pass. Across five rounds all six isolated identity bins improved, and five
 of the all-pass pipeline bins were faster. The 0–31 instruction bin still
 took 1.0094 times the baseline median, compared with the earlier same-binary
 control of 1.0044. The experiment did not clear the pipeline gate.
+
+The next version removes opcodes whose lattice state is already constant
+from each candidate packet, before reading their types or block numbers.
+The experiment reproduced every object and both streams across five
+all-pass runs. Median pipeline ratios by increasing size were 0.9783,
+0.9869, 0.9963, 0.9995, 0.9868 and 0.9946. The largest bins showed wide
+round-to-round variation, recorded in the raw samples. The same source
+change is submitted as `510e6badfa300bf4e1f21b8c7cfe2aafcefab16c`.
+Default-pass instrumentation and exact ordinary compiler checks follow.
