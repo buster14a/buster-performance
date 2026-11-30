@@ -24,3 +24,16 @@ That variant applies a carry across consecutive increments and decrements.
 The deletion uses the same operation in the existing rounds and continues
 to convergence. The native parser suite passed on the deletion. A per-width
 sweep and tree comparisons are part of the ongoing qualification.
+
+The first width sweep used 16 placements of each chain and tested every
+chain length from one to 64. In total, 176 of 192 medians met parity.
+All tested lengths from nine through 64 beat the baseline across the
+three shapes. Short-width misses reached 1.75% for attributes, 2.06% for
+casts and 6.99% for increments. The scoped removal remains in draft.
+
+Revision `caeef1f243abd8ae16f200787c09d913b0f5fdc6` retains the original
+histogram footprint and adds a direct fixture that forces extra rounds.
+It checks mixed prefix and postfix operator roles across packet boundaries.
+The native suite passed and rejected a mutation that inverted the role
+saved for the rest of the run. The compact revision's repeated width
+measurement adds a same-binary control.
