@@ -87,9 +87,10 @@ of them, so 946 are still compiled twice or three times.
 An empty unit (`small6.log`, 300 runs, the second round): `--tape` 0.324 ms, 427 K user cycles, 725 K kernel, 214
 faults at `984cf1838`; 0.293 ms, 363 K, 666 K, 85 at `cb647c908`.
 
-## Inline assembly, typeof and aliases: 958 of musl's units (the next pull request's commits)
+## Inline assembly, typeof and aliases: 958 of musl's units (buster#3792)
 
-`1809e2611` and `9ef15ff72` on the branch (not on GitHub while buster#3787 was in the merge queue: the 9700X built
+`810c91ee3` and `f94abbdd4` in buster#3792, measured as `1809e2611` and `9ef15ff72` before the branch was restarted
+from main (not on GitHub while buster#3787 was in the merge queue: the 9700X built
 them as a patch on `cd8983117`, `scripts/patchtree.sh`, `results/tree-musl-constructs.log`; `scripts/musl-constructs.patch`
 is the branch's whole difference from `cd8983117`, its tests and documents too): an asm statement whose
 template is one of musl's x86-64 headers' fifteen is a row of a table (`c_tape_asm.c`), `typeof`, `alias("name")`
