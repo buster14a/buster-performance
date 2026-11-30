@@ -51,3 +51,17 @@ The first regression fixture expected the shallow packet after that deep
 packet to behave the same way. Both the baseline and the candidate read
 stale padding in that unchanged shallow case. The revised fixture expects
 that existing result and separately checks the corrected deep lookup.
+
+The submitted revision `980512472843fae71ee329de003438cdec9c3d0a`
+passed the native Clang parser suite and hosted correctness. Three paired
+rounds per configuration again matched the 2,742 objects and both streams
+across Lua, SQLite and musl. The complete K1 stage used 2.390 cycles per
+token on the deep fixture versus 4.218, 1.759 versus 1.797 on Lua and
+1.758 versus 1.789 on SQLite.
+
+Eleven-round controlled whole-compiler medians reported wall-time changes
+of −0.091%, +0.923% and +1.168% for default Lua, SQLite and musl, and
++0.053%, +0.062% and +0.404% for all-pass. User cycles changed by
+−0.168%, −0.038% and +0.094% for default, and +0.049%, +0.011% and
++0.064% for all-pass. All wall-time medians were within the respective
+same-binary spreads. Retired instructions fell in all six workloads.
