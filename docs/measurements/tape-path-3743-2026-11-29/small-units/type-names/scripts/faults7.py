@@ -1,0 +1,17 @@
+[
+('N1','c_tape_expr.c','        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION || keyword == TAPE_KW_ENUM) &&','        if (false &&'),
+('N2','c_tape_expr.c','        (tape_cc_peek(cc, 1) == TAPE_LBRACE || (tape_cc_peek(cc, 1) == TAPE_IDENT && tape_cc_peek(cc, 2) == TAPE_LBRACE)))','        (tape_cc_peek(cc, 1) == TAPE_LBRACE))'),
+('N3','c_tape_expr.c','        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION || keyword == TAPE_KW_ENUM) &&','        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION) &&'),
+('N3b','c_tape_expr.c','        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_UNION || keyword == TAPE_KW_ENUM) &&','        if ((keyword == TAPE_KW_STRUCT || keyword == TAPE_KW_ENUM) &&'),
+('N4','c_tape_expr.c','    if (!tape_cc_specifiers(cc, spec) || spec->storage != TAPE_STORAGE_NONE || (spec->flags & BUSTER_TAPE_SPEC_THREAD) != 0)','    if (!tape_cc_specifiers(cc, spec))'),
+('N5','c_tape_cc.c','    const bool scalar = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_F80;','    const bool scalar = false;'),
+('N6','c_tape_cc.c','        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true);','        tape_cc_init_frame(cc, &cc->compound_frames[frame_base], object, 0, true);'),
+('N7','c_tape_cc.c','    const uint32_t listed = scalar ? tape_cc_array_of(cc, type, 1, false) : object;','    const uint32_t listed = scalar ? tape_cc_array_of(cc, type, 2, false) : object;'),
+('N8','c_tape_cc.c','            if ((kind == TAPE_DOT || kind == TAPE_LBRACKET) && frames[0].is_array && tape_cc_class(cc, c->type) != TAPE_CLASS_ARRAY)','            if (false)'),
+('N9','c_tape_cc.c','    const bool scalar = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_F80;','    const bool scalar = tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR);'),
+('N10','c_tape_types.c','            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)','            if (false)'),
+('N11','c_tape_types.c','            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)','            if (f->level + 1u == f->level_count && f->suffix_counts[f->level] == 0 && f->name != 0)'),
+('N12','c_tape_types.c','            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)','            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->name != 0)'),
+('N13','c_tape_types.c','            if (f->level + 1u == f->level_count && f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)','            if (f->stars[f->level] == 0 && f->suffix_counts[f->level] == 0 && f->name != 0)'),
+('N14','c_tape_expr.c','    if (!tape_cc_specifiers_single(cc, &spec))\n    {\n        const uint32_t keyword','    if (true)\n    {\n        const uint32_t keyword'),
+]
