@@ -60,6 +60,13 @@ Tier 1, **143 fall back to Tier 0, in 73 units** (`musttail` shapes, static chai
 call `setjmp`, realigned argument pointers). On `sqlite3.c` (the corpus's, with the 9700X job's options, in the
 same container): 1,388 asked, 1,388 by Tier 1, no fallback, 1,280 functions dead after 7,077 inlined calls.
 
+### A function's tokens against a window
+
+`functions.py` counts the function bodies of the preprocessed `sqlite3.c` (the same container's `-E` output; a
+crude tokenizer, bodies as the braces at depth 0 after a `)`; `functions.txt`): 2,674 bodies hold 568,451 of the
+710,067 tokens; 68 bodies are longer than 1,024 tokens, 8 longer than 4,096, 3 longer than 8,192 and **one longer
+than the tape path's window of 16,384** (28,599 tokens, 5.0% of the bodies' tokens); none is longer than 32,768.
+
 ## Timings (`9700x/`)
 
 `sqlite3.c` is the frozen corpus's (sha256 `0a409f16…`, 9,507,037 bytes) with the 9700X job's options
@@ -100,8 +107,8 @@ registers, the tape path's are in the frame, and each use there waits for a stor
 
 ## Files
 
-- `census/`: `one.sh`, `count.py`, `said.py`, `t1.sh`, `bails.py`; `tests.tsv`, `cts.tsv`, `tier1.tsv`,
-  `tests-said.tsv`, `cts-said.tsv`, `tape-bails.txt`; `summary.txt`.
+- `census/`: `one.sh`, `count.py`, `said.py`, `t1.sh`, `bails.py`, `functions.py`; `tests.tsv`, `cts.tsv`, `tier1.tsv`,
+  `tests-said.tsv`, `cts-said.tsv`, `tape-bails.txt`; `summary.txt`, `functions.txt`.
 - `9700x/`: `common.sh`, `setup.sh`, `compile.sh`, `quality.sh`, `summarize.py`; `setup.log` (the build's hold);
   `results/compile/CONFIG/` (`perf.txt`, `perf.csv`, `stages.N.txt`, the object's `.comment`, the hold's `ps` and
   load before and after); `results/quality/` (`build.log`, each round's `perf` file, `hold.log`); `summary.txt`.
