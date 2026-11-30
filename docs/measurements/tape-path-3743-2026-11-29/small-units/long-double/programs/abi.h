@@ -1,0 +1,16 @@
+typedef unsigned long long u64;
+union shape { long double f; struct { u64 m; unsigned short se; } i; };
+struct tail { long double v; int n; };
+union both { long double f; long i; };
+struct wrapped { long double v; };
+struct outer { union shape u; };
+union bytes { long double f; unsigned char b[16]; };
+union half { long double f; int low; };
+union shape flip(union shape u);
+struct tail more(struct tail t);
+union both pick(union both b, int which);
+long double unwrap(int a, struct wrapped w, int b);
+struct outer nest(int a, struct outer o, long double z);
+union bytes mark(union bytes x, int i);
+union half lower(union half h, long k);
+long double mixed(union shape a, struct wrapped w, union both b, struct tail t, union shape c, int i, union half h, long double z);

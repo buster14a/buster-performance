@@ -1,0 +1,6 @@
+[
+("incdec-other-cold", [("c_tape_expr.c","static __attribute__((noinline)) void tape_cc_incdec_other(TapeCC* cc, uint32_t token, bool postfix, bool used)","static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uint32_t token, bool postfix, bool used)")]),
+("incdec-expect", [("c_tape_expr.c","static __attribute__((noinline)) void tape_cc_incdec_other(TapeCC* cc, uint32_t token, bool postfix, bool used)","static __attribute__((noinline, cold)) void tape_cc_incdec_other(TapeCC* cc, uint32_t token, bool postfix, bool used)"),
+  ("c_tape_expr.c","    if (((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) == 0 || !(tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_BITFIELD))\n    {\n        tape_cc_incdec_other(cc, token, postfix, used);","    if (__builtin_expect(((BUSTER_TAPE_KINDS_MEMORY >> place->kind) & 1u) == 0 || !(tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR) || cls == TAPE_CLASS_BITFIELD), 0))\n    {\n        tape_cc_incdec_other(cc, token, postfix, used);")]),
+("incdec-noinline", [("c_tape_expr.c","// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register.\nstatic void tape_cc_incdec(","// ++ or -- of the object on top. `postfix` with `used`: the value is the old one, kept in a register.\nstatic __attribute__((noinline)) void tape_cc_incdec(")]),
+]
