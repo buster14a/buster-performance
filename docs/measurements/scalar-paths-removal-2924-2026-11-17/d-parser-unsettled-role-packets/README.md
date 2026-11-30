@@ -56,3 +56,34 @@ cycles by 0.207% to 0.388%. Median wall time fell in five workloads.
 Default SQLite wall time changed by +0.037%, within the same-binary
 spread. The complete compiler results leave the short-width misses
 as the outstanding performance gate.
+
+## Bounded continuation before the cold vector rounds
+
+Revision `b63fab8d012294889f3cd839fa2e4aef63030e74` keeps the existing
+seven-round continuation after the first round. An unsettled packet
+continues in AVX-512 from the roles and typed states the bounded rounds
+left. The paired baseline is `47cc9384d45e89a3fda5710723cb327fa593a51b`.
+Both benchmark binaries have the same reporting patch.
+
+The 9700X Release sweep covered all 64 widths at 16 placements for
+each of three shapes. The comparison uses the mean of the two medians
+from the baseline binary. The candidate beat that mean in all 192
+cells and beat both baseline medians in 191. The six-lane attributes
+case fell between the two baseline medians.
+
+| Shape | Cells at or below baseline | Best change | Slowest change |
+| --- | ---: | ---: | ---: |
+| Attributes | 64 / 64 | −31.925% | −0.289% |
+| Typedef casts | 64 / 64 | −51.076% | −0.382% |
+| Increments | 64 / 64 | −55.028% | −0.597% |
+
+The native parser suite passed against Clang. The three chained inputs
+produced identical printed trees and diagnostics. All 2,742 compiled
+objects and their output streams matched across Lua, SQLite and musl with
+default and all Tier 1 passes.
+
+Eleven interleaved whole-compiler rounds per workload produced median
+wall-time changes of −0.335% to +0.425%, inside the observed same-binary
+ranges for each workload. Median user cycles rose by 0.125% to 0.300%.
+Both Lua modes exceeded their same-binary cycle ranges. Retired
+instructions were unchanged at the reported precision.
