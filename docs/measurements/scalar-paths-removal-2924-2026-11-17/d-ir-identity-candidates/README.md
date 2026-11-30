@@ -19,3 +19,18 @@ The submitted scan uses the invalid opcode already present in inactive lanes aft
 Each `identity-bench-vN.c` contains the baseline and one candidate. `rounds-vN.csv` records that exact pair. Placement 0 is aligned, 1 is offset three bytes, and 2 ends at a protected page. Copy the chosen harness to `identity-bench.c` before using the recorded `run-native.sh` commands. The native log archive preserves the host load observations and optimizer checks from the first and third candidates.
 
 The submitted native compiler passed all 396,471 optimizer checks. The native scan harness also rejected three injected faults. They changed the highest accepted opcode, made the invalid opcode a candidate, and removed page-edge lane rebiasing. The mutation archive contains each changed harness and the run log.
+
+## Complete Tier 1 compilations on the submitted revision
+
+Five baseline/candidate pairs per mode and corpus compiled 34 Lua 5.4.8 files, SQLite's amalgamation and 1,336 musl files with `-g -c --lanes 1`. A pair completed only after both commands had produced the expected object count and matching SHA-256 manifests, stdout and stderr. `perf stat` recorded userspace cycles and instructions. The paired medians below compare the submitted source with its direct parent.
+
+| Tier 1 passes | Corpus | Cycles | Instructions |
+| --- | --- | ---: | ---: |
+| Default | Lua | −0.463% | −0.039% |
+| Default | SQLite | −0.095% | −0.044% |
+| Default | musl | −0.222% | −0.017% |
+| All | Lua | −0.280% | −0.023% |
+| All | SQLite | −0.099% | −0.026% |
+| All | musl | −0.745% | −0.016% |
+
+`whole-compiler.tar.gz` contains the raw counters, object manifests, compiler streams, CPU-load observations, runner and result summarizer. All 2,742 objects and both compiler streams matched in each paired round.
