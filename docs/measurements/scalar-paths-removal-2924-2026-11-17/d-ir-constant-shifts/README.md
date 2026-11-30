@@ -1,0 +1,13 @@
+# Packed integer constant shifts on Zen 5
+
+The baseline uses the SCCP per-lane constant fold from Buster `4a9f701ae7d37504ea592803815b3bec5822d15d`. Candidate `bf76f06b45b27b10ae3558ead9317d156920e3f5` folds packed shifts with AVX-512. It uses normal variable shifts for 16-, 32- and 64-bit lanes. Byte lanes use separate word shifts for even and odd bytes. Logical shifts fill with zero and arithmetic right shifts repeat the sign bit for out-of-range counts. [Issue #3445](https://github.com/buster14a/buster/issues/3445)
+
+The harness reproduces the production fold statements in separate functions. On a Ryzen 7 9700X, Clang 23.1.4 compiled both functions at `-O3 -march=znver5`. CPU 2 was reserved through the benchpress lock. Each timing cell compares the exact results on 128 mixed inputs and records eleven alternating pairs of 4,096 calls. Count shapes 0–2 use ordinary counts, boundary counts and random lane bits. The harness also compares every possible byte and shift count in both even and odd positions.
+
+| Vector width | Lane widths | Shifts | Count shapes | At or below baseline |
+| ---: | --- | ---: | ---: | ---: |
+| 128 bits | 8, 16, 32, 64 | 3 | 3 | 36/36 |
+| 256 bits | 8, 16, 32, 64 | 3 | 3 | 36/36 |
+| 512 bits | 8, 16, 32, 64 | 3 | 3 | 36/36 |
+
+The highest median paired TSC ratio was 0.1333 for a 128-bit arithmetic right shift with 64-bit lanes and random counts. The median across all 108 cells was 0.0503. Every byte of each compared result agreed. The harness also passed under GCC's AddressSanitizer and UndefinedBehaviorSanitizer in the cloud executor. The CSV retains every native pair. The archive contains the native disassemblies and toolchain information.
