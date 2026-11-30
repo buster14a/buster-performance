@@ -1,5 +1,7 @@
 # CI phase accounting: bounded live evidence for #2034
 
+[30 November follow-up](hosted-capacity-2026-11-30.md) records the 360-slot hosted limit and measures merge-queue demand during the busiest hour in a seven-day window.
+
 This capture validates the new accounting against **12 actual completed workflow runs and 881 raw jobs**. The independent interval audit reconciles **176,823 runner-seconds** exactly: 176,580 hosted and 243 self-hosted. All 12 sampled runs have complete resource and job-completion records; phase residuals are zero. The observed peak is **64 simultaneous hosted jobs**. The account's configured hosted concurrency remains **unknown**.
 
 Implementation: [buster PR #2904](https://github.com/buster14a/buster/pull/2904), pinned source commit [5fc216c16ec86707a5a5e93325dc902a7b56734d](https://github.com/buster14a/buster/commit/5fc216c16ec86707a5a5e93325dc902a7b56734d).
