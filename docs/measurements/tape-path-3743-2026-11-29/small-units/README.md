@@ -1,0 +1,101 @@
+# The tape path on small units: Lua and musl against tcc and the direct path (#3743)
+
+2026-11-30, the 9700X (`benchpress`), every run under its lock, one core (`taskset -c 2`), a process a unit.
+The owner's question, after another session's comparison of tcc, clang, gcc and buster on `sqlite3.c`, Lua 5.4.8
+and musl (`~/buster-fast-bench/compare-claude-hlhm2c`, buster `0d70e015c`): "tape only beats direct on sqlite and
+loses on lua/musl? so tcc is faster than us?"
+
+The comparison's own readings (its `results/compile/`, wall time of the corpus's list, rounds 1 to 3):
+
+| | tcc 0.9.28rc | buster, direct | buster `--tape` | clang -O0 |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c`, 1 unit | 41.7 to 42.0 ms | 17.5 to 18.1 ms | 13.0 to 13.6 ms | 572 to 574 ms |
+| Lua 5.4.8, 33 units | 61.5 to 61.8 ms | 71.8 to 72.6 ms | 92.9 to 99.1 ms | 580 to 581 ms |
+| musl, 1,355 units | 0.918 to 0.925 s (84 fail) | 1.45 to 1.52 s | 1.95 to 1.97 s | 12.8 s |
+
+Yes on both counts then. This directory has why, what was changed, and what it reads now. `scripts/` has each
+run's script (the lists, `runlist` and the inputs are the comparison's); `results/` the logs.
+
+## Why
+
+- **The path left most of those units, and each one left is compiled again** (`census.log`, `bails-*.txt`:
+  `BUSTER_TEST_TAPE_BAILS` and `BUSTER_TEST_DIRECT_BAILS` over the lists). Of Lua's 33 it left 21: 20 for
+  `visibility("internal")` (`LUAI_FUNC`) and 1 for `(__extension__ (lua_CFunction)(p))` read as a type name. Of
+  musl's 1,355 it left 946, by first reason: inline assembly 535 (the `static inline` system calls and atomics of
+  `syscall_arch.h` and `atomic_arch.h`), an argument's type 283 (`long double` and complex: `src/math` 220,
+  `src/complex` 63), `typeof` 76 (`weak_alias`), `#pragma STDC` 15, a compound literal 13, a `long double` constant
+  9, a name in a constant 6, others 9. The direct path then leaves 1 of Lua's (`lvm.c`, for a warning it can't
+  decide) and 327 of musl's (222 for a `-Wparentheses` question), which go to the full pipeline.
+- **A process before it compiles anything is not the cause** (`fixed.log`, 300 runs each):
+
+  | an empty unit | elapsed | user cycles | kernel cycles | page faults |
+  | --- | ---: | ---: | ---: | ---: |
+  | `buster --version` (the static executable's start and end) | 0.119 ms | 62 K | 230 K | 42 |
+  | tcc | 0.379 ms | 896 K | 643 K | 169 |
+  | buster, direct | 0.225 ms | 208 K | 490 K | 104 |
+  | buster `--tape` | 0.316 ms | 428 K | 697 K | 209 |
+  | clang -O0, one function | 7.23 ms | 26.1 M | 10.3 M | 3,099 |
+
+- **Huge pages are not the cause either** (`small2.log`: the lists with `PR_SET_THP_DISABLE` for the processes):
+  Lua by the direct path 60.8 ms as it is and 60.3 ms without them, by the tape path 78.3 and 80.4; musl 1.26 and
+  1.30 s, 1.65 and 1.77 s. (The machine had one free 2 MB block as the run began.)
+- **On the units the path did take it was already ahead of tcc and behind the direct path** (`small3.log`, the 409
+  musl units whose objects the comparison's `--tape` wrote, five rounds): tcc 219.9 ms (729 M user cycles, 400 M
+  kernel), direct 169.3 ms (364 M, 422 M), `--tape` 179.3 ms (441 M, 410 M; 1,185 M instructions for direct's 757 M).
+  Its user cycles by function: `memmem` 11.3% (the trigraph check of every file entered under `-std=c99`),
+  `front_lex_line` 10.9%, `front_segment` 10.3%, `tape_intern_slot` 4.7%, `front_macro_add` 4.4%, `front_number`
+  4.3%: the 414 predefined macros, defined for every unit, are most of the rest. The kernel's, inclusive: page
+  faults 43% (the direct path 33%, tcc 31%), `execve` 13.8%, the exit helper's `clone3` 11%, `openat` 8.6%.
+- **An empty unit's faults** (`empty.log`, `faults.log`): 213, of which 126 are two instructions' in one megabyte:
+  the identifiers' first table, 64 pages, each read by a name's lookup (the zero page) and then written by its
+  insert. The keywords' and the predefined macros' some 700 names, at hashed places, reach every page.
+
+## What was changed (buster#3787's commits)
+
+| commit | what | effect |
+| --- | --- | --- |
+| `1ba1a2fb1` | `visibility("internal")` is hidden (as clang writes it and the direct path does); `__extension__` after a parenthesis starts an expression | Lua: 12 of 33 units taken, then 32 |
+| `564a1801a` | the trigraph check reads 64 bytes at a step | the 409 musl units: 441 M user cycles to 392 M; all of musl 1.777 s to 1.730 s |
+| `984cf1838` | labels' addresses (`&&name`) and computed gotos (`goto *expression`), for `lvm.c` | Lua: 33 of 33 |
+| `cb647c908` | the identifiers' first table populated by one `MADV_POPULATE_WRITE` | an empty unit 214 faults to 85; Lua 43.0 to 41.5 ms; the 409 musl units 172.4 to 161.3 ms |
+
+## What it reads now
+
+Lua's 33 units (`small5.log`, three rounds of seven runs, `984cf1838`; then `small6.log`, two rounds, `cb647c908`):
+
+| | wall | user cycles | kernel cycles | page faults |
+| --- | ---: | ---: | ---: | ---: |
+| tcc | 61.7 to 62.9 ms | 266.6 to 267.1 M | 66.6 to 67.6 M | 13,077 |
+| buster, direct (the comparison's build and this branch's) | 57.4 to 59.9 ms | 210.7 to 211.5 M | 87.7 to 97.7 M | 11,730 |
+| `--tape` at `564a1801a` (32 units, `lvm.c` by the full pipeline; `small4.log`) | 56.6 and 61.0 ms | 214.1 and 214.5 M | 83.5 and 107.0 M | 12,400 |
+| `--tape` at `984cf1838` (33 units) | 41.1 to 41.8 ms | 160.1 M | 56.2 to 57.6 M | 10,000 |
+| `--tape` at `cb647c908` | **41.3 and 41.8 ms** | 158.2 and 158.4 M | 55.2 and 56.7 M | 5,800 |
+
+The interpreter linked from the path's 33 objects gives the same output as clang's build on the comparison's five
+scripts (`scripts/luacheck.sh`; the hashes are the comparison's `results/quality/check.log`'s).
+
+The 409 musl units the first path took (`small6.log`): tcc 218.5 and 222.3 ms; `--tape` at `984cf1838` 171.3 and
+173.6 ms (389.0 and 390.4 M user cycles, 414.9 and 421.0 M kernel, 101 K faults); at `cb647c908` **160.8 and
+161.9 ms** (362.7 and 364.4 M, 388.8 and 389.3 M, 48 K faults). The direct path on them, `small3.log` and
+`small4.log`: 164.0 to 176.1 ms.
+
+All of musl's 1,355: at `564a1801a` (`small4.log`, two runs each) tcc 0.957 s, direct 1.303 s, `--tape` 1.730 s
+and the comparison's build's `--tape` 1.777 s in the same hold; at `cb647c908` (`small7.log`, two rounds of two
+runs) tcc 0.920 and 0.925 s, direct 1.215 and 1.227 s, `--tape` **1.561 and 1.566 s**. The path still takes 409
+of them, so 946 are still compiled twice or three times.
+
+An empty unit (`small6.log`, 300 runs, the second round): `--tape` 0.324 ms, 427 K user cycles, 725 K kernel, 214
+faults at `984cf1838`; 0.293 ms, 363 K, 666 K, 85 at `cb647c908`.
+
+## What is left
+
+- musl: inline assembly (535 units stop there first), `long double` and complex values (283), `typeof` and the
+  `alias` attribute (76 and whatever is behind the first two), `#pragma STDC` (15). Until the path takes a unit it
+  pays for it twice.
+- The predefined macros: about 130 K of an empty unit's 363 K user cycles are their 414 definitions, some 300
+  cycles each where the direct path's take 50 (`empty.log`: `fast_pp_handle_directive` 9.7% of its 214 K).
+  `defclock.log` (`scripts/clockpatch.py`, `defclock.sh`: finer section clocks on `sqlite3.c`, 26 ticks a reading,
+  1.32 cycles a tick) has the steps of a `#define` there: 5,786 of them, 4,264 read by the simple reader at 102
+  ticks, 1,522 through the line's lexer at 528 and 152 more to build, 17 to add.
+- The kernel's share of a small unit: 1.0 M cycles of the 409 units' 1.9 M each, where `buster --version` alone is
+  0.23 M.
