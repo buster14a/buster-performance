@@ -89,9 +89,9 @@ One-lane configurations are pinned to CPU 2; the others take the lanes the drive
   lane. Tier 0 itself is 3.65 ms.
 - A Tier 1 compile on eight lanes is half front end: 110.7 ms of 218.4.
 - The comparison record of the same morning (`compiler-comparison-2026-11-30`) read Tier 0 at 219.4 ms and Tier 1
-  at 729.5 ms on one CPU. Its user cycles and instructions agree with these (588 M and 1,204 M for Tier 0); what
-  differs is the kernel's share, 617 M cycles there against 74 M here for Tier 0 and 875 M against 186 M for
-  Tier 1. (buster's docs/tape-path.md describes the machine's memory in pieces in those hours, with huge pages
+  at 729.5 ms on one CPU. Its instructions are these (1,204 M for Tier 0) and its user cycles 8% more (588 M
+  against 545 M); the rest is the kernel's share, 617 M cycles there against 74 M here for Tier 0 and 875 M
+  against 186 M for Tier 1. (buster's docs/tape-path.md describes the machine's memory in pieces in those hours, with huge pages
   not to be had; this record did not look for the cause.)
 
 `quality.sh` builds `speedtest1` (the comparison record's unity file and options) by each configuration, links it
