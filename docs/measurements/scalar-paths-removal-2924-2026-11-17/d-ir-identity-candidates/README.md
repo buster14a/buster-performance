@@ -17,3 +17,5 @@ Using the adjusted window only near the page edge cleared all 64 protected width
 The submitted scan uses the invalid opcode already present in inactive lanes after the masked load. This removes a redundant mask operation. It met the scalar scan in all 192 cells. The highest median candidate-to-baseline ratio was 0.8801. The submitted source is `03c9256042c69ca9db5482ed075f732e43457060`. [PR #3778](https://github.com/buster14a/buster/pull/3778)
 
 Each `identity-bench-vN.c` contains the baseline and one candidate. `rounds-vN.csv` records that exact pair. Placement 0 is aligned, 1 is offset three bytes, and 2 ends at a protected page. Copy the chosen harness to `identity-bench.c` before using the recorded `run-native.sh` commands. The native log archive preserves the host load observations and optimizer checks from the first and third candidates.
+
+The submitted native compiler passed all 396,471 optimizer checks. The native scan harness also rejected three injected faults. They changed the highest accepted opcode, made the invalid opcode a candidate, and removed page-edge lane rebiasing. The mutation archive contains each changed harness and the run log.
