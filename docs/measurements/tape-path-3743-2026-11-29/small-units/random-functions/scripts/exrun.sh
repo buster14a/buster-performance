@@ -8,7 +8,7 @@ mkdir -p "$O" && cd "$O" || exit 1
 python3 "$S/${GEN:-exgen.py}" "$seed" "$count" ex.c ${FEATURES:+"$FEATURES"} && cp "$S/ex_main.c" . || exit 1
 clang -O0 -fwrapv -w -std=gnu11 ex.c ex_main.c -o ex-O0 2> clang.err || { echo "seed $seed: clang FAILED: $(grep -m1 error clang.err | cut -c1-200)"; exit 1; }
 clang -O2 -fwrapv -w -std=gnu11 ex.c ex_main.c -o ex-O2 2>> clang.err || exit 1
-clang -O1 -fwrapv -fsanitize=undefined,float-cast-overflow,bounds -fno-sanitize-recover=all -w -std=gnu11 ex.c ex_main.c -o ex-ub 2>> clang.err || exit 1
+clang -O1 -fwrapv -fsanitize=undefined,address,float-cast-overflow,bounds -fno-sanitize-recover=all -w -std=gnu11 ex.c ex_main.c -o ex-ub 2>> clang.err || exit 1
 rm -f bails.txt
 BUSTER_TEST_TAPE_BAILS=$O/bails.txt "$comp" --tape -fwrapv -std=gnu11 -c ex.c -o ex-tape.o 2> tape.err || { echo "seed $seed: the compiler FAILED: $(head -2 tape.err | cut -c1-300)"; exit 1; }
 w=$(readelf -p .comment ex-tape.o | grep -o 'buster[a-z ]*' | head -1)

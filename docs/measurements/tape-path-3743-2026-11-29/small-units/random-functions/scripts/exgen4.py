@@ -255,7 +255,7 @@ class Gen:
             return pad + "%s %s (%s & 7);\n" % (target, op, self.ie(2))
         if k < 50: return pad + "%s %s ((%s & 7) + 1);\n" % (self.int_target(), self.pick(["/=", "%="]), self.ie(2))
         if k < 60: return pad + "%s %s %s;\n" % (self.pick(["d", "f", "s.d", "ps->d"]), self.pick(["=", "=", "+=", "-=", "*="]), self.fe(self.r.randrange(1, 4)))
-        if k < 64: return pad + "%s%s;\n" % (self.pick(self.INT_VARS + ["cells[3]", "ps->a", "*p"]), self.pick(["++", "--"]))
+        if k < 64: return pad + "%s%s;\n" % (self.pick(self.INT_VARS + ["cells[3]", "ps->a", "(*p)"]), self.pick(["++", "--"]))
         if k < 66: return pad + "%s = %s%s;\n" % (self.pick(["a", "b"]), self.pick(["++", "--"]), self.pick(["i", "u", "h", "c8", "cells[1]", "s.b"]))
         if k < 68: return pad + "%s = %s%s;\n" % (self.pick(["a", "b"]), self.pick(["i", "w", "sc", "us", "cells[5]", "ps->b"]), self.pick(["++", "--"]))
         if k < 78:

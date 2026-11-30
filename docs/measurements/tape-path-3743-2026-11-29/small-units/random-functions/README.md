@@ -66,6 +66,12 @@ below in 10 of 2,600 functions where the second finds it in 8 of 6,000.
 them. One was in an earlier run of `exgen2.py`'s seed 14: a NaN's bits read back through the union, which clang's
 own `-O0` and `-O2` builds give different signs; the generator clamps what it stores there since.
 
+Thirty-two more seeds of the fourth form with the fix (`results/seeds-exgen4-fixed-14-45.log`, 6,400 functions):
+none differs. One function of seed 18 was set aside, and it was the generators' own: their increment through the
+pointer was written `*p--`, which moves the pointer, and in a loop it left the array (clang's `-O2` build crashed;
+its `-O0` build and the path read the same bytes past it). The scripts here have `(*p)--` and the address sanitizer
+in clang's third build since; the runs above were made with the earlier text.
+
 The first form found nothing. The second form's first seed had function 60 (`results/reduced.txt`,
 `programs/f60-parts.c`): of its checksum's parts one differed, an `unsigned short` that a switch's first case
 assigned, and of that expression's parts the ones with a remainder on the left of a 128-bit multiplication:
