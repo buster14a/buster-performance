@@ -34,3 +34,11 @@ cycles by +0.308%. In default musl they changed by −0.080% and −0.165%, and 
 all-pass musl they changed by +0.217% and −0.063%. The cycle result in SQLite
 and the all-pass musl wall result remain visible in the repeat. The archive
 and text summary preserve the paired spread and same-binary control.
+
+Moving the packed select helper out of the shared fold cleared all 144
+isolated timing cells even with the extra call in the harness. The worst
+median ratio was 0.2741. Eleven-round controls measured cycle changes of
+−0.205% for default SQLite and −0.245% for all-pass musl, with median
+wall time down 0.411% and 0.821%. This code is submitted at
+`e638b5a12a08eb18faf1d601850f8872008eb56f`. The exact revision's full
+optimizer and corpus qualification is underway.
