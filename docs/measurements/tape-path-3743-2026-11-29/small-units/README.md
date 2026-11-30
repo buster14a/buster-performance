@@ -139,7 +139,10 @@ constant, 30 others) and writes 958.
   path, all of musl in 0.98 s for tcc's 0.92), with the compound literals the RAD Debugger's work brought in
   between and what the 164 units still left stop at. **Then the bit casts' type names, scalars' compound
   literals and the driver's order: [type-names/](type-names/README.md)**, 1,242 units by the path and all of musl
-  in 0.82 s, ahead of tcc.
+  in 0.82 s, ahead of tcc. **Lua's own test suite on the interpreter the path builds:
+  [lua-suite/](lua-suite/README.md)**: it passes in both of its modes after a fix to wrong code its complete mode
+  found (a statement expression's `if` or `do` under a value held in a register; 305 of 516 generated shapes
+  differed from clang's on `main`).
 - The predefined macros: about 130 K of an empty unit's 363 K user cycles are their 414 definitions, some 300
   cycles each where the direct path's take 50 (`empty.log`: `fast_pp_handle_directive` 9.7% of its 214 K).
   `defclock.log` (`scripts/clockpatch.py`, `defclock.sh`: finer section clocks on `sqlite3.c`, 26 ticks a reading,
