@@ -42,3 +42,14 @@ median ratio was 0.2741. Eleven-round controls measured cycle changes of
 wall time down 0.411% and 0.821%. This code is submitted at
 `e638b5a12a08eb18faf1d601850f8872008eb56f`. The exact revision's full
 optimizer and corpus qualification is underway.
+
+The exact submitted compiler passed 388,277 optimizer checks and matched
+all 2,742 objects and both streams from the six workloads. Its machine
+code matches the measured prototype. Both `.text` sections hash to
+`669a651b87b902d4b2f747a33a3803a4cb96f8a0aee715698b76b51ed368feff`.
+
+The final eleven-round wall medians were within the corresponding
+same-binary ranges. Default SQLite user cycles changed by +0.076% and
+all-pass SQLite by +0.176%. The earlier run of identical machine code
+measured −0.205% in default SQLite. Default musl cycles changed by
++0.072%. Both Lua modes and all-pass musl used fewer median cycles.
