@@ -106,7 +106,10 @@ dispatch-slot, store-to-load and L1 counters of the same compiles.
   highest set bit, eight constants a step by their halves' leading zeros, so that a batch takes one gather of
   those words in place of the payloads' four. `ir_check_rows` fell from 331.3 M to 284.7 M cycles, but the compile
   read +0.15% (-0.01% to +0.42%) on sqlite3.c and -0.08% on lvm.c against head1, with 2.5 M fewer instructions.
-  It is not in the pull request.
+  Measured again on top of the pull request (`r2`, `patches/r2-constant-bits-on-r1.patch`, `timing/r2-vs-r1`):
+  `ir_check_rows` 297.3 M to 275.2 M cycles, the six 4.34% to 4.18%, 4.3 M fewer instructions, and the compile
+  -0.12% (-0.45% to +0.13%) on sqlite3.c and +0.13% (-0.51% to +0.95%) on lvm.c. Over the two holds it is no gain
+  in whole compiles, so it is not in the pull request.
 
 ## Correctness
 
