@@ -36,3 +36,8 @@ SQLite, and −0.181% and −0.064% for musl. These changes are inside the
 observed same-binary ranges. Retired instructions changed by +0.021%,
 −0.010% and −0.049%, respectively. The broader isolated timing misses
 remain.
+
+A narrower trigger excluded trigraph candidates on spellings shorter
+than three bytes, keeping the older conservative trigger at all other
+lengths. It passed 1,195 of 2,112 timing cells and reduced the largest
+median ratio from 3.387 to 1.183. It did not clear the per-size gate.
