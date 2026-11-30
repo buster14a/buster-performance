@@ -15,3 +15,17 @@ The first experiment copied ordinary spans in AVX-512 packets. It reproduced eve
 The next experiment made the trigger recognize an actual trigraph across packet boundaries. It cleared 1,303 of 2,112 timing cells, with strong gains on single question marks in ordinary storage. The prototype benchmark copies an unchanged spelling into its output buffer to compare bytes. The production caller can return the original spelling directly. Candidate `6740d21cfeeda2d6ad87bb4b50596fba7becbd2d` also skips the trigraph lookup for short spellings and packets with no possible tail.
 
 Both native builds passed the 40,000-sample guarded spelling test. The exact candidate added tests for all 256 possible tail bytes at both crossing positions. Full Clang differential runs returned 1 on both builds and had identical option-set differences.
+
+A byte census verified that all 25,989 one-byte musl spellings were ASCII
+question marks. The exact trigger improved both isolated one-byte cases,
+with candidate-to-baseline ratios of 0.6517 on aligned input and 0.8891
+against a protected page. It cleared 1,193 of 2,112 total timing cells.
+Across five paired whole preprocessing runs, all preprocessed bytes and
+diagnostics matched. Median user cycles changed by −6.031% on Lua, +2.074%
+on SQLite and −0.343% on musl. Lua and SQLite never called the cleaner on
+these inputs. These whole-driver numbers require a same-binary control to
+distinguish layout or noise from a repeatable difference.
+
+A fused AVX-512 cleaner cleared 1,357 of 1,760 timing cells. It matched the
+existing cleaner on the guarded differential cases but lost on short
+widths and raw-string shapes. The cleaner still handles genuine splices.

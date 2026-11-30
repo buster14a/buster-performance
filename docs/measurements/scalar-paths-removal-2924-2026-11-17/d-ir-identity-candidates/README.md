@@ -64,3 +64,9 @@ Each control pair ran the parent probe on both sides. The repeat ran the origina
 | 8,192 and above | 1.0003 | 0.9968 |
 
 The small-bin pipeline difference repeated. The identity pass itself still improved in every bin.
+
+The placement experiment moves identities out of line and aligns the memory
+pass. Across five rounds all six isolated identity bins improved, and five
+of the all-pass pipeline bins were faster. The 0–31 instruction bin still
+took 1.0094 times the baseline median, compared with the earlier same-binary
+control of 1.0044. The experiment did not clear the pipeline gate.

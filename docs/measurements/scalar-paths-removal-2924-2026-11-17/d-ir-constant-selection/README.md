@@ -27,3 +27,10 @@ The archive contains the raw counters, object manifests and compiler streams for
 ## Complete compilations with all Tier 1 passes
 
 Three alternating pairs reproduced all 1,371 objects and both compiler streams. The paired median cycle changes were −0.303% for Lua, −0.155% for SQLite and +0.132% for musl. `whole-compiler.tar.gz` includes all six comparisons, raw counters, object manifests and runner.
+
+The eleven-round repeat interleaves the candidate and two invocations of the
+same baseline binary. In default SQLite, wall time changed by −0.372% and user
+cycles by +0.308%. In default musl they changed by −0.080% and −0.165%, and in
+all-pass musl they changed by +0.217% and −0.063%. The cycle result in SQLite
+and the all-pass musl wall result remain visible in the repeat. The archive
+and text summary preserve the paired spread and same-binary control.

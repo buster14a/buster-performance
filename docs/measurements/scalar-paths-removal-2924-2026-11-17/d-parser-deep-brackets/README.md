@@ -37,3 +37,17 @@ The 11-round `time-runs` checks used two copies of the same baseline executable 
 | All | musl | +0.558% | +0.613% | −0.114% |
 
 The two positive wall medians were smaller than the shifts between identical baseline copies. Default musl used more user cycles in every round of `time-runs`. Retired instructions fell in every workload. The archive includes these ranges, the ordinary pairs, the same-binary control run and the earlier variant. [PR #3788](https://github.com/buster14a/buster/pull/3788)
+
+A 200,000-case seeded multi-packet test with ASan and UBSan found a stale
+depth-stack slot in the first version. A malformed shallow packet can write
+its surviving openers into padding. When a later deep packet reaches depth
+zero, the original scalar handler returns no opener regardless of padding.
+The corrected vector handler explicitly masks those lookups. It matched the
+baseline in all 200,000 multi-packet cases and the earlier 786,432-case
+differential sweep. The locked timing comparison cleared all 192 deep
+width-and-shape cells, with a worst median ratio of 0.7776.
+
+The first regression fixture expected the shallow packet after that deep
+packet to behave the same way. Both the baseline and the candidate read
+stale padding in that unchanged shallow case. The revised fixture expects
+that existing result and separately checks the corrected deep lookup.

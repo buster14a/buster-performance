@@ -22,3 +22,11 @@ The submitted revision passed all 388,277 native optimizer checks. Three paired 
 | All | +0.031% | −0.126% | +0.050% |
 
 The isolated fold met its gate and three whole-compiler medians exceeded baseline. `whole-compiler.tar.gz` contains the paired samples, verification data and runners.
+
+The eleven-round repeat interleaves the candidate and two invocations of the
+same baseline binary. Median wall time changed by −0.722% in default Lua,
+−0.080% in all-pass Lua and −0.459% in all-pass musl. User cycles changed by
++0.241%, −0.077% and −0.276%, respectively. The default Lua cycle change lies
+within the observed same-binary spread, and retired instructions improved in
+all three repeats. The archive and text summary preserve the paired spread
+and same-binary control.
