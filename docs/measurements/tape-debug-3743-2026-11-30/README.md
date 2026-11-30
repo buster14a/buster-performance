@@ -47,6 +47,20 @@ plain compile of the same binary.
 The two plain objects are the same file, and the `-g` object without its debug sections is that file
 (`llvm-objcopy --strip-debug`, the script's last lines).
 
+**After main's `long double` (buster#3807) was merged into the branch**, the same again, eight rounds
+(`results/results-merged.txt`): main `357980f7` against the branch `86ea68bd`, whose plain unit is again
+instruction for instruction main's (231 functions).
+
+| | main `357980f7` | the branch `86ea68bd` | the branch, `-g` |
+| --- | ---: | ---: | ---: |
+| a whole process | 12.34 ms | 12.30 ms | 14.06 ms |
+| user cycles | 63.42 M | 63.22 M | 71.00 M |
+| the kernel's cycles | 4.99 M | 4.95 M | 6.96 M |
+| instructions | 157,606,757 | 157,606,877 | 175,988,404 |
+| page faults | 916 | 920 | 1,166 |
+
+The plain objects are the same file again.
+
 ## What `-g` costs, and how it got there
 
 The readings of the branch as it went (`results/results-*.txt`, six rounds each; main's and the branch's plain
