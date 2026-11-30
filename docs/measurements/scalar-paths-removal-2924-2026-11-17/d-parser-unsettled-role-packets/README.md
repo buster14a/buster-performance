@@ -37,3 +37,16 @@ It checks mixed prefix and postfix operator roles across packet boundaries.
 The native suite passed and rejected a mutation that inverted the role
 saved for the rest of the run. The compact revision's repeated width
 measurement adds a same-binary control.
+
+The compact revision cleared 185 of 192 cases against the mean of the two
+same-binary medians. The short misses were one attribute length, four cast
+lengths and two increment lengths. Their worst median changes were
++0.164%, +0.242% and +4.593% respectively. The experiment that biases the
+first-round loop's branch cleared 184 cases. It improved all attribute
+cases, while the worst cast and increment changes were +2.121% and
++1.154%. Neither met the strict width gate.
+
+All three chained inputs produced identical printed trees and diagnostics.
+The compact revision also matched all 2,742 objects and both output
+streams across the Lua, SQLite and musl compiles with default and all
+Tier 1 passes.
