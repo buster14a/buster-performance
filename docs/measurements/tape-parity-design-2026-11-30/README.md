@@ -2,7 +2,8 @@
 
 The owner asked on 2026-11-30 for an issue designing how the tape path (`c_tape*.c`, buster#3743) reaches the
 feature set of the full pipeline's front end and of the direct path, without losing speed, and replaces both, with
-the direct path's and Tier 0's backends. This record has what was counted and timed for that design. Everything is
+the direct path's and Tier 0's backends. This record has what was counted and timed for that design, which is
+[buster#3817](https://github.com/buster14a/buster/issues/3817). Everything is
 buster `main` at `c560fcbc7a74fe79e0f203198045c5460848c4f2`.
 
 Two parts, made on two machines:
