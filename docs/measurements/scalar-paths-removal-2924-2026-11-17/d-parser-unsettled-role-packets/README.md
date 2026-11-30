@@ -50,3 +50,9 @@ All three chained inputs produced identical printed trees and diagnostics.
 The compact revision also matched all 2,742 objects and both output
 streams across the Lua, SQLite and musl compiles with default and all
 Tier 1 passes.
+
+The six interleaved whole-compiler comparisons reduced median user
+cycles by 0.207% to 0.388%. Median wall time fell in five workloads.
+Default SQLite wall time changed by +0.037%, within the same-binary
+spread. The complete compiler results leave the short-width misses
+as the outstanding performance gate.
