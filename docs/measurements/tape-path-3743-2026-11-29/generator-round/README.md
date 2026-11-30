@@ -565,6 +565,54 @@ that use no argument (51,038 argument tokens lexed and looked up for nothing) an
 slot, about 140 cycles a use over all of them; 1,693 conditions at about 750 cycles; 5,863 stops of the text's
 lexer at a directive.
 
+## A design by tiles, counted against the record (nothing built)
+
+`results/pots/tiles.txt` (`scripts/tiles.py`, on the session's own machine: a count of tokens, no timing). The
+owner's "did you try this?", with a design in which a "tile" is a run of expressions between changes to C's binding
+or control state: its operations are lowered together in AVX-512 lanes by operation, the code is put down in source
+order, a call, a short-circuit operator, a declaration, a control statement and a block's edge end the run, and macro
+definitions are built at their first use. Its own test before building: a replay with the tiles' selections free
+has to fit 26 M cycles with the front and the kernel for 2 GB/s, 52 M for 1 GB/s.
+
+- **What of it was built before.** The masks over a statement's tokens: twice (the two "wide statements" sections
+  above, 1.7 M and 1.4 M cycles more). The replay: `tape-columns-3743-2026-11-29`'s first pass with 24,132
+  expression statements and 10,788 `if` heads set aside is the generator without their selection, 16.97 M of 31.9 M,
+  and 0.6 M puts their 669,912 bytes in place (14.04 M and 0.6 M if setting them aside cost nothing). The lanes by
+  operation and the definitions built at first use: never.
+- **The test, from those readings** (M cycles a compile of `sqlite3.c`, user and kernel):
+
+  | | front | generator | kernel | all | |
+  | --- | ---: | ---: | ---: | ---: | --- |
+  | today (`9eb915459` and #3771) | 30.4 | 32.5 | 5.0 | 67.9 | 0.77 GB/s |
+  | every expression statement and `if` head selected for nothing | 30.4 | 18.2 | 5.0 | 53.6 | 0.97 GB/s |
+  | and set aside for nothing | 30.4 | 15.2 | 5.0 | 50.6 | 1.03 GB/s |
+  | the first of those with preprocessing free too (the front on `sq.c`) | 11.8 | 18.2 | 5.0 | 35.0 | 1.5 GB/s |
+
+  26 M is out with the selection and the preprocessing both free. 52 M with today's front leaves the selector
+  nothing to spend.
+- **The tiles** (`sq.c`, the preprocessed text, sha256 `ceb2574bca027c38`...; the script's own tokens, 716,163
+  for the front's 716,157). In function bodies: 23,851 expression statements that make code (242,198 tokens, 65,903
+  operations: operators, members, subscripts, assignments and calls; 11,368 have a call, 451 a short-circuit) and
+  8,028 that make none (expanded asserts); 8,804 declarations; 23,273 control statements (10,776 `if` heads of
+  112,954 tokens, 4,283 returns, 1,097 `for` heads, 472 `while` heads, 1,383 case labels); 12,795 block edges.
+
+  | what ends a run inside a body | tiles | statements | tokens | operations | statements a tile | operations a tile |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+  | a call or a short-circuit, as the design has it | 8,216 | 12,249 | 92,946 | 31,780 | 1.49 | 3.87 |
+  | a short-circuit alone | 13,905 | 23,400 | 231,926 | 63,649 | 1.68 | 4.58 |
+
+  With the design's rule 5.0% of the tiles' operations are alone in theirs, 26.4% are in tiles of 2 or 3, 33.0% of 4
+  to 7, 23.3% of 8 to 15, 8.8% of 16 to 31 and 3.4% of 32 or more; the tiles hold 32% of the 98,316 operations of
+  the bodies' expressions, and at the expression statements' 51.6 cycles a token some 4.8 M cycles of today's
+  generator. A whole body has 37.1 operations (the median 14): 1,407 bodies of fewer than 16 hold 9.3% of them, 923
+  of 16 to 63 29.8%, 283 of 64 to 255 33.0% and 39 of more 28.0%.
+- **What it says.** Sixteen lanes would be a quarter full, less at a step since a tile's operations wait for one
+  another, and a tile's ceiling is 4.8 M of 67.9 M with a selector that costs nothing. The mispredictions the
+  design aims at are where it says, in the statements that need the general grammar
+  (`tape-columns-3743-2026-11-29/results/features.txt`: 3.9 a binary operator, 3.5 an assignment, 2.8 an argument,
+  13 a conditional); its unit is what doesn't hold. Its other half, definitions built at first use, is the front
+  work proposed in the section above.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
