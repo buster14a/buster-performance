@@ -1,0 +1,52 @@
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -6175,13 +6175,33 @@
+ // from its pieces, or staged (with ExecutableOptions.stage, or a piece of ExecutableOptions.borrowed's in the chunk),
+ // copied into the lane's scratch, patched, hashed and written from there.
+ static void executable_chunk(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutablePatch* patch, uint64_t chunk, int file,
+-                             const ExecutableOptions* options, ExecutableLaneError* error)
++                             const ExecutableOptions* options, ExecutableLaneError* error, uintptr_t* staged_high_water)
+ {
+     const uint64_t begin = shared->boundaries[chunk];
+     const uint64_t end = shared->boundaries[chunk + 1];
+     const bool staged = file >= 0 && (options->stage || executable_chunk_borrows(shared->pieces, layout->piece_count, begin, end, options->borrowed, options->borrowed_bytes));
+     Scratch scratch = scratch_begin(0);
+     uint8_t* staged_bytes = staged ? arena_push(scratch.arena, end - begin, 64) : 0;
++#if defined(MADV_POPULATE_WRITE)
++    // Populate only pages touched by this actual staging allocation, once as the lane's chunks reach each page.
++    // The chunk scratch returns to the same mark each time. This high-water belongs to this writer invocation,
++    // not the scratch arena's lifetime: a released or recycled arena never inherits a population promise.
++    if (staged_bytes != 0 && end > begin)
++    {
++        const uintptr_t mask = (uintptr_t)BUSTER_ARENA_PAGE_BYTES - 1;
++        const uintptr_t first = (uintptr_t)staged_bytes & ~mask;
++        const uintptr_t after = ((uintptr_t)staged_bytes + end - begin + mask) & ~mask;
++        const uintptr_t from = *staged_high_water > first ? *staged_high_water : first;
++        if (after > from)
++        {
++            // Advice is optional: older kernels and failed or partial population use ordinary first-write faults.
++            (void)madvise((void*)from, after - from, MADV_POPULATE_WRITE);
++            *staged_high_water = after;
++        }
++    }
++#else
++    (void)staged_high_water;
++#endif
+     const FixupId failed = staged ? (staged_bytes != 0 ? executable_stage_chunk(link, layout, patch, shared->pieces, layout->piece_count, begin, end, staged_bytes) : 0)
+                                   : executable_patch_chunk(link, patch, shared->pieces, layout->piece_count, begin, end);
+     if (failed != 0)
+@@ -6246,12 +6266,13 @@
+ {
+     uint32_t* order = shared->orders + lane * BUSTER_LANE_PARTS_PER_LANE * (uint64_t)lanes;
+     const uint64_t parts = lane_parts_by_cost(shared->boundaries + 1, layout->chunk_count, shared->part_boundaries, order);
++    uintptr_t staged_high_water = 0;
+     for (uint64_t taken = lane_take(parts); taken < parts; taken = lane_take(parts))
+     {
+         const uint32_t part = order[taken];
+         for (uint64_t chunk = shared->part_boundaries[part]; chunk < shared->part_boundaries[part + 1]; chunk += 1)
+         {
+-            executable_chunk(link, shared, layout, patch, chunk, file, options, executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes));
++            executable_chunk(link, shared, layout, patch, chunk, file, options, executable_error(shared, EXECUTABLE_PHASE_CHUNKS, lane, lanes), &staged_high_water);
+         }
+     }
+ }
