@@ -15,10 +15,12 @@ the script's), then linked by clang as `build.sh` links them (`blake3.a`, `-lato
 X11, EGL, GL and FreeType for `raddbg`). `results/build-rad.txt`: each object's `.comment` names the tape path (a
 unit that left it would name the direct path or the full pipeline), and each link succeeds. Built in a cloud
 container (Ubuntu, its clang 23.1.6 for the links and for RAD's own build, the RAD checkout's `build.sh` run once
-first for `metagen`'s generated files and `blake3.a`) by buster at `c902cd79b`, the branch's head with main merged. Its
+first for `metagen`'s generated files and `blake3.a`) by buster at `828f4fdf3` (buster#3804, after #3800 merged). Its
 objects are a little smaller than `e6a0b6f1f`'s, which the comparisons first ran with: xxHash's empty `asm("" :
-"+r"(x))` guards are main's table's now, with no code (#3792), where the branch had stored each operand; the
-comparisons below were run again with these and are the same.
+"+r"(x))` guards are main's table's now, with no code (#3792), where the branch had stored each operand. And from the
+merge of #3792 to buster#3804, the `nodebug` attribute's flag was the `protected` visibility's bit, so the intrinsics'
+local symbols were written `PROTECTED` (66 in `raddbg.o`; clang writes them `DEFAULT`), one byte each. The comparisons
+below were run again with `828f4fdf3`'s objects and are the same.
 
 ## The programs against clang's (`scripts/compare.sh`)
 
