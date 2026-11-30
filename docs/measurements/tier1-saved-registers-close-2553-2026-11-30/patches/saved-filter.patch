@@ -1,0 +1,216 @@
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 560270102..8e9f0a0ce 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -5752,23 +5752,15 @@ static Tier1EmitError tier1_emit_cfg_allocated(Tier1CfgError allocated, const Ti
+     return error != TIER1_EMIT_OK || (cfg->split_count == 0 && (cfg->temp_slots & ~((1u << BUSTER_TIER1_ALLOCATE_CLASSES) - 1)) == 0) ? error : TIER1_EMIT_ALLOCATION;
+ }
+ 
+-// The values an allocation moves to or from their slots inside a loop (#3479), counted once each: in a block that a
+-// backward edge in layout spans, which takes in every block of a loop whose blocks are laid out together. A slot move
+-// on an edge between two such blocks or at a split in one, a range evicted to its slot in one, or a use there of a
+-// value in its slot. A value that rests in its slot through a loop costs nothing there, and one whose stores and
+-// reloads all lie outside loops, as a vectorized loop's guard block's do, costs them at most once on each path through
+-// them. UINT32_MAX where the scratch arena is short.
+-static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, Arena* scratch)
++// Per block, nonzero where a backward edge in layout spans it which takes in every block of a loop whose blocks are laid out together, in
++// `scratch`; null where it is short.
++static uint32_t* tier1_emit_cfg_looped_blocks(const Tier1CfgInput* input, Arena* scratch)
+ {
+-    const uint64_t mark = scratch->length;
+     bool ok = true;
+     uint32_t* covered = ir_allocate(scratch, (uint64_t)input->block_count + 2, 4, &ok);
+-    uint8_t* moved = ir_allocate(scratch, (uint64_t)input->value_count + 1, 1, &ok);
+-    uint32_t count = ok ? 0 : UINT32_MAX;
+     if (ok)
+     {
+         memset(covered, 0, ((uint64_t)input->block_count + 2) * 4);
+-        memset(moved, 0, (uint64_t)input->value_count + 1);
+         for (uint32_t b = 0; b < input->block_count; b += 1)
+         {
+             for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+@@ -5786,6 +5778,17 @@ static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const T
+             depth += covered[b];
+             covered[b] = depth != 0 && b < input->block_count;
+         }
++    }
++    return ok ? covered : 0;
++}
++
++// The values an allocation moves to or from their slots in the blocks `covered` marks (nonzero), counted once each and
++// marked in `moved` (value_count + 1 bytes, zero on entry): a slot move on an edge between two such blocks or at a
++// split in one, a range evicted to its slot in one, or a use there of a value in its slot.
++static uint32_t tier1_emit_cfg_spills_in(const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, const uint32_t* covered, uint8_t* moved)
++{
++    uint32_t count = 0;
++    {
+         for (uint32_t b = 0; b < input->block_count; b += 1)
+         {
+             for (uint32_t e = input->successor_offsets[b]; covered[b] && e < input->successor_offsets[b + 1]; e += 1)
+@@ -5831,10 +5834,100 @@ static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const T
+             moved[v] |= slot;
+         }
+     }
++    return count;
++}
++
++// The values an allocation moves to or from their slots inside a loop (#3479), counted once each: in a block that a
++// backward edge in layout spans (tier1_emit_cfg_looped_blocks). A value that rests in its slot through a loop costs
++// nothing there, and one whose stores and reloads all lie outside loops, as a vectorized loop's guard block's do, costs
++// them at most once on each path through them. UINT32_MAX where the scratch arena is short.
++static uint32_t tier1_emit_cfg_looped_spills(const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, Arena* scratch)
++{
++    const uint64_t mark = scratch->length;
++    const uint32_t* covered = tier1_emit_cfg_looped_blocks(input, scratch);
++    bool ok = covered != 0;
++    uint8_t* moved = ir_allocate(scratch, (uint64_t)input->value_count + 1, 1, &ok);
++    if (ok)
++    {
++        memset(moved, 0, (uint64_t)input->value_count + 1);
++    }
++    const uint32_t count = ok ? tier1_emit_cfg_spills_in(input, cfg, covered, moved) : UINT32_MAX;
+     arena_pop_to(scratch, mark);
+     return count;
+ }
+ 
++// Of the values `cfg` moves to or from their slots in loops (tier1_emit_cfg_spills_in over the loops' blocks,
++// `covered`), those that one register of `saved` could hold through the loops: some register of `saved` that no general
++// fragment holds in any loop block that the value's fragments overlap. Only such a value can stay in a saved register
++// where the allocation that stands moves it. UINT32_MAX where the scratch arena is short. Each fragment in a register
++// of `saved` adds one to its register's count at its first block and takes it away past its last; a prefix sum per
++// register over the loops' blocks then counts the blocks in which it is held up to each block, so that a value's
++// fragment asks for each register whether the count is the same at its first block and past its last.
++static uint32_t tier1_emit_cfg_saved_movable(const Tier1CfgInput* input, const Tier1CfgAllocation* cfg, uint32_t saved, const uint32_t* covered, Arena* scratch)
++{
++    const uint64_t mark = scratch->length;
++    const uint32_t count = (uint32_t)__builtin_popcount(saved);
++    const uint64_t columns = (uint64_t)input->block_count + 2;
++    bool ok = true;
++    int32_t* held = ir_allocate(scratch, columns * count + 1, 4, &ok);
++    uint8_t* moved = ir_allocate(scratch, (uint64_t)input->value_count + 1, 1, &ok);
++    uint32_t* open = ir_allocate(scratch, (uint64_t)input->value_count + 1, 4, &ok);
++    uint32_t movable = ok ? 0 : UINT32_MAX;
++    const Tier1Allocation* allocation = &cfg->allocation;
++    if (ok)
++    {
++        memset(held, 0, (columns * count + 1) * 4);
++        memset(moved, 0, (uint64_t)input->value_count + 1);
++        memset(open, 0xff, ((uint64_t)input->value_count + 1) * 4);
++        tier1_emit_cfg_spills_in(input, cfg, covered, moved);
++        for (uint32_t i = 0; i < cfg->intervals.count; i += 1)
++        {
++            for (uint32_t f = allocation->fragment_offsets[i]; cfg->intervals.classes[i] == BUSTER_TIER1_ALLOCATE_GPR && f < allocation->fragment_offsets[i + 1]; f += 1)
++            {
++                const uint8_t reg = allocation->registers[f];
++                const bool in = allocation->kinds[f] == BUSTER_TIER1_ALLOCATE_REGISTER && reg < 16 && ((saved >> reg) & 1) != 0 && allocation->ends[f] > allocation->starts[f];
++                const uint64_t column = in ? columns * (uint32_t)__builtin_popcount(saved & ((1u << reg) - 1)) : columns * count;
++                const uint32_t first = in ? tier1_cfg_block_of(input, allocation->starts[f]) : 0;
++                const uint32_t last = in ? tier1_cfg_block_of(input, allocation->ends[f] - 1) : 0;
++                held[column + first] += in;
++                held[column + (in ? last + 1 : 0)] -= in;
++            }
++        }
++        // Each register's column becomes, at block b, the loop blocks before b in which it is held.
++        for (uint32_t k = 0; k < count; k += 1)
++        {
++            int32_t depth = 0;
++            int32_t blocks = 0;
++            for (uint32_t b = 0; b <= input->block_count; b += 1)
++            {
++                depth += held[columns * k + b];
++                held[columns * k + b] = blocks;
++                blocks += b < input->block_count && covered[b] != 0 && depth != 0;
++            }
++        }
++        // A register stays open to a value while none of its fragments overlaps a loop block in which it is held.
++        for (uint32_t i = 0; i < cfg->intervals.count; i += 1)
++        {
++            const uint32_t v = cfg->intervals.values[i];
++            for (uint32_t f = allocation->fragment_offsets[i]; moved[v] != 0 && f < allocation->fragment_offsets[i + 1]; f += 1)
++            {
++                const uint32_t first = tier1_cfg_block_of(input, allocation->starts[f]);
++                const uint32_t past = allocation->ends[f] > allocation->starts[f] ? tier1_cfg_block_of(input, allocation->ends[f] - 1) + 1 : first;
++                for (uint32_t k = 0; k < count; k += 1)
++                {
++                    open[v] &= held[columns * k + past] == held[columns * k + first] ? ~0u : ~(1u << k);
++                }
++            }
++        }
++        for (uint32_t v = 0; v < input->value_count; v += 1)
++        {
++            movable += moved[v] != 0 && (open[v] & ((1u << count) - 1)) != 0;
++        }
++    }
++    arena_pop_to(scratch, mark);
++    return movable;
++}
++
+ // The pairs of a call and a general fragment in a caller-saved register that it lies across, which the consumer saves
+ // and restores around the call (#1116): a fragment from before the call's definition phase to after it; with `looped`
+ // (a block column, nonzero for a block a backward edge in layout spans), only the calls in such blocks. Counted per
+@@ -5883,36 +5976,6 @@ static uint64_t tier1_emit_cfg_call_saves(const Tier1SelectPlan* plan, const Tie
+     return saves;
+ }
+ 
+-// Per block, nonzero where a backward edge in layout spans it (as tier1_emit_cfg_looped_spills reads loops), in
+-// `scratch`; null where it is short.
+-static uint32_t* tier1_emit_cfg_looped_blocks(const Tier1CfgInput* input, Arena* scratch)
+-{
+-    bool ok = true;
+-    uint32_t* covered = ir_allocate(scratch, (uint64_t)input->block_count + 2, 4, &ok);
+-    if (ok)
+-    {
+-        memset(covered, 0, ((uint64_t)input->block_count + 2) * 4);
+-        for (uint32_t b = 0; b < input->block_count; b += 1)
+-        {
+-            for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
+-            {
+-                if (input->successors[e] <= b)
+-                {
+-                    covered[input->successors[e]] += 1;
+-                    covered[b + 1] -= 1;
+-                }
+-            }
+-        }
+-        uint32_t depth = 0;
+-        for (uint32_t b = 0; b <= input->block_count; b += 1)
+-        {
+-            depth += covered[b];
+-            covered[b] = depth != 0 && b < input->block_count;
+-        }
+-    }
+-    return ok ? covered : 0;
+-}
+-
+ // A function's saved registers for its loops (#2553). A function that calls saves the callee-saved registers its
+ // values live across those calls take, and its other values take the caller-saved ones alone (tier1_emit_cfg_problem):
+ // where more of those are live in a loop than the caller-saved registers hold, some spill on every iteration, while a
+@@ -5934,7 +5997,16 @@ static Tier1EmitError tier1_emit_cfg_saved(const Tier1SelectPlan* plan, const Ti
+     const uint32_t callee = emitted->callee_registers;
+     const uint32_t saved = error == TIER1_EMIT_OK && emitted->leaf_registers == 0 && callee != 0 && cfg->allocation.spill_count != 0 && tier1_emit_cfg_cyclic(input) ? tier1_emit_cfg_callee_used(cfg, callee) : 0;
+     const uint32_t looped = saved != 0 ? tier1_emit_cfg_looped_spills(input, cfg, scratch) : 0;
+-    if (looped != 0 && looped != UINT32_MAX)
++    // Only spilled values moved in a loop's block where a saved register is free can take one there.
++    const uint64_t free_mark = scratch->length;
++    const uint32_t* covered = looped != 0 && looped != UINT32_MAX ? tier1_emit_cfg_looped_blocks(input, scratch) : 0;
++    const uint32_t movable = covered != 0 ? tier1_emit_cfg_saved_movable(input, cfg, saved, covered, scratch) : 0;
++    arena_pop_to(scratch, free_mark);
++    if (getenv("XDBG") != 0 && looped != 0)
++    {
++        fprintf(stderr, "FREE blocks=%u looped=%u movable=%u\n", input->block_count, looped, movable);
++    }
++    if (looped != 0 && looped != UINT32_MAX && getenv("XNOFREE") != 0 ? true : (movable != 0 && movable != UINT32_MAX))
+     {
+         const uint64_t output_mark = output->length;
+         bool ok = true;
+@@ -5968,6 +6040,10 @@ static Tier1EmitError tier1_emit_cfg_saved(const Tier1SelectPlan* plan, const Ti
+         // Each save a call in a loop adds counts twice, once as one of all the saves; fewer than the spilled values the
+         // loops no longer move.
+         const int64_t added = counted ? (int64_t)all - (int64_t)all_before + (int64_t)inside - (int64_t)inside_before : INT64_MAX;
++        if (getenv("XDBG") != 0)
++        {
++            fprintf(stderr, "SAVED blocks=%u looped=%u after=%u movable=%u accepted=%d\n", input->block_count, looped, after, movable, (int)(fewer && counted && added < (int64_t)(looped - after)));
++        }
+         if (fewer && counted && added < (int64_t)(looped - after))
+         {
+             *cfg = second;
