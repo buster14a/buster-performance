@@ -53,3 +53,16 @@ same-binary ranges. Default SQLite user cycles changed by +0.076% and
 all-pass SQLite by +0.176%. The earlier run of identical machine code
 measured −0.205% in default SQLite. Default musl cycles changed by
 +0.072%. Both Lua modes and all-pass musl used fewer median cycles.
+
+The integrated baseline is `78bb45d80dd09b38be375b8d6ecc6cc49c7fcfa6`.
+Merge resolution `fc50629882cdcc85566c407a7d5b699292e22f9d` retained
+both the packed shift and packed select folds. Its compiler passed
+389,646 optimizer checks and reproduced all 2,742 objects and streams.
+It used 0.386% more cycles on default Lua and 0.282% more on default
+SQLite, beyond the corresponding same-binary ranges.
+
+Removing the cold annotation while retaining a separate helper measured
++0.155% and +0.025% cycle changes, respectively. Inlining the select
+measured −0.078% and −0.167%, with median wall time also lower on both.
+The inline form is submitted at `bbbe9b0a9f95f5cbf99f31be099f7b2282e10347`.
+Its exact whole-compiler qualification is underway.
