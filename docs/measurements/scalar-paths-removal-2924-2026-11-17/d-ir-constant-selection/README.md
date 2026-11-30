@@ -11,3 +11,15 @@ The harness reproduces the original and replacement statements in separate funct
 | 512 bits | 8, 16, 32, 64 | 4 | 3 | 48/48 |
 
 All 18,432 byte comparisons agreed. The highest median paired TSC ratio was 0.1402 at 128 bits with 64-bit lanes, an 8-byte offset, and a pseudo-random mask. The median across all cells was 0.0810. The CSV retains every individual measurement. The archive contains both disassemblies and the native output.
+
+## Complete compilations with default Tier 1 passes
+
+Three alternating pairs compiled each corpus at `-g -c --lanes 1 --tier1`. All 1,371 objects and both compiler streams matched in each pair. The native optimizer suite passed 388,277 checks. The change remains in draft while the timing work continues. [PR #3780](https://github.com/buster14a/buster/pull/3780)
+
+| Corpus | Median user cycles | Paired range | Median user instructions |
+| --- | ---: | ---: | ---: |
+| Lua | −0.107% | −0.174% to +0.247% | <0.001% change |
+| SQLite | +0.102% | −0.742% to +0.147% | <0.001% change |
+| musl | +0.313% | +0.112% to +0.637% | −0.003% |
+
+The archive contains the raw counters, object manifests and compiler streams for the default mode. Whole-compiler medians for SQLite and musl exceed the baseline. [Hosted checks](https://github.com/buster14a/buster/actions/runs/46393420558)
