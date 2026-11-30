@@ -88,3 +88,18 @@ first pass, 1.0036 for 32–127 instructions and 1.0021 for 512–2,047. The
 repeat reduced those to 1.0005 and 0.9980. The same-binary ratios were
 0.9984 and 0.9982. The remaining 32–127 result still exceeds baseline,
 so this revision did not clear the strict per-size pipeline gate.
+
+The subsequent revision reads the populated forwarding entries in AVX-512
+packets. Compressing a chain preserves which entries are defined, so the
+same entries are visited in the same order. The exact submission is
+`98afe54bdc547c65a3e2a23b57eab1c5f892092b`. It passed all 396,471 native
+optimizer checks. Every object and both streams matched in three paired
+rounds across the six workloads. Every ordinary cycle count improved,
+and median improvements ranged from 0.070% to 0.378%.
+
+The instrumented source comparison cleared all six pipeline size bins
+in each mode. Default medians by increasing size were 0.9941, 0.9830,
+0.9857, 0.9830, 0.9939 and 0.9922. All-pass medians were 0.9819, 0.9835,
+0.9875, 0.9848, 0.9890 and 0.9994. The last all-pass bin contains six
+functions and had considerable variability across rounds. All compared
+pipeline rows and compiler outputs matched.
