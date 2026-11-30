@@ -513,6 +513,58 @@ in user mode (1.4 M more than with huge pages: the identifier table's and the he
 (64.35 M and 10.57 M). `scripts/huge-way.patch` is k5 with its test (`test-tape` compiles each program both ways
 whatever the system's mode, and the generated unit once each way: the objects must be the same bytes).
 
+## What the cycles are made of: a repetitive input, and the source against its preprocessed text
+
+`results/pots/`. The owner's "only a first time compile; try harder thinking about a new design". Three readings on
+the 9700X with k2 (buster `9eb915459`'s tape sources), none of them a change to the compiler.
+
+**A compile that the predictor can follow** (`periodic.log`, `periodic-fn.log`; `scripts/mkperiodic.py`,
+`periodic.sh`, `periodic-fn.sh`). `sq.c` is `sqlite3.c` preprocessed by clang (`-E -P`, the frozen headers and
+definitions): 2,827,297 bytes, the same 716,157 tokens. Each `p-*.c` is `sq.c` followed by copies of a few of its own
+functions, renamed copy by copy (250 copies of 1,400 to 3,200 tokens; `p-big.c` 30 copies of 22,582), so that the
+same statements come in the same order again and again. Whole processes, ten each, twice in turn:
+
+| input | user cycles | instructions | mispredicted | per added token: cycles, instructions, mispredictions |
+| --- | ---: | ---: | ---: | --- |
+| `sq.c` | 43.15 M | 106.42 M | 514.8 K | (60.2, 148.6, 0.72 a token of its own) |
+| r1 | 64.69 M | 198.36 M | 553.9 K | 34.1, 145.6, 0.062 |
+| r2 | 85.30 M | 262.05 M | 676.2 K | 52.2, 192.6, 0.20 |
+| r3 | 60.05 M | 177.01 M | 547.0 K | 39.6, 165.5, 0.075 |
+| r4 | 57.23 M | 166.73 M | 544.8 K | 39.7, 170.0, 0.085 |
+| r5 | 70.29 M | 218.21 M | 589.2 K | 40.6, 167.2, 0.11 |
+| r6 | 60.37 M | 175.69 M | 559.9 K | 51.4, 207.1, 0.14 |
+| big | 75.01 M | 200.88 M | 784.0 K | 47.0, 139.4, 0.40 |
+
+- With its branches predicted the same code retires 4.0 to 4.3 instructions a cycle; on `sq.c` itself 2.47. So
+  **cycles = 0.24 x instructions + 34 x mispredictions** fits both `sq.c` (25.3 M + 17.5 M) and the source (157.3 M
+  instructions and 755 K mispredictions: 37.5 M + 25.7 M for 62.9 M measured). Mispredictions are about 40% of the
+  compile, and a compile with none, at today's instructions, would be 1.7 times as fast. (One count does not price
+  one change: the rows above it in this file have changes that took 23 K of them out for nothing.)
+- By stage (`periodic.log`'s profiles): on `sq.c` the front is 27.4% (11.8 M, 16.5 cycles a token) and the generator
+  69.8% (30.1 M, 42 a token); in the repeated parts the generator is 20 to 28 cycles a token and the front about 11.
+- By function (`periodic-fn.log`, cycles a token on `sq.c` and in r1's and r5's repeated part): `front_lex_text`
+  14.3 and 9.7 to 10.9; `tape_cc_expr` 10.9 and 5.9 to 6.2; `tape_cc_function` 6.95 and 2.7 to 3.2.
+- A period of 22,582 tokens is too long for the predictor: 0.40 mispredictions a token left.
+
+**The front alone, on the source and on its preprocessed text** (`frontclock.log`; `scripts/frontclock.sh`; the
+front's own harness over k5's sources, which are k2's for the front):
+
+| | user cycles | instructions | mispredicted | the kernel's |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 30.37 M | 88.70 M | 298.7 K | 2.93 M |
+| `sq.c` | 11.79 M | 37.27 M | 84.3 K | 0.78 M |
+
+**Preprocessing is 18.6 M user cycles, 51.4 M instructions and 214 K mispredictions**: 30% of the compile, more
+than the lexing of the code itself. The sections' clocks on the source (time-stamp ticks, the kernel's time in
+them, as shares of 22.97 M): lexing 44.2% (10.15 M ticks; 9.12 M on `sq.c`, so the comments and everything else
+the source has more of cost the lexer a tenth), macro uses at the refill ("resolve") 13.8%, definitions 10.3%, the
+engine 8.0%, skipped groups 6.1%, includes 4.4%, conditions 3.8%, other directives 2.6%, the rest 6.7%. With the
+counts of the same run (`frontclock.log`'s census): 5,764 definitions at about 600 cycles each, of which **468 are
+ever expanded by the engine** (5,315 expansions, about 500 cycles each); 3,782 uses by plan, 8,042 calls of macros
+that use no argument (51,038 argument tokens lexed and looked up for nothing) and 14,611 uses answered by a name's
+slot, about 140 cycles a use over all of them; 1,693 conditions at about 750 cycles; 5,863 stops of the text's
+lexer at a directive.
+
 ## The product
 
 `results/tree-4d6d00b3e.log`, `results/prod-4.log` (`../second-round/scripts/tree.sh`, `prod.sh`): one Release build
