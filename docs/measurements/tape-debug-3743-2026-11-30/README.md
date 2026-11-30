@@ -123,7 +123,7 @@ When the first part landed, RAD's units had been compiled with `-g` and nothing 
 "i want it checked". So `radbin`, RAD's converter from DWARF to the format its debugger loads, was built by clang
 as RAD's `build.sh` builds it, and run on programs the tape path built with `-g`; and what it made of each was
 compared with what it makes of clang's `-g -O0` build of the same unit. What differed and was the path's is fixed
-in [buster#3822](https://github.com/buster14a/buster/pull/3822).
+in [buster#3822](https://github.com/buster14a/buster/pull/3822), merged on 2026-11-30 (`8e0adc05`).
 
 **The check** is `scripts/rad-rdi.sh RAD COMPILER OUT`: for each of RAD's four units that need no library's
 headers, clang's program and the path's (its `-g` object linked by clang with the same libraries), `radbin --rdi`
