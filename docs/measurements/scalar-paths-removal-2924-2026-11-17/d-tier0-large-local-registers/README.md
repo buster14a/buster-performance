@@ -22,3 +22,14 @@ was 1.0000 overall and 0.8209 among nonempty prefixes.
 The scatter prototype cleared 1,289 cells, the split byte-store prototype
 1,433, and the BMI-only packing prototype 1,438. The submitted form uses an
 ordered AVX-512 byte compression and a single bounded home-store loop.
+
+The exact candidate passed 21,779,895 checks, including the frozen Tier 0
+digest, 2,671 guarded home-oracle checks and 724 Clang oracle processes.
+Three paired whole-corpus runs matched bytes and streams for every object.
+The baseline and candidate compiled 1,371 objects in each round.
+
+Default Tier 0 SQLite user cycles increased by 0.679% in the first paired
+series and 0.682% in the eleven-round interleaved series. The latter used
+two copies of the same baseline binary as its control. Musl cycles also
+increased by 0.349% and 0.569%. The separate out-of-line experiment targets
+the whole-compiler difference.
