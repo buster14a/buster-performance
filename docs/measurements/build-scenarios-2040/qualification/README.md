@@ -22,3 +22,17 @@ source hashes for this smoke attempt are in
 the observer's regeneration handling. Its envelope was completed with
 the required BMF limitations declaration after the run. The first-party
 Buster reader validated all 42 resources against their original hashes.
+
+## Generated input, November 30, 2026
+
+The final harness ran candidate first. In the [raw paired receipts](aa-generated-input/),
+each side executed four Ninja edges: CMake regeneration, compile-database
+selection, the stage 1 relink and the bake. It ran zero compiler-driver
+compiles and rebuilt zero objects. The measured rebuilds took 1.06 s
+and 1.05 s. The bounded worker took 294.72 s including both baselines,
+clean-reference builds and restoration controls.
+
+Each updated lld script contained the fixture selector. The executable
+digests matched the clean references and the original digest after
+restoration on both sides. Each post-edit and restored no-op ran zero
+edges. The first-party Buster reader validated the BMF resources.
