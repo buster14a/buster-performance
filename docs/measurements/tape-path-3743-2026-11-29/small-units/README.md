@@ -142,7 +142,9 @@ constant, 30 others) and writes 958.
   in 0.82 s, ahead of tcc. **Lua's own test suite on the interpreter the path builds:
   [lua-suite/](lua-suite/README.md)**: it passes in both of its modes after a fix to wrong code its complete mode
   found (a statement expression's `if` or `do` under a value held in a register; 305 of 516 generated shapes
-  differed from clang's on `main`).
+  differed from clang's on `main`). **Random functions against clang: [random-functions/](random-functions/README.md)**:
+  four generators, 13,600 functions that agree with clang after a second fix (fixed registers evicted in a row: a
+  128-bit multiplication, a record's copy, a clear).
 - The predefined macros: about 130 K of an empty unit's 363 K user cycles are their 414 definitions, some 300
   cycles each where the direct path's take 50 (`empty.log`: `fast_pp_handle_directive` 9.7% of its 214 K).
   `defclock.log` (`scripts/clockpatch.py`, `defclock.sh`: finer section clocks on `sqlite3.c`, 26 ticks a reading,
