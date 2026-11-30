@@ -1,0 +1,951 @@
+diff --git a/src/buster/compiler/c_check_tier1.c b/src/buster/compiler/c_check_tier1.c
+index 44ae60ee..76fcf544 100644
+--- a/src/buster/compiler/c_check_tier1.c
++++ b/src/buster/compiler/c_check_tier1.c
+@@ -416,12 +416,33 @@ struct CheckTier1Passes
+ 
+ _Static_assert(BUSTER_CHECK_TIER1_UNROLL_OUTCOMES == IR_UNROLL_OUTCOME_COUNT, "a report counter for each of the unroller's outcomes");
+ 
++// Whether `after` still has the columns and counts of `before` that its CFG reads: its blocks' bounds, its operations and
++// operands (the terminators') and the lists a switch or an indirect branch names, so that a pass that left the function
++// as it was (borrowed it) keeps the graph promotion's verification built for it (#1379). A pass that edits these columns
++// in place retires the graph itself.
++static bool check_tier1_graph_kept(const IrFunction* before, const IrFunction* after)
++{
++    return before->block_offsets == after->block_offsets && before->op == after->op && before->a == after->a && before->b == after->b && before->c == after->c &&
++           before->extra == after->extra && before->labels == after->labels && before->instruction_count == after->instruction_count &&
++           before->block_count == after->block_count && before->extra_count == after->extra_count && before->label_count == after->label_count;
++}
++
++// --verify's audit of the graph the next pass borrows (#1379): one that isn't the function's CFG as ir_cfg_validated
++// builds it now, stale or written by an earlier borrower, fails the function as an internal error.
++static CheckTier1Outcome check_tier1_audit_graph(const IrFunction* function, const IrCfg* graph, bool certify, Arena* scratch)
++{
++    const bool current = graph == NULL || !certify || ir_cfg_current(function, graph, scratch);
++    return check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, current ? IR_OK : IR_ERROR_METADATA, BUSTER_IR_NONE, 0, NULL);
++}
++
+ // The pipeline's last steps on `function`, whose columns the lane owns: #2592's operand sink, in place, and the optimizer
+ // (SCCP, dead-code removal, CFG cleanup and its merges as --tier1-passes= leaves them), whose function goes to `output`
+ // and its verified analysis to `analyses` under `revision`. check_tier1_passes ends with them, and so does a candidate's
+ // own code that unrolling or COPY pairing changed after its summary (check_tier1_finish_own).
+-static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, bool verified, bool certify, const CheckTier1Fault* fault, Arena* output, Arena* analyses,
+-                                                   IrVerifiedRevision* revision, CheckTier1Passes* passes)
++// `graph`: the function's verified CFG (check_tier1_passes'), which the optimizer borrows where it takes the function as
++// verified, or null.
++static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunction* function, bool verified, const IrCfg* graph, bool certify, const CheckTier1Fault* fault, Arena* output,
++                                                   Arena* analyses, IrVerifiedRevision* revision, CheckTier1Passes* passes)
+ {
+     Arena* scratch = &lane->scratch;
+     const uint32_t on = check_tier1_passes_on(lane);
+@@ -453,8 +474,9 @@ static CheckTier1Outcome check_tier1_sink_optimize(CheckTier1Lane* lane, IrFunct
+                         BUSTER_IR_OPTIMIZE_IDENTITY | ((on & BUSTER_CHECK_TIER1_PASS_MEMORY) != 0 ? BUSTER_IR_OPTIMIZE_MEMORY : 0);
+         // Promotion checks its result with dominance. Each step either retains a proof of this exact
+         // revision or invalidates it. A new sink order and --verify both require fresh preparation.
+-        const IrCheck check = ir_optimize_verified_path(function, output, analyses, scratch, options, revision, &passes->optimized, &passes->analysis,
+-                                                       verified && !certify && passes->sunk == 0);
++        const bool validated = verified && !certify && passes->sunk == 0;
++        const IrCheck check = ir_optimize_verified_path(function, output, analyses, scratch, options, revision, &passes->optimized, &passes->analysis, validated,
++                                                       validated ? graph : NULL);
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
+         outcome.dominance_checked = check.dominance_checked;
+         outcome.operation = check.instruction < function->instruction_count ? function->op[check.instruction] : IR_OP_COUNT;
+@@ -539,6 +561,11 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         }
+     }
+     IrFunction promoted = { 0 };
++    // #1379: the promoted function's CFG, which its verification built (ssa_ir_promote_graph) in the promotion's arena,
++    // which outlives the optimizer. The passes below borrow it while the function is the promoted one as it was
++    // (`graph`), where each would build the same graph again; a pass that changes its blocks, terminators or labels, or
++    // may, retires it, and with --verify each borrow is checked against a fresh graph first (check_tier1_audit_graph).
++    IrCfg promoted_graph = { 0 };
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+         // The solver's result is verified whole as it is made.
+@@ -549,7 +576,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         IrCheck check = ir_check(IR_ERROR_UNSUPPORTED, BUSTER_IR_NONE, 0);
+         if (moved)
+         {
+-            check = ssa_ir_promote(&motion.function, promotion, scratch, &promoted);
++            check = ssa_ir_promote_graph(&motion.function, false, promotion, scratch, &promoted, &promoted_graph);
+             moved = check.error == IR_OK;
+             if (check.error == IR_ERROR_UNSUPPORTED || check.error == IR_ERROR_LIMIT)
+             {
+@@ -558,7 +585,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         }
+         if (!moved && (check.error == IR_ERROR_UNSUPPORTED || check.error == IR_ERROR_LIMIT))
+         {
+-            check = numbered || input->verified ? ssa_ir_promote_verified_input(unssa, promotion, scratch, &promoted) : ssa_ir_promote(unssa, promotion, scratch, &promoted);
++            check = ssa_ir_promote_graph(unssa, numbered || input->verified, promotion, scratch, &promoted, &promoted_graph);
+         }
+         // The pass's counts: what it looked at, and what it moved where promotion took its function (a dropped one moved
+         // nothing).
+@@ -588,7 +615,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+             arena_pop_to(promotion, mark);
+             unssa = input->unexpanded;
+             numbered = false;
+-            check = ssa_ir_promote_verified_input(unssa, promotion, scratch, &promoted);
++            check = ssa_ir_promote_graph(unssa, true, promotion, scratch, &promoted, &promoted_graph);
+         }
+         passes->gvn_removed = numbered ? shared.removed : 0;
+         outcome = check_tier1_step(CHECK_TIER1_PROMOTION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
+@@ -599,12 +626,14 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+     // The 128-bit integers' halves (#141, ir_wide.c), which the optimizer then takes: a function without any is the
+     // promoted one itself, borrowed.
+     IrWideResult wide = { 0 };
++    const IrCfg* graph = stage == CHECK_TIER1_COMPILED ? &promoted_graph : NULL;
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+         const IrCheck check = ir_wide_split(&promoted, &lane->steps[6], scratch, &wide);
+         outcome = check_tier1_step(CHECK_TIER1_WIDE, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
+         outcome.operation = check.instruction < promoted.instruction_count ? promoted.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
++        graph = !wide.split && check_tier1_graph_kept(&promoted, &wide.function) ? graph : NULL;
+     }
+     bool verified = !certify && !wide.split;
+     // The 128-bit integers' frame objects in registers (#3299): the checker gives an __int128 local, parameter and
+@@ -647,6 +676,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         outcome = check_tier1_step(CHECK_TIER1_WIDE, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
+         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
++        graph = !pieces.split && check_tier1_graph_kept(&wide.function, &pieces.function) ? graph : NULL;
+         wide.function = stage == CHECK_TIER1_COMPILED ? pieces.function : wide.function;
+         verified &= !pieces.split;
+     }
+@@ -663,14 +693,21 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         // if-conversion would make some of their phis selects; then the copies' tests of extended comparisons simplified
+         // as the originals were, so that a copied `icmp ne (zext c), 0` is c, the branch's comparison. The result
+         // borrows the input's tables, which stay live until the optimizer copies them.
++        // Truth simplification above rewrote comparisons' operands alone, which no graph reads.
+         IrThreadResult threaded = { 0 };
+-        const IrCheck check = ir_thread(&wide.function, &lane->steps[6], scratch, &threaded);
+-        outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
++        outcome = check_tier1_audit_graph(&wide.function, graph, certify, scratch);
++        IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
++        if (outcome.stage == CHECK_TIER1_COMPILED)
++        {
++            check = ir_thread_graph(&wide.function, graph, &lane->steps[6], scratch, &threaded);
++            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
++        }
+         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
+         if (stage == CHECK_TIER1_COMPILED && threaded.rounds != 0)
+         {
+             verified = false;
++            graph = NULL;
+             wide.function = threaded.function;
+             ir_truth_simplify(&wide.function);
+         }
+@@ -680,10 +717,16 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         // #1382's bounded, total scalar arms become selects before any retained analysis is built. The result
+         // borrows immutable tables from the promoted/wide input; all stay live until the optimizer copies them.
+         IrIfConvertResult converted = { 0 };
+-        const IrCheck check = ir_if_convert(&wide.function, &lane->steps[6], scratch, &converted);
+-        outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
++        outcome = check_tier1_audit_graph(&wide.function, graph, certify, scratch);
++        IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
++        if (outcome.stage == CHECK_TIER1_COMPILED)
++        {
++            check = ir_if_convert_graph(&wide.function, graph, &lane->steps[6], scratch, &converted);
++            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
++        }
+         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
++        graph = stage == CHECK_TIER1_COMPILED && converted.regions == 0 && check_tier1_graph_kept(&wide.function, &converted.function) ? graph : NULL;
+         wide.function = stage == CHECK_TIER1_COMPILED ? converted.function : wide.function;
+         verified &= converted.regions == 0;
+     }
+@@ -697,6 +740,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         const IrCheck check = ir_switch_tables(&wide.function, input->tables, input->table_count, &lane->steps[6], scratch, &switched);
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, NULL);
+         stage = outcome.stage;
++        graph = stage == CHECK_TIER1_COMPILED && switched.converted == 0 && check_tier1_graph_kept(&wide.function, &switched.function) ? graph : NULL;
+         wide.function = stage == CHECK_TIER1_COMPILED ? switched.function : wide.function;
+         passes->table_values = stage == CHECK_TIER1_COMPILED ? switched.values : NULL;
+         passes->tables_converted = stage == CHECK_TIER1_COMPILED ? switched.converted : 0;
+@@ -725,6 +769,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+             outcome = check_tier1_step(CHECK_TIER1_VALUE_NUMBERING, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
+             outcome.dominance_checked = check.dominance_checked;
+             outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
++            graph = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK && !check_tier1_graph_kept(&wide.function, &numbered_ssa.function) ? NULL : graph;
+             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? numbered_ssa.function : wide.function;
+             passes->gvn_removed += check.error == IR_OK ? numbered_ssa.removed : 0;
+             verified |= check.error == IR_OK && check.dominance_checked;
+@@ -748,6 +793,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         options.vectors = !everywhere && vectors;
+         options.pressure = hoist;
+         options.validated = true;
++        options.graph = graph;
+         IrLicmResult moved = { 0 };
+         if (!everywhere && !check_tier1_lane_reserve(lane, 2))
+         {
+@@ -755,10 +801,12 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         }
+         else
+         {
+-            const IrCheck check = ir_optimize_licm(&wide.function, &lane->steps[9], scratch, options, &moved);
++            outcome = check_tier1_audit_graph(&wide.function, graph, certify, scratch);
++            const IrCheck check = outcome.stage == CHECK_TIER1_COMPILED ? ir_optimize_licm(&wide.function, &lane->steps[9], scratch, options, &moved) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+             const IrError error = check.error == IR_ERROR_UNSUPPORTED ? IR_OK : check.error;
+-            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
++            outcome = outcome.stage == CHECK_TIER1_COMPILED ? check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL) : outcome;
+             outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
++            graph = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK && (moved.moved != 0 || !check_tier1_graph_kept(&wide.function, &moved.function)) ? NULL : graph;
+             wide.function = outcome.stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? moved.function : wide.function;
+             passes->licm_moved = check.error == IR_OK ? moved.moved : 0;
+         }
+@@ -775,6 +823,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, NULL);
+         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
++        graph = vectorized.changed ? NULL : graph;
+         wide.function = stage == CHECK_TIER1_COMPILED && vectorized.changed ? vectorized.function : wide.function;
+         verified &= !vectorized.changed;
+         const uint32_t counts[BUSTER_CHECK_TIER1_VECTORIZE_COUNTS] = {
+@@ -802,6 +851,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, check.instruction, check.detail, NULL);
+         outcome.operation = check.instruction < wide.function.instruction_count ? wide.function.op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
++        graph = stage == CHECK_TIER1_COMPILED && check.error == IR_OK && (unrolled.outcomes[IR_UNROLL_UNROLLED] != 0 || !check_tier1_graph_kept(&wide.function, &unrolled.function)) ? NULL : graph;
+         wide.function = stage == CHECK_TIER1_COMPILED && check.error == IR_OK ? unrolled.function : wide.function;
+         verified &= unrolled.outcomes[IR_UNROLL_UNROLLED] == 0;
+         for (uint32_t k = 0; check.error == IR_OK && k < IR_UNROLL_OUTCOME_COUNT; k += 1)
+@@ -831,6 +881,7 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         passes->pre_blocks = schedule_stats.segments;
+         passes->pre_moved = schedule_stats.moved;
+         verified = false;
++        graph = NULL;
+     }
+     // #2818: only pieces that survived SROA/promotion are widened, before the sink and final DCE/verification.
+     // A cached summary stays scalar for its callers' SROA; its own code pairs in check_tier1_finish_own.
+@@ -841,10 +892,11 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, error, BUSTER_IR_NONE, 0, NULL);
+         stage = outcome.stage;
+         verified &= copy_pairs == 0;
++        graph = copy_pairs == 0 ? graph : NULL;
+     }
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+-        outcome = check_tier1_sink_optimize(lane, &wide.function, verified, certify, fault, output, analyses, revision, passes);
++        outcome = check_tier1_sink_optimize(lane, &wide.function, verified, graph, certify, fault, output, analyses, revision, passes);
+     }
+     return outcome;
+ }
+@@ -898,7 +950,7 @@ static CheckTier1Outcome check_tier1_finish_own(CheckTier1Lane* lane, bool certi
+     if (outcome.stage == CHECK_TIER1_COMPILED && changed)
+     {
+         *revision = (IrVerifiedRevision){ 0 };
+-        outcome = check_tier1_sink_optimize(lane, &function, false, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
++        outcome = check_tier1_sink_optimize(lane, &function, false, NULL, certify, fault, &lane->steps[2], &lane->steps[3], revision, passes);
+     }
+     return outcome;
+ }
+diff --git a/src/buster/compiler/ir.c b/src/buster/compiler/ir.c
+index aef28c8b..2eada791 100644
+--- a/src/buster/compiler/ir.c
++++ b/src/buster/compiler/ir.c
+@@ -2783,6 +2783,20 @@ static __mmask8 ir_constant_fits_batch(const IrFunction* f, __m256i index, __m25
+     return lanes & _mm512_testn_epi64_mask(excess, excess);
+ }
+ 
++// The 16 opcodes' row descriptors (ir_batch_table), each from the table's quarter its opcode's bits 5 and 6 name: four
++// two-register permutes, each of 32 opcodes, and three blends, in place of a gather whose latency every rule below
++// waited on (#1379). The opcodes are already masked to the table.
++static __m512i ir_batch_descriptors(__m512i op)
++{
++    const __m512i first = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table), op, _mm512_loadu_si512(ir_batch_table + 16));
++    const __m512i second = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 32), op, _mm512_loadu_si512(ir_batch_table + 48));
++    const __m512i third = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 64), op, _mm512_loadu_si512(ir_batch_table + 80));
++    const __m512i fourth = _mm512_permutex2var_epi32(_mm512_loadu_si512(ir_batch_table + 96), op, _mm512_loadu_si512(ir_batch_table + 112));
++    const __mmask16 odd = _mm512_test_epi32_mask(op, _mm512_set1_epi32(32));
++    const __mmask16 upper = _mm512_test_epi32_mask(op, _mm512_set1_epi32(64));
++    return _mm512_mask_blend_epi32(upper, _mm512_mask_blend_epi32(odd, first, second), _mm512_mask_blend_epi32(odd, third, fourth));
++}
++
+ // A bit for every row needing the scalar semantic check. The common arithmetic, comparison, selection and memory
+ // rules are checked here. Operand types are in-register byte permutes (ir_operand_types), whose invalid and unused
+ // lanes are zero as the scalar gather's were.
+@@ -2798,7 +2812,7 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
+     const __m512i b = _mm512_maskz_loadu_epi32(active, f->b + first);
+     const __m512i c = _mm512_maskz_loadu_epi32(active, f->c + first);
+     // Mask untrusted opcodes before the table read. The original opcode still determines the diagnostic.
+-    const __m512i descriptor = _mm512_i32gather_epi32(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)), ir_batch_table, 4);
++    const __m512i descriptor = ir_batch_descriptors(_mm512_and_si512(op, _mm512_set1_epi32(BUSTER_IR_OP_TABLE - 1)));
+     const __m512i operands = _mm512_srli_epi32(descriptor, IR_BATCH_USES);
+     const __m512i fields = _mm512_srli_epi32(descriptor, IR_BATCH_FIELDS);
+     const __m512i rules = _mm512_srli_epi32(descriptor, IR_BATCH_RULE);
+@@ -3573,11 +3587,46 @@ static __mmask16 ir_dominance_earlier(const IrCfg* cfg, const IrDominance* domin
+     return bad;
+ }
+ 
++// ir_dominance_earlier's test with each value's block's interval packed (ir_dominance_packed): one gather of the
++// definition's interval, entry in its high 16 bits and its subtree's end in its low 16, in place of a gather of its block
++// and then two of that block's. The three made a chain of dependent gathers that held a quarter of the dominance check's
++// cycles on sqlite3.c's --tier1 compile (#1379).
++static __mmask16 ir_dominance_earlier_packed(const uint32_t* intervals, __mmask16 earlier, __m512i value, __m512i use_enter, __m512i use_leave)
++{
++    __mmask16 bad = 0;
++    if (earlier != 0)
++    {
++        const __m512i zero = _mm512_setzero_si512();
++        const __m512i interval = _mm512_mask_i32gather_epi32(zero, earlier, value, intervals, 4);
++        const __m512i enter = _mm512_srli_epi32(interval, 16);
++        const __m512i leave = _mm512_and_si512(interval, _mm512_set1_epi32(0xffff));
++        bad = _mm512_cmpeq_epi32_mask(leave, zero) | _mm512_cmpeq_epi32_mask(use_leave, zero) | _mm512_cmpgt_epu32_mask(enter, use_enter) | _mm512_cmplt_epu32_mask(leave, use_leave);
++        bad &= earlier;
++    }
++    return bad;
++}
++
++// Whether every block's tree interval fits 16 bits, so that ir_dominance_batch can keep each instruction's packed: a
++// valid tree's are at most the block count, but a caller's tree is only as checked as ir_check_dominance_view leaves it.
++static bool ir_dominance_packed(const IrFunction* f, const IrDominance* dominance)
++{
++    __m512i wide = _mm512_setzero_si512();
++    for (uint32_t first = 0; first < f->block_count; first += BUSTER_IR_VECTOR_COUNT)
++    {
++        const uint32_t remaining = f->block_count - first;
++        const __mmask16 active = remaining >= BUSTER_IR_VECTOR_COUNT ? (__mmask16)0xffff : (__mmask16)((1u << remaining) - 1u);
++        wide = _mm512_or_si512(wide, _mm512_or_si512(_mm512_maskz_loadu_epi32(active, dominance->enter + first), _mm512_maskz_loadu_epi32(active, dominance->leave + first)));
++    }
++    return f->block_count <= UINT16_MAX && _mm512_test_epi32_mask(wide, _mm512_set1_epi32((int)0xffff0000u)) == 0;
++}
++
+ // The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, call's, scatter's or
+ // ternary intrinsic's, whose operands are in extra; a use at or after its instruction, an error within the block; and,
+ // with a dominator tree, a use of an earlier block's value whose block doesn't dominate the use's. Any other use is of
+-// an earlier value of its own block, which needs nothing more (#786).
+-static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t first, uint32_t count)
++// an earlier value of its own block, which needs nothing more (#786). With `intervals` (ir_check_dominance's), the batch
++// stores its instructions' packed intervals there before it reads its earlier values' (ir_dominance_earlier_packed):
++// every such value is an earlier instruction, of this batch or one before it.
++static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t* intervals, uint32_t first, uint32_t count)
+ {
+     const __mmask16 active = (__mmask16)((1u << count) - 1u);
+     const __m128i op = _mm_maskz_loadu_epi8(active, f->op + first);
+@@ -3613,20 +3662,39 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
+         const __m512i start = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, f->block_offsets + base));
+         const __m512i use_enter = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, dominance->enter + base));
+         const __m512i use_leave = _mm512_permutexvar_epi32(local, _mm512_maskz_loadu_epi32(held, dominance->leave + base));
+-        pending |= ir_dominance_earlier(cfg, dominance, use_a & _mm512_cmplt_epu32_mask(a, start), a, use_enter, use_leave);
+-        pending |= ir_dominance_earlier(cfg, dominance, use_b & _mm512_cmplt_epu32_mask(b, start), b, use_enter, use_leave);
+-        pending |= ir_dominance_earlier(cfg, dominance, use_c & _mm512_cmplt_epu32_mask(c, start), c, use_enter, use_leave);
++        const __mmask16 earlier_a = use_a & _mm512_cmplt_epu32_mask(a, start);
++        const __mmask16 earlier_b = use_b & _mm512_cmplt_epu32_mask(b, start);
++        const __mmask16 earlier_c = use_c & _mm512_cmplt_epu32_mask(c, start);
++        if (intervals != 0)
++        {
++            _mm512_mask_storeu_epi32(intervals + first, active, _mm512_or_si512(_mm512_slli_epi32(use_enter, 16), use_leave));
++            pending |= ir_dominance_earlier_packed(intervals, earlier_a, a, use_enter, use_leave);
++            pending |= ir_dominance_earlier_packed(intervals, earlier_b, b, use_enter, use_leave);
++            pending |= ir_dominance_earlier_packed(intervals, earlier_c, c, use_enter, use_leave);
++        }
++        else
++        {
++            pending |= ir_dominance_earlier(cfg, dominance, earlier_a, a, use_enter, use_leave);
++            pending |= ir_dominance_earlier(cfg, dominance, earlier_b, b, use_enter, use_leave);
++            pending |= ir_dominance_earlier(cfg, dominance, earlier_c, c, use_enter, use_leave);
++        }
+     }
+     return pending;
+ }
+ 
+-static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance)
++// With a tree and `scratch`, each instruction's packed interval goes there as its batch passes (ir_dominance_batch), for
++// the later batches' gathers; without either, or where an interval doesn't fit 16 bits, the batches gather the blocks'.
++// Scratch is restored.
++static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
+ {
+     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
++    const uint64_t mark = scratch != 0 ? scratch->length : 0;
++    bool ok = scratch != 0 && dominance != 0 && ir_dominance_packed(f, dominance);
++    uint32_t* intervals = ir_allocate_written(scratch, f->instruction_count, 4, &ok);
+     for (uint32_t first = 0; check.error == IR_OK && first < f->instruction_count; first += BUSTER_IR_VECTOR_COUNT)
+     {
+         const uint32_t remaining = f->instruction_count - first;
+-        uint32_t pending = ir_dominance_batch(f, cfg, dominance, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
++        uint32_t pending = ir_dominance_batch(f, cfg, dominance, ok ? intervals : 0, first, remaining < BUSTER_IR_VECTOR_COUNT ? remaining : BUSTER_IR_VECTOR_COUNT);
+         while (check.error == IR_OK && pending != 0)
+         {
+             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
+@@ -3634,6 +3702,10 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_dominance(const I
+             check = ir_check_operands(f, cfg, dominance, first + lane);
+         }
+     }
++    if (scratch != 0)
++    {
++        arena_pop_to(scratch, mark);
++    }
+     return check;
+ }
+ 
+@@ -3695,12 +3767,12 @@ static IrCheck ir_check_dominance_view(const IrFunction* f, const IrDominance* d
+ 
+ // Complete the SSA proof of the exact revision that passed a structural graph check. Shape, rows, phi edges,
+ // switch cases and the CFG must be unchanged and live. This is not an entry point for unverified or mutated IR.
+-static __attribute__((unused)) IrCheck ir_verify_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance)
++static __attribute__((unused)) IrCheck ir_verify_dominance(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, Arena* scratch)
+ {
+     IrCheck check = ir_check_dominance_view(f, dominance);
+     if (check.error == IR_OK)
+     {
+-        check = ir_check_dominance(f, cfg, dominance);
++        check = ir_check_dominance(f, cfg, dominance, scratch);
+     }
+     if (check.error == IR_OK)
+     {
+@@ -3785,7 +3857,7 @@ static IrCheck ir_check_graph(const IrFunction* f, const IrCfg* cfg, Arena* scra
+     IrCheck check = ir_check_joins(f, cfg, scratch, dominance);
+     if (check.error == IR_OK)
+     {
+-        check = ir_check_dominance(f, cfg, dominance);
++        check = ir_check_dominance(f, cfg, dominance, scratch);
+     }
+     if (check.error == IR_OK)
+     {
+@@ -3865,7 +3937,7 @@ static bool ir_lowered_ordered(const IrFunction* f, Arena* scratch)
+             edges += targets > 2 ? targets - 2 : 0;
+             ordered = edges <= UINT32_MAX && (f->op[row] != IR_SWITCH || ir_switch_unique(f, row, scratch) == IR_OK);
+         }
+-        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, first, count) : 0;
++        uint32_t pending = ordered ? ir_dominance_batch(f, NULL, NULL, NULL, first, count) : 0;
+         while (ordered && pending != 0)
+         {
+             const uint32_t row = first + (uint32_t)__builtin_ctz(pending);
+@@ -3907,6 +3979,69 @@ static IrCheck ir_verify(const IrFunction* f, Arena* scratch, const IrDominance*
+     return ir_verify_path(f, scratch, dominance, false);
+ }
+ 
++// ir_verify's checks, in its order, with its CFG built in `arena` and published in `result` where they pass, so that the
++// passes that take the same function unchanged borrow it rather than build it again (#1379: promotion's output's, which
++// threading, if-conversion, LICM and the optimizer then read). The arenas are distinct; scratch is restored, and arena too
++// on failure. The graph is the function's as it is now: any change to its blocks' bounds, its terminators or its labels
++// retires it, and its owner must not lend it past one.
++static __attribute__((unused)) IrCheck ir_verify_retained(const IrFunction* f, Arena* arena, Arena* scratch, const IrDominance* dominance, IrCfg* result)
++{
++    const uint64_t arena_mark = arena->length;
++    const uint64_t mark = scratch->length;
++    IrCheck check = ir_check(arena == scratch ? IR_ERROR_METADATA : IR_OK, BUSTER_IR_NONE, 0);
++    if (check.error == IR_OK)
++    {
++        check = ir_check_shape(f);
++    }
++    if (check.error == IR_OK)
++    {
++        check = ir_check_rows(f);
++    }
++    IrCfg cfg = { 0 };
++    if (check.error == IR_OK)
++    {
++        check.error = ir_cfg_validated(f, arena, scratch, &cfg);
++    }
++    if (check.error == IR_OK)
++    {
++        check = ir_check_graph(f, &cfg, scratch, dominance);
++    }
++    if (check.error == IR_OK)
++    {
++        *result = cfg;
++    }
++    else
++    {
++        arena_pop_to(arena, arena_mark);
++    }
++    arena_pop_to(scratch, mark);
++    return check;
++}
++
++// Whether `graph` is the CFG ir_cfg_validated builds of f now, array for array: --verify's audit of a borrowed graph
++// (ir_verify_retained) before each pass that reads it. Scratch is restored.
++static __attribute__((unused)) bool ir_cfg_current(const IrFunction* f, const IrCfg* graph, Arena* scratch)
++{
++    const uint64_t mark = scratch->length;
++    IrCfg fresh = { 0 };
++    bool same = ir_cfg_validated(f, scratch, scratch, &fresh) == IR_OK && fresh.block_count == graph->block_count && fresh.edge_count == graph->edge_count;
++    if (same && fresh.block_count != 0)
++    {
++        const uint64_t offsets = ((uint64_t)fresh.block_count + 1) * 4;
++        same = memcmp(fresh.successor_offsets, graph->successor_offsets, offsets) == 0 && memcmp(fresh.predecessor_offsets, graph->predecessor_offsets, offsets) == 0;
++    }
++    if (same && fresh.edge_count != 0)
++    {
++        same = memcmp(fresh.successors, graph->successors, (uint64_t)fresh.edge_count * 4) == 0 && memcmp(fresh.predecessors, graph->predecessors, (uint64_t)fresh.edge_count * 4) == 0;
++    }
++    if (same && f->instruction_count != 0)
++    {
++        same = memcmp(fresh.instruction_blocks, graph->instruction_blocks, (uint64_t)f->instruction_count * 4) == 0;
++    }
++    arena_pop_to(scratch, mark);
++    return same;
++}
++
+ 
+ // #1634: the builder's place for each of a batch's 48 fixed operands: bit k of the batch's operand mask is column
+ // k % 3 (a, b, c) of lane k / 3, so ascending bits run in ir_operand's order. Each entry is lane << 2 | column.
+diff --git a/src/buster/compiler/ir_if_convert.c b/src/buster/compiler/ir_if_convert.c
+index 87cf3c79..f3b34f29 100644
+--- a/src/buster/compiler/ir_if_convert.c
++++ b/src/buster/compiler/ir_if_convert.c
+@@ -1508,15 +1508,20 @@ static void ir_if_convert_fold_casts(IrFunction* function)
+     }
+ }
+ 
+-// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it.
+-static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
++// One round over `function`: its regions found, then rewritten into output. A round without regions borrows it. With
++// `graph`, the function's verified CFG (ir_verify_retained's), which the round reads rather than builds.
++static IrCheck ir_if_convert_round(const IrFunction* function, const IrCfg* graph, uint64_t first_candidate, Arena* output, Arena* scratch, IrIfConvertResult* converted, bool* again)
+ {
+     IrIfConvertWork work = {
+         .function = function,
+     };
+     const uint32_t count = function->instruction_count;
+     const uint8_t* const operations = function->op;
+-    IrCheck check = ir_check(ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
++    if (graph != 0)
++    {
++        work.cfg = *graph;
++    }
++    IrCheck check = ir_check(graph != 0 ? IR_OK : ir_cfg_validated(function, scratch, scratch, &work.cfg), BUSTER_IR_NONE, 0);
+     bool ok = check.error == IR_OK;
+     const uint32_t blocks = function->block_count;
+     work.regions = ir_allocate(scratch, blocks, sizeof(IrIfConvertRegion), &ok);
+@@ -1614,7 +1619,8 @@ static IrCheck ir_if_convert_round(const IrFunction* function, uint64_t first_ca
+     return check;
+ }
+ 
+-static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
++// ir_if_convert's, with the function's verified CFG (`graph`, or null), which the first round borrows (#1379).
++static IrCheck ir_if_convert_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrIfConvertResult* result)
+ {
+     const uint64_t om = output->length;
+     const uint64_t sm = scratch->length;
+@@ -1644,7 +1650,7 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
+         const uint64_t mark = scratch->length;
+         const IrFunction input = converted.function;
+         // A later round's input has no conditional branch before the first one's.
+-        check = ir_if_convert_round(&input, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
++        check = ir_if_convert_round(&input, round == 0 ? graph : 0, round == 0 ? first_candidate : 0, output, scratch, &converted, &again);
+         again = again && check.error == IR_OK;
+         arena_pop_to(scratch, mark);
+     }
+@@ -1660,4 +1666,9 @@ static IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* s
+     return check;
+ }
+ 
++static __attribute__((unused)) IrCheck ir_if_convert(const IrFunction* function, Arena* output, Arena* scratch, IrIfConvertResult* result)
++{
++    return ir_if_convert_graph(function, 0, output, scratch, result);
++}
++
+ #endif
+diff --git a/src/buster/compiler/ir_optimize.c b/src/buster/compiler/ir_optimize.c
+index eb67a53e..210db824 100644
+--- a/src/buster/compiler/ir_optimize.c
++++ b/src/buster/compiler/ir_optimize.c
+@@ -83,6 +83,9 @@ struct IrOptimizeWork
+     // CFG without the structural verifier's shape, row and graph checks and doesn't check its operands' dominance. A
+     // pass's own result is still verified where it rewrites the function.
+     bool validated;
++    // With `validated`, the function's verified CFG (ir_verify_retained's), which the preparation takes in place of
++    // building its own (#1379: promotion's output's, borrowed while the function is unchanged); null otherwise.
++    const IrCfg* graph;
+     // Set before ir_optimize_prepare by a pass that reads no use list (#2719: LICM's pressure policy in a function
+     // without an undef, whose taint is all it reads them for): the preparation builds none, and `uses` stays empty.
+     bool without_uses;
+@@ -1490,7 +1493,13 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork*
+     // Retain the CFG built by the structural verifier. No input changes before the optimizer consumes it, so
+     // rebuilding the same graph here would repeat its edge enumeration, deduplication and instruction map. A verified
+     // function (`validated`) has its CFG built alone.
+-    IrCheck check = work->validated ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) : ir_prepare_cfg(function, scratch, output, &work->cfg, false);
++    if (work->validated && work->graph != 0)
++    {
++        work->cfg = *work->graph;
++    }
++    IrCheck check = work->validated && work->graph != 0 ? ir_check(IR_OK, BUSTER_IR_NONE, 0) :
++                    work->validated                     ? ir_check(ir_cfg_validated(function, scratch, output, &work->cfg), BUSTER_IR_NONE, 0) :
++                                                          ir_prepare_cfg(function, scratch, output, &work->cfg, false);
+     const bool needs_order = !work->validated && check.error == IR_OK;
+     if (check.error == IR_OK && !simd && ir_function_has_simd(function))
+     {
+@@ -1532,9 +1541,9 @@ static __attribute__((aligned(64))) IrCheck ir_optimize_prepare(IrOptimizeWork*
+             .enter = work->dominators.preorder,
+             .leave = work->dominators.subtree_end,
+         };
+-        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree).error != IR_OK)
++        if (check.error != IR_OK || ir_check_dominance(function, &work->cfg, &tree, scratch).error != IR_OK)
+         {
+-            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL);
++            const IrCheck local = ir_check_dominance(function, &work->cfg, NULL, NULL);
+             if (local.error != IR_OK)
+             {
+                 check = local;
+@@ -2216,7 +2225,7 @@ static IrCheck ir_optimize_verify_result(const IrFunction* function, Arena* outp
+         };
+         // The unchanged revision's joins and same-block order already passed. Check the new tree and full SSA
+         // dominance, including unreachable cross-block uses, without rebuilding or rechecking the graph.
+-        check = ir_verify_dominance(function, &cfg, &dominance);
++        check = ir_verify_dominance(function, &cfg, &dominance, scratch);
+         if (check.error == IR_ERROR_DOMINANCE && check.instruction != BUSTER_IR_NONE)
+         {
+             // The former preparation-first verifier reported reachable-use errors before dead-region errors.
+diff --git a/src/buster/compiler/ir_optimize_gvn.c b/src/buster/compiler/ir_optimize_gvn.c
+index f890ae9a..934c3e07 100644
+--- a/src/buster/compiler/ir_optimize_gvn.c
++++ b/src/buster/compiler/ir_optimize_gvn.c
+@@ -1223,7 +1223,7 @@ static IrCheck ir_gvn_verify(const IrGvnWork* work, Arena* output, Arena* scratc
+             if (same)
+             {
+                 const IrDominance tree = { .block_count = cfg.block_count, .enter = work->ir.dominators.preorder, .leave = work->ir.dominators.subtree_end };
+-                check = ir_verify_dominance(f, &cfg, &tree);
++                check = ir_verify_dominance(f, &cfg, &tree, scratch);
+             }
+             else
+             {
+diff --git a/src/buster/compiler/ir_optimize_licm.c b/src/buster/compiler/ir_optimize_licm.c
+index 9628741e..75c6d4e7 100644
+--- a/src/buster/compiler/ir_optimize_licm.c
++++ b/src/buster/compiler/ir_optimize_licm.c
+@@ -38,6 +38,9 @@ struct IrLicmOptions
+     // the loops without verifying it again, and with `pressure` and no undef, no use lists. Either way the pass checks
+     // the operands of the values it moves (ir_licm_place); the rest of its result is the input's, as valid as it was.
+     bool validated;
++    // With `validated`, the function's verified CFG (ir_verify_retained's), which the preparation borrows (#1379), or
++    // null.
++    const IrCfg* graph;
+ };
+ 
+ // IrLicmOptions.pressure's register budget: the general registers Tier 1 allocates past rsp, rbp and its scratch ones,
+@@ -933,6 +936,7 @@ static __attribute__((unused)) IrCheck ir_optimize_licm(const IrFunction* functi
+     // analysis' limits is refused (IR_ERROR_UNSUPPORTED), and goes on as it was.
+     work.ir.dominator_outputs = BUSTER_DOMINATOR_LOOPS;
+     work.ir.validated = options.validated;
++    work.ir.graph = options.validated ? options.graph : 0;
+     // IrLicmOptions.pressure reads the use lists only to taint what an undef reaches (ir_licm_classify): a verified
+     // function without one builds none.
+     work.ir.without_uses = options.validated && options.pressure && !options.vectors && !ir_licm_has_undef(function);
+diff --git a/src/buster/compiler/ir_optimize_verified.c b/src/buster/compiler/ir_optimize_verified.c
+index 920a4f7e..c57518d4 100644
+--- a/src/buster/compiler/ir_optimize_verified.c
++++ b/src/buster/compiler/ir_optimize_verified.c
+@@ -107,12 +107,12 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
+             .block_count = candidate.dominators.block_count,
+         };
+         candidate.dominance_checks += 1;
+-        check = ir_verify_dominance(function, &candidate.cfg, &dominance);
++        check = ir_verify_dominance(function, &candidate.cfg, &dominance, scratch);
+     }
+     if (check.error != IR_OK && have_graph)
+     {
+         // The structural verifier reported same-block use-order errors before tree or cross-block errors.
+-        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL);
++        const IrCheck order = ir_check_dominance(function, &candidate.cfg, NULL, NULL);
+         if (order.error != IR_OK)
+         {
+             check = order;
+@@ -141,13 +141,17 @@ static IrCheck ir_verified_build(const IrFunction* function, Arena* analyses, Ar
+ // descriptors outside their storage. The revision belongs to this function's scope, not a process-wide cache.
+ // Publication is atomic at the C API boundary: result and analysis are unchanged on failure, and the old revision
+ // is invalidated even on failure. No pass currently preserves this product across a mutation.
+-static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis, bool validated)
++// `graph`, with `validated`: the function's verified CFG (ir_verify_retained's), which the preparation borrows (#1379).
++static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis, bool validated, const IrCfg* graph)
+ {
+     const uint64_t output_mark = output->length;
+     const uint64_t analysis_mark = analyses->length;
+     const uint64_t scratch_mark = scratch->length;
+     ir_verified_invalidate(revision);
+-    IrOptimizeWork work = { .validated = validated };
++    IrOptimizeWork work = {
++        .validated = validated,
++        .graph = validated ? graph : 0,
++    };
+     IrVerifiedAnalysis candidate = { 0 };
+     IrCheck check = ir_check(IR_ERROR_METADATA, BUSTER_IR_NONE, options.passes);
+     if (revision->number != UINT64_MAX && output != scratch && analyses != scratch && analyses != output &&
+@@ -234,7 +238,7 @@ static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified_path(co
+ 
+ static __attribute__((unused, aligned(64))) IrCheck ir_optimize_verified(const IrFunction* function, Arena* output, Arena* analyses, Arena* scratch, IrOptimizeOptions options, IrVerifiedRevision* revision, IrOptimizeResult* result, IrVerifiedAnalysis* analysis)
+ {
+-    return ir_optimize_verified_path(function, output, analyses, scratch, options, revision, result, analysis, false);
++    return ir_optimize_verified_path(function, output, analyses, scratch, options, revision, result, analysis, false, 0);
+ }
+ 
+ #endif
+diff --git a/src/buster/compiler/ir_optimize_verified_test.c b/src/buster/compiler/ir_optimize_verified_test.c
+index 098c683b..bf5c8066 100644
+--- a/src/buster/compiler/ir_optimize_verified_test.c
++++ b/src/buster/compiler/ir_optimize_verified_test.c
+@@ -308,8 +308,12 @@ static void ir_verified_test_boundaries(IrOptimizeTest* test, const IrFunction*
+                             "verification reuse: retained CFG preserves full structural diagnosis and scratch");
+     if (retained_cfg.error == IR_OK)
+     {
+-        const IrCheck remaining = ir_verify_dominance(function, &cfg, dominance);
+-        ir_optimize_test_expect(test, ir_verified_test_diagnosis(remaining, expected), "verification reuse: remaining dominance matches fresh full verifier");
++        const IrCheck remaining = ir_verify_dominance(function, &cfg, dominance, scratch);
++        ir_optimize_test_expect(test, ir_verified_test_diagnosis(remaining, expected) && scratch->length == scratch_mark,
++                                "verification reuse: remaining dominance matches fresh full verifier");
++        // #1379: the batches' gathers of each block's interval, without the packed intervals' scratch, decide the same.
++        const IrCheck gathered = ir_verify_dominance(function, &cfg, dominance, NULL);
++        ir_optimize_test_expect(test, ir_verified_test_diagnosis(gathered, expected), "verification reuse: block-interval gathers match packed intervals");
+     }
+     else
+     {
+@@ -641,7 +645,7 @@ static void ir_verified_test_dominance_views(IrOptimizeTest* test, Arena* input,
+                 default: break;
+             }
+             const IrCheck expected = ir_verify(&function, scratch, &dominance);
+-            const IrCheck actual = ir_verify_dominance(&function, &cfg, &dominance);
++            const IrCheck actual = ir_verify_dominance(&function, &cfg, &dominance, scratch);
+             ir_optimize_test_expect(test, expected.error == (kind == 0 ? IR_OK : IR_ERROR_DOMINANCE) && ir_verified_test_diagnosis(actual, expected),
+                                     "verification reuse: bad dominance views cannot bypass the full verifier's checks");
+         }
+diff --git a/src/buster/compiler/ir_test.c b/src/buster/compiler/ir_test.c
+index 390a0850..3ac577cc 100644
+--- a/src/buster/compiler/ir_test.c
++++ b/src/buster/compiler/ir_test.c
+@@ -24,6 +24,8 @@ struct IrTestTally
+     // twins agreed.
+     uint64_t verdicts;
+     uint64_t uses;
++    // Where ir_test_pair keeps a fixture's retained graph (ir_verify_retained, #1379), apart from its scratch.
++    Arena* graphs;
+ };
+ 
+ // The verdicts' and the use lists' digests of a default run (seed 1, count 64).
+@@ -110,6 +112,35 @@ static void ir_test_pair(IrTestTally* tally, const IrFunction* function, Arena*
+         ir_test_expect(tally, lowered.error == verified.error && lowered.instruction == verified.instruction && lowered.detail == verified.detail &&
+                               !lowered.dominance_checked && scratch->length == mark, "lowering verification disagrees with fresh CFG verification");
+     }
++    // #1379: the verification that keeps its CFG gives this one's verdict, keeps nothing where it fails, and its graph
++    // is the function's; --verify's audit (ir_cfg_current) refuses that graph with any of its arrays written.
++    if (tally->graphs != NULL)
++    {
++        const uint64_t graph_mark = tally->graphs->length;
++        IrCfg graph = { 0 };
++        const IrCheck retained = ir_verify_retained(function, tally->graphs, scratch, dominance, &graph);
++        ir_test_expect(tally, retained.error == verified.error && retained.instruction == verified.instruction && retained.detail == verified.detail &&
++                              retained.dominance_checked == verified.dominance_checked && scratch->length == mark &&
++                              (retained.error == IR_OK || tally->graphs->length == graph_mark),
++                       "the verification that keeps its graph disagrees with the verifier");
++        if (retained.error == IR_OK)
++        {
++            ir_test_expect(tally, ir_cfg_current(function, &graph, scratch) && scratch->length == mark, "a kept graph isn't the function's CFG");
++            uint32_t* const arrays[5] = { graph.successor_offsets, graph.successors, graph.predecessor_offsets, graph.predecessors, graph.instruction_blocks };
++            const uint32_t lengths[5] = { graph.block_count + 1, graph.edge_count, graph.block_count + 1, graph.edge_count, function->instruction_count };
++            for (uint32_t k = 0; k < 5; k += 1)
++            {
++                if (graph.block_count != 0 && lengths[k] != 0)
++                {
++                    const uint32_t entry = lengths[k] - 1;
++                    arrays[k][entry] ^= 1;
++                    ir_test_expect(tally, !ir_cfg_current(function, &graph, scratch), "a written graph passed the audit");
++                    arrays[k][entry] ^= 1;
++                }
++            }
++        }
++        arena_pop_to(tally->graphs, graph_mark);
++    }
+     // The diagnostic itself is checked against the frozen digest of every verdict (BUSTER_IR_TEST_VERDICTS_DIGEST).
+     ir_test_fold(&tally->verdicts, (uint64_t)verified.error | (uint64_t)verified.dominance_checked << 8 | (uint64_t)verified.detail << 16 | (uint64_t)verified.instruction << 32);
+     if (expected_valid && dominance != 0)
+@@ -3076,10 +3107,12 @@ static int run_ir_tests(int argc, char** argv)
+     {
+         Arena memory = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
+         Arena scratch = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
++        Arena graphs = arena_reserve(BUSTER_IR_TEST_ARENA_BYTES);
+         IrTestTally tally = {
+             .seed = seed,
+             .verdicts = UINT64_C(0xcbf29ce484222325),
+             .uses = UINT64_C(0xcbf29ce484222325),
++            .graphs = graphs.base != 0 ? &graphs : NULL,
+         };
+         ir_test_expect(&tally, memory.base != 0 && scratch.base != 0, "IR test arenas could not be reserved");
+         if (memory.base != 0 && scratch.base != 0)
+@@ -3136,6 +3169,7 @@ static int run_ir_tests(int argc, char** argv)
+         result = tally.failures != 0;
+         arena_release(&scratch);
+         arena_release(&memory);
++        arena_release(&graphs);
+     }
+     return result;
+ }
+diff --git a/src/buster/compiler/ir_thread.c b/src/buster/compiler/ir_thread.c
+index 19fb73bd..6b21a573 100644
+--- a/src/buster/compiler/ir_thread.c
++++ b/src/buster/compiler/ir_thread.c
+@@ -137,8 +137,10 @@ struct IrThreadWork
+     uint32_t* targets;
+     // Per threaded block: how many predecessors still reach it.
+     uint32_t* remaining;
+-    // After reachability, reuse the CFG successor slots for the first phi's pair positions on indexed edges.
++    // After reachability, reuse the CFG successor slots for the first phi's pair positions on indexed edges: a copy of
++    // them where the graph is borrowed (`borrowed`, ir_thread_graph's), which its owner reads again.
+     uint32_t* input_positions;
++    bool borrowed;
+     // Only joins with several indexed phis need values in addition to those positions.
+     uint32_t** other_inputs;
+     uint32_t block_count;
+@@ -475,13 +477,21 @@ static bool ir_thread_index(IrThreadWork* work, uint32_t block, Arena* scratch)
+             work->other_inputs[block] = ir_allocate(scratch, (uint64_t)(phis - 1) * width, sizeof(uint32_t), &ok);
+         }
+     }
++    if (ok && work->input_positions == NULL && work->borrowed)
++    {
++        work->input_positions = ir_allocate_written(scratch, work->cfg.edge_count, 4, &ok);
++        if (ok && work->cfg.edge_count != 0)
++        {
++            memcpy(work->input_positions, work->cfg.successors, (uint64_t)work->cfg.edge_count * 4);
++        }
++    }
+     if (ok)
+     {
+         if (work->input_positions == NULL)
+         {
+             work->input_positions = work->cfg.successors;
+-            work->cfg.successors = NULL;
+         }
++        work->cfg.successors = NULL;
+         for (uint32_t i = 0; i < phis; i += 1)
+         {
+             const uint32_t* pairs = f->extra + f->a[first + i];
+@@ -1421,7 +1431,8 @@ static IrError ir_thread_rewrite(const IrThreadWork* work, Arena* output, Arena*
+ 
+ // One round over `function`: its candidates threaded where their predecessors allow it. `changed` says whether anything
+ // was; `result` is the rewritten function then, else `function` itself.
+-static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* totals, IrFunction* result, bool* changed, uint32_t* deferred)
++// With `graph`, the function's verified CFG (ir_verify_retained's), which the round borrows rather than builds.
++static IrCheck ir_thread_round(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* totals, IrFunction* result, bool* changed, uint32_t* deferred)
+ {
+     const uint64_t sm = scratch->length;
+     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
+@@ -1455,7 +1466,15 @@ static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena*
+     }
+     if (candidate)
+     {
+-        check.error = ir_cfg_validated(function, scratch, scratch, &work.cfg);
++        work.borrowed = graph != 0;
++        if (graph != 0)
++        {
++            work.cfg = *graph;
++        }
++        else
++        {
++            check.error = ir_cfg_validated(function, scratch, scratch, &work.cfg);
++        }
+         bool ok = check.error == IR_OK;
+         work.reachable = ir_allocate(scratch, blocks, 1, &ok);
+         work.labeled = ir_allocate(scratch, blocks, 1, &ok);
+@@ -1559,7 +1578,8 @@ static IrCheck ir_thread_round(const IrFunction* function, Arena* output, Arena*
+ // The function's truth values' blocks threaded (#2554), in up to BUSTER_IR_THREAD_ROUNDS rounds. The caller supplies
+ // verified SSA before use lists or a verified-analysis revision exist, and runs the optimizer afterwards, which verifies
+ // the result. `result->function` borrows the input's tables where nothing was threaded.
+-static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* result)
++// ir_thread's, with the function's verified CFG (`graph`, or null), which the first round borrows (#1379).
++static IrCheck ir_thread_graph(const IrFunction* function, const IrCfg* graph, Arena* output, Arena* scratch, IrThreadResult* result)
+ {
+     const uint64_t om = output->length;
+     IrCheck check = ir_check(output != scratch ? IR_OK : IR_ERROR_STRUCTURE, BUSTER_IR_NONE, 0);
+@@ -1570,7 +1590,7 @@ static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scrat
+     for (uint32_t round = 0; check.error == IR_OK && changed && deferred != 0 && round < BUSTER_IR_THREAD_ROUNDS; round += 1)
+     {
+         IrFunction next = { 0 };
+-        check = ir_thread_round(&totals.function, output, scratch, &totals, &next, &changed, &deferred);
++        check = ir_thread_round(&totals.function, round == 0 ? graph : 0, output, scratch, &totals, &next, &changed, &deferred);
+         totals.attempts += 1;
+         if (check.error == IR_OK && changed)
+         {
+@@ -1589,4 +1609,9 @@ static IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scrat
+     return check;
+ }
+ 
++static __attribute__((unused)) IrCheck ir_thread(const IrFunction* function, Arena* output, Arena* scratch, IrThreadResult* result)
++{
++    return ir_thread_graph(function, 0, output, scratch, result);
++}
++
+ #endif
+diff --git a/src/buster/compiler/ssa_ir.c b/src/buster/compiler/ssa_ir.c
+index b070bcf1..9488a7fe 100644
+--- a/src/buster/compiler/ssa_ir.c
++++ b/src/buster/compiler/ssa_ir.c
+@@ -766,8 +766,9 @@ static void ssa_ir_fill(const SsaIrWork* work, IrFunction* f)
+     f->block_offsets[f->block_count] = instruction;
+ }
+ 
+-// The promoted function's full verification, with promotion's dominance (#1379).
+-static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f)
++// The promoted function's full verification, with promotion's dominance (#1379). With `graph`, its CFG is kept in `arena`
++// (ir_verify_retained) for the passes after promotion to borrow.
++static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f, Arena* arena, IrCfg* graph)
+ {
+     uint32_t* enter = ssa_allocate(work->scratch, f->block_count, 4);
+     uint32_t* leave = ssa_allocate(work->scratch, f->block_count, 4);
+@@ -787,7 +788,7 @@ static IrCheck ssa_ir_verify_output(const SsaIrWork* work, const IrFunction* f)
+             .leave = leave,
+             .block_count = f->block_count,
+         };
+-        check = ir_verify(f, work->scratch, &dominance);
++        check = graph != 0 ? ir_verify_retained(f, arena, work->scratch, &dominance, graph) : ir_verify(f, work->scratch, &dominance);
+     }
+     return check;
+ }
+@@ -891,7 +892,8 @@ static IrError ssa_ir_debug_regions(SsaIrWork* work, IrFunction* output)
+ 
+ // `input_verified`: the caller's input is a function a full verification has passed since its last change (the
+ // lowering's or GVN's result, #1379), whose verification promotion then doesn't repeat; every other caller's is verified.
+-static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified)
++// With `graph`, the output's verification keeps its CFG in `output`, after the function (ssa_ir_verify_output).
++static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified, bool input_verified, IrCfg* graph)
+ {
+     SsaIrCrossUses uses = { 0 };
+     bool dense = false;
+@@ -945,9 +947,9 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
+             .enter = work.work.dominators.preorder,
+             .leave = work.work.dominators.subtree_end,
+         };
+-        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree).error != IR_OK)
++        if (check.error != IR_OK || ir_check_dominance(input, &work.cfg, &tree, scratch).error != IR_OK)
+         {
+-            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
++            const IrCheck local = order_deferred ? ir_check_dominance(input, &work.cfg, NULL, NULL) : ir_check(IR_OK, BUSTER_IR_NONE, 0);
+             if (local.error != IR_OK)
+             {
+                 check = local;
+@@ -1036,7 +1038,7 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
+         check.error = ssa_ir_debug_regions(&work, &candidate);
+         if (check.error == IR_OK)
+         {
+-            check = ssa_ir_verify_output(&work, &candidate);
++            check = ssa_ir_verify_output(&work, &candidate, output, graph);
+         }
+     }
+     if (check.error == IR_OK)
+@@ -1084,17 +1086,24 @@ static __attribute__((unused)) uint32_t ssa_ir_phis(const IrFunction* f, uint32_
+ 
+ static IrCheck ssa_ir_promote(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
+ {
+-    return ssa_ir_promote_path(input, output, scratch, result, 0, false);
++    return ssa_ir_promote_path(input, output, scratch, result, 0, false, 0);
+ }
+ 
+ // ssa_ir_promote's, of a function a full verification has passed since its last change (#1379).
+ static __attribute__((unused)) IrCheck ssa_ir_promote_verified_input(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result)
+ {
+-    return ssa_ir_promote_path(input, output, scratch, result, 0, true);
++    return ssa_ir_promote_path(input, output, scratch, result, 0, true, 0);
++}
++
++// ssa_ir_promote's or ssa_ir_promote_verified_input's (`input_verified`), with the result's CFG in `output` too, which
++// the output's verification built: `graph` is the promoted function's while it is unchanged (#1379).
++static __attribute__((unused)) IrCheck ssa_ir_promote_graph(const IrFunction* input, bool input_verified, Arena* output, Arena* scratch, IrFunction* result, IrCfg* graph)
++{
++    return ssa_ir_promote_path(input, output, scratch, result, 0, input_verified, graph);
+ }
+ 
+ static IrCheck ssa_ir_promote_verified(const IrFunction* input, Arena* output, Arena* scratch, IrFunction* result, SsaCheck* verified)
+ {
+     *verified = (SsaCheck){ .error = SSA_OK, .instruction = BUSTER_SSA_NONE };
+-    return ssa_ir_promote_path(input, output, scratch, result, verified, false);
++    return ssa_ir_promote_path(input, output, scratch, result, verified, false, 0);
+ }
