@@ -3,7 +3,8 @@
 The owner asked on 2026-11-30: "make tape be able to generate full debug info. Don't make it slower." This is the
 evidence for both halves: that a compile without `-g` runs the machine code it ran before and takes the cycles it
 took, what `-g` costs and where, and what reads the debug information. The design is in buster's
-`docs/tape-path.md` ("Debug information"); the tests are `test-tape`'s (`docs/commands/tape.md`).
+`docs/tape-path.md` ("Debug information"); the tests are `test-tape`'s (`docs/commands/tape.md`). It landed as
+[buster#3810](https://github.com/buster14a/buster/pull/3810), merged on 2026-11-30 (`c3857365`).
 
 Every timing is the 9700X's (`benchpress`), under the lock, one hold a script, from Release builds made there by
 `./build.sh --config Release` (`scripts/build.sh`), whole processes on CPU 2 of the frozen `sqlite3.c` (9,507,037
