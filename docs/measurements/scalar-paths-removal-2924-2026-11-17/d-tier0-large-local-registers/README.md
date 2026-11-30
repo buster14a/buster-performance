@@ -33,3 +33,12 @@ series and 0.682% in the eleven-round interleaved series. The latter used
 two copies of the same baseline binary as its control. Musl cycles also
 increased by 0.349% and 0.569%. The separate out-of-line experiment targets
 the whole-compiler difference.
+
+The out-of-line selector with the empty-prefix guard is submitted in
+`aac10ed7419863a712f3ba6de853514601cc5dec`. Every one of the 1,445
+locked timing cases met parity. The largest median ratio was 0.9877.
+The exact revision passed the Tier 0 cross-check and reproduced every
+object and output stream in three more whole-corpus pairs. The controlled
+wall time and cycle medians changed by +0.038% and +0.331% for Lua,
+−4.054% and +0.011% for SQLite, and +0.217% and +0.027% for musl.
+All six medians were within the corresponding same-binary ranges.
