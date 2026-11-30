@@ -23,3 +23,7 @@ Three alternating pairs compiled each corpus at `-g -c --lanes 1 --tier1`. All 1
 | musl | +0.313% | +0.112% to +0.637% | −0.003% |
 
 The archive contains the raw counters, object manifests and compiler streams for the default mode. Whole-compiler medians for SQLite and musl exceed the baseline. [Hosted checks](https://github.com/buster14a/buster/actions/runs/46393420558)
+
+## Complete compilations with all Tier 1 passes
+
+Three alternating pairs reproduced all 1,371 objects and both compiler streams. The paired median cycle changes were −0.303% for Lua, −0.155% for SQLite and +0.132% for musl. `whole-compiler.tar.gz` includes all six comparisons, raw counters, object manifests and runner.

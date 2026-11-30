@@ -11,3 +11,14 @@ The harness reproduces the production fold statements in separate functions. On 
 | 512 bits | 8, 16, 32, 64 | 3 | 3 | 36/36 |
 
 The highest median paired TSC ratio was 0.1333 for a 128-bit arithmetic right shift with 64-bit lanes and random counts. The median across all 108 cells was 0.0503. Every byte of each compared result agreed. The harness also passed under GCC's AddressSanitizer and UndefinedBehaviorSanitizer in the cloud executor. The CSV retains every native pair. The archive contains the native disassemblies and toolchain information.
+
+## Complete Tier 1 compilations
+
+The submitted revision passed all 388,277 native optimizer checks. Three paired rounds per mode and corpus reproduced 2,742 debug objects and both compiler streams. Paired median user-cycle changes were:
+
+| Tier 1 passes | Lua | SQLite | musl |
+| --- | ---: | ---: | ---: |
+| Default | +0.600% | −0.135% | −0.050% |
+| All | +0.031% | −0.126% | +0.050% |
+
+The isolated fold met its gate and three whole-compiler medians exceeded baseline. `whole-compiler.tar.gz` contains the paired samples, verification data and runners.

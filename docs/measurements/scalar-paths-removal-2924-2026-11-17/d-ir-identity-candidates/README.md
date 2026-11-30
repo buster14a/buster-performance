@@ -34,3 +34,18 @@ Five baseline/candidate pairs per mode and corpus compiled 34 Lua 5.4.8 files, S
 | All | musl | −0.745% | −0.016% |
 
 `whole-compiler.tar.gz` contains the raw counters, object manifests, compiler streams, CPU-load observations, runner and result summarizer. All 2,742 objects and both compiler streams matched in each paired round.
+
+## Verified optimizer pipeline by IR size
+
+Both builds received the same per-function TSC probe and reproduced identical objects and streams in five alternating pairs per mode and corpus. For each bin the ratios compare summed corpus ticks. Ratios below 1 indicate improvements.
+
+| IR instructions | Default pipeline | Default identity pass | All-pass pipeline | All-pass identity pass |
+| --- | ---: | ---: | ---: | ---: |
+| 0–31 | 0.9893 | 0.7142 | 1.0093 | 0.7138 |
+| 32–127 | 0.9898 | 0.7138 | 1.0033 | 0.7325 |
+| 128–511 | 0.9966 | 0.7441 | 1.0059 | 0.7630 |
+| 512–2,047 | 0.9986 | 0.7589 | 1.0002 | 0.7899 |
+| 2,048–8,191 | 0.9979 | 0.7693 | 0.9961 | 0.7990 |
+| 8,192 and above | 0.9993 | 0.7811 | 0.9941 | 0.8258 |
+
+The identity pass improved in every bin. Four all-pass pipeline medians exceeded the parent. The archive contains the probe, raw samples, object manifests and summary.
