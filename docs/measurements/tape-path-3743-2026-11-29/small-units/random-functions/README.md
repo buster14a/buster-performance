@@ -131,3 +131,8 @@ to the allocator after the operation.
 | with the fix | 157,629,396 and 157,629,428 | 63.50 M and 63.49 M |
 
 The same count to 20 instructions.
+
+**Merged with `main` at `8e0adc054`** (buster#3822's debug information landed while the pull request was in CI;
+`scripts/chain-ev2.sh`, `results/prod-8e0adc054.log` and `prod-evict-2.log`): `main` 157,629,286 instructions and
+63.51 to 63.54 M user cycles; with the fix merged 157,629,448 and 157,629,422, and 63.49 to 63.56 M. The count is
+taken again after every merge of `main` ([`long double`'s record](../long-double/README.md) has why).
