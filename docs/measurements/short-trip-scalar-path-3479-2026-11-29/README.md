@@ -57,6 +57,36 @@ What `candA` leaves at n = 1–2 is Tier 1's allocator, in `aos_sum`, `count_eq_
 - `rgb_to_gray`'s `n` waits in its slot in the scalar loop (#2768): G spilled it, so the loop stores and reloads it every iteration.
 - The leaf rule's six pushes in `clamp_i32`.
 
-## Round 3
+## Round 3: against current main
 
-Round 3, on current main with the 8 KB means, is still running on the 9700X. Its results follow in a later commit.
+`main` is `dc92d31a`; `cand` is the PR on it. The table gives the geometric mean at znver5 per residue, as `main / cand` (`summary-r3.txt`), without `count_eq_u8` for the reason below:
+
+| n | residue 0 | 16 | 32 | 48 |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 1.007 / 1.006 | 1.010 / 1.002 | 1.006 / 0.999 | 1.020 / 1.004 |
+| 1 | 1.031 / 1.023 | 1.040 / 1.023 | 1.027 / 1.009 | 1.044 / 1.024 |
+| 2 | 1.031 / 1.019 | 1.026 / 1.018 | 1.034 / 1.018 | 1.033 / 1.013 |
+| 3 | 1.031 / 1.023 | 1.013 / 1.008 | 1.027 / 1.012 | 1.025 / 1.004 |
+| 4 | 0.995 / 0.980 | 0.964 / 0.953 | 0.992 / 0.984 | 0.989 / 0.973 |
+| 7 | 0.942 / 0.923 | 0.893 / 0.878 | 0.934 / 0.919 | 0.934 / 0.918 |
+| 15 | 0.803 / 0.789 | 0.742 / 0.733 | 0.754 / 0.747 | 0.751 / 0.746 |
+| 64 | 0.200 / 0.198 | 0.197 / 0.198 | 0.190 / 0.188 | 0.196 / 0.196 |
+
+**`count_eq_u8` at residue 0.** In round 3's residue-0 image, `cand`'s `count_eq_u8` took a constant 6.0–7.0 ns a call at every trip count and on both paths, against 1.98 ns at the other residues. With it included, that residue's mean at n = 1 is 1.092. Two checks put it down to that image's layout, not the code:
+
+- **A tight loop (`probe/`).** `probe.c` calls the function alone at n = 1, 10^8 times, under `perf stat` with the lock held. The table gives cycles per call; every run executes 29 instructions per call with about 2,400 branch misses in all:
+
+  | | residue 0 | residue 16 |
+  | --- | ---: | ---: |
+  | `cand` | 5.00 | 5.03 |
+  | `main` | 6.02 | 5.01 |
+
+- **The same objects relinked (`r4`).** In a new link order, `cand`'s function moves from 0x411400 to 0x40f7c0, still at residue 0. It then takes 1.98 ns at n = 1, as `main`'s does (`summary-r4.txt`). In that image, `cand`'s mean at n = 1 is 1.025–1.036 against `main`'s 1.044.
+
+At x86-64, `main` and `cand` are the same code, and the rows match within 0.01.
+
+## 8 KB
+
+`full/r3-one-layout/` holds the 8 KB harness at one layout: one binary per variant, three rounds, under the lock. The 19-loop geometric means over clang are 1.2883 (`main`) and 1.3053 (`cand`) at znver5, and 1.9867 and 1.9928 at x86-64. The issue's targets are 1.32 and 2.04. All outputs agree with clang's.
+
+`cand`'s 1.3% over `main` at znver5 is `scale_u8`, at 1.62 times `main` (0.024 against 0.015 ns an element). `main`'s vector loop starts on a 64-byte boundary in its binary (0x403380). `cand`'s starts 18 bytes into a line and crosses into the next, because its shorter entry moves the loop up. Their instructions are the same. A sweep with the kernels' object at 0, 16, 32 and 48 bytes past a 64-byte boundary (`full/run-full5.sh`) is running; its results follow.
