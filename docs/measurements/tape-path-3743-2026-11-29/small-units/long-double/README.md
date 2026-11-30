@@ -71,7 +71,8 @@ read about 0.93 s (an estimate from these differences, not a run).
 | with the fourth (literals converted where compiled) | 157,877,869 | 63.11 to 63.14 M | 12.49 ms |
 | `main` `580cfc785` | 157,669,492 | 63.08 to 63.11 M | 12.25 to 12.26 ms |
 | the merge with it (`long-double-5`) | 158,001,666 | 63.38 to 63.64 M | 12.30 to 12.42 ms |
-| the merge, the `++` helper cold (`long-double-6`) | **157,603,917** | 63.15 to 63.20 M | 12.27 to 12.28 ms |
+| the merge, the `++` helper cold (`long-double-6`) | 157,603,917 | 63.15 to 63.20 M | 12.27 to 12.28 ms |
+| the pull request's head, `40feac918` (on `5e2ee4a1a`, with the vectors' exception) | **157,609,193** | 62.96 to 62.97 M | 12.23 to 12.24 ms |
 
 (`prod-stale-tree.log` is a run of a tree that had not been rebuilt: `chain-ld.sh`'s first step failed on a patch
 left applied there, which `chain-ld2.sh` cleans.)
@@ -177,6 +178,22 @@ whose members are at their alignments (`COFF_Reloc`, CodeView's symbol records),
 registers now, as clang does. Nothing in those units calls them (`linker/tests/linker_tests.c`, which does, is the
 torture program's); the other differences in `radlink.o` are the displacements of code 16 bytes further on. The
 programs were not linked or run here.
+
+**The units on the 9700X** (`results/rad/radtime.log`, `scripts/xcheck/radtime.sh`: the pull request's head, a
+Release build for znver5, whole processes on CPU 2, ten runs twice; a unit's bytes are the files it enters, each
+once, by clang's `-M`; the library headers that machine has no packages for are copies beside the sources):
+
+| unit | files | bytes entered | `--tape` | | user cycles | kernel cycles | instructions | mispredicted | clang `-O0` | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 409 | 8.37 MB | 13.1 to 14.6 ms | 0.64 GB/s | 58.2 to 58.6 M | 12.9 to 15.5 M | 174.8 M | 535 K | 156 ms | 12 times |
+| `raddbg_server_main.c` | 463 | 8.91 MB | 14.4 to 14.7 ms | 0.62 GB/s | 65.1 to 65.5 M | 13.2 to 15.8 M | 193.6 M | 614 K | 183 ms | 13 times |
+| `radbin_main.c` | 510 | 10.26 MB | 21.5 to 22.0 ms | 0.48 GB/s | 100.0 M | 19.6 to 21.6 M | 314.1 M | 882 K | 329 ms | 15 times |
+| `lnk.c` | 551 | 11.16 MB | 24.2 to 24.8 ms | 0.46 GB/s | 116.5 to 116.6 M | 19.0 to 21.1 M | 343.5 M | 1,150 K | 536 ms | 22 times |
+| `raddbg_main.c` | 762 | 35.51 MB | 94.0 to 94.2 ms | 0.38 GB/s | 464.1 to 464.7 M | 52.6 to 53.1 M | 1,875.1 M | 2,839 K | 1,825 ms | 19 times |
+
+(The GB/s is the bytes over the better round's time; `sqlite3.c`'s 9.5 MB in 12.2 ms is 0.78 GB/s by the same
+count. The kernel's share is a fifth of a small unit's cycles here: 2,500 to 3,100 page faults a unit, where
+`sqlite3.c` takes 919.)
 
 ## Planted faults
 
