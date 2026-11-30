@@ -87,11 +87,46 @@ of them, so 946 are still compiled twice or three times.
 An empty unit (`small6.log`, 300 runs, the second round): `--tape` 0.324 ms, 427 K user cycles, 725 K kernel, 214
 faults at `984cf1838`; 0.293 ms, 363 K, 666 K, 85 at `cb647c908`.
 
+## Inline assembly, typeof and aliases: 958 of musl's units (the next pull request's commits)
+
+`1809e2611` and `9ef15ff72` on the branch (not on GitHub while buster#3787 was in the merge queue: the 9700X built
+them as a patch on `cd8983117`, `scripts/patchtree.sh`, `results/tree-musl-constructs.log`): an asm statement whose
+template is one of musl's x86-64 headers' fifteen is a row of a table (`c_tape_asm.c`), `typeof`, `alias("name")`
+and `visibility("protected")`. `results/bails-tape-musl-after.txt` is the census after them: the path leaves 397
+units (284 a `long double` or complex argument, 59 a compound literal, 15 `#pragma STDC`, 9 a `long double`
+constant, 30 others) and writes 958.
+
+- **The objects.** `scripts/muslcheck.sh` (the comparison's `musl-link.sh` on the session's machine): a `libc.a` of
+  1,315 objects, 946 written by the path (the allocator among them), 83 by the direct path and 286 by the full
+  pipeline, links the comparison's workload, which prints its checksum, 977155734192. Lua's 33 objects still give
+  the five scripts' hashes.
+- **The 958 units** (`small9.log`, three rounds of three runs, one free 2 MB block on the machine):
+
+  | | wall | user cycles | kernel cycles | page faults |
+  | --- | ---: | ---: | ---: | ---: |
+  | tcc | 0.664 to 0.665 s | 2.383 G | 1.095 to 1.101 G | 236 K |
+  | buster, direct (923 its own, 35 the full pipeline's) | 0.621 to 0.623 s | 1.363 to 1.366 G | 1.750 to 1.770 G | 246 K |
+  | `--tape` | **0.484 to 0.489 s** | 1.357 to 1.359 G | 1.008 to 1.021 G | 216 K |
+
+- **All 1,355** in the same hold: tcc 0.923 and 0.928 s; direct 2.75 and 2.39 s (3.81 to 3.91 G user cycles, 8.74
+  to 10.57 G kernel); `--tape` 2.59 and 2.35 s (4.34 to 4.40 G, 7.94 to 9.22 G; 958 units its own, 88 the direct
+  path's, 309 the full pipeline's). `small8.log`, the hold before: 2.04 and 1.96 s, 2.06 and 2.00 s. An hour
+  earlier (`small7.log`) the direct path read 1.22 s and 2.8 G kernel cycles on the same list: the machine's memory
+  was in smaller pieces by now (`/proc/buddyinfo`'s line is in `small9.log`), and the paths behind the tape path
+  ask for huge pages. tcc reads the same in every hold. The path's user cycles on all of musl went from 5.15 G
+  (409 units its own) to 4.18 to 4.40 G.
+- **Against clang on the repository's own sources.** Of the object oracle's 5,162 units 32 more compile and no
+  other object changes. The 23 of those that clang compiles have clang's global symbols (name, kind, binding,
+  visibility, defined or not); the other 9 are sources clang has an error for that the path doesn't check (a
+  pointer's type, a register variable's address). That comparison found three things the first commit had wrong,
+  fixed in the second: an alias attribute before the declaration's type was dropped; an alias names the object's
+  symbol, not the C identifier; a `goto *` in a function that takes no label's address is clang's error.
+
 ## What is left
 
-- musl: inline assembly (535 units stop there first), `long double` and complex values (283), `typeof` and the
-  `alias` attribute (76 and whatever is behind the first two), `#pragma STDC` (15). Until the path takes a unit it
-  pays for it twice.
+- musl: `long double` and complex values (284 units stop there first; `math.h`'s own inline comparisons take
+  `long double`, so every unit that includes it needs them), compound literals (59), `#pragma STDC` (15). Until the
+  path takes a unit it pays for it twice, and the paths behind it are the ones the machine's memory state slows.
 - The predefined macros: about 130 K of an empty unit's 363 K user cycles are their 414 definitions, some 300
   cycles each where the direct path's take 50 (`empty.log`: `fast_pp_handle_directive` 9.7% of its 214 K).
   `defclock.log` (`scripts/clockpatch.py`, `defclock.sh`: finer section clocks on `sqlite3.c`, 26 ticks a reading,
