@@ -90,7 +90,8 @@ faults at `984cf1838`; 0.293 ms, 363 K, 666 K, 85 at `cb647c908`.
 ## Inline assembly, typeof and aliases: 958 of musl's units (the next pull request's commits)
 
 `1809e2611` and `9ef15ff72` on the branch (not on GitHub while buster#3787 was in the merge queue: the 9700X built
-them as a patch on `cd8983117`, `scripts/patchtree.sh`, `results/tree-musl-constructs.log`): an asm statement whose
+them as a patch on `cd8983117`, `scripts/patchtree.sh`, `results/tree-musl-constructs.log`; `scripts/musl-constructs.patch`
+is the branch's whole difference from `cd8983117`, its tests and documents too): an asm statement whose
 template is one of musl's x86-64 headers' fifteen is a row of a table (`c_tape_asm.c`), `typeof`, `alias("name")`
 and `visibility("protected")`. `results/bails-tape-musl-after.txt` is the census after them: the path leaves 397
 units (284 a `long double` or complex argument, 59 a compound literal, 15 `#pragma STDC`, 9 a `long double`
