@@ -79,3 +79,12 @@ all-pass runs. Median pipeline ratios by increasing size were 0.9783,
 round-to-round variation, recorded in the raw samples. The same source
 change is submitted as `510e6badfa300bf4e1f21b8c7cfe2aafcefab16c`.
 Default-pass instrumentation and exact ordinary compiler checks follow.
+
+The submitted revision passed all 396,471 optimizer checks and hosted CI.
+Three ordinary paired rounds matched all 2,742 objects and output streams
+and reduced median cycles on each corpus and pass mode, by 0.220% to 0.580%.
+The instrumented default pipeline had two median ratios above one in the
+first pass, 1.0036 for 32–127 instructions and 1.0021 for 512–2,047. The
+repeat reduced those to 1.0005 and 0.9980. The same-binary ratios were
+0.9984 and 0.9982. The remaining 32–127 result still exceeds baseline,
+so this revision did not clear the strict per-size pipeline gate.
