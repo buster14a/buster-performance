@@ -27,6 +27,10 @@ and what the units' kernel time on eight lanes is now.
 - **In a third state** (section 5), where a 2 MB fault nearly always failed, the change took 43% off one-lane
   `sqlite3.c` and 6.6% to 30.7% off the one-lane multi-unit commands; keeping the advice for a compile of one source
   (`scripts/followup.patch`) gave that back for `sqlite3.c` (+1.3% against main).
+- **The 1.7% was a bug of #3903, not the advice's** (section 6): an arena of tables is carved from the region's lower
+  half, which is `VM_NOHUGEPAGE` whole, and without the advice its tables' huge pages were base pages. A watch over the
+  stalls won nothing back; carving a thread without a pool's tables from the upper half does (`sqlite3.c` −1.6% in one
+  executable, −0.7% between two builds), with no advice and no change to the lanes.
 - **The change as proposed** (section 4), which also keeps huge pages for the arenas that the experiment left in
   base pages, against main in 10 paired rounds: 14.7% less wall time for musl's units on eight lanes, 11.6% for synth
   and 26.1% for Lua's link (each 10 of 10), no compaction stall, 2% to 4% lower peak RSS; one to four lanes 0% to
@@ -250,6 +254,68 @@ take, nor the watermarks a light fault must clear), so the process can't choose 
 proposed: it trades a 1.7% gain in one state for a 43% loss in another. The multi-unit commands, whose lanes have
 pools, are the same in `pr` and `pr2` (Lua's link, whose link runs on the main thread, advised in `pr2`, stalled 24
 times).
+
+## 6. Watching for stalls, and what the 1.7% was (healthy memory, 17:30 to 19:00 UTC)
+
+By 17:30 the host's memory was healthy: 34 to 39 GB free, 6 GB of shared memory, plentiful free 2 MB blocks. Main
+(`2f6788126`, #3903 merged) was the base from here on.
+
+**A watch over the stalls** (`scripts/watch.patch`, not proposed). A thread without a pool advised what each of its
+commits made writable past an arena's base pages, while `/proc/vmstat`'s `compact_stall` stayed within 8 of its count at
+the process's first advice, and advised no more after that. `test-lanes` checked it (and two mutants of it), and the
+units' tests passed. One executable ran as the watch (`w`), as #3903 (`w-nowatch`, `BUSTER_TEST_HUGE_WATCH=0`), fully
+advised as before #3903 (`w-advised`, `BUSTER_TEST_HUGE_ADVICE=1`) and as an A/A copy, sampled six times, three runs
+each (`scripts/sample-sqlite.sh`, `scripts/sampler.sh`, `results/samples`):
+
+| `sqlite3.c`, 1 lane | wall, mean of 18 | 2 MB faults | faults | compaction stalls |
+| --- | ---: | ---: | ---: | ---: |
+| watch | 114.9 ms | 124 | 8,285 | 0 |
+| #3903 | 116.6 ms | 124 | 8,489 | 0 |
+| A/A | 115.3 ms | 124 | 8,430 | 0 |
+| fully advised | 113.2 ms | 135 | 5,139 | 0 |
+
+With no stall and memory to spare, the advised compile still took 11 huge pages more and 1.7% less time, and the watch
+didn't: the 1.7% is not the reclaim's or the compaction's.
+
+**What it was.** Sampling the compile's `/proc/PID/smaps` as it runs (`scripts/peaks.sh`, `results/peaks.txt`; with
+`SOURCE_DATE_EPOCH` set, as every series here and the 9700X job set it: without it this command compiles by another path
+in 18 ms, `scripts/same2.sh`) found eight mappings that hold huge pages only when advised, 4 MB to 1 GB, 24 MB of huge
+pages in all: arenas of tables. A reservation taken from the region is carved from it without a mapping of its own, so it
+has the region's flags, and the region's lower half, which takes an arena of tables (`MAP_NORESERVE`), is mapped
+`MAP_STACK`, which makes all of it `VM_NOHUGEPAGE`. Until #3903 each table's `MADV_HUGEPAGE` lifted that; #3903 left it
+out, and its base-page advice around the tables changed nothing there. #3903's `test-lanes` checks didn't see it: a test's
+process doesn't take its tables from a region.
+
+**Which tables to give huge pages** (`scripts/tables-exp.patch`: one executable, `BUSTER_EXPERIMENT_TABLES_UP` carving
+unadvised tables from the upper half for every thread, `all`, or for threads without a pool, `alone`; 10 rounds,
+`results/t-ab`, `results/summary-t-*.md`):
+
+| against #3903 | `sqlite3.c`, 1 lane | musl's units, 1 to 8 lanes | peak RSS, musl |
+| --- | --- | --- | --- |
+| threads without a pool | −1.6% (10/10), 135 huge pages | −0.2% to +0.4% | unchanged |
+| every thread | −1.6% (10/10) | +0.2% to +0.8% (0 to 2 of 10 lower) | +1.9% to +5.1% |
+| fully advised (before #3903) | −1.7% (10/10) | +0.3% to +1.0% | +1.9% to +5.0% |
+
+Synth's and Lua's rows are within ±1% for all three. A units lane's tables are written sparsely and given back after each
+unit; 2 MB pages for them cost more than they save.
+
+**The fix** (`scripts/tables.patch`, buster's `claude/epic-bell-5knziq`): where huge pages are taken unadvised, a mapping
+without `MAP_STACK` is carved from the upper half; a thread without a pool's arena of tables is such a mapping, its base
+pages advised around its tables' huge pages, and a units lane's is base pages, `MAP_STACK`, in the lower half, as on a
+busy host. Against main, two executables built at `2f6788126` and an A/A copy of main's, 10 rounds (`results/tf-ab`,
+`results/summary-tf.md`, `results/pair-tf.md`, `results/tf-vmstat`):
+
+| command, lanes | wall ms: main → fix | kernel M cycles | 2 MB faults | faults | peak RSS MiB |
+| --- | --- | --- | ---: | ---: | --- |
+| `sqlite3.c`, 1 | 114.5 → 113.7 (−0.7%, 10/10; A/A ±0.2%) | 79.4 → 75.8 (−5.3%, 10/10) | 124 → 135 | 8,970 → 5,636 | 243.3 → 247.3 (+1.6%) |
+| musl, 1 to 8 | −0.3% to +0.2% (A/A ±0.2% to ±0.7%) | −0.3% to +0.0% | 174 → 175 (8 lanes) | | +0.2% at most |
+| synth, 1 to 8 | +0.3% to +0.5% (A/A ±0.6% to ±1.8%) | −0.8% to +0.6% | 148 → 147 (8 lanes) | | +0.1% at most |
+| Lua's link, 1 to 8 | −0.3% to +0.3% (A/A ±0.3% to ±1.2%) | −0.2% to +0.6% | 159 → 157 (8 lanes) | | +0.5% to +1.8% |
+
+No series of this section stalled in compaction. The one executable's `alone` against its own #3903 (−1.6%) measures
+the change alone; the two executables' −0.7% also carries their code's layout, which moves a compile by about half a
+percent on this host (buster-performance `tier1-verifier-intervals-1379-2026-11-30`). Synth's one- and two-lane +0.5%
+(1 and 0 of 10 lower) are within that and the A/A spreads; neither executable changes its arenas.
 
 ## Reproducing
 

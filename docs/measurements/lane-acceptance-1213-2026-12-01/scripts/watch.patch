@@ -1,0 +1,294 @@
+diff --git a/docs/arena-memory.md b/docs/arena-memory.md
+index cf77f70fb..1f5665b86 100644
+--- a/docs/arena-memory.md
++++ b/docs/arena-memory.md
+@@ -121,7 +121,16 @@ synth's 11.6% and Lua's link 26.1%, with no compaction stall and 2% to 4% less
+ peak RSS, while one-lane `sqlite3.c` took 1.7% more: the huge pages that direct
+ reclaim, which the advice allows too, found for it
+ ([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/lane-acceptance-1213-2026-12-01)).
+-So the region's upper half isn't advised and commits advise nothing. A
++So the region's upper half isn't advised and a units lane's commits advise
++nothing. A thread without a pool (a compile of one source, whose arenas fault
++each huge page once, or a link) still advises what each of its commits makes
++writable past an arena's base pages, while the host's direct compaction stalls
++(`/proc/vmstat`'s `compact_stall`, read at each such commit) stay within 8 of
++their count at its first advice (`arena_huge_watch`): one compile of
++`sqlite3.c` stalled twice where the advice's direct reclaim found it a quarter
++more huge pages, and 373 times where nearly every 2 MB fault failed, a 43%
++loss. Past that the process advises no more, and what it advised stays so;
++`BUSTER_TEST_HUGE_WATCH=0` stops it from the start. A
+ reservation with base pages of 2 MB or more and huge pages past them isn't
+ mapped `MAP_STACK`, whose `VM_NOHUGEPAGE` only `MADV_HUGEPAGE` lifts; its base
+ pages are advised by a call instead. An arena of tables advises the base pages
+diff --git a/src/buster/compiler/c_checker_driver_test.c b/src/buster/compiler/c_checker_driver_test.c
+index 7f2cf561c..3c206c6ce 100644
+--- a/src/buster/compiler/c_checker_driver_test.c
++++ b/src/buster/compiler/c_checker_driver_test.c
+@@ -156,7 +156,7 @@ static CheckDriverRunModes check_driver_run_modes = {
+ // What main_driver reads as a process starts: arena_page_policy's variables and transparent huge pages setting, and the
+ // lanes' test hooks. A run whose differ from this process's at its start needs a start of its own: a child.
+ static const char* const check_driver_start_variables[] = { "BUSTER_HUGE_PAGES", "BUSTER_TEST_HOST_BUSY", "BUSTER_TEST_MEDIUM_PAGES", "BUSTER_TEST_HUGE_ADVICE",
+-                                                            "BUSTER_TEST_NO_LANE_THREADS", "BUSTER_TEST_LANE_FAIL_AT", "BUSTER_TEST_THREADS" };
++                                                            "BUSTER_TEST_HUGE_WATCH", "BUSTER_TEST_NO_LANE_THREADS", "BUSTER_TEST_LANE_FAIL_AT", "BUSTER_TEST_THREADS" };
+ static char* check_driver_start_values[BUSTER_ARRAY_LENGTH(check_driver_start_variables)];
+ static bool check_driver_start_set[BUSTER_ARRAY_LENGTH(check_driver_start_variables)];
+ static int check_driver_start_huge_pages = -1;
+diff --git a/src/buster/compiler/lane.c b/src/buster/compiler/lane.c
+index ab5a0bce0..3e616afff 100644
+--- a/src/buster/compiler/lane.c
++++ b/src/buster/compiler/lane.c
+@@ -374,7 +374,8 @@ static bool arena_stack_base_pages;
+ // made VM_NOHUGEPAGE takes huge pages only by that advice. Base pages stay advised (MADV_NOHUGEPAGE) or mapped so as
+ // before. Only a command that compiles a source decides so (a test or a benchmark keeps the advice, whose flags it
+ // checks); BUSTER_TEST_HUGE_ADVICE ("1" or "0") decides it instead of the host's knob, for tests. arena_page_policy
+-// sets it once, before the process starts any thread; main.c's units share it.
++// sets it once, before the process starts any thread; main.c's units share it. A thread without a pool (a compile of
++// one source, a link) still advises what its commits reach while the host doesn't stall for it (arena_huge_watch).
+ #if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
+ extern bool arena_pages_unadvised;
+ #elif defined(BUSTER_UNIT)
+@@ -382,6 +383,29 @@ BUSTER_START_DATA bool arena_pages_unadvised;
+ #else
+ static bool arena_pages_unadvised;
+ #endif
++// The watch over the advice a thread without a pool still gives where huge pages are otherwise taken unadvised
++// (arena_huge_watch_allows, #1213): the host's direct compaction stalls when the process first advised, and whether
++// it advises yet (ARENA_HUGE_WATCH_IDLE until then), still, or no more. BUSTER_TEST_HUGE_WATCH "0" has the process
++// advise no more from its start (arena_page_policy), for tests. main.c's units share it.
++#define ARENA_HUGE_WATCH_IDLE 0u
++#define ARENA_HUGE_WATCH_ADVISING 1u
++#define ARENA_HUGE_WATCH_STOPPED 2u
++// The stalls past the first advice's count that stop the advice: one compile of sqlite3.c stalled twice where the
++// advice won it the huge pages direct reclaim found, and 373 times where nearly every 2 MB fault failed (#1213).
++#define BUSTER_ARENA_HUGE_WATCH_STALLS 8u
++typedef struct ArenaHugeWatch ArenaHugeWatch;
++struct ArenaHugeWatch
++{
++    uint64_t baseline;
++    uint32_t state;
++};
++#if defined(BUSTER_UNIT) && BUSTER_UNIT != BUSTER_UNIT_DRIVER
++extern ArenaHugeWatch arena_huge_watch;
++#elif defined(BUSTER_UNIT)
++BUSTER_START_DATA ArenaHugeWatch arena_huge_watch;
++#else
++static ArenaHugeWatch arena_huge_watch;
++#endif
+ // An arena that holds no memory, for measuring what pushes take: its pushes take room as from an arena reserved at a
+ // page boundary, up to BUSTER_ARENA_MAX_CAPACITY, and its length after them is that room. Its base is past the
+ // addresses the kernel maps a process's memory at unasked (BUSTER_ARENA_MAX_CAPACITY), so that reading or writing what a
+@@ -1356,8 +1380,11 @@ static Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounde
+             result.capacity = capacity;
+             result.mapping_offset = offset;
+             result.small = small;
+-            // Its region's advice is its own already, but a busy host's arena, advised base pages above.
+-            result.huge = advised_huge && !arena_pages_busy;
++            // Its region's advice is its own already, but a busy host's arena, advised base pages above. Where huge
++            // pages are taken unadvised (arena_pages_unadvised), a units lane's take them so from the start, and a thread
++            // without a pool's are advised as its commits reach them while the watch allows (arena_huge_watch_allows).
++            const bool watched = arena_pages_unadvised && arena_pool == 0;
++            result.huge = arena_pages_unadvised ? !watched && capacity > small : advised_huge && !arena_pages_busy;
+             result.mapping_bytes = mapping_bytes;
+             result.committed = offset & ~(BUSTER_ARENA_PAGE_BYTES - 1);
+             result.requested_capacity = requested;
+@@ -1746,6 +1773,10 @@ static void arena_page_policy(const char* setting, bool compiles)
+     // Huge pages on for the process and its arenas, as an idle host's.
+     const bool huge = !off && !(virtual_machine && !on) && !inherited && !busy;
+     arena_pages_unadvised = compiles && huge && arena_unadvised_offered();
++    const char* watch = getenv("BUSTER_TEST_HUGE_WATCH");
++    arena_huge_watch = (ArenaHugeWatch){
++        .state = watch != 0 && strcmp(watch, "0") == 0 ? ARENA_HUGE_WATCH_STOPPED : ARENA_HUGE_WATCH_IDLE,
++    };
+     if (off || (virtual_machine && !on))
+     {
+         prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+@@ -2159,6 +2190,65 @@ static bool arena_warm_commit(Arena* arena, uint64_t end)
+ #define BUSTER_ARENA_COMMIT_BYTES (16ull << 20)
+ #define BUSTER_ARENA_COMMIT_GROWTH 4
+ 
++// The host's direct compaction stalls so far (/proc/vmstat's compact_stall), or UINT64_MAX where they can't be read.
++static __attribute__((unused)) uint64_t arena_compaction_stalls(void)
++{
++    char text[16384];
++    const int file = open("/proc/vmstat", O_RDONLY | O_CLOEXEC);
++    uint64_t length = 0;
++    ssize_t got = file >= 0 ? 1 : 0;
++    while (got > 0 && length < sizeof(text) - 1)
++    {
++        got = read(file, text + length, sizeof(text) - 1 - length);
++        length += got > 0 ? (uint64_t)got : 0;
++    }
++    if (file >= 0)
++    {
++        close(file);
++    }
++    text[length] = 0;
++    const char* line = strstr(text, "\ncompact_stall ");
++    return line != 0 ? strtoull(line + 15, 0, 10) : UINT64_MAX;
++}
++
++// The watch's state after a reading of `stalls` by a process that advises (arena_huge_watch_allows): it goes on
++// advising while the stalls are fewer than BUSTER_ARENA_HUGE_WATCH_STALLS past `baseline`, the first reading (or below
++// it: another thread's first reading may be the later one), and stops for a reading that couldn't be made.
++static __attribute__((unused)) uint32_t arena_huge_watch_next(uint64_t baseline, uint64_t stalls)
++{
++    const bool advising = stalls != UINT64_MAX && (stalls < baseline || stalls - baseline < BUSTER_ARENA_HUGE_WATCH_STALLS);
++    return advising ? ARENA_HUGE_WATCH_ADVISING : ARENA_HUGE_WATCH_STOPPED;
++}
++
++// Whether a thread without a pool's arena, where huge pages are otherwise taken unadvised (arena_pages_unadvised),
++// advises those its commit reaches (#1213). A compile of one source faults each huge page once, and where the host
++// reclaims memory for an advised fault, the advice found sqlite3.c's compile a quarter more of them on the 9700X, 1.7%
++// of its time; where nearly every 2 MB fault failed, it stalled that compile in compaction 373 times, 43% of its time.
++// So the first advice reads the host's stalls, and each later one reads them again: once they have risen
++// BUSTER_ARENA_HUGE_WATCH_STALLS past the first reading (whichever process stalled), or can't be read, the process
++// advises no more, and its arenas' later commits take huge pages unadvised. What was advised stays so.
++static __attribute__((unused)) bool arena_huge_watch_allows(void)
++{
++    const uint32_t state = __atomic_load_n(&arena_huge_watch.state, __ATOMIC_ACQUIRE);
++    uint32_t next = ARENA_HUGE_WATCH_STOPPED;
++    if (state != ARENA_HUGE_WATCH_STOPPED)
++    {
++        const uint64_t stalls = arena_compaction_stalls();
++        if (stalls != UINT64_MAX && state == ARENA_HUGE_WATCH_IDLE)
++        {
++            uint32_t expected = ARENA_HUGE_WATCH_IDLE;
++            __atomic_store_n(&arena_huge_watch.baseline, stalls, __ATOMIC_RELAXED);
++            __atomic_compare_exchange_n(&arena_huge_watch.state, &expected, ARENA_HUGE_WATCH_ADVISING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++        }
++        next = arena_huge_watch_next(__atomic_load_n(&arena_huge_watch.baseline, __ATOMIC_RELAXED), stalls);
++        if (next == ARENA_HUGE_WATCH_STOPPED)
++        {
++            __atomic_store_n(&arena_huge_watch.state, ARENA_HUGE_WATCH_STOPPED, __ATOMIC_RELEASE);
++        }
++    }
++    return next == ARENA_HUGE_WATCH_ADVISING;
++}
++
+ // Cold path: amortize protection changes geometrically, keeping tiny arenas in base pages and the huge-page region
+ // aligned. The descriptor is published only after mprotect succeeds: a failed push changes neither length nor peak.
+ //
+@@ -2237,8 +2327,19 @@ static bool arena_commit(Arena* arena, uint64_t end)
+                 if (!arena_pages_unadvised)
+                 {
+                     madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
++                    arena->huge = true;
++                }
++                else if (arena_huge_watch_allows())
++                {
++                    // A watched arena's (arena_reserve_policy): what this commit made writable past its base pages, so
++                    // that what the watch stops before stays unadvised.
++                    const uint64_t begin = committed > small_end ? committed : small_end;
++                    madvise(mapping + begin, target - begin, MADV_HUGEPAGE);
++                }
++                else
++                {
++                    arena->huge = true;
+                 }
+-                arena->huge = true;
+             }
+             if (arena_pages_medium && arena->capacity > arena->small && target > small_end)
+             {
+diff --git a/src/buster/compiler/lane_test.c b/src/buster/compiler/lane_test.c
+index e34794ea7..886988ada 100644
+--- a/src/buster/compiler/lane_test.c
++++ b/src/buster/compiler/lane_test.c
+@@ -2039,16 +2039,17 @@ static bool lane_test_arenas(void)
+     arena_release(&wide);
+     arena_pool_release(&pool);
+ 
+-    // A compile's arenas where the host gives every mapping huge pages (arena_pages_unadvised, #1213): no MADV_HUGEPAGE,
+-    // and huge pages still where an advised arena has them. An arena with 8 MB of base pages and huge pages past them
+-    // isn't mapped MAP_STACK, whose VM_NOHUGEPAGE only that advice lifts: its base pages are advised `nh` by a call of
+-    // their own, and its huge pages aren't. An arena of tables advises its base pages around its tables' huge pages,
+-    // which no advice covers (the region's lower half, MAP_NORESERVE, has none), whether the region's upper half was
+-    // advised (as this test's process, a test's, did as it started) or not (a compile's). No pool: these arenas'
+-    // advice isn't an advised process's.
++    // A compile's arenas where the host gives every mapping huge pages (arena_pages_unadvised, #1213). A units lane's (a
++    // thread with a pool, here this test's own) give no MADV_HUGEPAGE, and take huge pages still where an advised arena
++    // has them. An arena with 8 MB of base pages and huge pages past them isn't mapped MAP_STACK, whose VM_NOHUGEPAGE only
++    // that advice lifts: its base pages are advised `nh` by a call of their own, and its huge pages aren't. An arena of
++    // tables advises its base pages around its tables' huge pages, which no advice covers (the region's lower half,
++    // MAP_NORESERVE, has none), whether the region's upper half was advised (as this test's process, a test's, did as it
++    // started) or not (a compile's).
+     {
+         ArenaPool* const unadvised_pool = arena_pool;
+-        arena_pool = 0;
++        ArenaPool lane_pool = { 0 };
++        arena_pool = &lane_pool;
+         const bool was_unadvised = arena_pages_unadvised;
+         arena_pages_unadvised = true;
+         const uint64_t unadvised_small = 4 * BUSTER_ARENA_HUGE_PAGE_BYTES;
+@@ -2087,8 +2088,64 @@ static bool lane_test_arenas(void)
+                              "an unadvised arena of tables' pages aren't an advised one's, or are advised huge");
+         }
+         arena_release(&unadvised_arena);
++        // A thread without a pool's arena (arena_huge_watch): unadvised huge pages until a commit reaches past its base
++        // pages, which then advises what that commit made writable while the watch allows, and none past it; once the
++        // watch has stopped, a commit advises nothing and the arena needs no more. Its own mapping (arena_compact), outside
++        // the region this test's process advised whole. (A growing arena's commits, which arena_extend maps, take huge
++        // pages unadvised.)
++        arena_pool = 0;
++        const bool was_compact = arena_compact;
++        arena_compact = true;
++        const ArenaHugeWatch was_watch = arena_huge_watch;
++        lane_test_expect(&tally, arena_compaction_stalls() != UINT64_MAX, "the host's compaction stalls couldn't be read");
++        const struct
++        {
++            uint64_t baseline;
++            uint64_t stalls;
++            uint32_t state;
++        } steps[] = {
++            { 100, 100, ARENA_HUGE_WATCH_ADVISING },
++            { 100, 100 + BUSTER_ARENA_HUGE_WATCH_STALLS - 1, ARENA_HUGE_WATCH_ADVISING },
++            { 100, 100 + BUSTER_ARENA_HUGE_WATCH_STALLS, ARENA_HUGE_WATCH_STOPPED },
++            { 100, 99, ARENA_HUGE_WATCH_ADVISING },
++            { 100, UINT64_MAX, ARENA_HUGE_WATCH_STOPPED },
++        };
++        bool stepped = true;
++        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(steps); i += 1)
++        {
++            stepped = stepped && arena_huge_watch_next(steps[i].baseline, steps[i].stalls) == steps[i].state;
++        }
++        lane_test_expect(&tally, stepped, "the watch over huge pages' advice stopped or went on wrongly");
++        for (uint32_t stopped = 0; stopped < 2; stopped += 1)
++        {
++            arena_huge_watch = (ArenaHugeWatch){
++                .state = stopped != 0 ? ARENA_HUGE_WATCH_STOPPED : ARENA_HUGE_WATCH_IDLE,
++            };
++            // Within BUSTER_ARENA_COMPACT_BYTES, which a compact thread's reservations grow past (arena_reserve_growing).
++            Arena watched = arena_reserve_small(6 * unadvised_small, unadvised_small);
++            const bool watched_early = watched.base != 0 && !watched.huge && arena_push(&watched, 1, 1) == watched.base;
++            const bool watched_pushed = watched_early && arena_push(&watched, unadvised_small, 1) != 0;
++            bool watched_right = false;
++            if (watched_pushed)
++            {
++                const uintptr_t end = (uintptr_t)watched.base - watched.mapping_offset + watched.committed;
++                const bool head = lane_test_vm_flag((uintptr_t)watched.base, "nh", &found) && found;
++                const bool first = lane_test_vm_flag((uintptr_t)watched.base + unadvised_small, "hg", &found) && found;
++                const bool last = lane_test_vm_flag(end - 1, "hg", &found) && found;
++                const bool past = lane_test_vm_flag(end, "hg", &found) && found;
++                const bool capable = lane_test_huge_capable((uintptr_t)watched.base + unadvised_small, &found) && found;
++                watched_right = stopped != 0 ? head && !first && !last && !past && capable && watched.huge
++                                             : head && first && last && !past && !watched.huge && arena_huge_watch.state == ARENA_HUGE_WATCH_ADVISING;
++            }
++            lane_test_expect(&tally, watched_right, stopped != 0 ? "a stopped watch's arena advised its huge pages, or keeps asking"
++                                                                 : "a watched arena didn't advise what its commit reached, or advised past it");
++            arena_release(&watched);
++        }
++        arena_huge_watch = was_watch;
++        arena_compact = was_compact;
+         arena_pages_unadvised = was_unadvised;
+         arena_pool = unadvised_pool;
++        arena_pool_release(&lane_pool);
+     }
+ 
+     // An arena of tables (arena_reserve_tables, #1128): each table zero, writable, on a page and apart from the others, in
+@@ -2476,6 +2533,7 @@ static bool lane_test_arenas(void)
+             { &arena_executable_huge_pages, sizeof(arena_executable_huge_pages) },
+             { &arena_stack_base_pages, sizeof(arena_stack_base_pages) },
+             { &arena_pages_unadvised, sizeof(arena_pages_unadvised) },
++            { &arena_huge_watch, sizeof(arena_huge_watch) },
+             { &arena_warm, sizeof(arena_warm) },
+             { &arena_limits, sizeof(arena_limits) },
+             { &arena_regions, sizeof(arena_regions) },
