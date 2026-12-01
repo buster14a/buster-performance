@@ -1,0 +1,79 @@
+# The RAD Debugger by Tier 0 and `--tier1` (buster#3880)
+
+buster#3880 asks CI to build the RAD Debugger's programs by clang, Tier 0, `--tier1` and the tape path, and to require
+every buster build's outputs and exit statuses to be clang's. buster#3885's harness, `test-raddebugger`, runs clang
+against the tape path. On `main` the full pipeline compiled none of the five units
+([raddebugger-ci-3880-2026-12-01](../raddebugger-ci-3880-2026-12-01), `logs/probe-on-main.txt`). This is the evidence
+for the branch `claude/stoic-pasteur-4zqs3j`, which makes Tier 0 and `--tier1` compile all five. Its PR has the design.
+
+## Inputs and machine
+
+- [EpicGamesExt/raddebugger `5b0d5f6`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103),
+  fetched by buster#3885's `tools/ci/fetch-raddebugger.sh` and unmodified, but for the scratch tree below.
+- **buster:** the branch merged with `main` `cda7be64` and with buster#3885's head `60778179` (the harness), built
+  Release with CI's LLVM 23.1.4. The tests ran on its Develop build.
+- **Machine:** a Claude Code cloud container with 4 CPUs of an Intel Xeon @ 2.10 GHz with AVX-512 (F, BW, VBMI, VL),
+  15 GB, Ubuntu 24.04. The reference compiler and linker are CI's clang 23.1.4.
+- **RAD's build packages:** `libx11-dev`, `libxext-dev` and `libfreetype-dev` were installed; Ubuntu 24.04's
+  `libgl-dev`, `libegl-dev`, `libegl1`, `libglx-dev`, `libxfixes-dev`, `libxrandr-dev` and `libxrender-dev` `.deb`s
+  were checked against the archive's signed index and extracted into a local directory. A `pkg-config` wrapper added
+  that directory's headers, and `LD_LIBRARY_PATH` its libraries.
+
+## What stopped the units
+
+The first errors on `main` were AVX-512 intrinsics, a 16-byte atomic and an offsetof. To see what they hid, a scratch
+copy of the tree worked around each (`logs/scratch-tree.patch`). The patch makes `OffsetOf(T, u_debugreg[n])` a
+multiplication, `ins_atomic_u128_eval_cond_assign` an 8-byte CAS, and `memfun.h`'s target, like the AVX-512 headers'
+targets in a copy of clang's resource directory, include `avx512vl`. With those, both tiers compiled all five units,
+and `test-raddebugger --builds tier0,tier1` agreed with clang on all eight runs (`logs/scratch-tree-workarounds.txt`).
+So these three were the only obstacles, and the branch fixes each in the compiler:
+
+1. **AVX-512F without AVX512VL:** `memfun.h`'s `target("avx512f,avx512bw,avx512vbmi,bmi,bmi2")` and clang 23's
+   512-bit intrinsics' `target("avx512bw")`. Rows of AVX-512F's own forms now run whole, Tier 0 has an EVEX transport
+   of AVX-512F's forms alone, and a 64-byte operator is one zmm row.
+2. **`__atomic_compare_exchange_n` of an `__int128`** under `-mcx16` (`lnk.c`): a `lock cmpxchg16b` leaf.
+3. **`__builtin_offsetof` with an index that isn't a constant** (`linux_demon.c`): a runtime `size_t`.
+
+## Results
+
+- **Every unit at both tiers** (`logs/units-at-both-tiers.txt`): exit 0, no error.
+- **`test-raddebugger --builds tier0,tier1,tape`** (`logs/test-raddebugger-timed-runs.txt`): three runs, each passed.
+  All four builds were built, the five tape objects were the tape path's, and all eight runs agreed with clang -O0. The
+  first run is `logs/test-raddebugger-all-builds.txt`.
+
+  | builds | wall | CPU | peak |
+  | --- | ---: | ---: | ---: |
+  | clang, Tier 0, `--tier1`, tape (3 runs) | 30.9 to 31.8 s | 54.1 to 55.8 s | 3,943 to 4,130 MiB |
+  | clang and tape (the default, 1 run) | 12.8 s | 19.8 s | 584 MiB |
+
+- **Each unit's compile** (`logs/unit-compile-costs.txt`), the least of 3 runs, one process alone:
+
+  | unit | clang -O0 | Tier 0 | `--tier1` | tape |
+  | --- | ---: | ---: | ---: | ---: |
+  | `metagen_main.c` | 0.51 s, 124 MiB | 0.33 s, 186 MiB | 0.46 s, 251 MiB | 0.05 s, 52 MiB |
+  | `raddbg_server_main.c` | 0.64 s, 135 MiB | 0.38 s, 234 MiB | 0.55 s, 319 MiB | 0.05 s, 54 MiB |
+  | `radbin_main.c` | 1.35 s, 185 MiB | 0.52 s, 308 MiB | 0.98 s, 611 MiB | 0.08 s, 62 MiB |
+  | `lnk.c` | 2.45 s, 248 MiB | 0.63 s, 358 MiB | 1.44 s, 659 MiB | 0.08 s, 63 MiB |
+  | `raddbg_main.c` | 6.53 s, 584 MiB | 4.91 s, 2,173 MiB | 7.48 s, 4,062 MiB | 0.26 s, 106 MiB |
+
+  `raddbg_main.c` makes the tier builds' cost. At `--tier1` it takes longer than clang -O0 and 4.0 GiB, about seven
+  times clang's memory: the full pipeline's memory on one large unit, not this change's.
+- **No VL instruction** (`logs/evex-lengths.txt`): every EVEX instruction in `metagen`'s and `radbin`'s objects is
+  512-bit at both tiers (343 and 459 at Tier 0, 198 and 267 at `--tier1`), none 128- or 256-bit.
+- **The no-VL code runs** (`logs/gdb-memfun-avx512.txt`): both tier builds of `radbin --rdi` stop in `memfun.h`'s
+  `MemIsEqual_avx512`, by its dispatch on this host.
+- **Tests** (`logs/test-checker-parts.txt`, `logs/correctness-inventory.txt`):
+  - `test-checker`'s eight parts passed: 840,525 checks.
+  - `test-builtin-atomic-rmw-helpers` passed: 103,418 checks.
+  - The whole correctness inventory: 162 of 171 headings passed and 2 were skipped. Seven failed here. With
+    `build/predefines.h` and the staged `mold` on PATH, three of them pass, and the other four (the object writer,
+    branch sizing, the assembler and streaming) fail with the same counts on the branch's base `33996a14`: this
+    container's older binutils (2.42), GDB and `ld`, not the branch.
+
+## Limitations
+
+- The timings are a cloud container's under no lock, not the 9700X's.
+- The harness ran with buster#3885 merged locally. Its CI row runs `--builds tape` until both PRs are on `main`. At
+  31 s and 4 GiB on 4 CPUs, the tier builds may belong in a nightly job rather than every row, especially the
+  sanitizer rows; buster#3880's text allows that.
+- The Xvfb window comparison of the manual check isn't part of the harness.
