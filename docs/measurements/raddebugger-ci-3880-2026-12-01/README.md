@@ -66,6 +66,28 @@ buster#3885's first head (`d37058ab`, with buster#3883 merged) ran the whole hos
   read it from its cache, and a shard whose every source was down checked the tree out of the handoff and found the
   pinned packages installed from the bundle alone.
 
+## radlink's race, which the merge queue found (`logs/radlink-race/`)
+
+buster#3885's first merge-queue candidate ([run 46656805170](https://github.com/buster14a/buster/actions/runs/46656805170),
+item a1, the vector ASan row; `queue-candidate-46656805170-a1.txt`) failed the heading: `radlink`'s PDB, linked by the
+tape build, differed from clang's build's. The PR's plain rows had passed twice, and twelve idle links locally had all
+been the same bytes. Neither build decides it:
+
+- **It is `radlink`'s own.** Its threads write the PE and the PDB and print their "File ... written" lines in the
+  order they finish, and the PDB numbers two modules' streams in that order: the two PDBs differ in two swapped 16-bit
+  values (245 and 489). Under four busy loops on a 4-CPU container (`stress.sh`, `stress-output.txt`), the printed order
+  changed in 12 of 20 links of one build, and in 5 of 20 with `/RAD_WORKERS:1`; `radbin --rdi` was stable in 6 of 6.
+  The ASan compiler (with CI's `ASAN_OPTIONS`) reproduced the PDB's swap in one run of three (`asan-reproduction.txt`);
+  its `lnk.c` object is the Release compiler's, byte for byte.
+- **What stays the same:** the PE and `radlink`'s own RDI, and clang's `radbin --rdi` of either PDB.
+- **The fix** (buster `146bf06ef`, in buster#3885): a run may compare its printed lines sorted, and name a file to
+  compare as the reference build's `radbin --rdi` of it, made in the run's directory after each build's link (`diff -r`
+  skips the file itself). `radlink`'s run does both; its PE and RDI are still compared byte for byte. With it, six
+  loaded runs by the Release compiler and six by the ASan one passed (`after-the-fix.txt`). Planted in the tape build's
+  link: a changed line, a changed PE, a truncated PDB and four bytes overwritten at 50,000 and at 100,000 each fail
+  the run; four bytes at 150,000 or 190,000, and the free-page map at 8,192, don't: the conversion doesn't read them.
+  That is what the canonical view gives up.
+
 ## The harness's own cases
 
 - **The stand-in** (`logs/left-stand-in.txt`): a tree of five one-line programs whose `lnk.c` has a case range, which
