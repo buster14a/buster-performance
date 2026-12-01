@@ -17,6 +17,10 @@ the work the same day:
 | merged | buster#3831's head `d119a9823` (the builtin merged with `main`'s first part of #3820) and the harness | `results/full-merged` |
 | final | `main` at `8cd2830d7` (buster#3831 merged, and #3820's second part) with `scripts/sqlite-tape-build-2.patch`, the harness as buster#3849 has it (`1ebf43100`) | `results/final` |
 
+buster#3849 merged on 2026-12-01 (`ddc1c7390`, on a `main` with #3820's third part too). On that tree the shell's
+row, `testfixture`'s own cases and the Tcl subset passed here by the plain and by the ASan build of the compiler
+before the queue's rows did.
+
 ## The result
 
 | | clang `-O0` | Tier 0 | `--tier1` | the tape path |
@@ -107,6 +111,27 @@ and its subset's run 7 s like the others'; the full permutation's run took 8:19 
 In CI, on a hosted runner (buster#3849's own run against buster#3831's, both on an EPYC 9V45, the `vector` plain
 row's first shard): the Tcl subset's heading took 49.6 s with the four builds and the stand-in cases where it had
 taken 40.6 s with three, and the shell's 7.1 s where it had taken 6.1 (`results/final/ci-headings.txt`).
+
+**In the merge queue** (buster#3849 merged on 2026-12-01 at 08:35 UTC; its candidate against the one before it,
+started half a minute apart, `results/final/queue-headings.txt`), where a row's shard drew the same CPU both times:
+
+| row | the runner's CPU | three builds | four builds | more |
+| --- | --- | ---: | ---: | ---: |
+| `vector`, plain: the Tcl subset's heading | EPYC 9V74 | 49.8 s | 66.5 s | 16.7 s |
+| `vector`, plain: the shell's heading | EPYC 9V74 | 8.1 s | 10.5 s | 2.4 s |
+| `vector`, ASan: the Tcl subset's heading | EPYC 9V74 | 59.7 s | 89.2 s | 29.5 s |
+| `vector`, MSan: the Tcl subset's heading | EPYC 9V45 | 51.2 s | 62.5 s | 11.3 s |
+
+The TSan and the `native` plain shards drew different CPUs in the two runs (67.8 s on a 9V74 and 69.1 s on a 9V45;
+39.9 s on a Xeon 6973P-C and 69.4 s on a 9V74) and say nothing exact. The pull request's description had put the
+sanitizer rows at "about 10 to 25 s" from the cost tables: ASan's is above that.
+
+Where a sanitizer row's extra time goes, in this container with the ASan build of the compiler: `testfixture`'s
+`configure` takes 3.4 s by Tier 0 and 5.0 s through the tape path's `CC`, and its `make` 6.4 s and 12.6 s (with the
+plain build 0.3 and 0.45 s, 6.1 and 6.2 s). The tape path's build is 86 compiler processes where Tier 0's is one,
+and a process of the ASan build costs about 70 ms more to start and end. Running the script's compiles four at a
+time would take back about 4 s of the ASan row's 29.5 and nothing of a plain row's: most of a fourth build's cost
+is what any build costs (configure, the amalgamation's generation, the subset's run).
 
 ## `sqlite3.c` on the 9700X, for the builtin
 
