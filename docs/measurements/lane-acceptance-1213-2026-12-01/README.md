@@ -24,6 +24,10 @@ and what the units' kernel time on eight lanes is now.
   lanes, 9.3% for synth and 22.1% for Lua's link (each 10 of 10), with 32% to 44% fewer kernel cycles and 18% to 22%
   lower peak RSS; one to four lanes gain 0.4% to 4.7%. Its loss: sqlite3.c, one large unit on one lane, 1.9% slower
   (0 of 10 rounds faster), the huge pages that direct reclaim found for it.
+- **The change as proposed** (section 4), which also keeps huge pages for the arenas that the experiment left in
+  base pages, against main in 10 paired rounds: 14.7% less wall time for musl's units on eight lanes, 11.6% for synth
+  and 26.1% for Lua's link (each 10 of 10), no compaction stall, 2% to 4% lower peak RSS; one to four lanes 0% to
+  3.3% less; one-lane `sqlite3.c` 1.7% more.
 
 ## Builds and host
 
@@ -160,6 +164,48 @@ the advice the arenas keep 70% to 90% of their huge pages (section 2's table) an
 from 237 ms to 113 ms; in the first state huge pages off took 34% off `sqlite3.c` (`results/thp-tables.md`). Every
 timing on the 9700X that faults huge pages reads this state too. The pairs above are each within one series.
 
+## 4. The pull request against main (10 rounds, `results/pr-ab`)
+
+The change as proposed (`scripts/pr.patch`, buster's `claude/epic-bell-5knziq`): a command that compiles a source,
+on a host whose `enabled` is `always` and that isn't busy, gives no `MADV_HUGEPAGE`. Unlike the experiment, an arena
+with 2 MB or more of base pages and huge pages past them isn't mapped `MAP_STACK` (whose `VM_NOHUGEPAGE` only the advice
+lifts) but advises its base pages by a call, and an arena of tables advises the base pages around its tables' huge
+pages, so those keep huge pages too. `strace` of a two-unit command shows no `MADV_HUGEPAGE`; 200 of musl's units on
+eight lanes make 1,836 `madvise` calls against main's 1,636 (the base pages' advice that `MAP_STACK` gave). `pr`
+against `main` and its A/A copy `main2` (`results/summary-pr.md`, `results/pair-pr.md`, `results/pr-ab-tables.md`):
+
+| command, lanes | wall ms: main → pr (change, rounds lower) | kernel M cycles | TLB IPIs | peak RSS MiB |
+| --- | --- | --- | --- | --- |
+| musl, 1 | 559.2 → 556.0 (−0.5%, 9/10) | 529 → 521 (−1.5%) | — | 192.3 → 192.1 (−1.0%) |
+| musl, 2 | 307.0 → 305.7 (−0.5%, 9/10) | 672 → 667 (−0.7%) | 19,312 → 19,328 | 237.7 → 233.6 (−2.4%) |
+| musl, 4 | 183.5 → 177.6 (−3.3%, 9/10) | 1,009 → 910 (−10.5%) | 61,491 → 60,810 (−2.6%) | 304.7 → 304.4 |
+| musl, 8 | 144.0 → 123.7 (−14.7%, 10/10) | 2,222 → 1,473 (−35.6%) | 186,996 → 153,383 (−19.3%) | 391.0 → 381.3 (−2.4%) |
+| synth, 1 | 189.5 → 188.7 (−0.3%, 8/10) | 88.9 → 88.7 | — | 99.4 → 103.1 (+1.9%) |
+| synth, 8 | 66.6 → 58.6 (−11.6%, 10/10) | 1,037 → 671 (−33.6%) | 64,439 → 63,118 (−1.4%) | 335.1 → 328.3 (−2.2%) |
+| lua, 1 | 60.1 → 60.1 (−0.0%, 6/10) | 54.1 → 54.1 | — | 105.4 → 110.0 (+1.7%) |
+| lua, 8 | 37.0 → 27.5 (−26.1%, 10/10) | 789 → 471 (−41.3%) | 32,084 → 32,644 | 304.6 → 292.4 (−3.7%) |
+| sqlite, 1 | 113.3 → 115.1 (+1.7%, 1/10) | 79.5 → 83.9 (+4.5%) | — | 247.3 → 243.3 (−1.6%) |
+
+The A/A pair's wall-time spread is 0.2% to 1.4% on one to four lanes and 2.1% (musl), 2.5% (synth) and 5.6% (Lua) on
+eight (`results/pair-pr.md`); the two- and four-lane rows of synth and Lua are within it. User instructions are the
+same to 0.1%. The kernel's counters (`results/pr-vmstat`, means of three, 5.5 GB free):
+
+| command | build | compaction stalls | pages migrated | 2 MB faults (fell back) |
+| --- | --- | ---: | ---: | ---: |
+| musl, 8 lanes | main | 209 | 15,429 | 115 (66) |
+| musl, 8 lanes | pr | 0 | 0 | 106 (70) |
+| synth, 8 lanes | main | 106 | 13,381 | 114 (33) |
+| synth, 8 lanes | pr | 0 | 0 | 109 (39) |
+| Lua's link, 8 lanes | main | 110 | 8,424 | 125 (34) |
+| Lua's link, 8 lanes | pr | 0 | 0 | 121 (37) |
+| sqlite3.c, 1 lane | main | 2 | 0 | 135 (0) |
+| sqlite3.c, 1 lane | pr | 0 | 0 | 101 (23) |
+
+On eight lanes the change keeps 92% to 97% of main's huge pages and stalls for none. `sqlite3.c` on one lane, which
+compacted only twice, gets 34 fewer: those main's faults found by reclaiming the host's memory (direct reclaim, which
+the advice allows as it allows compaction), and that is its 1.7%. On a host with free 2 MB blocks to spare, both
+kinds of fault find them.
+
 ## Reproducing
 
 ```sh
@@ -173,6 +219,9 @@ scripts/extras.sh                                                     # the cens
 scripts/measure.sh 10 $PWD/results/advice-ab exp-adv exp-noadv exp-nothp exp-adv2
 scripts/vmstat.sh $PWD/results/vmstat3 exp-adv exp-noadv exp-nothp    # under exclusive.sh
 scripts/stacks.sh $PWD/results/stacks main                            # under exclusive.sh
+# pr: a clone of main with scripts/pr.patch applied, scripts/build.sh pr; bin/main2 a copy of bin/main:
+scripts/measure.sh 10 $PWD/results/pr-ab main pr main2
+scripts/vmstat.sh $PWD/results/pr-vmstat main pr                      # under exclusive.sh
 python3 -I scripts/table.py results/rounds/rows.tsv base cand base2 main
 python3 -I scripts/summary.py results/rounds/rows.tsv base base2 cand
 ```
