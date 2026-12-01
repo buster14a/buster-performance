@@ -84,15 +84,42 @@ there are no cycles or instructions; `logs/profiles.txt`) and the drivers' stage
   270 million steps for 270,000 operands, 28% of the Tier 0 compile's CPU. The definitions' brace ranges, found once,
   answer it by a binary search. `check-input` went from 2.86 s to 1.74 s, the Tier 0 compile from 4.91 s to 3.38 s,
   and the `--tier1` one from 7.48 s to 6.01 s, against clang -O0's 6.86 s (`logs/unit-compile-costs-after-enum-fix.txt`).
-- **The rest is per-token cost and memory, not one fault.**
+- **The target-feature check's columns, filled per declaration** (buster `39830af7`). The check of target features
+  in code generation derived ten columns of the unit's tokens for its walks, twice, where it walks 324 bodies.
+  Filling each walked body's declaration alone took check-program from 425 to 270 ms at Tier 0 and from 640 to
+  465 ms at `--tier1`, and the peak by 290 to 400 MB. Both tiers' objects are byte-identical.
+- **The debug stage's unread ranges** (buster `0270feea`, `logs/debug-location-ranges.txt`). Tier 1 recorded 13.0
+  million location ranges, of which 12.4 million were the lowering's temporaries', which the debug stage never reads,
+  held twice in 32 bytes. Leaving them out cut the `--tier1 -g` peak by about 550 MB and emit-setup from 320–450 to
+  92–106 ms. The objects with `-g` of the five units and `sqlite3.c` are byte-identical at both tiers.
+- **After the three** (`logs/unit-compile-costs-final.txt`, the least of 3 runs, alone):
+
+  | unit | clang -O0 | Tier 0 | `--tier1` | tape |
+  | --- | ---: | ---: | ---: | ---: |
+  | `metagen_main.c` | 0.50 s, 124 MiB | 0.29 s, 185 MiB | 0.40 s, 248 MiB | 0.04 s, 46 MiB |
+  | `raddbg_server_main.c` | 0.58 s, 135 MiB | 0.35 s, 208 MiB | 0.48 s, 291 MiB | 0.05 s, 48 MiB |
+  | `radbin_main.c` | 1.21 s, 185 MiB | 0.54 s, 306 MiB | 0.90 s, 568 MiB | 0.07 s, 55 MiB |
+  | `lnk.c` | 2.10 s, 248 MiB | 0.59 s, 357 MiB | 1.41 s, 624 MiB | 0.08 s, 57 MiB |
+  | `raddbg_main.c` | 6.28 s, 584 MiB | 2.90 s, 1,888 MiB | 4.99 s, 3,184 MiB | 0.21 s, 100 MiB |
+
+  `test-raddebugger --builds tier0,tier1,tape` passes in 23.5 s, from 31 s (`logs/test-raddebugger-final.txt`).
+- **What remains is per-function and per-token cost and memory, not one fault.**
   - `check-input`'s 1.74 s is about twice `sqlite3.c`'s cost per token, and its 1.2 GB is 192 bytes per token,
     about `sqlite3.c`'s 178. A synthetic Zydis-like table scales linearly but is only 1.3 times faster than clang -O0.
   - Page faults and `memset` take a fifth to a third of the CPU at both tiers: the whole-unit columns, such as
     `check_target_feature_columns`' ten (25 MB each here), are written in full.
-  - At `--tier1`, `-g` costs about 1.5 s and 1.2 GB. Tier 1's precise variable locations make 7.1 MB of
-    `.debug_loclists` and 3.3 MB of `.debug_rnglists`, of a 25 MB object; clang -O0's is 10.4 MB and has neither
-    (`logs/raddbg-object-sections.txt`).
-  - Tier 1's lanes take 2.0 s and 1.6 GB beside that.
+  - At `--tier1`, `-g` cost about 1.5 s and 1.2 GB before `0270feea`, most of it the temporaries' ranges above.
+    Tier 1's precise variable locations make 7.1 MB of `.debug_loclists` and 3.3 MB of `.debug_rnglists`, of a
+    25 MB object; clang -O0's is 10.4 MB and has neither (`logs/raddbg-object-sections.txt`).
+  - Tier 1's lanes take 1.8 s and 1.3 GB beside that, and three of RAD's UI functions most of it
+    (`logs/tier1-functions.txt`): `rd_frame`, `rd_window_frame` and `rd_view_ui` are 400 to 480 KB of code each and
+    take 2.5, 2.3 and 1.1 s of the lanes' 12 s, half of it, about twice the unit's rate per byte. The slowest is the
+    lanes' critical path, and each lane's arenas grow to the largest function it compiles. Their time goes to the
+    SSA simplifier, the CFG's records, the allocator and the CFG's paths: no quadratic, but no cheap fix either.
+  - Tier 1 still records the temporaries' ranges before the lanes drop them: their CPU, and up to 164 MB a lane
+    for the largest body, remain.
+  - The 2.46 million tokens of the fonts' byte arrays aren't the cost: a unit of such an array alone compiles in
+    0.31 s and 276 MB, against clang's 0.86 s and 166 MB.
 
 ## Limitations
 
