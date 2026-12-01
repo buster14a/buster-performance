@@ -1,0 +1,205 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 189366d0..84302e7f 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -515,16 +515,36 @@ struct TapeFront
+ #define BUSTER_FRONT_CLOCK_SKIP 6u
+ #define BUSTER_FRONT_CLOCK_INCLUDE 7u
+ #define BUSTER_FRONT_CLOCK_DIRECTIVE 8u
+-#define BUSTER_FRONT_CLOCK_COUNT 9u
++#define BUSTER_FRONT_CLOCK_REFILL 9u
++#define BUSTER_FRONT_CLOCK_COUNT 10u
++#define BUSTER_FRONT_CLOCK 1
++#define BUSTER_CENSUS_FILES 4096u
+ #ifdef BUSTER_FRONT_CLOCK
+ static uint64_t front_clock_ticks[BUSTER_FRONT_CLOCK_COUNT];
+ static uint64_t front_clock_last;
+ static uint32_t front_clock_current;
++static uint32_t census_file;                              // the file the front is reading
++static uint64_t census_file_ticks[BUSTER_CENSUS_FILES];   // the front's ticks while it read the file
++static uint64_t census_file_activity[BUSTER_CENSUS_FILES][BUSTER_FRONT_CLOCK_COUNT];
++static uint64_t census_file_gen[BUSTER_CENSUS_FILES];     // the generator's ticks, shared out by a window's tokens
++static uint64_t census_file_tokens[BUSTER_CENSUS_FILES];  // tokens the file put on the tape
++static uint32_t census_window_files[BUSTER_CENSUS_FILES]; // the last window's files and their tokens
++static uint32_t census_window_tokens[BUSTER_CENSUS_FILES];
++static uint32_t census_window_count;
++static uint64_t census_defines;
++static uint64_t census_define_bytes;
++static uint64_t census_directives;
++static uint64_t census_includes;
+ static inline uint32_t front_clock(uint32_t activity)
+ {
+     const uint64_t now = __rdtsc();
+     const uint32_t before = front_clock_current;
+     front_clock_ticks[before] += now - front_clock_last;
++    if (before != BUSTER_FRONT_CLOCK_OTHER)
++    {
++        census_file_ticks[census_file < BUSTER_CENSUS_FILES ? census_file : 0] += now - front_clock_last;
++        census_file_activity[census_file < BUSTER_CENSUS_FILES ? census_file : 0][before] += now - front_clock_last;
++    }
+     front_clock_last = now;
+     front_clock_current = activity;
+     return before;
+@@ -5673,6 +5693,10 @@ static void front_directive(TapeFront* F, bool inside)
+     const uint8_t* const at = cursor->cur;
+     const uint8_t* after = at;
+     const FrontDirective directive = front_directive_name(at, &after);
++    census_file = file->info;
++    census_directives += 1;
++    census_defines += directive == FRONT_DIRECTIVE_DEFINE;
++    census_includes += directive == FRONT_DIRECTIVE_INCLUDE || directive == FRONT_DIRECTIVE_INCLUDE_NEXT;
+     const uint32_t clock = front_clock(directive == FRONT_DIRECTIVE_DEFINE ? BUSTER_FRONT_CLOCK_DEFINE : directive == FRONT_DIRECTIVE_INCLUDE || directive == FRONT_DIRECTIVE_INCLUDE_NEXT ? BUSTER_FRONT_CLOCK_INCLUDE : BUSTER_FRONT_CLOCK_DIRECTIVE);
+     cursor->cur = after;
+     // An include guard: #ifndef as the file's first directive, nothing before it and nothing after its #endif.
+@@ -6653,6 +6677,7 @@ static bool front_segment(TapeFront* F, bool inside)
+         {
+             FrontFile* const file = F->files + (F->file_depth - 1u);
+             const uint32_t before = F->raw.count;
++            census_file = file->info;
+             const FrontStop stop = front_lex_text(F, &file->cursor, before + F->segment_target);
+             F->segments += 1;
+             F->pending = (uint8_t)stop;
+@@ -7350,6 +7375,22 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
+     TapeFront* const F = tape_front_of(tape);
+     const uint32_t from = keep < tape->count ? keep : tape->count;
+     const uint32_t kept = tape->count - from;
++    {
++        // The generator's ticks since the last refill, shared among that window's files by their tokens.
++        const uint64_t other_before = front_clock_ticks[BUSTER_FRONT_CLOCK_OTHER];
++        static uint64_t other_seen;
++        (void)front_clock(BUSTER_FRONT_CLOCK_REFILL);
++        const uint64_t spent = front_clock_ticks[BUSTER_FRONT_CLOCK_OTHER] - other_seen;
++        (void)other_before;
++        other_seen = front_clock_ticks[BUSTER_FRONT_CLOCK_OTHER];
++        uint64_t total = 0;
++        for (uint32_t i = 0; i < census_window_count; i += 1) { total += census_window_tokens[i]; }
++        for (uint32_t i = 0; i < census_window_count && total != 0; i += 1)
++        {
++            census_file_gen[census_window_files[i]] += spent * census_window_tokens[i] / total;
++        }
++        census_window_count = 0;
++    }
+     if (from != 0 && kept != 0)
+     {
+         memmove(tape->kinds, tape->kinds + from, kept);
+@@ -7367,9 +7408,23 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
+     const uint64_t target = (uint64_t)kept + F->window_target;
+     while (tape->count < target && !F->unit_done && !F->bailed)
+     {
++        const uint32_t count_before = tape->count;
+         if (front_segment(F, false))
+         {
++            const uint32_t segment_file = census_file < BUSTER_CENSUS_FILES ? census_file : 0;
+             front_resolve(F);
++            const uint32_t added = tape->count - count_before;
++            census_file_tokens[segment_file] += added;
++            if (census_window_count != 0 && census_window_files[census_window_count - 1u] == segment_file)
++            {
++                census_window_tokens[census_window_count - 1u] += added;
++            }
++            else if (census_window_count < BUSTER_CENSUS_FILES)
++            {
++                census_window_files[census_window_count] = segment_file;
++                census_window_tokens[census_window_count] = added;
++                census_window_count += 1;
++            }
+         }
+     }
+     if ((F->unit_done || F->bailed) && (tape->count == 0 || tape->kinds[tape->count - 1u] != TAPE_EOF) && (tape->count < tape->capacity || front_tape_reserve(F, 1)))
+@@ -7384,6 +7439,7 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
+ #endif
+     memset(tape->kinds + tape->count, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
+     tape->tokens += tape->count - kept;
++    (void)front_clock(BUSTER_FRONT_CLOCK_OTHER);
+     return tape->count;
+ }
+ 
+@@ -7444,6 +7500,7 @@ static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segme
+ 
+ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest* request)
+ {
++    front_clock_last = __rdtsc();
+     memset(tape, 0, sizeof(*tape));
+     tape->arena = arena;
+     bool ok = request != NULL && request->input_path != NULL;
+@@ -7664,6 +7721,37 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest*
+ static void tape_front_close(Tape* tape)
+ {
+     TapeFront* const F = tape_front_of(tape);
++    if (F != NULL && getenv("BUSTER_RAD_CENSUS") != NULL)
++    {
++        (void)front_clock(BUSTER_FRONT_CLOCK_OTHER);
++        FILE* const f = fopen(getenv("BUSTER_RAD_CENSUS"), "w");
++        if (f != NULL)
++        {
++            static const char* const names[BUSTER_FRONT_CLOCK_COUNT] = { "generator+other", "lex", "resolve", "engine", "define", "condition", "skip", "include", "directive", "refill" };
++            uint64_t all = 0;
++            for (uint32_t i = 0; i < BUSTER_FRONT_CLOCK_COUNT; i += 1) { all += front_clock_ticks[i]; }
++            for (uint32_t i = 0; i < BUSTER_FRONT_CLOCK_COUNT; i += 1)
++            {
++                fprintf(f, "clock\t%s\t%llu\t%.2f%%\n", names[i], (unsigned long long)front_clock_ticks[i], 100.0 * (double)front_clock_ticks[i] / (double)(all != 0 ? all : 1));
++            }
++            uint64_t bytes = 0;
++            uint32_t loaded = 0;
++            for (uint32_t i = 0; i < F->info_count; i += 1) { bytes += F->infos[i].loaded ? F->infos[i].text_length : 0; loaded += F->infos[i].loaded; }
++            fprintf(f, "count\tfiles\t%u\ncount\tbytes\t%llu\ncount\ttokens\t%llu\ncount\tsegments\t%llu\ncount\tmacros\t%u\ncount\texpansions\t%llu\ncount\tfast_expansions\t%llu\ncount\tidents\t%u\ncount\tdirectives\t%llu\ncount\tdefines\t%llu\ncount\tincludes\t%llu\ncount\tinclude_entries\t%u\ncount\tbody_tokens\t%u\ncount\tcache_tokens\t%u\ncount\theap_used\t%llu\n",
++                    loaded, (unsigned long long)bytes, (unsigned long long)tape->tokens, (unsigned long long)F->segments, F->macro_count, (unsigned long long)F->expansions, (unsigned long long)F->fast_expansions,
++                    tape->idents.count, (unsigned long long)census_directives, (unsigned long long)census_defines, (unsigned long long)census_includes, F->include_count, F->body_count, F->cache_count, (unsigned long long)F->heap_used);
++            for (uint32_t i = 0; i < F->info_count && i < BUSTER_CENSUS_FILES; i += 1)
++            {
++                if (F->infos[i].loaded)
++                {
++                    fprintf(f, "file\t%s\t%u\t%llu\t%llu\t%llu", (const char*)(F->names + F->infos[i].path), F->infos[i].text_length, (unsigned long long)census_file_tokens[i], (unsigned long long)census_file_ticks[i], (unsigned long long)census_file_gen[i]);
++                    for (uint32_t a = 0; a < BUSTER_FRONT_CLOCK_COUNT; a += 1) { fprintf(f, "\t%llu", (unsigned long long)census_file_activity[i][a]); }
++                    fprintf(f, "\n");
++                }
++            }
++            fclose(f);
++        }
++    }
+     if (F != NULL)
+     {
+         for (uint32_t i = 0; i < F->directory_count; i += 1)
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index a9b0e5e7..16250998 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -720,6 +720,38 @@ static inline __attribute__((always_inline)) void tape_value_copy(TapeValue* to,
+ // tokens to the unit's end, so nothing else is needed to stop.
+ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char* reason)
+ {
++    // SCAFFOLD (not for landing): reasons whose text has one of BUSTER_SCAFFOLD_IGNORE's |-separated substrings are logged and passed.
++    {
++        static const char* ignore;
++        static int loaded;
++        if (!loaded) { ignore = getenv("BUSTER_SCAFFOLD_IGNORE"); loaded = 1; }
++        if (ignore != NULL && cc->bail == NULL)
++        {
++            const char* at = ignore;
++            while (*at != 0)
++            {
++                const char* end = strchr(at, '|');
++                const size_t n = end != NULL ? (size_t)(end - at) : strlen(at);
++                char piece[256];
++                if (n != 0 && n < sizeof(piece))
++                {
++                    memcpy(piece, at, n);
++                    piece[n] = 0;
++                    if (strstr(reason, piece) != NULL)
++                    {
++                        const char* log = getenv("BUSTER_SCAFFOLD_LOG");
++#if BUSTER_TAPE_DWARF
++                        if (log != NULL) { FILE* f = fopen(log, "a"); if (f != NULL) { const TapeSourceFile* sf = cc->tape->files + cc->line_files[cc->pos]; fprintf(f, "%s\t%s:%u%s\n", reason, (const char*)(cc->tape->file_names + sf->name), cc->lines[cc->pos], sf->system ? " [system]" : ""); fclose(f); } }
++#else
++                        if (log != NULL) { FILE* f = fopen(log, "a"); if (f != NULL) { fprintf(f, "%s\n", reason); fclose(f); } }
++#endif
++                        return;
++                    }
++                }
++                at = end != NULL ? end + 1 : at + n;
++            }
++        }
++    }
+     if (cc->bail == NULL)
+     {
+         cc->bail = reason;
