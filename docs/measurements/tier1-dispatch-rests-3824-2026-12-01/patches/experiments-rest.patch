@@ -1,0 +1,309 @@
+diff --git a/src/buster/compiler/tier1_allocate.c b/src/buster/compiler/tier1_allocate.c
+index d5579bd9..7a3765fe 100644
+--- a/src/buster/compiler/tier1_allocate.c
++++ b/src/buster/compiler/tier1_allocate.c
+@@ -56,6 +56,40 @@ _Static_assert(BUSTER_TIER1_ALLOCATE_MAX_USES + BUSTER_TIER1_ALLOCATE_MAX_INPUTS
+ #define BUSTER_TIER1_ALLOCATE_MEMORY_HINT 0xfeu
+ // In a hint_intervals entry: the named interval's register at its end, rather than at its start (#2553).
+ #define BUSTER_TIER1_ALLOCATE_HINT_EXIT 0x80000000u
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++#include <stdlib.h>
++// #3824's experiments, selected by BUSTER_X3824's bits.
++static int x3824_bits(void)
++{
++    static int bits = -1;
++    if (bits < 0)
++    {
++        const char* setting = getenv("BUSTER_X3824");
++        bits = setting != NULL ? atoi(setting) : 0;
++    }
++    return bits;
++}
++__attribute__((unused)) static int x3824_threshold(void)
++{
++    static int threshold = -1;
++    if (threshold < 0)
++    {
++        const char* setting = getenv("BUSTER_X3824_T");
++        threshold = setting != NULL ? atoi(setting) : 40;
++    }
++    return threshold;
++}
++// Per interval: one that rests in its slot at its start (bit 4096).
++static _Thread_local const uint8_t* x3824_rest;
++static _Thread_local uint32_t x3824_rest_count;
++// Per value: one whose ranges before its definition keep their own hint in tier1_cfg_body_hints (bit 32768).
++static _Thread_local uint8_t* x3824_keep;
++// Per value: its first handler entry range in layout, which its other ranges follow (bit 65536).
++static _Thread_local uint32_t* x3824_model;
++// The calm experiment's columns (bit 8), set by the emitter.
++static _Thread_local uint8_t* x3824_calm;
++static _Thread_local uint32_t x3824_caller;
++#endif
+ // A closing's byte in `last` while its interval, evicted by a clobber, is out of its register (#2735): noted as no hint at
+ // its end, not as BUSTER_TIER1_ALLOCATE_MEMORY_HINT. Never a register or a hint a reader takes.
+ #define BUSTER_TIER1_ALLOCATE_CLOBBERED 0xfdu
+@@ -772,7 +806,13 @@ static inline __attribute__((always_inline)) bool tier1_allocate_scan_uses(const
+             const bool memory = follow == BUSTER_TIER1_ALLOCATE_MEMORY_HINT && !use_event && !required;
+             // Without hints (`last` null) there are no hint values to read, and no memory hint.
+             const bool own = memory && columns.hint_values[interval] == columns.values[interval] && (named == UINT32_MAX || columns.values[named & ~BUSTER_TIER1_ALLOCATE_HINT_EXIT] == columns.values[interval]);
+-            const bool waits = memory && (recomputed || (!settled && own));
++            bool waits = memory && (recomputed || (!settled && own));
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            if (x3824_rest != 0 && columns.count == x3824_rest_count && x3824_rest[interval] != 0 && !use_event && !required)
++            {
++                waits = waits || (x3824_bits() & 8192) != 0 || follow == BUSTER_TIER1_ALLOCATE_MEMORY_HINT;
++            }
++#endif
+             if ((idle && (!recomputed || open == 0 || rests)) || waits)
+             {
+             }
+diff --git a/src/buster/compiler/tier1_cfg.c b/src/buster/compiler/tier1_cfg.c
+index ace5bcdf..9b14d8b4 100644
+--- a/src/buster/compiler/tier1_cfg.c
++++ b/src/buster/compiler/tier1_cfg.c
+@@ -1542,6 +1542,13 @@ static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* ent
+         for (uint32_t i = offsets[v]; defining != BUSTER_TIER1_CFG_NONE && i < defining; i += 1)
+         {
+             uint32_t named = pieces->hint_intervals[i] == BUSTER_TIER1_CFG_NONE && pieces->hints[i] == v ? pieces->hint_intervals[defining] : BUSTER_TIER1_CFG_NONE;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            named = x3824_keep != 0 && x3824_keep[v] != 0 ? BUSTER_TIER1_CFG_NONE : named;
++            if (x3824_model != 0 && x3824_keep[v] != 0 && x3824_model[v] != BUSTER_TIER1_CFG_NONE && i != x3824_model[v] && pieces->hint_intervals[i] == BUSTER_TIER1_CFG_NONE && pieces->hints[i] == v && pieces->starts[x3824_model[v]] < pieces->starts[i])
++            {
++                pieces->hint_intervals[i] = x3824_model[v];
++            }
++#endif
+             bool before = false;
+             for (uint32_t step = 0; named != BUSTER_TIER1_CFG_NONE && !before && step < BUSTER_TIER1_CFG_TARGET_STEPS; step += 1)
+             {
+@@ -1556,6 +1563,12 @@ static void tier1_cfg_body_hints(const Tier1CfgInput* input, const uint32_t* ent
+                 pieces->hint_intervals[i] = named;
+             }
+         }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        if (defining != BUSTER_TIER1_CFG_NONE && x3824_model != 0 && x3824_keep[v] != 0 && x3824_model[v] != BUSTER_TIER1_CFG_NONE)
++        {
++            pieces->hint_intervals[defining] = x3824_model[v];
++        }
++#endif
+     }
+     for (uint32_t b = 0; b < input->block_count; b += 1)
+     {
+@@ -1731,19 +1744,50 @@ static bool tier1_cfg_share_slots(const Tier1CfgInput* input, Tier1CfgAllocation
+         tails[s] = v;
+         nexts[v] = BUSTER_TIER1_CFG_NONE;
+     }
+-    for (uint32_t pass = 0; pass < 2; pass += 1)
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    const char* x_web_setting = getenv("BUSTER_X3824_WEB");
++    const uint32_t x_web = (x3824_bits() & 131072) != 0 ? (x_web_setting != NULL ? (uint32_t)atoi(x_web_setting) : 1024u) : BUSTER_TIER1_CFG_SLOT_WEB;
++    const bool x_mode = (x3824_bits() & 262144) != 0;
++    uint32_t* x_tally = x_mode && ready ? arena_push_array(scratch, (uint64_t)input->value_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
++    if (x_tally != 0)
++    {
++        memset(x_tally, 0, ((uint64_t)input->value_count + 1) * sizeof(uint32_t));
++    }
++#else
++    const uint32_t x_web = BUSTER_TIER1_CFG_SLOT_WEB;
++    uint32_t* x_tally = 0;
++#endif
++    for (uint32_t pass = x_tally != 0 ? 0u : 1u; pass < 3; pass += 1)
+     {
+         for (uint32_t k = 0; ready && k < input->phi_count; k += 1)
+         {
+             const uint32_t phi = input->phi_values[k];
++            // Pass 0 (an experiment): each phi's most frequent operand first.
++            uint32_t mode = BUSTER_TIER1_CFG_NONE;
++            uint32_t best = 0;
++            for (uint32_t o = pass == 0 ? input->phi_operand_offsets[k] : 0; pass == 0 && o < input->phi_operand_offsets[k + 1]; o += 1)
++            {
++                const uint32_t operand = input->phi_operands[o];
++                const uint32_t seen = operand != BUSTER_TIER1_CFG_NONE ? ++x_tally[operand] : 0;
++                mode = seen > best ? operand : mode;
++                best = seen > best ? seen : best;
++            }
++            for (uint32_t o = pass == 0 ? input->phi_operand_offsets[k] : 0; pass == 0 && o < input->phi_operand_offsets[k + 1]; o += 1)
++            {
++                const uint32_t operand = input->phi_operands[o];
++                if (operand != BUSTER_TIER1_CFG_NONE)
++                {
++                    x_tally[operand] = 0;
++                }
++            }
+             for (uint32_t o = input->phi_operand_offsets[k]; ids[phi] != UINT32_MAX && o < input->phi_operand_offsets[k + 1]; o += 1)
+             {
+                 const uint32_t operand = input->phi_operands[o];
+                 const bool paired = operand != BUSTER_TIER1_CFG_NONE && ids[operand] != UINT32_MAX && input->classes[operand] == input->classes[phi] && input->slot_widths[operand] == input->slot_widths[phi] &&
+-                                    (phis[operand] != 0) == (pass == 0);
++                                    (pass == 0 ? operand == mode && best > 1 : (phis[operand] != 0) == (pass == 1));
+                 const uint32_t into = paired ? tier1_cfg_slot_root(roots, ids[phi]) : 0;
+                 const uint32_t from = paired ? tier1_cfg_slot_root(roots, ids[operand]) : 0;
+-                bool apart = paired && into != from && sizes[into] + sizes[from] <= BUSTER_TIER1_CFG_SLOT_WEB;
++                bool apart = paired && into != from && sizes[into] + sizes[from] <= x_web;
+                 for (uint32_t m = apart ? heads[into] : BUSTER_TIER1_CFG_NONE; apart && m != BUSTER_TIER1_CFG_NONE; m = nexts[m])
+                 {
+                     for (uint32_t n = heads[from]; apart && n != BUSTER_TIER1_CFG_NONE; n = nexts[n])
+@@ -1761,6 +1805,21 @@ static bool tier1_cfg_share_slots(const Tier1CfgInput* input, Tier1CfgAllocation
+             }
+         }
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (ready && getenv("BUSTER_X3824_WEBSTAT") != NULL)
++    {
++        uint32_t largest = 0;
++        uint32_t webs = 0;
++        uint64_t pairs = 0;
++        for (uint32_t s = 0; s < spills; s += 1)
++        {
++            largest = roots[s] == s && sizes[s] > largest ? sizes[s] : largest;
++            webs += roots[s] == s && sizes[s] > 1 ? 1 : 0;
++            pairs += roots[s] == s ? (uint64_t)sizes[s] * sizes[s] : 0;
++        }
++        fprintf(stderr, "WEBSTAT values=%u spills=%u largest=%u webs=%u squares=%llu\n", input->value_count, spills, largest, webs, (unsigned long long)pairs);
++    }
++#endif
+     // A root's new id in \`sizes\`, which it no longer needs: earlier roots take lower ids, so each write lands at or
+     // before the slot being read.
+     uint32_t count = 0;
+@@ -3256,6 +3315,95 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+         uint64_t split_count = 0;
+         // The intervals' register hints (#2646), which tier1_cfg_argument_avoidance carries back along ties (#2823).
+         uint8_t* argument_hints = 0;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        // #3824's rest experiment (bit 4096): a dispatch's successors (`x_handler`), the values that rest in their slots at
++        // those blocks' entries (`x_rest_value`), and the intervals that do (`x_rest`).
++        uint8_t* x_handler = 0;
++        uint8_t* x_rest_value = 0;
++        uint8_t* x_rest = 0;
++        uint8_t* x_phi = 0;
++        int32_t* x_depths = 0;
++        x3824_rest = 0;
++        x3824_keep = 0;
++        x3824_model = 0;
++        if (ready && (x3824_bits() & 4096) != 0)
++        {
++            x_handler = arena_push(scratch, (uint64_t)blocks + 1, 1);
++            x_rest_value = arena_push(scratch, (uint64_t)values + 1, 1);
++            int32_t* depths = arena_push_array(scratch, (uint64_t)blocks + 2, sizeof(int32_t), _Alignof(int32_t));
++            uint8_t* phi_value = arena_push(scratch, (uint64_t)values + 1, 1);
++            if (x_handler != 0 && x_rest_value != 0 && depths != 0 && phi_value != 0)
++            {
++                memset(x_handler, 0, (uint64_t)blocks + 1);
++                memset(x_rest_value, 0, (uint64_t)values + 1);
++                memset(depths, 0, ((uint64_t)blocks + 2) * sizeof(int32_t));
++                memset(phi_value, 0, (uint64_t)values + 1);
++                for (uint32_t b = 0; b < blocks; b += 1)
++                {
++                    bool back = false;
++                    for (uint32_t e = input->successor_offsets[b]; e < input->successor_offsets[b + 1]; e += 1)
++                    {
++                        const uint32_t s = input->successors[e];
++                        back |= s <= b;
++                        depths[s] += s <= b ? 1 : 0;
++                        depths[b + 1] -= s <= b ? 1 : 0;
++                    }
++                    bool dispatch = back && input->successor_offsets[b + 1] - input->successor_offsets[b] >= BUSTER_TIER1_CFG_MULTIWAY;
++                    // Bit 524288: only a dispatch that carries more values than the registers they may take.
++                    if (dispatch && (x3824_bits() & 524288) != 0)
++                    {
++                        uint32_t carried = 0;
++                        uint32_t registers = 0;
++                        for (uint32_t k = live.in_offsets[b]; k < live.in_offsets[b + 1]; k += 1)
++                        {
++                            const uint32_t v = live.in_values[k];
++                            const bool counted = input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && !(input->rematerializable != 0 && input->rematerializable[v] != 0);
++                            carried += counted ? 1 : 0;
++                            registers |= counted ? input->allowed_registers[v] : 0;
++                        }
++                        dispatch = carried > (uint32_t)__builtin_popcount(registers);
++                    }
++                    for (uint32_t e = dispatch ? input->successor_offsets[b] : 0; dispatch && e < input->successor_offsets[b + 1]; e += 1)
++                    {
++                        x_handler[input->successors[e]] = 1;
++                    }
++                }
++                int32_t depth = 0;
++                for (uint32_t b = 0; b < blocks; b += 1)
++                {
++                    depth += depths[b];
++                    depths[b] = depth;
++                }
++                for (uint32_t k = 0; k < input->phi_count; k += 1)
++                {
++                    phi_value[input->phi_values[k]] = 1;
++                }
++                for (uint32_t v = 0; v < values; v += 1)
++                {
++                    const bool recipe = input->rematerializable != 0 && input->rematerializable[v] != 0;
++                    const uint32_t uses = input->use_offsets[v + 1] - input->use_offsets[v];
++                    const bool outside = home[v] < blocks && depths[home[v]] == 0;
++                    x_rest_value[v] = !recipe && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR && uses <= (uint32_t)x3824_threshold() && (outside || ((x3824_bits() & 16384) != 0 && phi_value[v] != 0));
++                }
++                x_phi = phi_value;
++                x_depths = depths;
++                x3824_keep = (x3824_bits() & 32768) != 0 ? arena_push(scratch, (uint64_t)values + 1, 1) : 0;
++                if (x3824_keep != 0)
++                {
++                    memset(x3824_keep, 0, (uint64_t)values + 1);
++                }
++                x3824_model = x3824_keep != 0 && (x3824_bits() & 65536) != 0 ? arena_push_array(scratch, (uint64_t)values + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
++                if (x3824_model != 0)
++                {
++                    memset(x3824_model, 0xff, ((uint64_t)values + 1) * sizeof(uint32_t));
++                }
++            }
++            else
++            {
++                x_handler = 0;
++            }
++        }
++#endif
+         for (uint32_t pass = 0; ready && pass < 2; pass += 1)
+         {
+             uint32_t* use_offsets = 0;
+@@ -3280,6 +3428,13 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+                 pieces.split_values = ready ? arena_push_array(scratch, split_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+                 ready = ready && pieces.starts != 0 && pieces.ends != 0 && pieces.values != 0 && pieces.allowed != 0 && pieces.classes != 0 && pieces.remat != 0 && pieces.hints != 0 && pieces.hint_intervals != 0 && pieces.alternates != 0 && pieces.continuations != 0 && use_offsets != 0 && pieces.split_positions != 0 && pieces.split_values != 0;
+                 pieces.fill = ready;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                x_rest = ready && x_handler != 0 ? arena_push(output, interval_count + 1, 1) : 0;
++                if (x_rest != 0)
++                {
++                    memset(x_rest, 0, interval_count + 1);
++                }
++#endif
+             }
+             if (ready)
+             {
+@@ -3362,6 +3517,20 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+                                     const bool anchored = !modeled && anchor != BUSTER_TIER1_CFG_NONE && exit_stamps[anchor] == v + 1;
+                                     const uint32_t earlier = modeled ? entry_pieces[model] : anchored ? exit_pieces[anchor] | BUSTER_TIER1_ALLOCATE_HINT_EXIT : BUSTER_TIER1_CFG_NONE;
+                                     tier1_cfg_piece(&pieces, input, v, from, to, piece == 0 && defined_here ? phi_hints[v] : v, earlier, piece != 0);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                                    if (pieces.fill && x_rest != 0 && entry && !defined_here && x_handler[b] != 0 && x_rest_value[v] != 0)
++                                    {
++                                        x_rest[pieces.count - 1] = 1;
++                                    }
++                                    if (pieces.fill && x3824_keep != 0 && entry && !defined_here && x_handler[b] != 0 && x_phi[v] == 0 && x_depths[home[v]] != 0 && input->classes[v] == BUSTER_TIER1_ALLOCATE_GPR)
++                                    {
++                                        x3824_keep[v] = 1;
++                                        if (x3824_model != 0 && x3824_model[v] == BUSTER_TIER1_CFG_NONE)
++                                        {
++                                            x3824_model[v] = (uint32_t)pieces.count - 1;
++                                        }
++                                    }
++#endif
+                                 }
+                                 if (entry)
+                                 {
+@@ -3435,6 +3604,10 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
+                 tier1_cfg_ties(input, phis, candidate.value_interval_offsets, &pieces);
+                 tier1_cfg_body_hints(input, entries, candidate.value_interval_offsets, &pieces);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                x3824_rest = x_rest;
++                x3824_rest_count = (uint32_t)pieces.count;
++#endif
+                 tier1_cfg_loop_entries(input, entries, headers, &live, defined_offsets, defined, fixed_offsets, fixed_sorted, longest, candidate.value_interval_offsets, scratch, &pieces);
+                 argument_hints = register_hints;
+                 candidate.block_starts = input->block_starts;
