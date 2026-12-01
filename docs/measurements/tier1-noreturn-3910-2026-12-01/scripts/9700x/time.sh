@@ -11,7 +11,7 @@ mkdir -p $O && cd $W || exit 1
 : > $O/runs.txt
 : > $O/busy.txt
 echo "$(date -u +%FT%TZ) start: lua rounds $ROUNDS over $(wc -l < orders.txt) orders, st rounds $ST_ROUNDS over $(wc -l < paddings.txt) paddings, revisions $REVS" > $O/log.txt
-for program in lua st; do
+for program in ${PROGRAMS:-lua st}; do
     n=$(wc -l < orders.txt); rounds=$ROUNDS
     [ $program = st ] && { n=$(wc -l < paddings.txt); rounds=$ST_ROUNDS; }
     for r in $(seq 0 $rounds); do

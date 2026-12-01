@@ -78,11 +78,52 @@ Instructions -0.20% at every order. Run to run within a cell, cycles vary by a m
 slower at 32/33, every other handler at base's addresses), filed as #3907: the head's handler is that edit
 (`ra`'s offset stays in r12, the dividend in rsi).
 
-**speedtest1, 32 paddings:** running (this record is completed as the campaign ends).
+**`arithmetic`'s counters** (`9700x/perfstat/`, `perfstat.sh`: orders 0, 5 and 11, three runs each, alternated, one
+hold), in millions:
+
+| order | cycles, base / head | front-end-empty dispatch slots, base / head | op-cache misses, base / head |
+| --- | --- | --- | --- |
+| 0 | 157.8–158.5 / 159.2–161.8 | 40.4–44.2 / 45.9–55.1 | 24.0–30.0 / 16.0–17.1 |
+| 5 | 152.8–153.4 / 159.6–163.4 | 25.2–28.1 / 50.0–60.1 | 24.8–31.1 / 16.7–18.6 |
+| 11 | 158.8–162.7 / 160.0–161.1 | 38.1–67.5 / 45.0–52.8 | 28.3–32.8 / 20.9–24.1 |
+
+The head misses the op cache less, yet its front end leaves more dispatch slots empty; ops from the x86 decoders stay
+near 1 M either way. This is #3895's `rmxp` reading again, so the cause is where the handler's code falls, not the work.
+
+**speedtest1, 32 paddings, 15 rounds (960 runs, none failed):** cycles -0.03 (-0.24..+0.17), slower at 14/32;
+task-clock -0.08 (-0.27..+0.11); instructions the same at every padding. Run to run, cycles vary by a median 0.33%.
+
+**A cold placement, tried and dropped** (`patches/cold-placement.patch`, on the head; `callgrind/cold/`): with blocks
+that end in an `unreachable` put after a function's other chains and never taken as a conditional branch's
+fall-through (`ir_optimize_layout.c`), `arithmetic` ran 6.98 M more instructions than base (+13.8 M against the head):
+without a profile the layout heuristic then makes `OP_IDIVK`'s rare n == -1 arm the fall-through, so the common
+division takes an extra `jmp`. Lua's code was 290,012 bytes. Which way a handler's arms fall is #3908's (a profile for
+block layout) and #3907's question, so this campaign didn't time it.
 
 ## 4. Compile time on the 9700X (`9700x/compile/`)
 
-Pending: znver5 Release builds of base and head, `measure-compile` of speedtest1-unity.c and lvm.c with `--tier1 --lanes 1` (`scripts/9700x/compile.sh`).
+`scripts/9700x/compile.sh` (#3824's): znver5 Release builds of base and head, built in the cloud with the container's
+clang 23.1.6 (`BUSTER_TOOLCHAIN=path`, both alike), their `compiler.link` baked on the 9700X in the hold
+(`compile/compilers.sha256`); `measure-compile` against base, `--tier1 --lanes 1`, pinned to CPU 2, one hold. Medians,
+head / base:
+
+| unit | instructions | user cycles | wall |
+| --- | --- | --- | --- |
+| speedtest1-unity.c (21 runs) | 7,058.3 / 7,057.6 M (+0.01%) | 3,080.0 / 3,072.1 M (+0.26%) | 574.62 / 573.04 ms |
+| Lua's lvm.c (41 runs) | 290.9 / 290.3 M (+0.19%) | 106.5 / 106.1 M (+0.38%) | 24.05 / 24.01 ms |
+
+The marking costs speedtest1-unity.c 0.6 M instructions; its cycles moved more than that, within the 20 M
+build-to-build variation #3824's toggle build measured. lvm.c, whose 21 `luaV_execute` paths and others now end at
+their calls, compiles 0.55 M more instructions (its blocks split at each such call).
+
+## 5. Verdict
+
+The change does what #3910 asks: no value is live across a call that never returns, and the fixtures show it. It runs
+0.20% fewer instructions on Lua and makes Lua's code 1.9% smaller. Its run time is no better: Lua's total +0.05%
+(-0.30..+0.39) and speedtest1's -0.03% (-0.24..+0.17) are noise, and `arithmetic` is 1.83% slower. That slowdown is
+#3895's `rmxp` reproduced, `OP_IDIVK`'s handler without its spill pair, a front-end placement effect (#3907): the
+counters show more empty dispatch slots with fewer op-cache misses. The rule's compile cost is within the build's
+variation.
 
 ## Files
 
@@ -94,7 +135,10 @@ Pending: znver5 Release builds of base and head, `measure-compile` of speedtest1
   objects) and `pad.py` (#3895's, unchanged).
 - `scripts/9700x/`: the campaign (`setup.sh`, `link.sh`, `time.sh`, `round.sh`, `chain.sh`, `analyze.c` from #3895's
   record, `compile.sh` from #3824's).
-- `9700x/`: the campaign's outputs.
+- `9700x/`: the campaign's outputs (`analysis.txt`: both programs; `runs/runs.txt.gz`: every run; `checks.txt`,
+  `executables.sha256`, `addresses.txt`), `perfstat/` (the counters) and `compile/` (`measure-compile`'s reports).
+- `callgrind/cold/`, `patches/cold-placement.patch`, `objects-cold.sha256`, `scripts/9700x/cold.sh` (not run): the
+  dropped cold placement.
 
 The inputs are #2553's: Lua 5.4.8 (MIT license, Copyright © 1994–2025 Lua.org, PUC-Rio) with its hash seed fixed, and
 SQLite 3.53.2's amalgamation with `speedtest1.c`; nothing of them is copied here.
