@@ -8,10 +8,10 @@ dispatch-loop edge traffic, 60.18 M of speedtest1's 113.59 M on main. This recor
 2. the change, [buster#3847](https://github.com/buster14a/buster/pull/3847): a value that a dispatch loop carries unchanged
    is stored once where it is defined (`tier1_cfg_definition_stores`);
 3. its callgrind counts with #1189's tags, its run time on the 9700X by #2553's method, and its `--tier1` compile time
-   with same-executable controls.
+   with same-executable controls and an exact count of where it went.
 
-The base is main `cde94d26`; the head is the branch (`850ee7e1`, and `96502824`, which reads the candidates' ranges by
-lookup and whose objects are byte-identical to `850ee7e1`'s; the second and third heads of section 5 are its steps).
+The base is main `cde94d26`; the head is the branch (`850ee7e1`, then `96502824` and `932b30a7`, which make the rule
+cheaper and whose objects are byte-identical to `850ee7e1`'s; section 5's heads are those steps).
 
 ## 1. The dispatch loop's traffic
 
@@ -134,29 +134,41 @@ compilers (`objects-*.sha256`). 100 ln(head / base), `analysis.txt`:
 
 The removed stores take no measurable time; speedtest1's mean leans faster, inside its interval.
 
-## 5. Compile time (`9700x/compile*`)
+## 5. Compile time (`9700x/compile*`, `singlestep/`)
 
 `measure-compile`, `--tier1 --lanes 1`, pinned to CPU 2, `BUSTER_HOST_ARCH=vector` Release builds
-(`BUSTER_DEBUG_INFO=0`), user instructions and cycles, medians:
+(`BUSTER_DEBUG_INFO=0`), user instructions and cycles, medians. The final head is `932b30a7`:
 
 | compile | sqlite3.c (21 runs) | lvm.c (41 runs) |
 | --- | --- | --- |
-| first head against main (`compile1`) | +4.69 M instructions (+0.07%), cycles +0.17% | +0.16 M |
+| **final head against main (`compile6`, `-head4`)** | **+1.2 M instructions (+0.02%), cycles +0.04%** | +0.1 M |
+| **control: the final code, rule on against off (`compile6`, `-toggle4`)** | **+1.6 M (+0.02%), cycles +0.04%** | 0.0 M |
+| first head against main (`compile1`) | +4.69 M (+0.07%), cycles +0.17% | +0.16 M |
 | second head against main (`compile2`) | +7.37 M (+0.11%), cycles +0.15% | +0.1 M |
 | third head against main (`compile4`, `-head3`) | +6.6 M (+0.10%), cycles +0.05% | +0.1 M |
 | control: the third's code, rule on against off (`compile4`, `-toggle2`) | +7.0 M (+0.11%), cycles +0.02% | 0.0 M |
-| control: on against dry (`compile5`) | +5.7 M (+0.09%), cycles +0.01% | −0.1 M |
-| control: dry against off (`compile5`) | +1.3 M (+0.02%), cycles +0.08% | +0.1 M |
+| control: the third's code, on against dry (`compile5`) | +5.7 M (+0.09%), cycles +0.01% | −0.1 M |
+| control: the third's code, dry against off (`compile5`) | +1.3 M (+0.02%), cycles +0.08% | +0.1 M |
 
 The heads' builds differ from main's in more than the rule: the build's IR splitter partitions the backend unit around
 the changed code, which moves a few million instructions between builds by itself (the second head, which does less
 work than the first, read 2.7 M more). The controls are one executable (`BUSTER_TIER1_DEFINITION_STORES_TOGGLE`) with
-the rule switched off (`BUSTER_DEFINITION_STORES_OFF`) or run without changing any fragment
-(`BUSTER_DEFINITION_STORES_DRY`), through a small launcher (`scripts/9700x/launch.c`; `compile3`'s `sh` wrapper cost
-1.6 M of its own, which `lvm.c` shows). The rule's own work is 1.3 M; the rest, 5.7 M, follows from `sqlite3VdbeExec`'s
-changed allocation in the stages after it. Cycles move within the 9700X's spread for these compiles (about 0.5% between
-builds, #3781's record). Per-symbol samples (`profile3.tgz`, twenty compiles each way at `-c 20011`) don't resolve a
-0.1% difference: functions the rule can't reach, in the front end, moved by ±20 M between the two settings.
+the rule switched off (`BUSTER_DEFINITION_STORES_OFF`), or, for the third's code, finding its values without changing
+any fragment (`BUSTER_DEFINITION_STORES_DRY`), through a small launcher (`scripts/9700x/launch.c`; `compile3`'s `sh`
+wrapper cost 1.6 M of its own, which `lvm.c` shows).
+
+Where the third's 7.0 M went (`singlestep/`): `scripts/cloud/count.c` single-steps every call of `tier1_cfg_finish`
+whose input has 3,000 blocks or more (its `block_count`, at offset 260), callees included, in the cloud. Only
+`sqlite3VdbeExec`'s qualifies: 37.31 M instructions with the rule off, 44.09 M with it on. A debug-info build of the
+same control and `scripts/cloud/hist.c` (the counter with a histogram of addresses), symbolized by `attribute.py`, put
+the 6.78 M in the rule itself, not in the stages after it as the dry control had suggested: its rebuild of the fragments
+went over all 43,826 intervals (3.03 M) and made four copies for each, empty for all but three (3.07 M in `memmove`, 0.18
+M in `memcpy`). The dry mode skipped that rebuild along with the cuts. The final code visits only the intervals it cuts
+and shifts the others' offsets in plain loops; its objects are the same.
+
+Cycles move within the 9700X's spread for these compiles (about 0.5% between builds, #3781's record). Per-symbol samples
+(`profile3.tgz`, twenty compiles each way at `-c 20011`) don't resolve a 0.1% difference: functions the rule can't reach,
+in the front end, moved by ±20 M between the two settings.
 
 ## Files
 
@@ -164,5 +176,7 @@ builds, #3781's record). Per-symbol samples (`profile3.tgz`, twenty compiles eac
   comparison; `callgrind/variants.txt`: section 1's rules.
 - `dump/`: `sqlite3VdbeExec`'s blocks, intervals, fragments and edge moves on main and the head.
 - `patches/experiments.patch`: the switches of section 1, on the tag patch.
-- `scripts/cloud/`: `measure.sh` and its readers; `count.c`, a ptrace counter of one function's calls (by single steps).
+- `scripts/cloud/`: `measure.sh` and its readers; `count.c` and `hist.c`, ptrace counters of one function's calls (by
+  single steps), and `attribute.py`, which symbolizes `hist.c`'s addresses.
+- `singlestep/`: the counts and histograms of `sqlite3VdbeExec`'s `tier1_cfg_finish` with the rule on and off.
 - `scripts/9700x/`, `9700x/`: the runs, analysis, checks, and compile times.
