@@ -52,6 +52,20 @@ What the first runs found about the programs, which the harness now does:
   into the run's `build/` directory, as `build.sh` runs it from there, and removed before the comparison.
 - `radlink` reads an argument that starts with `/` as an option: the objects are named from the run's directory.
 
+## On hosted runners
+
+buster#3885's first head (`d37058ab`, with buster#3883 merged) ran the whole hosted contract, and it passed:
+
+- **The vector row** ([run 46652361615](https://github.com/buster14a/buster/actions/runs/46652361615), job
+  142660683006, `logs/hosted-row-46652361615.txt`): on an Intel Xeon 6973P-C, the heading **passed in 7.6 s, 12.4 s
+  of CPU, 585 MiB peak**, five units the tape path's and eight runs clang's. Every pinned package was the version
+  `tools/ci/raddebugger-packages.sh` names. The 6973P-C is among the fastest CPUs hosted runners draw: on
+  2026-11-11 it took 0.64 of the EPYC 7763's time, so the slowest would take about 12 s.
+- **The inputs drill** ([run 46652362312](https://github.com/buster14a/buster/actions/runs/46652362312),
+  `logs/hosted-inputs-drill-46652362312.txt`): a cold preparation acquired RAD's mirror from the network, a warm one
+  read it from its cache, and a shard whose every source was down checked the tree out of the handoff and found the
+  pinned packages installed from the bundle alone.
+
 ## The harness's own cases
 
 - **The stand-in** (`logs/left-stand-in.txt`): a tree of five one-line programs whose `lnk.c` has a case range, which
@@ -71,7 +85,7 @@ What the first runs found about the programs, which the harness now does:
 
 ## Limitations
 
-- Timings here are a cloud container's, not the 9700X's and not a hosted runner's; the hosted rows' times are in the
-  pull request's runs.
+- The local timings are a cloud container's; the hosted one is one runner's, one run. None is the 9700X's, which
+  lacked RAD's libraries on 2026-12-01 (its heading skips until they are installed).
 - `raddbg`'s window under Xvfb, which the manual check compared, is left out: it needs Xvfb, ImageMagick and an 8 s
   wait, for a comparison the converters' runs already make of the same program's code.
