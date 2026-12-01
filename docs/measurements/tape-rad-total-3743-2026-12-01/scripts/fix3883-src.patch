@@ -1,0 +1,109 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 178174c68..542c1b1a2 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -2102,7 +2102,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
+             {
+                 if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+                 {
+-                    tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
++                    tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+                 }
+             }
+             tape_cc_discard(cc, cc->vtop);
+@@ -2121,7 +2121,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
+         {
+             if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+             {
+-                tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
++                tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
+             }
+             cc->last = 0;
+         }
+@@ -2965,7 +2965,7 @@ static void tape_cc_expression_statement(TapeCC* cc)
+     tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
+     if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+     {
+-        tape_cc_bail(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
++        tape_cc_bail_warning(cc, "a statement's value without an effect (-Wunused-value, -Wunused-result)");
+     }
+     // A call of a noreturn function as the whole statement: no path goes on (#3820).
+     if (__builtin_expect((cc->last & BUSTER_TAPE_LAST_NORETURN) != 0, 0))
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index f9521809b..a79cd9cc3 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -2657,7 +2657,7 @@ static inline uint32_t tape_cc_operands_check(TapeCC* cc, uint32_t token, uint32
+              ((left | right) & BUSTER_TAPE_LAST_CAST) == 0)
+     {
+         // (An operand a cast made is another expression to clang, even where the cast ends at the object's type.)
+-        tape_cc_bail(cc, "a comparison of an object with itself (-Wtautological-compare)");
++        tape_cc_bail_warning(cc, "a comparison of an object with itself (-Wtautological-compare)");
+     }
+     return shape | (token == TAPE_EQ ? tape_cc_eq_object(cc, left) : 0u);
+ }
+@@ -3202,7 +3202,7 @@ static inline __attribute__((always_inline)) TapeExprState tape_expr_comma(TapeC
+         tape_cc_dead_check(cc);
+         if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
+         {
+-            tape_cc_bail(cc, "a comma's left operand without an effect (-Wunused-value)");
++            tape_cc_bail_warning(cc, "a comma's left operand without an effect (-Wunused-value)");
+         }
+         if (kind == TAPE_OP_PAREN || kind == TAPE_OP_BASE)
+         {
+diff --git a/src/buster/compiler/c_tape_types.c b/src/buster/compiler/c_tape_types.c
+index 3d56a9fd9..269985e69 100644
+--- a/src/buster/compiler/c_tape_types.c
++++ b/src/buster/compiler/c_tape_types.c
+@@ -313,6 +313,12 @@ static bool tape_cc_types_compatible(const TapeCC* cc, uint32_t a, uint32_t b)
+                     }
+                     same = true;
+                 }
++                else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
++                {
++                    // Vectors of the same elements and size are one type, whatever typedef made the handle and
++                    // whatever alignment it gave it: __m128i and __m128i_u, which _mm_loadu_si128's parameter is.
++                    same = tx->size == ty->size && ((tx->inner ^ ty->inner) & ~BUSTER_TAPE_TYPE_CONST) == 0;
++                }
+             }
+         }
+     }
+diff --git a/src/buster/compiler/c_tape_values.c b/src/buster/compiler/c_tape_values.c
+index 421592087..d1151ba42 100644
+--- a/src/buster/compiler/c_tape_values.c
++++ b/src/buster/compiler/c_tape_values.c
+@@ -541,6 +541,11 @@ static bool tape_cc_pointees_compatible(const TapeCC* cc, uint32_t a, uint32_t b
+             {
+                 compatible = tape_cc_types_compatible(cc, x, y) || cc->transparent_count != 0;
+             }
++            else if (tx->kind == TAPE_TYPE_VECTOR && ty->kind == TAPE_TYPE_VECTOR)
++            {
++                // (One type under two typedefs' handles: tape_cc_types_compatible says which vectors are.)
++                compatible = tape_cc_types_compatible(cc, x, y);
++            }
+         }
+     }
+     if (!compatible && (a & BUSTER_TAPE_TYPE_DEPTH) == 1u && (b & BUSTER_TAPE_TYPE_DEPTH) == 1u)
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 23bdcb587..e2c404ede 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -752,6 +752,18 @@ static __attribute__((noinline, cold)) void tape_cc_bail(TapeCC* cc, const char*
+     }
+ }
+ 
++// The unit leaves for what the full pipeline only warns of, unless -w turned the warnings off (CDirectRequest.quiet):
++// the full pipeline is silent then too, and the unit stays. An error's check calls tape_cc_bail, and so does one whose
++// reason holds an error beside a warning (a pointer's conversion: -Wpointer-sign with -Wincompatible-pointer-types,
++// which -w keeps).
++static __attribute__((noinline, cold)) void tape_cc_bail_warning(TapeCC* cc, const char* reason)
++{
++    if (!cc->request->quiet)
++    {
++        tape_cc_bail(cc, reason);
++    }
++}
++
+ static inline uint32_t tape_cc_here(const TapeCC* cc)
+ {
+     return (uint32_t)(cc->cp - cc->text);
