@@ -1,0 +1,77 @@
+# The RAD Debugger in CI: clang against the tape path (buster#3880)
+
+The owner asked on 2026-12-01 that CI compile and test the RAD Debugger the way it does SQLite (buster#146): its
+programs built by clang and by buster, the same inputs run through each build, every buster build's outputs and exit
+statuses byte for byte clang's. This is the evidence for buster#3880's harness, `test-raddebugger`
+(`src/buster/compiler/raddebugger_test.c`), and its correctness row. The design summary is buster's
+`docs/commands/c-testsuite.md`, "The RAD Debugger's programs (#3880)". The manual check it automates is
+[tape-raddebugger-3743-2026-11-30](../tape-raddebugger-3743-2026-11-30).
+
+## Inputs and machine
+
+- [EpicGamesExt/raddebugger `5b0d5f67a46af5fffa52322e95a116dabf393103`](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
+  by buster's `tools/ci/fetch-raddebugger.sh` (MIT; its generated sources are checked in).
+- buster `b294a5db` (the harness, on `main` `51254575`), and for the runs that need the tape path to keep RAD's units,
+  the same commit merged with buster#3883's head `48cf9972` (on `main` `7edaaff1`), the fix of the `-w` regression the
+  RAD session reported on buster#3820 on 2026-12-01. Release, built with CI's LLVM 23.1.4, `-march=native`.
+- A Claude Code cloud container: 4 CPUs of an Intel Xeon @ 2.30 GHz with AVX-512, 15 GB, Ubuntu 24.04.5, its
+  clang 23.1.6 as the reference and linker, and RAD's build packages from Ubuntu 24.04 (`libx11-dev`
+  2:1.8.7-1ubuntu0.1, `libxext-dev` 2:1.3.4-1build2, `libxfixes-dev` 1:6.0.0-2build1, `libxrandr-dev`
+  2:1.5.2-2build1, `libgl-dev` and `libegl-dev` 1.7.0-1build1, `libfreetype-dev` 2.13.2+dfsg-1ubuntu0.2,
+  `pkg-config` 1.8.1-2build1). The hosted rows pin Ubuntu 26.04's (`tools/ci/raddebugger-packages.sh`).
+
+## What the full pipeline and the tape path do with the units on `main` (`logs/probe-on-main.txt`)
+
+On `main` `51254575` every build of every unit exits 1 with `-c`, `-g` and `-w`:
+
+- **The full pipeline (Tier 0, `--tier1`)** has never compiled them: AVX-512 intrinsics ("vector machine operation
+  unavailable at this target", `metagen`, `radbin`), 16-byte atomics (`lnk.c`) and a declaration in a statement
+  expression (`linux_demon.c`'s `LNX_RETRY_ON_EINTR`, `raddbg_server`, `raddbg`). Only the tape path does (buster#3743).
+  The owner chose to run clang against the tape path; the harness's `--builds` takes `tier0` and `tier1` for when they
+  can (`logs/all-builds-with-3883.txt`: Tier 0's build fails at those errors, and the command stops there).
+- **The tape path** left all five on `main` at buster#3820's checks (a vector's two typedefs, and warnings `-w` turns
+  off); the full pipeline behind it then fails. buster#3883 fixes that.
+
+## The row (`logs/row-with-3883.txt`)
+
+`tools/ci/correctness.tests`' "Test the RAD Debugger's programs by the tape path against clang's", run through
+`build/compiler parallel --jobs 4` with buster#3883 merged: **passed in 12.3 s, 18.6 s of CPU, 604 MiB peak**. It holds
+the stand-in case (about 1.5 s) and the real tree: five units the tape path's (`.comment` "buster tape"), and all
+eight runs clang's: `metagen`'s 50 generated files, `radbin --rdi` of clang's `radbin`, `raddbg_server` and `raddbg`,
+`radbin --breakpad raddbg_server`, `raddbg --bin --rdi raddbg_server`, `radlink /BREPRO` of the harness's seven-object
+Windows program (its PE, PDB and RDI) and `radbin --rdi` of its PDB. In the first runs, clang's five `-O0 -g`
+compiles took 11.6 s one after another (7.1 s of it `raddbg_main.c`); the harness runs a build's five at once. The tape
+path's took 0.5 s; each build's runs about 2 s. clang's own outputs were the same over three runs of the converters on
+`raddbg` (`--rdi`, `--bin --rdi`, `--breakpad`).
+
+What the first runs found about the programs, which the harness now does:
+
+- `metagen` prints its absolute search path, and `radlink` its working directory: every build's run of a command is
+  in the same directory (`DIR/run`).
+- `metagen` finds `../src` from its own executable's directory, not its working one: each build's `metagen` is copied
+  into the run's `build/` directory, as `build.sh` runs it from there, and removed before the comparison.
+- `radlink` reads an argument that starts with `/` as an option: the objects are named from the run's directory.
+
+## The harness's own cases
+
+- **The stand-in** (`logs/left-stand-in.txt`): a tree of five one-line programs whose `lnk.c` has a case range, which
+  clang and the path's fallback compile and the tape path leaves. The command fails at the tape path's build, on
+  `--tape's lnk.c: the tape path left it (FAILED: a case range; the compile exited 0)`, with clang's build built and no
+  run started; the row asserts each of those.
+- **Planted faults in the comparison** (the harness with a temporary hook, built with this session's own local
+  equivalent of buster#3883's fix, which it withdrew for buster#3883): after each tape run, an output file changed
+  (`logs/fault-file.txt`), the printed output changed (`fault-output.txt`), the exit status changed
+  (`fault-status.txt`), and a file added (`fault-extra.txt`). Each fails all seven runs it reaches (the PDB's needs the
+  link's, which failed) with a `DIFFERS` line naming what differs.
+- **A planted fault in the tape check** (`logs/fault-tape-check-row.txt`): the unit's line still printed but its
+  effect removed (`unit_ok = true`). The row fails: the stand-in no longer stops at `--tape's programs: FAILED`.
+- `tests/ci/caches.sh` (a hit, a miss, a corrupted mirror and a tree without a unit), `tests/ci/hosted-offline.sh`
+  (the mirror acquired, cached, read offline, missing) and `tests/ci/feedback.sh` pass; `costs --self-test` and
+  `changes --self-test` pass after `costs refresh`; `check-call-graph` finds no cycle.
+
+## Limitations
+
+- Timings here are a cloud container's, not the 9700X's and not a hosted runner's; the hosted rows' times are in the
+  pull request's runs.
+- `raddbg`'s window under Xvfb, which the manual check compared, is left out: it needs Xvfb, ImageMagick and an 8 s
+  wait, for a comparison the converters' runs already make of the same program's code.
