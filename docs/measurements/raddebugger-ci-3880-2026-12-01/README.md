@@ -88,6 +88,14 @@ been the same bytes. Neither build decides it:
   the run; four bytes at 150,000 or 190,000, and the free-page map at 8,192, don't: the conversion doesn't read them.
   That is what the canonical view gives up.
 
+## Merged
+
+buster#3885 merged on 2026-12-01 at 16:04 UTC (`60b7a348d`), after #3883 (the tape path's `-w` fix). Its merged queue
+candidate ([run 46680044142](https://github.com/buster14a/buster/actions/runs/46680044142),
+`logs/queue-run-46680044142.txt`) ran the heading in every configuration with the fixed comparison: address 10.8 s
+(the item whose first candidate failed on `radlink`'s race), memory 8.5 s, thread 9.5 s, plain 9.4 s and 9.8 s, on
+EPYC 9V74, 9V45 and Xeon 6973P-C runners, every item's peak 585 MiB.
+
 ## The harness's own cases
 
 - **The stand-in** (`logs/left-stand-in.txt`): a tree of five one-line programs whose `lnk.c` has a case range, which
