@@ -32,7 +32,7 @@ Hosted runners (`ubuntu-26.04`, 4 CPUs). Main's runs are the 15 latest pull-requ
 | | nightly | observer | glue job (successful runs) |
 |---|---:|---:|---:|
 | main, 15 runs | 232–382 s, median 308 s | 12–16 s | 413–549 s, mean 481 s |
-| PR 3876 (`hosted/head-pr3876.tsv`) | 33 s | 10 s | 238 s |
+| PR 3876, 2 runs on AMD EPYC 9V45 (`hosted/head-pr3876.tsv`) | 30 s, 33 s | 10 s, 10 s | 220 s, 238 s |
 
 Main's fixture times fall into three groups, 232–278 s, 308–313 s and 343–382 s. That pattern looks like different CPU models rather than run-to-run noise: the four runs at 372–382 s also took the longest observer times (15–16 s).
 
