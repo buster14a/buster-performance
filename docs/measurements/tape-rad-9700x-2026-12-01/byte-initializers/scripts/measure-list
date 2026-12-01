@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Run from the measurement work directory beside runlist, shifts-pr-{before,after} and the two compiler builds.
+set -euo pipefail
+out=$(cd "$(dirname "$0")" && pwd)
+lock=${TAPE_BENCH_LOCK:-"$HOME/buster-fast-bench/exclusive.sh"}
+cmpdir=${TAPE_COMPARISON_DIR:-"$HOME/buster-fast-bench/compare-claude-hlhm2c"}
+job=$1
+corpus=${job%-plain}
+sample=$out/samples-$job
+mkdir -p "$sample/objects"
+if [[ ${2:-} == pair ]]; then
+    round=$3
+    shift_bytes=$4
+    first=$5
+    order=(before after)
+    if [[ $first == after ]]; then order=(after before); fi
+    for build in "${order[@]}"; do
+        stamp="$sample/$round-$shift_bytes-$build"
+        events=()
+        if [[ $job != *-plain ]]; then
+            events=(perf stat --no-big-num -x ';' -o "$stamp.perf" -e cycles:u,instructions:u --)
+        fi
+        "${events[@]}" taskset -c 2 "$out/runlist" -C "$sample/objects" "$sample/$build-$shift_bytes.list" > "$stamp.out" 2> "$stamp.err"
+        read -r wall failed commands < <(awk '$1=="wall_ns" {print $2,$4,$6}' "$stamp.out")
+        test "$failed" = 0
+        test "$commands" -eq "$(wc -l < "$sample/$build-$shift_bytes.list")"
+        cycles=NA
+        instructions=NA
+        if [[ $job != *-plain ]]; then
+            cycles=$(awk -F';' '$3=="cycles:u" {print $1}' "$stamp.perf")
+            instructions=$(awk -F';' '$3=="instructions:u" {print $1}' "$stamp.perf")
+            [[ $cycles =~ ^[0-9]+$ && $instructions =~ ^[0-9]+$ ]]
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$round" "$shift_bytes" "$first" "$build" "$commands" "$wall" "$cycles" "$instructions" >> "$sample.tsv"
+    done
+    exit 0
+fi
+parent=${corpus%-tape}
+unitlist="$cmpdir/lists/$parent.buster-tape"
+if [[ $corpus == *-tape ]]; then
+    awk -F'\t' '$2=="buster tape"{print $1}' "$out/before-$parent.producers" > "$sample/tape-objects"
+    awk 'NR==FNR{take[$0]=1;next} $NF in take' "$sample/tape-objects" "$unitlist" > "$sample/selected.list"
+    unitlist="$sample/selected.list"
+fi
+offsets=(0 256 1024 2048)
+for shift_bytes in "${offsets[@]}"; do
+    for build in before after; do
+        awk -v exe="$out/shifts-pr-$build/compiler-$shift_bytes" '{$1=exe; print}' "$unitlist" > "$sample/$build-$shift_bytes.list"
+    done
+done
+printf 'round\tplacement\tfirst\tbuild\tunits\twall_ns\tuser_cycles\tuser_instructions\n' > "$sample.tsv"
+for (( round=-2; round<10; round++ )); do
+    for (( step=0; step<4; step++ )); do
+        index=$(( (step+round+2)%4 ))
+        first=before
+        if (( (round+index+2)%2 )); then first=after; fi
+        "$lock" "$out/measure-list" "$job" pair "$round" "${offsets[index]}" "$first" >> "$sample/locks.log" 2>&1
+    done
+done
+wc -l "$sample.tsv"

@@ -2,6 +2,8 @@
 
 The RAD Debugger GUI compiled in 88.792 ms with the short hexadecimal integer path, down from 101.144 ms. Its four embedded font and icon arrays contain 1,262,016 hexadecimal byte literals. On the baseline GUI compile, the general number parser took 13.37% of sampled user cycles. [GUI profile](runs/radbase-raddbg_main.profile)
 
+The next experiment starts with that lexer and processes consecutive static byte-array initializers together. It measures the same five RAD units and SQLite, plus all 33 Lua units and 1,355 musl units. [Byte-array results and comparison workloads](byte-initializers/)
+
 ## Frozen source
 
 The bundle contains the complete upstream RAD Debugger source tree at `5b0d5f67a46af5fffa52322e95a116dabf393103`, the headers used by all five Linux units, target predefines, compile options and a standalone `raddbg-assets.c`. Its SHA-256 is `7ac4a66cce29160e6c4ce45a3ede1615bfab33452cb1c322c884011e5d687604`. The unmodified upstream tarball has SHA-256 `2e5aedf977d1547fddc4a75c3136eddc65e9df24c811c49451d8a48d2e12d01b`. [Frozen bundle](raddebugger-tape-5b0d5f6.tar.gz) · [Upstream source](https://github.com/EpicGamesExt/raddebugger/tree/5b0d5f67a46af5fffa52322e95a116dabf393103)
