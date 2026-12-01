@@ -24,6 +24,9 @@ and what the units' kernel time on eight lanes is now.
   lanes, 9.3% for synth and 22.1% for Lua's link (each 10 of 10), with 32% to 44% fewer kernel cycles and 18% to 22%
   lower peak RSS; one to four lanes gain 0.4% to 4.7%. Its loss: sqlite3.c, one large unit on one lane, 1.9% slower
   (0 of 10 rounds faster), the huge pages that direct reclaim found for it.
+- **In a third state** (section 5), where a 2 MB fault nearly always failed, the change took 43% off one-lane
+  `sqlite3.c` and 6.6% to 30.7% off the one-lane multi-unit commands; keeping the advice for a compile of one source
+  (`scripts/followup.patch`) gave that back for `sqlite3.c` (+1.3% against main).
 - **The change as proposed** (section 4), which also keeps huge pages for the arenas that the experiment left in
   base pages, against main in 10 paired rounds: 14.7% less wall time for musl's units on eight lanes, 11.6% for synth
   and 26.1% for Lua's link (each 10 of 10), no compaction stall, 2% to 4% lower peak RSS; one to four lanes 0% to
@@ -205,6 +208,48 @@ On eight lanes the change keeps 92% to 97% of main's huge pages and stalls for n
 compacted only twice, gets 34 fewer: those main's faults found by reclaiming the host's memory (direct reclaim, which
 the advice allows as it allows compaction), and that is its 1.7%. On a host with free 2 MB blocks to spare, both
 kinds of fault find them.
+
+## 5. Advice back for a compile of one source, and a third state (10 rounds, `results/f-ab`)
+
+`sqlite3.c`'s 1.7% in section 4 is the huge pages direct reclaim found it. `scripts/followup.patch` (on top of
+`scripts/pr.patch`) tried to win it back: only a reservation by a thread with a pool, which only the units' lanes set,
+goes without the advice; a compile of one source, which has no lanes, advises its huge pages at their first commit as
+main does. `pr2` is that build; `main`, `pr`, `pr2` and `main2` (A/A) ran in one series, 16:46 to 16:58 UTC.
+
+By then the host's memory was in a third state: 6.2 GB free, more free 2 MB blocks than before by `/proc/buddyinfo`
+(669 in the normal zone, against 458 at 14:51), but a 2 MB fault nearly always failed, advised or not
+(`results/f-vmstat`, means of three):
+
+| command | build | compaction stalls | pages migrated | 2 MB faults (fell back) |
+| --- | --- | ---: | ---: | ---: |
+| `sqlite3.c`, 1 lane | main | 373 | 8,246 | 13 (122) |
+| `sqlite3.c`, 1 lane | pr | 0 | 0 | 3 (121) |
+| `sqlite3.c`, 1 lane | pr2 | 373 | 8,990 | 13 (122) |
+| musl, 8 lanes | main | 528 | 24,004 | 8 (174) |
+| musl, 8 lanes | pr | 0 | 0 | 2 (173) |
+| musl, 8 lanes | pr2 | 2 | 0 | 6 (170) |
+| Lua's link, 8 lanes | main | 431 | 3,366 | 16 (139) |
+| Lua's link, 8 lanes | pr2 | 24 | 486 | 11 (147) |
+
+Against main, paired by round against the A/A pair (`results/summary-pr-again.md`, `results/summary-pr2.md`,
+`results/f-ab-tables.md`):
+
+| command, lanes | wall ms: main → pr | wall ms: main → pr2 |
+| --- | --- | --- |
+| musl, 1 | 630.9 → 566.2 (−9.6%, 10/10) | 565.1 (−9.8%, 10/10) |
+| musl, 8 | 162.2 → 120.0 (−27.0%, 10/10) | 120.8 (−26.1%, 10/10) |
+| synth, 1 | 202.0 → 188.5 (−6.6%, 10/10) | 189.3 (−6.0%, 9/10) |
+| synth, 8 | 83.7 → 53.7 (−37.6%, 10/10) | 55.5 (−37.0%, 10/10) |
+| lua, 1 | 88.3 → 61.3 (−30.7%, 8/10) | 62.4 (−24.5%, 9/10) |
+| lua, 8 | 66.6 → 24.2 (−62.4%, 10/10) | 26.7 (−54.4%, 10/10) |
+| sqlite, 1 | 227.8 → 129.7 (**−43.0%**, 9/10) | 231.0 (**+1.3%**, 2/10) |
+
+In this state the advice costs `sqlite3.c` 43%, where in section 4's it gained it 1.7%; `pr2` does as main does for
+it in both. `/proc/buddyinfo` doesn't tell the two states apart (it doesn't say which free blocks a movable page may
+take, nor the watermarks a light fault must clear), so the process can't choose by reading it at its start. `pr2` isn't
+proposed: it trades a 1.7% gain in one state for a 43% loss in another. The multi-unit commands, whose lanes have
+pools, are the same in `pr` and `pr2` (Lua's link, whose link runs on the main thread, advised in `pr2`, stalled 24
+times).
 
 ## Reproducing
 
