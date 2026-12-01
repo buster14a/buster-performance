@@ -1,6 +1,6 @@
 # Tier 1 compilation and generated-code performance
 
-This record measures the original workspace baseline `a847fd0e6`. The compiler pull request targets a newer main that already enables loop vectorization. [Compiler PR 3896](https://github.com/buster14a/buster/pull/3896)
+The pull request was tested separately against main `33996a14e`, which already includes default loop vectorization. Its incremental timings, object comparisons and mixed-target regression are recorded in the [PR comparison](pr-comparison.md).
 
 ## Original experiment against `a847fd0e6`
 
