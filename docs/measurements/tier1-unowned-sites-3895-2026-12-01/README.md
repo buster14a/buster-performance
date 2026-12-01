@@ -120,7 +120,9 @@ Cycles, 100 ln(variant / base), mean over 33 orders with its 95% t interval. Bol
 | `rm` | −0.24% | −0.21 (−0.48..+0.06) | +0.01 | +0.17 | **−0.92 (−1.60..−0.23)** | −0.09 | −0.05 |
 
 `calls` got faster with more instructions, so `amp4`'s per-script numbers are partly layout. `rm`'s `strings` gain
-came with 14.8% (±14.2) fewer L1i misses there. `strings` is the only script with any (0.6 M a run).
+came with 14.8% (±14.2) fewer L1i misses there. `strings` is the only script with any (0.6 M a run). That count is
+perf's generic `L1-icache-load-misses`, which #3894's record found swings ±10% between rounds on Zen 5, so it is
+indicative only. That record uses `ic_cache_fill_l2` and `ic_tag_hit_miss.instruction_cache_miss`.
 
 ### sites: one variant per site (7,425 runs)
 
@@ -151,7 +153,8 @@ The gain was the shift, not the two instructions.
 | `rmf` | +0.04 | +0.09 | +0.29 (−0.25..+0.82) | +0.14 | −0.07 | −0.18 (−0.78..+0.43) |
 | `rmr` | −0.10 | −0.26 | −0.26 (−0.69..+0.16) | −0.02 | +0.04 | −0.09 |
 
-Branch and L1i misses don't move outside their intervals in any of these (`padded/counters.txt`).
+Branch misses, and L1i misses by the generic event above, don't move outside their intervals in any of these
+(`padded/counters.txt`).
 
 ### idiv and idiv2: `OP_IDIVK`, all removals, and `luaD_precall`'s control (4,125 and 3,300 runs), padded
 
@@ -218,6 +221,8 @@ falls:
 - Removing traffic can pack a handler's branches closer and starve the front end.
 
 Any rule for these sites needs the 9700X, with a control that keeps the layout, before it counts as a gain.
+
+Follow-ups: #3907 (the layout effects), #3910 (`noreturn` calls ending their path), and the layout method on #2039.
 
 ## Files
 
