@@ -56,8 +56,8 @@ So these three were the only obstacles, and the branch fixes each in the compile
   | `lnk.c` | 2.45 s, 248 MiB | 0.63 s, 358 MiB | 1.44 s, 659 MiB | 0.08 s, 63 MiB |
   | `raddbg_main.c` | 6.53 s, 584 MiB | 4.91 s, 2,173 MiB | 7.48 s, 4,062 MiB | 0.26 s, 106 MiB |
 
-  `raddbg_main.c` makes the tier builds' cost. At `--tier1` it takes longer than clang -O0 and 4.0 GiB, about seven
-  times clang's memory: the full pipeline's memory on one large unit, not this change's.
+  `raddbg_main.c` makes the tier builds' cost. At `--tier1` it took longer than clang -O0 and 4.0 GiB, about seven
+  times clang's memory. The next section is why, and the one fix made so far.
 - **No VL instruction** (`logs/evex-lengths.txt`): every EVEX instruction in `metagen`'s and `radbin`'s objects is
   512-bit at both tiers (343 and 459 at Tier 0, 198 and 267 at `--tier1`), none 128- or 256-bit.
 - **The no-VL code runs** (`logs/gdb-memfun-avx512.txt`): both tier builds of `radbin --rdi` stop in `memfun.h`'s
@@ -70,10 +70,33 @@ So these three were the only obstacles, and the branch fixes each in the compile
     branch sizing, the assembler and streaming) fail with the same counts on the branch's base `33996a14`: this
     container's older binutils (2.42), GDB and `ld`, not the branch.
 
+## Why `raddbg_main.c` costs so much
+
+`raddbg_main.c` is one unity unit of 6.3 million tokens. That is nine times `sqlite3.c`'s 0.7 million, and most of it
+is headers (X11, GL, FreeType) and RAD's and Zydis's tables. On `sqlite3.c` the same build is half clang -O0's time:
+0.65 s at `--tier1` against clang's 1.26 s. The profiles (`perf record -e cpu-clock`: this container has no PMU, so
+there are no cycles or instructions; `logs/profiles.txt`) and the drivers' stages (`--time-stages`,
+`logs/time-stages-after-enum-fix.txt`) show:
+
+- **A quadratic climb, fixed on the branch** (buster `2fd95c44`). `check_input_enum_operand` climbed an enum
+  operand's operator's parents to the root, to ask whether an enumeration definition holds it. An initializer list's
+  separators chain, so in Zydis's encoder and operand tables every element's climb passed every element after it:
+  270 million steps for 270,000 operands, 28% of the Tier 0 compile's CPU. The definitions' brace ranges, found once,
+  answer it by a binary search. `check-input` went from 2.86 s to 1.74 s, the Tier 0 compile from 4.91 s to 3.38 s,
+  and the `--tier1` one from 7.48 s to 6.01 s, against clang -O0's 6.86 s (`logs/unit-compile-costs-after-enum-fix.txt`).
+- **The rest is per-token cost and memory, not one fault.**
+  - `check-input`'s 1.74 s is about twice `sqlite3.c`'s cost per token, and its 1.2 GB is 192 bytes per token,
+    about `sqlite3.c`'s 178. A synthetic Zydis-like table scales linearly but is only 1.3 times faster than clang -O0.
+  - Page faults and `memset` take a fifth to a third of the CPU at both tiers: the whole-unit columns, such as
+    `check_target_feature_columns`' ten (25 MB each here), are written in full.
+  - At `--tier1`, `-g` costs about 1.5 s and 1.2 GB. Tier 1's precise variable locations make 7.1 MB of
+    `.debug_loclists` and 3.3 MB of `.debug_rnglists`, of a 25 MB object; clang -O0's is 10.4 MB and has neither
+    (`logs/raddbg-object-sections.txt`).
+  - Tier 1's lanes take 2.0 s and 1.6 GB beside that.
+
 ## Limitations
 
 - The timings are a cloud container's under no lock, not the 9700X's.
-- The harness ran with buster#3885 merged locally. Its CI row runs `--builds tape` until both PRs are on `main`. At
-  31 s and 4 GiB on 4 CPUs, the tier builds may belong in a nightly job rather than every row, especially the
-  sanitizer rows; buster#3880's text allows that.
+- The harness ran with buster#3885 merged locally (it is on `main` since). CI's row still runs `--builds tape`: the
+  owner found the tier builds' cost here unacceptable, so they don't join CI until it falls.
 - The Xvfb window comparison of the manual check isn't part of the harness.
