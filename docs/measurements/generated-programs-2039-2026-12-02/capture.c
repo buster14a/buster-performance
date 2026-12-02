@@ -636,6 +636,10 @@ static CaptureStatus capture_time(const Capture *capture, const Workload *work)
     capture_add(&command, rounds);
     capture_add(&command, "--warmups");
     capture_add(&command, "1");
+    // The paired v2 protocol explicitly labels every observation's copy.
+    // A single exact file copy per slot adds no relative-layout units.
+    capture_add(&command, "--copies");
+    capture_add(&command, "1");
     bool valid = true;
     for (size_t layout = 0; valid && layout < work->layouts; ++layout)
     {

@@ -7,7 +7,7 @@ Original C fixtures and the bounded capture driver for
 frozen plan and the BMF and ELF readers. This directory also includes the
 shared fixture driver, relative link padding, and SQLite reset driver.
 
-The consumer's [portfolio guide](https://github.com/buster14a/buster/blob/codex/2039-program-quality-delivery/docs/performance/program-quality.md)
+The consumer's [pull request and portfolio guide](https://github.com/buster14a/buster/pull/3975)
 describes the command, external source pins, acceptance criteria, replay,
 and raw evidence layout. This revision replaces the unavailable producer
 pin recorded in Buster commit `556b4b4b59b73e94ecfb4baf3229567d18e6aa06`.
