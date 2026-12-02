@@ -1,0 +1,879 @@
+From c072a1574ad7ffc93b1882459b0dd62b22faed5b Mon Sep 17 00:00:00 2001
+From: David Gonzalez Martin <davidgmbb@gmail.com>
+Date: Wed, 2 Dec 2026 20:25:17 +0100
+Subject: [PATCH] Tier 1: take a training profile for block layout (#3908)
+
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/tier1.md                        |  28 +++
+ src/buster/compiler/c_check_program_emit.c    |  51 ++++++
+ src/buster/compiler/c_check_tier1.c           |  80 ++++++++-
+ src/buster/compiler/c_check_tier1_profile.c   | 164 ++++++++++++++++++
+ src/buster/compiler/c_checker_driver.c        |  34 +++-
+ src/buster/compiler/c_checker_units.c         |   3 +
+ src/buster/compiler/c_option_table.c          |   2 +
+ src/buster/compiler/emitted_code.c            |   3 +
+ src/buster/compiler/ir_optimize.c             |   3 +-
+ src/buster/compiler/ir_optimize_layout.c      |  29 +++-
+ src/buster/compiler/ir_optimize_layout_test.c |  24 +++
+ src/buster/compiler/tier1_emit.c              |   1 +
+ src/buster/compiler/tier1_emit_cfg.c          |  21 ++-
+ 13 files changed, 420 insertions(+), 23 deletions(-)
+ create mode 100644 src/buster/compiler/c_check_tier1_profile.c
+
+diff --git a/docs/commands/tier1.md b/docs/commands/tier1.md
+index 461165e16..9ca528c8d 100644
+--- a/docs/commands/tier1.md
++++ b/docs/commands/tier1.md
+@@ -354,6 +354,34 @@ even though their compiler child processes initialize their own. The test
+ initializes the effects on demand and asserts jump, conditional-branch and
+ return classification before applying the table-base proof (#1829).
+ 
++## Training a block layout (#3908)
++
++Compile the training unit with `--tier1 --tier1-layout-map=NAME -c`. Its
++standard error contains a `tier1-layout-map-v1` line for the named C function
++when Tier 1 emits it with at least two blocks. The line contains the C name,
++a 16-digit lowercase hexadecimal IR fingerprint, the block count and one more
++offset than there are blocks. Offsets are decimal bytes relative to the
++function's ELF symbol. Successive offsets define half-open machine-code ranges
++in block order. Equal offsets represent a block that emitted zero bytes.
++
++Link that object, preserve its symbols and collect samples with a representative
++training input. For example, a non-PIE link lets `perf script -F ip` addresses
++be matched to offsets relative to the function address from `nm`. Tally the
++samples in each range. The profile text begins with
++`buster-tier1-layout-v1 ROW_COUNT`. Each subsequent line holds the name,
++fingerprint, positive minimum weight, block count and one unsigned decimal
++weight per block. The threshold uses the same units as the weights. Execution
++counts from an instruction trace can also supply weights. Include only the
++functions whose layout should be guided by the profile.
++
++Compile with `--tier1 --tier1-layout-profile=FILE` and the training build's
++source and IR-affecting options. Tier 1 checks the name, block count and
++ordered IR fingerprint at the handoff to selection, then relays out matching
++functions with both hot and cold blocks. The entry and its chain come first.
++The remaining hot chains precede the cold chains. Chains only join blocks in
++the same class. Missing, stale or uniform rows use the ordinary Tier 1 order.
++Malformed rows, duplicate identities and unreadable files fail the command.
++
+ ## Truth values, stored constants, identities and dispatch (#2554)
+ 
+ Four of #138's patterns in Tier 1's executed code (its record's `patterns.py`),
+diff --git a/src/buster/compiler/c_check_program_emit.c b/src/buster/compiler/c_check_program_emit.c
+index 91a6249a9..ebfc88218 100644
+--- a/src/buster/compiler/c_check_program_emit.c
++++ b/src/buster/compiler/c_check_program_emit.c
+@@ -22,6 +22,7 @@
+ #if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
+ #include "worker_budget.c"
+ #include "c_check_tier1_outcome.c"
++#include "c_check_tier1_profile.c"
+ 
+ // The class constant CFStrings point to (#148), clang's global of this name.
+ static const char check_program_cfstring_class_name[] = "__CFConstantStringClassReference";
+@@ -677,6 +678,9 @@ struct CheckTier1Lane
+     // --tier1-passes='s turned passes (BUSTER_CHECK_TIER1_PASS_*, #139), which the emission sets for each body: its own
+     // pipeline and the summaries it builds for the unit's callers (c_check_tier1_inline.c) run the same passes.
+     uint32_t passes;
++    const CheckTier1Profile* layout_profile;
++    String8 layout_name;
++    bool layout_map;
+     // Whether an optional pass needs the source locals' storage identity before promotion.
+     bool preserve_local_storage;
+     // The lowering whose jump tables the emitting body's switches load (#3298, check_tier1_switch_tables), which the
+@@ -1122,6 +1126,9 @@ struct CheckProgramLanes
+     CheckTier1Report tier1_report;
+     FILE* tier1_refusals;
+     FILE* tier1_function_sizes;
++    const CheckTier1Profile* tier1_layout_profile;
++    const char* tier1_layout_map;
++    FILE* tier1_layout_output;
+     // Every emission's plan of its helpers' operations, summed (#1059, --helper-report), where the command asks for it
+     // (`helper_reporting`): its direct forms are a pass over every lowered entry, which on sqlite3.c cost every compile
+     // about a millisecond of the lowering's stage (#1048).
+@@ -1391,6 +1398,7 @@ struct CheckEmitBody
+     uint32_t debug_local_count;
+     uint32_t* fixup_ends;
+     uint32_t* label_offsets;
++    uint32_t* layout_offsets;
+     uint32_t* asm_offsets;
+     // With -S and placed byte templates, the final record boundaries and spans survive the lane's scratch rewind.
+     uint32_t* assembly_offsets;
+@@ -1469,6 +1477,7 @@ struct CheckEmitRun
+ {
+     const CheckProgram* program;
+     const Parser* parser;
++    const InternTable* identifiers;
+     // Indirect branch tracking's entries (#3570, check_program_branch_entries): per body, whether its function's code
+     // starts with an endbr64 (check_program_emit_code); null without -fcf-protection=branch or =full.
+     const uint8_t* entry_marks;
+@@ -2239,6 +2248,29 @@ static int64_t check_program_emit_asm_bytes(const CheckProgramAsms* asms, const
+     return valid ? count != 0 ? (int64_t)written : (int64_t)length : -1;
+ }
+ 
++static String8 check_program_emit_layout_name(const CheckEmitRun* run, uint32_t b)
++{
++    const uint32_t declaration = run->program->bodies[b].declaration;
++    const IdentId name = run->parser->tokens.names[declaration];
++    const String8 spelling = {
++        .pointer = (char*)intern_bytes(run->identifiers, name),
++        .length = intern_length(run->identifiers, name),
++    };
++    return spelling;
++}
++
++static void check_program_emit_layout_map(FILE* stream, String8 name, const EmittedCode* code, const uint32_t* offsets)
++{
++    flockfile(stream);
++    fprintf(stream, "tier1-layout-map-v1 %.*s %016" PRIx64 " %u 0", (int)name.length, name.pointer, code->layout_signature, code->layout_count);
++    for (uint32_t block = 1; block <= code->layout_count; block += 1)
++    {
++        fprintf(stream, " %u", offsets[block]);
++    }
++    fputc('\n', stream);
++    funlockfile(stream);
++}
++
+ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint32_t b)
+ {
+     const CheckProgram* program = run->program;
+@@ -2251,6 +2283,7 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
+     // What the merge reads stays on the lane's scratch; the offsets don't.
+     body->fixup_ends = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, BUSTER_X86_ENCODER_FIXUP_CAPACITY(code->reference_count));
+     body->label_offsets = code->label_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, code->label_count) : 0;
++    body->layout_offsets = code->layout_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)code->layout_count + 1) : NULL;
+     // A naked function's templates' labels, or its asm bodies' (#1839, EmittedCode.asm_label_records): it has no body.
+     const uint32_t asm_label_count = naked != 0 ? naked->label_count : code->asm_label_count;
+     body->asm_offsets = asm_label_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, asm_label_count) : 0;
+@@ -2292,6 +2325,7 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
+                  (!assembly_offsets || (body->assembly_offsets != NULL && body->assembly_spans != NULL)) &&
+                  (!run->sources || code->local_range_count == 0 || (body->debug_locations != NULL && body->debug_location_first != NULL)) &&
+                  (!run->unwind || code->frame_count == 0 || frame_rows != 0);
++    valid = valid && (code->layout_count == 0 || body->layout_offsets != NULL);
+     body->status = valid ? CHECK_PROGRAM_OK : CHECK_PROGRAM_RESOURCE;
+     // A failure past the encoding is the backend's, but where a frame's room ran out.
+     CheckProgramStatus failure = CHECK_PROGRAM_BACKEND;
+@@ -2391,6 +2425,10 @@ static bool check_program_emit_code(CheckEmitRun* run, CheckEmitLane* lane, uint
+             arena_pop_to(bytes, end > before ? end : before);
+             body->bytes = encoded;
+             body->length = (uint64_t)length + sled;
++            for (uint32_t block = 1; block <= code->layout_count; block += 1)
++            {
++                body->layout_offsets[block] = offsets[code->layout_records[block]] + sled - patchable.offset;
++            }
+             for (uint32_t k = 0; k < code->label_count; k += 1)
+             {
+                 // An optimized-away label has no control-flow target. Keep its symbol's existing entry placeholder
+@@ -2580,6 +2618,11 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
+     lane->tier1->summaries = run->tier1_inline != NULL && run->tier1_inline->arenas != NULL ? &run->tier1_inline->arenas[2 * (lane - run->lane_states)] : NULL;
+     lane->tier1->schedule = run->lanes->tier1_schedule;
+     lane->tier1->passes = run->lanes->tier1_passes;
++    lane->tier1->layout_profile = run->lanes->tier1_layout_profile;
++    const char* map = run->lanes->tier1_layout_map;
++    const String8 name = map != NULL || lane->tier1->layout_profile != NULL ? check_program_emit_layout_name(run, b) : (String8){ 0 };
++    lane->tier1->layout_name = name;
++    lane->tier1->layout_map = map != NULL && check_tier1_profile_name_order(name, map) == 0;
+     lane->tier1->vectorize_volatile = run->vectorize_volatile;
+     lane->tier1->symbol_bytes = run->symbol_bytes;
+     lane->tier1->symbol_bytes_count = run->symbol_bytes != NULL ? run->access_count : 0;
+@@ -5296,6 +5339,7 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
+     CheckEmitRun run = {
+         .program = program,
+         .parser = parser,
++        .identifiers = identifiers,
+         .shared = &shared,
+         .lowered = &result->lowered,
+         .lanes = lanes,
+@@ -7589,6 +7633,13 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
+             arena_pop_to(&lanes->arenas[lane].bytes, 0);
+         }
+     }
++    for (uint32_t b = 0; valid && lanes != NULL && lanes->tier1_layout_map != NULL && b < count; b += 1)
++    {
++        if (run.bodies[b].layout_offsets != NULL)
++        {
++            check_program_emit_layout_map(lanes->tier1_layout_output, check_program_emit_layout_name(&run, b), run.codes + b, run.bodies[b].layout_offsets);
++        }
++    }
+     // With --tier1-refusals, each body Tier 0 compiled, in source order, by its symbol's name.
+     for (uint32_t b = 0; valid && run.tier1_outcomes != 0 && lanes->tier1_refusals != NULL && b < count; b += 1)
+     {
+diff --git a/src/buster/compiler/c_check_tier1.c b/src/buster/compiler/c_check_tier1.c
+index 7d00a91e9..c873f1386 100644
+--- a/src/buster/compiler/c_check_tier1.c
++++ b/src/buster/compiler/c_check_tier1.c
+@@ -963,6 +963,51 @@ static CheckTier1Outcome check_tier1_finish_own(CheckTier1Lane* lane, bool certi
+ 
+ #include "c_check_tier1_inline.c"
+ 
++// Hash ordered columns, including branch operands, switch arms and phi inputs. This is a layout identity, so it
++// deliberately excludes pointer-valued metadata and process-specific addresses. Short-circuit by name and block count.
++static uint64_t check_tier1_profile_signature(const IrFunction* ir)
++{
++    const uint64_t instructions = ir->instruction_count;
++    const uint64_t operands = instructions * sizeof(uint32_t);
++    const uint64_t columns[] = {
++        intern_hash_bytes((const uint8_t*)ir->block_offsets, ((uint64_t)ir->block_count + 1) * sizeof(uint32_t)),
++        intern_hash_bytes(ir->op, instructions),
++        intern_hash_bytes(ir->type, instructions),
++        intern_hash_bytes(ir->flags, instructions),
++        intern_hash_bytes(ir->alignment_log2, instructions),
++        intern_hash_bytes((const uint8_t*)ir->a, operands),
++        intern_hash_bytes((const uint8_t*)ir->b, operands),
++        intern_hash_bytes((const uint8_t*)ir->c, operands),
++        ir->extra_count == 0 ? 0 : intern_hash_bytes((const uint8_t*)ir->extra, (uint64_t)ir->extra_count * sizeof(uint32_t)),
++        ir->constant_count == 0 ? 0 : intern_hash_bytes((const uint8_t*)ir->constants, (uint64_t)ir->constant_count * sizeof(IrConstant)),
++        ir->vector_constant_count == 0 ? 0 : intern_hash_bytes((const uint8_t*)ir->vector_constants, (uint64_t)ir->vector_constant_count * sizeof(IrSimdValue)),
++        ir->label_count == 0 ? 0 : intern_hash_bytes((const uint8_t*)ir->labels, (uint64_t)ir->label_count * sizeof(uint32_t)),
++    };
++    return intern_hash_bytes((const uint8_t*)columns, sizeof(columns));
++}
++
++static const uint8_t* check_tier1_profile_hot(const CheckTier1Profile* profile, String8 name, const IrFunction* ir)
++{
++    const uint8_t* hot = NULL;
++    bool hashed = false;
++    uint64_t signature = 0;
++    for (uint32_t row = check_tier1_profile_first(profile, name); profile != NULL && row < profile->count && hot == NULL; row += 1)
++    {
++        const CheckTier1ProfileRow* entry = profile->rows + row;
++        if (check_tier1_profile_name_order(name, entry->name) != 0)
++        {
++            break;
++        }
++        if (entry->blocks == ir->block_count && entry->hot != NULL)
++        {
++            signature = hashed ? signature : check_tier1_profile_signature(ir);
++            hashed = true;
++            hot = entry->signature == signature ? entry->hot : NULL;
++        }
++    }
++    return hot;
++}
++
+ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Function* function, uint8_t result_class, const X86Target* target, bool scalar,
+                                              bool rematerialize, bool gvn, bool certify, bool sources, Arena* output, EmittedCode* code,
+                                              CheckTier1Counts* counts, const CheckTier1Fault* fault)
+@@ -1201,12 +1246,13 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+         outcome = check_tier1_finish_own(lane, certify, fault, &revision, &passes);
+         stage = outcome.stage;
+     }
+-    const IrVerifiedAnalysis analysis = passes.analysis;
++    IrVerifiedAnalysis analysis = passes.analysis;
+     const uint32_t pre_blocks = passes.pre_blocks;
+     const uint32_t pre_moved = passes.pre_moved;
+     const uint32_t sunk = passes.sunk;
+     // #866's congruence solver's result, if it ran, is `unssa`; `ir` is what the plan below reads.
+     const IrFunction* ir = &passes.optimized.function;
++    IrOptimizeResult profiled;
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+         const bool current = ir_verified_current(&analysis, &revision, ir);
+@@ -1214,6 +1260,21 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+                                    fault != NULL && fault->cause == CHECK_TIER1_CAUSE_IR ? fault : NULL);
+         stage = outcome.stage;
+     }
++    if (stage == CHECK_TIER1_COMPILED && lane->layout_profile != NULL)
++    {
++        const uint8_t* hot = check_tier1_profile_hot(lane->layout_profile, lane->layout_name, ir);
++        if (hot != NULL)
++        {
++            const IrOptimizeOptions options = {
++                .passes = BUSTER_IR_OPTIMIZE_LAYOUT,
++                .layout_hot = hot,
++            };
++            const IrCheck check = ir_optimize_verified_path(ir, &lane->steps[2], &lane->steps[3], scratch, options, &revision, &profiled, &analysis, true, &analysis.cfg);
++            ir = check.error == IR_OK ? &profiled.function : ir;
++            outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, fault);
++            stage = outcome.stage;
++        }
++    }
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+         // The optimizer's rewrite owns all supported columns, including labels, calls and ABI side tables. Lowered,
+@@ -1245,6 +1306,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+         stage = outcome.stage;
+     }
+     Tier1EmitResult emitted = { 0 };
++    const uint32_t map_blocks = stage == CHECK_TIER1_COMPILED && lane->layout_map && ir->block_count >= 2 ? ir->block_count : 0;
+     if (stage == CHECK_TIER1_COMPILED)
+     {
+         Tier1EmitDiagnostic diagnostic = { 0 };
+@@ -1265,6 +1327,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             .dominators = &analysis.dominators,
+             .certify = certify,
+             .sources = sources,
++            .layout_map = map_blocks != 0,
+         };
+         uint32_t node = BUSTER_IR_NONE;
+         Tier1EmitError error = tier1_emit_function_cfg(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+@@ -1321,7 +1384,8 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+     // Each label's first record, where the emission defines its symbol (#789). The asm bodies' labels follow the C
+     // labels, so one contiguous span protects both sets during post-allocation scheduling (#2351).
+     const uint64_t label_count = (uint64_t)emitted.label_count + emitted.asm_label_count;
+-    uint32_t* labels = stage == CHECK_TIER1_COMPILED && label_count <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, label_count + 1) : 0;
++    const uint64_t layout_labels = label_count + map_blocks;
++    uint32_t* labels = stage == CHECK_TIER1_COMPILED && layout_labels <= UINT32_MAX ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, layout_labels + 1) : 0;
+     uint32_t* asm_names = stage == CHECK_TIER1_COMPILED && emitted.asm_label_count != 0 ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, emitted.asm_label_count) : 0;
+     // Its frame's events (#1056); with -g, source/storage ranges are published only after final record scheduling.
+     EmissionFrameEvent* frames = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, EmissionFrameEvent, (uint64_t)emitted.frame_event_count + 1) : 0;
+@@ -1362,6 +1426,13 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             memcpy(labels + emitted.label_count, emitted.asm_label_records, (uint64_t)emitted.asm_label_count * sizeof(uint32_t));
+             memcpy(asm_names, emitted.asm_label_names, (uint64_t)emitted.asm_label_count * sizeof(uint32_t));
+         }
++        uint32_t* layout_records = map_blocks != 0 ? labels + label_count : NULL;
++        if (layout_records != NULL)
++        {
++            const uint32_t added = emitted.cfg_input.block_count - map_blocks;
++            memcpy(layout_records, emitted.block_records + added, ((uint64_t)map_blocks + 1) * sizeof(uint32_t));
++            layout_records[0] = 0;
++        }
+         *counts = (CheckTier1Counts){
+             .records = selected->count,
+             .spill_stores = emitted.spill_stores,
+@@ -1421,7 +1492,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+                 .references = references,
+                 .reference_count = emitted.reference_count,
+                 .labels = labels,
+-                .label_count = (uint32_t)label_count,
++                .label_count = (uint32_t)layout_labels,
+                 .frames = frames,
+                 .frame_count = emitted.frame_event_count,
+                 .anchors = anchors,
+@@ -1464,6 +1535,9 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             .source_count = debug.source_count,
+             .source_inlines = debug.inlines,
+             .source_inline_count = debug.inline_count,
++            .layout_records = layout_records,
++            .layout_signature = map_blocks != 0 ? check_tier1_profile_signature(ir) : 0,
++            .layout_count = map_blocks,
+             .frames = emitted.frame_event_count != 0 ? frames : 0,
+             .frame_count = emitted.frame_event_count,
+             .frame_status = EMITTED_FRAME_DESCRIBED,
+diff --git a/src/buster/compiler/c_check_tier1_profile.c b/src/buster/compiler/c_check_tier1_profile.c
+new file mode 100644
+index 000000000..bf9a1faf6
+--- /dev/null
++++ b/src/buster/compiler/c_check_tier1_profile.c
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++//
++// Tier 1 layout training (#3908). The command loads an immutable table shared by
++// its unit and function lanes. The fingerprint describes the ordered, optimized
++// IR that both the training build and the profile user see before relayout.
++
++typedef struct CheckTier1ProfileRow CheckTier1ProfileRow;
++struct CheckTier1ProfileRow
++{
++    const char* name;
++    uint64_t signature;
++    uint32_t blocks;
++    const uint8_t* hot;
++};
++
++typedef struct CheckTier1Profile CheckTier1Profile;
++struct CheckTier1Profile
++{
++    CheckTier1ProfileRow* rows;
++    uint32_t count;
++};
++
++static char* check_tier1_profile_token(char** cursor)
++{
++    char* word = *cursor + strspn(*cursor, " \t\r\n");
++    char* end = word + strcspn(word, " \t\r\n");
++    if (*end != 0)
++    {
++        *end++ = 0;
++    }
++    *cursor = end;
++    return word;
++}
++
++static bool check_tier1_profile_number(char** cursor, uint32_t base, uint64_t* value)
++{
++    const char* word = check_tier1_profile_token(cursor);
++    uint64_t number = 0;
++    bool valid = *word != 0 && (base == 10 || strlen(word) == 16);
++    for (; valid && *word != 0; word += 1)
++    {
++        const uint32_t digit = *word >= 'a' ? (uint32_t)(*word - 'a') + 10 : (uint32_t)(*word - '0');
++        const bool spelling = (*word >= '0' && *word <= '9') || (base == 16 && *word >= 'a' && *word <= 'f');
++        valid = spelling && number <= (UINT64_MAX - digit) / base;
++        if (valid)
++        {
++            number = number * base + digit;
++        }
++    }
++    *value = number;
++    return valid;
++}
++
++static int check_tier1_profile_row_order(const void* left, const void* right)
++{
++    const CheckTier1ProfileRow* a = left;
++    const CheckTier1ProfileRow* b = right;
++    const int order = strcmp(a->name, b->name);
++    return order != 0 ? order : (a->signature > b->signature) - (a->signature < b->signature);
++}
++
++static bool check_tier1_profile_load(Arena* arena, const char* path, CheckTier1Profile* profile)
++{
++    FILE* file = fopen(path, "r");
++    char* line = NULL;
++    size_t capacity = 0;
++    ssize_t length = file != NULL ? getline(&line, &capacity, file) : -1;
++    char* cursor = line;
++    uint64_t rows = 0;
++    bool valid = length > 0 && memchr(line, 0, (size_t)length) == NULL &&
++                 strcmp(check_tier1_profile_token(&cursor), "buster-tier1-layout-v1") == 0 &&
++                 check_tier1_profile_number(&cursor, 10, &rows) && rows <= UINT32_MAX && *check_tier1_profile_token(&cursor) == 0;
++    CheckTier1ProfileRow* table = valid && rows != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, CheckTier1ProfileRow, rows) : NULL;
++    valid = valid && (rows == 0 || table != NULL);
++    for (uint32_t row = 0; valid && row < rows; row += 1)
++    {
++        length = getline(&line, &capacity, file);
++        cursor = line;
++        valid = length > 0 && memchr(line, 0, (size_t)length) == NULL;
++        const char* name = valid ? check_tier1_profile_token(&cursor) : "";
++        uint64_t signature = 0;
++        uint64_t minimum = 0;
++        uint64_t blocks = 0;
++        valid = valid && *name != 0 && check_tier1_profile_number(&cursor, 16, &signature) &&
++                check_tier1_profile_number(&cursor, 10, &minimum) && minimum != 0 &&
++                check_tier1_profile_number(&cursor, 10, &blocks) && blocks >= 2 && blocks <= UINT32_MAX && blocks <= (uint64_t)length / 2;
++        const uint64_t name_bytes = strlen(name) + 1;
++        char* stored_name = valid ? arena_push(arena, name_bytes, 1) : NULL;
++        uint8_t* hot = valid ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (blocks + 7) / 8) : NULL;
++        valid = valid && stored_name != NULL && hot != NULL;
++        uint32_t warm = 0;
++        if (valid)
++        {
++            const __m512i threshold = _mm512_set1_epi64((long long)minimum);
++            memcpy(stored_name, name, name_bytes);
++            for (uint64_t first = 0; valid && first < blocks; first += 8)
++            {
++                uint64_t weights[8] = { 0 };
++                const uint32_t count = blocks - first < 8 ? (uint32_t)(blocks - first) : 8;
++                for (uint32_t lane = 0; valid && lane < count; lane += 1)
++                {
++                    valid = check_tier1_profile_number(&cursor, 10, &weights[lane]);
++                }
++                const uint8_t mask = _mm512_cmpge_epu64_mask(_mm512_loadu_si512(weights), threshold);
++                hot[first / 8] = mask;
++                warm += (uint32_t)__builtin_popcount(mask);
++            }
++            valid = valid && *check_tier1_profile_token(&cursor) == 0;
++            table[row] = (CheckTier1ProfileRow){
++                .name = stored_name,
++                .signature = signature,
++                .blocks = (uint32_t)blocks,
++                .hot = warm != 0 && warm != blocks ? hot : NULL,
++            };
++        }
++    }
++    valid = valid && fgetc(file) == EOF && !ferror(file);
++    if (valid && rows > 1)
++    {
++        qsort(table, (size_t)rows, sizeof(*table), check_tier1_profile_row_order);
++        for (uint32_t row = 1; valid && row < rows; row += 1)
++        {
++            valid = check_tier1_profile_row_order(table + row - 1, table + row) != 0;
++        }
++    }
++    if (file != NULL && fclose(file) != 0)
++    {
++        valid = false;
++    }
++    free(line);
++    if (valid)
++    {
++        *profile = (CheckTier1Profile){ .rows = table, .count = (uint32_t)rows };
++    }
++    return valid;
++}
++
++static int check_tier1_profile_name_order(String8 name, const char* candidate)
++{
++    const size_t length = strlen(candidate);
++    const size_t shared = name.length < length ? (size_t)name.length : length;
++    const int order = shared == 0 ? 0 : memcmp(name.pointer, candidate, shared);
++    return order != 0 ? order : (name.length > length) - (name.length < length);
++}
++
++static uint32_t check_tier1_profile_first(const CheckTier1Profile* profile, String8 name)
++{
++    uint32_t first = 0;
++    uint32_t past = profile != NULL && name.length != 0 ? profile->count : 0;
++    while (first < past)
++    {
++        const uint32_t middle = first + (past - first) / 2;
++        if (check_tier1_profile_name_order(name, profile->rows[middle].name) > 0)
++        {
++            first = middle + 1;
++        }
++        else
++        {
++            past = middle;
++        }
++    }
++    return first;
++}
+diff --git a/src/buster/compiler/c_checker_driver.c b/src/buster/compiler/c_checker_driver.c
+index 2e5998913..cc41a167d 100644
+--- a/src/buster/compiler/c_checker_driver.c
++++ b/src/buster/compiler/c_checker_driver.c
+@@ -14352,6 +14352,8 @@ struct CheckDriverCommand
+     CheckTier1Report* tier1_report;
+     FILE* tier1_refusals;
+     FILE* tier1_function_sizes;
++    const CheckTier1Profile* tier1_layout_profile;
++    const char* tier1_layout_map;
+     // The report its units' emissions sum their helper plans into, atomically (#1059's --helper-report), null without the
+     // option, when no unit makes its report; and --helper-forms' families, whose operations take their helpers
+     // (CheckProgramOptions.helper_forms).
+@@ -17707,6 +17709,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+     // --tier1-report prints how many each tier compiled and why Tier 1 refused the others, and --tier1-refusals each
+     // function Tier 0 compiled with the step that refused it, on standard error; --tier1-no-rematerialize compiles Tier
+     // 1's functions spilling the values it would recompute (#178's comparison: the report's spills and frames).
++    const char* tier1_layout_path = NULL;
++    CheckTier1Profile tier1_layout_profile = { 0 };
+     bool tier1_report = false;
+     bool tier1_gvn = false;
+     bool tier1_schedule_seen = false;
+@@ -17934,6 +17938,15 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+         {
+             tier1_report = true;
+         }
++        else if (match.joined == C_OPTION_TIER1_LAYOUT_MAP_EQ)
++        {
++            lanes->tier1_layout_map = arguments[i] + sizeof("--tier1-layout-map=") - 1;
++            lanes->tier1_layout_output = stderr;
++        }
++        else if (match.joined == C_OPTION_TIER1_LAYOUT_PROFILE_EQ)
++        {
++            tier1_layout_path = arguments[i] + sizeof("--tier1-layout-profile=") - 1;
++        }
+         else if (match.exact == C_OPTION_TIER1_FUNCTION_SIZES)
+         {
+             lanes->tier1_function_sizes = stderr;
+@@ -18329,10 +18342,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+     // Resolve the remaining request refusals before the archive probe or any source stream is opened: PIC/PIE,
+     // instrumentation, ABI layouts and the language/target. The Tier 1 combination check has no source dependency.
+     const CheckRequestRefusal refusal = parsed ? check_request_refusal(&request, &options, request_code) : codegen;
++    const bool layout_map = lanes->tier1_layout_map != NULL;
++    const bool layout_use = tier1_layout_path != NULL;
++    const bool invalid_layout = (layout_map || layout_use) && (!lanes->tier1 || !(emit_object || link) ||
++                                (layout_map && (link || emit_assembly || *lanes->tier1_layout_map == 0 || layout_use)));
+     const bool invalid_tier1 = !lanes->tier1 && (lanes->tier1_strict || tier1_report || lanes->tier1_refusals != NULL || lanes->tier1_no_rematerialize ||
+                                                tier1_gvn || lanes->tier1_no_lifetimes || lanes->tier1_no_inline || lanes->tier1_no_hold || tier1_schedule_seen || tier1_passes_seen);
+     const bool libraries_ready = !parsed || refusal.error != CHECK_REQUEST_ACCEPTED || !link || mixed_inputs || libraries.count == 0 ||
+-                                 worker_budget.dry_run || invalid_tier1 || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
++                                 worker_budget.dry_run || invalid_tier1 || invalid_layout || check_driver_named_archives(&libraries, runtime_kind, &arena, &mixed_inputs);
+     if (parsed && libraries_ready && stdin_count != 0)
+     {
+         parsed = driver_read_stdin(&arena, &options.stdin_source);
+@@ -18424,6 +18441,9 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+     uint64_t default_path_counts[CHECK_DEFAULT_PATH_COUNTS] = { 0 };
+     const char* default_path_log = getenv("BUSTER_TEST_DEFAULT_PATH_LOG");
+     const bool default_path_checked = default_path_log != NULL && default_path_log[0] != 0;
++    const bool layout_ready = !layout_use || !parsed || invalid_layout || worker_budget.dry_run ||
++                              check_tier1_profile_load(&arena, tier1_layout_path, &tier1_layout_profile);
++    lanes->tier1_layout_profile = tier1_layout_profile.count != 0 ? &tier1_layout_profile : NULL;
+     const CheckDriverCommand command = {
+         .options = options,
+         .default_path_counts = default_path_checked ? default_path_counts : NULL,
+@@ -18482,6 +18502,8 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+         .tier1_report = &lanes->tier1_report,
+         .tier1_refusals = lanes->tier1_refusals,
+         .tier1_function_sizes = lanes->tier1_function_sizes,
++        .tier1_layout_profile = lanes->tier1_layout_profile,
++        .tier1_layout_map = lanes->tier1_layout_map,
+         .helper_report = helper_report ? &lanes->helper_report : NULL,
+         .helper_forms = lanes->helper_forms,
+         .deferred_lowering = lanes->deferred_lowering,
+@@ -18521,7 +18543,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+     else if (!parsed)
+     {
+         fprintf(stderr, "usage: compiler [check] [--scalar] [--verify] [--check-transitions] [--node-window | --node-window-assignments | --node-window-constants] [--node-bodies] [--dump-typed] [--dump-static] [-flazy-system-headers] [--deferred-bodies | --no-deferred-bodies] [--attested=on|verify|off] [--attested-memo=DIRECTORY] [--root-image=on|off] [--lower-all] [--poison-arenas] [--shared-parts] [--units-memory=BYTES] [--lanes N] [--lane-cpus LIST] "
+-                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
++                        "[--worker-budget N] [--time-stages] [--id-order N] [--tier1 [--tier1-strict] [--tier1-report] [--tier1-refusals] [--tier1-function-sizes] [--tier1-no-rematerialize] [--tier1-gvn] [--tier1-no-lifetimes] [--tier1-schedule=none|post|pre] [--tier1-passes=LIST] [--tier1-layout-profile=FILE | --tier1-layout-map=NAME]] [--helper-report] [--helper-forms=LIST] [-fsyntax-only | -c | -S] [-o file] [-lNAME] [-LDIR] [preprocessor options] file.c...\n");
+         fprintf(stderr, "note: -O flags set preprocessor optimization macros but do not select Tier 1; Tier 0 is the default, and --tier1 opts into Tier 1 (with per-function Tier 0 fallback)\n");
+     }
+     // The rest of the request's refusals (check_request_refusal), before any source, worker session or output is
+@@ -18546,6 +18568,14 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+         // What -S doesn't print yet (#1362's later stages), before any source is read.
+         fprintf(stderr, "error: -S takes C sources alone, without assembly or linker inputs\n");
+     }
++    else if (invalid_layout)
++    {
++        fprintf(stderr, "error: --tier1-layout-profile= needs --tier1 code generation, and --tier1-layout-map=NAME needs a separate --tier1 -c build\n");
++    }
++    else if (!layout_ready)
++    {
++        fprintf(stderr, "error: cannot read Tier 1 layout profile '%s'\n", tier1_layout_path);
++    }
+     else if (invalid_tier1)
+     {
+         fprintf(stderr, "error: %s needs --tier1\n", lanes->tier1_strict ? "--tier1-strict" : lanes->tier1_function_sizes != NULL ? "--tier1-function-sizes" :
+diff --git a/src/buster/compiler/c_checker_units.c b/src/buster/compiler/c_checker_units.c
+index 155a29b0c..e8f516e51 100644
+--- a/src/buster/compiler/c_checker_units.c
++++ b/src/buster/compiler/c_checker_units.c
+@@ -2334,6 +2334,9 @@ static void check_units_lane_functions(const CheckUnitsRun* run, CheckUnitsLane*
+         .tier1_passes = command->tier1_passes,
+         .tier1_refusals = command->tier1_refusals != NULL ? errors : NULL,
+         .tier1_function_sizes = command->tier1_function_sizes != NULL ? errors : NULL,
++        .tier1_layout_profile = command->tier1_layout_profile,
++        .tier1_layout_map = command->tier1_layout_map,
++        .tier1_layout_output = command->tier1_layout_map != NULL ? errors : NULL,
+         .helper_reporting = command->helper_report != NULL,
+         .units_lane = lane,
+         .helper_forms = command->helper_forms,
+diff --git a/src/buster/compiler/c_option_table.c b/src/buster/compiler/c_option_table.c
+index 0a1525b86..3ebcc2322 100644
+--- a/src/buster/compiler/c_option_table.c
++++ b/src/buster/compiler/c_option_table.c
+@@ -81,6 +81,8 @@
+     ENTRY(TIER1, "--tier1") \
+     ENTRY(TIER1_FUNCTION_SIZES, "--tier1-function-sizes") \
+     ENTRY(TIER1_GVN, "--tier1-gvn") \
++    ENTRY(TIER1_LAYOUT_MAP_EQ, "--tier1-layout-map=") \
++    ENTRY(TIER1_LAYOUT_PROFILE_EQ, "--tier1-layout-profile=") \
+     ENTRY(TIER1_NO_HOLD, "--tier1-no-hold") \
+     ENTRY(TIER1_NO_INLINE, "--tier1-no-inline") \
+     ENTRY(TIER1_NO_LIFETIMES, "--tier1-no-lifetimes") \
+diff --git a/src/buster/compiler/emitted_code.c b/src/buster/compiler/emitted_code.c
+index 217fec4ea..6a80ee897 100644
+--- a/src/buster/compiler/emitted_code.c
++++ b/src/buster/compiler/emitted_code.c
+@@ -129,6 +129,9 @@ struct EmittedCode
+     uint32_t source_count;
+     const EmittedInline* source_inlines;
+     uint32_t source_inline_count;
++    const uint32_t* layout_records;
++    uint64_t layout_signature;
++    uint32_t layout_count;
+     const EmissionFrameEvent* frames;
+     uint32_t frame_count;
+     uint8_t frame_status;
+diff --git a/src/buster/compiler/ir_optimize.c b/src/buster/compiler/ir_optimize.c
+index ac2818b30..ebd55d4dd 100644
+--- a/src/buster/compiler/ir_optimize.c
++++ b/src/buster/compiler/ir_optimize.c
+@@ -40,6 +40,7 @@ typedef struct IrOptimizeOptions IrOptimizeOptions;
+ struct IrOptimizeOptions
+ {
+     uint32_t passes;
++    const uint8_t* layout_hot;
+ };
+ 
+ typedef struct IrOptimizeResult IrOptimizeResult;
+@@ -1895,7 +1896,7 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork*
+     if (error == IR_OK && (options.passes & BUSTER_IR_OPTIMIZE_LAYOUT) != 0)
+     {
+         order = ir_allocate(scratch, f->block_count, sizeof(uint32_t), &ok);
+-        error = ok ? ir_optimize_layout_order(work, threads, scratch, order, &order_count) : IR_ERROR_MEMORY;
++        error = ok ? ir_optimize_layout_order(work, threads, options.layout_hot, scratch, order, &order_count) : IR_ERROR_MEMORY;
+     }
+     IrSizes sizes = ir_optimize_metadata_sizes(f);
+     for (uint32_t i = 0; error == IR_OK && i < f->instruction_count; i += 1)
+diff --git a/src/buster/compiler/ir_optimize_layout.c b/src/buster/compiler/ir_optimize_layout.c
+index 9c71bd771..55d2d1f73 100644
+--- a/src/buster/compiler/ir_optimize_layout.c
++++ b/src/buster/compiler/ir_optimize_layout.c
+@@ -9,7 +9,8 @@
+ // fall-through. Existing physical adjacency breaks ties before the original source id. Conditional edges only join
+ // free ends/heads. Each node then has at most one predecessor and successor, so cycles can be found in one walk and
+ // cut at their weakest edge. An ordinary while loop keeps latch -> header and cuts header -> body: its initial jump
+-// remains, while the latch falls into the test on every iteration. This is a structural heuristic, not a profile.
++// remains, while the latch falls into the test on every iteration. A profile restricts links to equally hot blocks
++// and places hot chains before cold chains, after the entry chain.
+ //
+ // The edges are ranked sixteen at a time from staged columns; target conflicts and chain walks are a scalar consumer.
+ // Each CFG edge and block is read a bounded number of times, with O(blocks + edges) work and 10 bytes/block of
+@@ -47,7 +48,12 @@ static void ir_optimize_layout_ranks(const IrOptimizeLayoutBatch* batch, uint32_
+     _mm512_mask_storeu_epi32(ranks, valid, priority);
+ }
+ 
+-static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32_t* threads, Arena* scratch, uint32_t* order, uint32_t* order_count)
++static bool ir_optimize_layout_hot(const uint8_t* hot, uint32_t block)
++{
++    return hot != NULL && ((hot[block / 8] >> (block % 8)) & 1u) != 0;
++}
++
++static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32_t* threads, const uint8_t* hot, Arena* scratch, uint32_t* order, uint32_t* order_count)
+ {
+     const IrFunction* function = work->function;
+     const uint32_t blocks = function->block_count;
+@@ -105,7 +111,8 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+                     }
+                 }
+             }
+-            const bool candidate = live == 1 && target != 0 && target != block && reachable[target] != 0 && threads[target] == target;
++            const bool candidate = live == 1 && target != 0 && target != block && reachable[target] != 0 && threads[target] == target &&
++                                   ir_optimize_layout_hot(hot, block) == ir_optimize_layout_hot(hot, target);
+             if (candidate)
+             {
+                 next[block] = target;
+@@ -163,7 +170,8 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+             for (uint32_t choice = 0; next[block] == BUSTER_IR_NONE && choice < 2; choice += 1)
+             {
+                 const uint32_t target = targets[choice];
+-                if (target != 0 && target != block && reachable[target] != 0 && threads[target] == target && previous[target] == BUSTER_IR_NONE)
++                if (target != 0 && target != block && reachable[target] != 0 && threads[target] == target && previous[target] == BUSTER_IR_NONE &&
++                    ir_optimize_layout_hot(hot, block) == ir_optimize_layout_hot(hot, target))
+                 {
+                     next[block] = target;
+                     previous[target] = block;
+@@ -199,13 +207,18 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+         }
+     }
+     uint32_t placed = 0;
+-    for (uint32_t block = 0; error == IR_OK && block < blocks; block += 1)
++    const uint32_t groups = hot != NULL ? 2 : 1;
++    for (uint32_t group = 0; error == IR_OK && group < groups; group += 1)
+     {
+-        if (reachable[block] != 0 && threads[block] == block && previous[block] == BUSTER_IR_NONE)
++        for (uint32_t block = 0; block < blocks; block += 1)
+         {
+-            for (uint32_t current = block; current != BUSTER_IR_NONE; current = next[current])
++            const bool grouped = block == 0 ? group == 0 : hot == NULL || ir_optimize_layout_hot(hot, block) == (group == 0);
++            if (grouped && reachable[block] != 0 && threads[block] == block && previous[block] == BUSTER_IR_NONE)
+             {
+-                order[placed++] = current;
++                for (uint32_t current = block; current != BUSTER_IR_NONE; current = next[current])
++                {
++                    order[placed++] = current;
++                }
+             }
+         }
+     }
+diff --git a/src/buster/compiler/ir_optimize_layout_test.c b/src/buster/compiler/ir_optimize_layout_test.c
+index 5792b67b3..245a6bf0f 100644
+--- a/src/buster/compiler/ir_optimize_layout_test.c
++++ b/src/buster/compiler/ir_optimize_layout_test.c
+@@ -231,6 +231,29 @@ static void ir_optimize_layout_test_loop(IrOptimizeTest* test, Arena* input, Are
+     arena_pop_to(input, 0);
+ }
+ 
++static void ir_optimize_layout_test_profile(IrOptimizeTest* test, Arena* input, Arena* output, Arena* scratch)
++{
++    IrFunction f = { 0 };
++    const bool created = ir_optimize_layout_test_chain(input, &f, 6);
++    ir_optimize_test_expect(test, created, "profiled layout fixture allocation");
++    if (created)
++    {
++        const uint8_t hot = (1u << 2) | (1u << 5);
++        const IrOptimizeOptions options = {
++            .passes = BUSTER_IR_OPTIMIZE_LAYOUT,
++            .layout_hot = &hot,
++        };
++        IrOptimizeResult result = { 0 };
++        const IrCheck check = ir_optimize(&f, output, scratch, options, &result);
++        const uint32_t labels[] = { 0, 3, 1, 5, 4, 2 };
++        const bool grouped = check.error == IR_OK && result.function.label_count == 6 &&
++                             memcmp(result.function.labels, labels, sizeof(labels)) == 0;
++        ir_optimize_test_expect(test, grouped, "layout keeps the cold entry first, then hot chains, then cold chains");
++        arena_pop_to(output, 0);
++    }
++    arena_pop_to(input, 0);
++}
++
+ static void ir_optimize_test_layout(IrOptimizeTest* test)
+ {
+     Arena input = arena_reserve(16ull << 20);
+@@ -290,6 +313,7 @@ static void ir_optimize_test_layout(IrOptimizeTest* test)
+     if (ready)
+     {
+         ir_optimize_layout_test_loop(test, &input, &vector, &scratch);
++        ir_optimize_layout_test_profile(test, &input, &vector, &scratch);
+         IrFunction f = { 0 };
+         const bool created = ir_optimize_layout_test_irreducible(&input, &f);
+         ir_optimize_test_expect(test, created, "layout irreducible fixture allocation");
+diff --git a/src/buster/compiler/tier1_emit.c b/src/buster/compiler/tier1_emit.c
+index 8fc5077ff..25ec2242e 100644
+--- a/src/buster/compiler/tier1_emit.c
++++ b/src/buster/compiler/tier1_emit.c
+@@ -121,6 +121,7 @@ struct Tier1EmitOptions
+     // Retain each record's IR origin for source/debug publication, without changing allocation or code generation.
+     // The CFG certificate also asks for origins, independently of this opt-in.
+     bool sources;
++    bool layout_map;
+     // How each symbol below `symbol_count` is reached (Tier0Function.symbol_access's BUSTER_TIER0_ACCESS_*: directly,
+     // through its GOT slot, or a thread-local's from the thread pointer, #141), for its address (IR_SYMBOL_ADDR). Null
+     // reaches every symbol directly.
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 91c829fc5..61f85d6e6 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -4531,7 +4531,7 @@ static void tier1_emit_cfg_join_rows(const Tier1EmitResult* emitted, uint32_t b,
+     }
+ }
+ 
+-static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_records_body(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, bool carries, Arena* output, Arena* scratch,
++static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_records_body(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, bool carries, bool layout_map, Arena* output, Arena* scratch,
+                                                                                          Tier1EmitResult* emitted, uint32_t* error_node)
+ {
+     const IrFunction* function = plan->function;
+@@ -4616,7 +4616,7 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
+     // The certificate of the code (#939) reads each record's origin, and each block's and stub's first record.
+     emitted->origins = ok && (certify || sources) ? ir_allocate(output, capacity + 1, 4, &ok) : 0;
+     emitted->origin_values = ok && certify ? ir_allocate(output, capacity + 1, 4, &ok) : 0;
+-    emitted->block_records = ok && certify ? ir_allocate(output, (uint64_t)blocks + 1, 4, &ok) : 0;
++    emitted->block_records = ok && (certify || layout_map) ? ir_allocate(output, (uint64_t)blocks + 1, 4, &ok) : 0;
+     emitted->stub_records = ok && certify ? ir_allocate(output, (uint64_t)input->edge_count + 1, 4, &ok) : 0;
+     const bool call_rows = emitted->prepared.call_save_mask != 0;
+     const uint64_t row_count = (uint64_t)blocks * BUSTER_TIER1_EMIT_GENERAL_REGISTERS;
+@@ -5354,10 +5354,13 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
+     {
+         tier1_emit_cfg_dispatch(&buffer, block_first, blocks, pending_branches, pending_goals, pending, emitted);
+     }
+-    if (error == TIER1_EMIT_OK && certify)
++    if (error == TIER1_EMIT_OK && emitted->block_records != NULL)
+     {
+         memcpy(emitted->block_records, block_first, (uint64_t)blocks * 4);
+         emitted->block_records[blocks] = buffer.count;
++    }
++    if (error == TIER1_EMIT_OK && certify)
++    {
+         memcpy(emitted->stub_records, stub_first, (uint64_t)input->edge_count * 4);
+     }
+     if (error == TIER1_EMIT_OK)
+@@ -5410,16 +5413,16 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
+ // every path of the other folds away. One copy that tested the option took sqlite3.c's --tier1 compile 6.0 M more user
+ // instructions than the records without the carry, and with it 35.5 M more; the two copies take 2.3 M fewer and 30.3 M
+ // more, together no larger than the one.
+-static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_plain(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
++static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_plain(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, bool layout_map, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
+                                                                              uint32_t* error_node)
+ {
+-    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, false, output, scratch, emitted, error_node);
++    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, false, layout_map, output, scratch, emitted, error_node);
+ }
+ 
+-static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_carried(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
++static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_records_carried(const Tier1SelectPlan* plan, const uint8_t* allowed_forms, bool certify, bool sources, bool layout_map, Arena* output, Arena* scratch, Tier1EmitResult* emitted,
+                                                                                uint32_t* error_node)
+ {
+-    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, true, output, scratch, emitted, error_node);
++    return tier1_emit_cfg_records_body(plan, allowed_forms, certify, sources, true, layout_map, output, scratch, emitted, error_node);
+ }
+ 
+ // Whether the speculative callee-saved preference's allocation failure must fail the function. The plain allocation
+@@ -6298,8 +6301,8 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
+     emitted->zero_upper = error == TIER1_EMIT_OK && emitted->predict_upper ? tier1_emit_cfg_upper_allocated(emitted) : emitted->zero_upper;
+     if (error == TIER1_EMIT_OK)
+     {
+-        error = options->carry ? tier1_emit_cfg_records_carried(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node) :
+-                                 tier1_emit_cfg_records_plain(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
++        error = options->carry ? tier1_emit_cfg_records_carried(plan, allowed_forms, options->certify || options->sources, options->sources, options->layout_map, output, scratch, emitted, error_node) :
++                                 tier1_emit_cfg_records_plain(plan, allowed_forms, options->certify || options->sources, options->sources, options->layout_map, output, scratch, emitted, error_node);
+     }
+     return error;
+ }
+-- 
+2.52.0
+
