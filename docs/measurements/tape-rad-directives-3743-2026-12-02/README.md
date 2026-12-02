@@ -5,7 +5,7 @@ buster#3743's ninth round, after buster#3945 (kept expansions, a plan's plain us
 1. An object-like `#define` in a system header is recorded without its line being read, as #3911 did for function-like ones (`front_define_lazy`). Its first use reads it (`front_macro_read`) and makes it simple where its body is one token.
 2. A lazy `#define`'s name is found 64 bytes a step (`front_name_end`), a directive's name by one 16-byte compare, and `front_macro_add` is inlined.
 
-The units are the frozen bundle of [tape-rad-9700x-2026-12-01](../tape-rad-9700x-2026-12-01/). Release builds for `znver5`, timed under the 9700X's lock on CPU 2, five rounds at each of eight placements ([`bp-ab.sh`](scripts/bp-ab.sh), summed by [`ab-sweep.py`](scripts/ab-sweep.py)). `n10` is `main` d23342429 with #3943's merge ([`m10.patch` and `n10.patch`](../tape-rad-kept-3743-2026-12-02/), #3945's two commits).
+The units are the frozen bundle of [tape-rad-9700x-2026-12-01](../tape-rad-9700x-2026-12-01/). Release builds for `znver5`, timed under the 9700X's lock on CPU 2, five rounds at each of eight placements ([`bp-ab.sh`](scripts/bp-ab.sh), summed by [`ab-sweep.py`](scripts/ab-sweep.py)). `n10` is `main` d23342429 with #3943 merged ([`m10.patch`](scripts/m10.patch)) and #3945's two commits ([`n10.patch`](scripts/n10.patch)).
 
 ## What the system headers hold
 
