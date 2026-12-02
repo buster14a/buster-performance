@@ -1,0 +1,580 @@
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index 2690260dd..d6bf8e9c0 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -722,8 +722,19 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents,
+         slot->kind = TAPE_IDENT;
+         slot->flags = 0;
+         idents->slot_of[id] = at;
+-        memcpy(idents->bytes + idents->bytes_used, text, length);
+-        idents->bytes[idents->bytes_used + length] = 0;
++        // A name of 63 bytes or fewer, nearly every one, with its terminating zero as one store of 64 bytes (zeros past
++        // it, where the next name goes), where the bytes have that room: a call of memcpy for some 13 bytes cost three
++        // times the copy (#3743, a system header's thousands of new names).
++        uint8_t* const to = idents->bytes + idents->bytes_used;
++        if (length < 64u && (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity)
++        {
++            _mm512_storeu_si512(to, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
++        }
++        else
++        {
++            memcpy(to, text, length);
++            to[length] = 0;
++        }
+         idents->bytes_used += length + 1u;
+         if (id >= idents->limit && !tape_idents_grow(idents))
+         {
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 1d5519334..2c80c231c 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -3303,9 +3303,10 @@ static uint32_t front_macro_use(TapeFront* F, uint32_t id)
+ // nothing in it can be what the front or clang says something of: a name of ASCII letters, digits and underscores, a
+ // `(` right after it, parameters that are distinct such names (no `...`), and a body of such names, numbers, white
+ // space, spliced lines' ends and the punctuators `()[]{},;+-*<>=!&|^~.:?`. No `#` (a # or ## to check), no `%` (`%:`
+-// is one), no `/` (a comment), no quote, no other backslash, no byte past ASCII, no `$`, no `__VA_`, and a newline at
+-// its end. And the name must be no macro yet (a redefinition is compared now) and not `defined`. A number that the
+-// front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
++// is one), no `/` but a block comment's that closes on the line (front_lazy_line_end), no quote, no other backslash, no
++// byte past ASCII, no `$`, no `__VA_`, and a newline at its end. And the name must be no macro yet (a redefinition is
++// compared now) or a lazy one not read yet (whose line the new one replaces unread), and not `defined`. A number that
++// the front doesn't take leaves the unit where the macro is used, and not at all if it isn't: clang says nothing of an
+ // unused body's numbers either.
+ // The bytes a lazy macro's line may have (front_define_lazy): ASCII letters, digits and underscores, a space or a
+ // tab, and the punctuators `()[]{},;+-*<>=!&|^~.:?`. A backslash and a newline are looked at apart.
+@@ -3320,9 +3321,45 @@ static const uint8_t front_lazy_bytes[128] __attribute__((aligned(64))) = {
+     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0,
+ };
+ 
++// Where a block comment that opens at `at` (its `/*`) ends, the byte past its `*/`, where it closes before its line's
++// newline and holds only printable ASCII bytes and tabs, and no `/*` (clang says something of that, -Wcomment): NULL
++// otherwise. 64 bytes a step (a text's padding is zeros, which end it).
++static const uint8_t* front_lazy_comment_end(const uint8_t* at)
++{
++    const uint8_t* q = at + 2;
++    const uint8_t* result = NULL;
++    bool scanning = true;
++    while (scanning)
++    {
++        const __m512i v0 = _mm512_loadu_si512(q);
++        const __m512i v1 = _mm512_loadu_si512(q + 1);
++        const uint64_t star0 = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('*'));
++        const uint64_t slash0 = _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('/'));
++        const uint64_t star1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('*'));
++        const uint64_t slash1 = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('/'));
++        const uint64_t printable = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v0, _mm512_set1_epi8(0x20)), _mm512_set1_epi8(0x5f)) | _mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8('\t'));
++        const uint64_t closes = star0 & slash1;
++        const uint64_t stops = closes | (slash0 & star1) | ~printable;
++        if (stops == 0)
++        {
++            q += 64;
++        }
++        else
++        {
++            const uint32_t at_stop = (uint32_t)_tzcnt_u64(stops);
++            result = ((closes >> at_stop) & 1u) != 0 ? q + at_stop + 2u : NULL;
++            scanning = false;
++        }
++    }
++    return result;
++}
++
+ // Where a lazy macro's line ends, from `p`: its first newline that no backslash splices. NULL where a byte before it
+ // is none of front_lazy_bytes, a backslash isn't a newline's, or `__VA_` is: 64 bytes a step. (A text's padding is
+-// zeros, which end the scan; the loads past a block read into it.)
++// zeros, which end the scan; the loads past a block read into it.) A block comment that closes on the line is passed
++// (front_lazy_comment_end), and the scan goes on after it: a system header's constants have one after their value
++// (glibc's elf.h, 3,102 #defines, and X11's keysymdef.h, 2,105: `#define XK_BackSpace 0xff08 /* Back space */`), and
++// each was read where it stood (#3743).
+ static const uint8_t* front_lazy_line_end(const uint8_t* p)
+ {
+     const __m512i table_low = _mm512_load_si512(front_lazy_bytes);
+@@ -3347,9 +3384,16 @@ static const uint8_t* front_lazy_line_end(const uint8_t* p)
+         const uint64_t ends = newline & ~((splices << 1) | spliced);
+         const uint64_t bad = (~allowed & ~newline & ~backslash) | (backslash & ~before_newline) | va;
+         const uint64_t first = _blsmsk_u64(ends);
+-        if ((bad & first & ~ends) != 0)
++        const uint64_t stop = bad & first & ~ends;
++        if (stop != 0)
+         {
+-            scanning = false;
++            // The first byte the line can't have, but a comment's `/*`: the scan goes on past the comment, whose `*/`
++            // no splice stands before.
++            const uint8_t* const at = p + _tzcnt_u64(stop);
++            const uint8_t* const after = at[0] == '/' && at[1] == '*' ? front_lazy_comment_end(at) : NULL;
++            scanning = after != NULL;
++            p = after;
++            spliced = 0;
+         }
+         else if (ends != 0)
+         {
+@@ -3455,7 +3499,16 @@ static bool front_define_lazy(TapeFront* F, FrontCursor* cursor)
+     q = line_end;
+     const TapeSlot* const slot = ok ? tape_intern_slot(&F->tape->idents, name, name_length) : NULL;
+     const uint32_t id = slot != NULL ? slot->id : 0;
+-    ok = id != 0 && id != F->id_defined && front_macro_of(F, id) == 0;
++    // A name that is a lazy macro already, never read, is defined again: clang compares no definitions in a system
++    // header (the new one stands, quietly), so the new line replaces the old one unread, as lazily (#3743: X11's
++    // keysymdef.h, which has no guard, defines its 2,000 keys again where the RAD Debugger's units include it twice,
++    // and each read the line it replaced to compare it).
++    const uint32_t existing = id != 0 ? front_macro_of(F, id) : 0;
++    ok = id != 0 && id != F->id_defined && (existing == 0 || (F->macros[existing].flags & BUSTER_FRONT_MACRO_LAZY) != 0);
++    if (ok && existing != 0)
++    {
++        front_undefine(F, id);
++    }
+     if (ok)
+     {
+         const FrontMacro macro = { .body = (uint32_t)(cursor->cur - F->text), .parameters = F->files[F->file_depth - 1u].info, .flags = (uint8_t)((function ? BUSTER_FRONT_MACRO_FUNCTION : 0u) | BUSTER_FRONT_MACRO_LAZY) };
+@@ -3860,7 +3913,7 @@ static inline bool front_kind_is_marker(uint32_t kind)
+ }
+ 
+ // Two tokens pasted (##): their spellings side by side, lexed again; it must make one token.
+-static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
++static bool front_paste_spellings(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
+ {
+     const uint32_t left_length = front_spelling_length(F, left->spell);
+     const uint32_t right_length = front_spelling_length(F, right->spell);
+@@ -3911,6 +3964,51 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
+     return ok;
+ }
+ 
++// Two names pasted, the commonest paste (an X-macro list's `E_##NAME`, #3743): each name's spelling is its text in the
++// identifier table (the lexer interns a name's bytes as written, and leaves where a splice is inside one), so the
++// lengths and the bytes are read there rather than found in the text a byte at a time; and the result, all of it a
++// name's bytes, is a name for the table to find (front_paste_spellings' first way). Each name, of 63 bytes or fewer,
++// is one store of 64 bytes, zeros past it: the scratch has BUSTER_FRONT_TEXT_PAD zero bytes past what it gives, and
++// a spelling ends at the zeros after it.
++static bool front_paste_names(TapeFront* F, const TapeSlot* left_slot, const TapeSlot* right_slot, uint8_t flags, FrontTok* result)
++{
++    const TapeIdents* const idents = &F->tape->idents;
++    const uint32_t left_length = left_slot->length;
++    const uint32_t right_length = right_slot->length;
++    const uint8_t* const left_bytes = idents->bytes + left_slot->text;
++    const uint8_t* const right_bytes = idents->bytes + right_slot->text;
++    uint8_t* const at = front_scratch(F, left_length + right_length);
++    bool ok = at != NULL;
++    if (ok)
++    {
++        _mm512_storeu_si512(at, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), left_length), left_bytes));
++        _mm512_storeu_si512(at + left_length, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), right_length), right_bytes));
++        uint8_t kind = 0;
++        uint32_t data = 0;
++        ok = front_line_word(F, at, left_length + right_length, &kind, &data);
++        if (ok)
++        {
++            *result = (FrontTok){ .data = data, .spell = (uint32_t)(at - F->text), .kind = kind, .flags = flags };
++        }
++        else
++        {
++            front_bail(F, "the identifier table is full");
++        }
++    }
++    return ok;
++}
++
++// Two tokens pasted (##): two names by their table's text (front_paste_names), anything else by its spellings.
++static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
++{
++    const TapeIdents* const idents = &F->tape->idents;
++    const bool names = front_kind_is_name(left->kind) && front_kind_is_name(right->kind) && left->data != 0 && right->data != 0;
++    const TapeSlot* const left_slot = names ? idents->slots + idents->slot_of[left->data] : NULL;
++    const TapeSlot* const right_slot = names ? idents->slots + idents->slot_of[right->data] : NULL;
++    const bool short_names = names && left_slot->length < 64u && right_slot->length < 64u;
++    return short_names ? front_paste_names(F, left_slot, right_slot, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
++}
++
+ // The line `offset` is on in the file being read (the main file's line 1 is its first).
+ static uint32_t front_line_of(TapeFront* F, uint32_t offset)
+ {
+@@ -5398,6 +5496,21 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
+     return directive;
+ }
+ 
++// After a #define's line, the next line's own `#define`, at its first byte and followed by a space or a tab: true with
++// the cursor past `define`, where front_directive_name leaves it, or false with the cursor unchanged (the next line is
++// anything else, or starts with white space, or the file ends): the segment's loop looks at it then. The cursor is at
++// the line's newline (a line read lazily) or past it. (A file's text is padded past its end, so its 8 bytes can be
++// read.)
++static inline __attribute__((always_inline)) bool front_define_next(FrontCursor* cursor)
++{
++    const uint8_t* const q = cursor->cur + (*cursor->cur == '\n' ? 1u : 0u);
++    uint64_t word = 0;
++    memcpy(&word, q, sizeof(word));
++    const bool next = q < cursor->end && q[-1] == '\n' && (word == UINT64_C(0x20656e6966656423) || word == UINT64_C(0x09656e6966656423));
++    cursor->cur = next ? q + 7u : cursor->cur;
++    return next;
++}
++
+ // The rest of a directive's line, which must hold no token (a comment may be there).
+ static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
+ {
+@@ -6431,16 +6544,25 @@ static void front_directive(TapeFront* F, bool inside)
+         }
+         case FRONT_DIRECTIVE_DEFINE:
+         {
+-            if (inside)
+-            {
+-                front_bail(F, "a #define between a macro's arguments");
+-            }
+-            else if (front_define_lazy(F, cursor))
++            // A run of #define lines, each next one found here (front_define_next) rather than by the segment's loop,
++            // the directive's name and its dispatch between every two: a system header's thousands of constants, of
++            // which those three were a quarter of each line's instructions (#3743). (The guard's state needs nothing
++            // past the run's first: it left it open or none.)
++            bool next = true;
++            while (next)
+             {
+-            }
+-            else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
+-            {
+-                front_define(F);
++                if (inside)
++                {
++                    front_bail(F, "a #define between a macro's arguments");
++                }
++                else if (front_define_lazy(F, cursor))
++                {
++                }
++                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
++                {
++                    front_define(F);
++                }
++                next = !F->bailed && front_define_next(cursor);
+             }
+             break;
+         }
+@@ -7949,16 +8071,11 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
+     const uint8_t* const plan_kinds = F->cache_kinds + first;
+     const uint32_t* const plan_data = F->cache_data + first;
+     const __m512i marker = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
+-    // The room the expansion takes: at most the plan's tokens and, for each marker, the `span` of all the arguments
+-    // together; counted exactly only where that doesn't fit, which is what the tape grows by. (The cache's arrays have
+-    // a vector's room past what they hold.)
+-    uint64_t markers = 0;
+-#pragma clang loop unroll(disable)
+-    for (uint32_t b = 0; b < length; b += 64)
+-    {
+-        markers += (uint64_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u));
+-    }
+-    const uint64_t room = length + markers * span;
++    // The room the expansion takes: at most the `span` of all the arguments together for each of the plan's tokens (a
++    // marker's argument, and one token for any other); counted exactly only where that doesn't fit, which is what the
++    // tape grows by. (A count of the markers at every use was 0.6% of raddbg_main.c's cycles, #3743. The cache's arrays
++    // have a vector's room past what they hold.)
++    const uint64_t room = (uint64_t)length * ((uint64_t)span + 1u);
+     bool done = room < (UINT32_C(1) << 28) && (uint64_t)*count + room <= F->tape->capacity;
+     if (!done)
+     {
+@@ -8312,49 +8429,78 @@ static bool front_plan_use_list(TapeFront* F, uint32_t m, const uint32_t* starts
+             }
+         }
+     }
+-    uint64_t tokens = 0;
+-    for (uint32_t k = first; ok && k < plan_end; k += 1)
++    // The plan's markers (an argument's or a made token's) found 64 kinds a step, and the tokens between them copied as
++    // runs: a test of every token's kind, to count and then to copy, was some 190 instructions of an X-macro list's
++    // entry (#3743). The cache's arrays have a vector's room past what they hold.
++    const uint32_t length = plan_end - first;
++    const uint8_t* const plan_kinds = F->cache_kinds + first;
++    const uint32_t* const plan_data = F->cache_data + first;
++    const __m512i parameter = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
++    const __m512i dynamic = _mm512_set1_epi8((char)TAPE_FRONT_DYNAMIC);
++    uint64_t tokens = length;
++#pragma clang loop unroll(disable)
++    for (uint32_t b = 0; ok && b < length; b += 64)
+     {
+-        const uint8_t kind = F->cache_kinds[k];
+-        const uint32_t data = F->cache_data[k];
+-        tokens += kind == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : kind == TAPE_FRONT_DYNAMIC ? made_state[data] : 1u;
++        const __m512i kinds = _mm512_loadu_si512(plan_kinds + b);
++        uint64_t at = (_mm512_cmpeq_epi8_mask(kinds, parameter) | _mm512_cmpeq_epi8_mask(kinds, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
++        while (at != 0)
++        {
++            const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
++            const uint32_t data = plan_data[k];
++            tokens += (plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : made_state[data]) - 1u;
++            at &= at - 1u;
++        }
+     }
+     const bool done = ok && tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+     if (done)
+     {
+         Tape* const tape = F->tape;
++        uint8_t* const kinds = tape->kinds;
++        uint32_t* const data = tape->data;
+         uint32_t out = tape->count;
+-        for (uint32_t k = first; k < plan_end; k += 1)
++        uint32_t from = 0;
++#pragma clang loop unroll(disable)
++        for (uint32_t b = 0; b < length; b += 64)
+         {
+-            const uint8_t kind = F->cache_kinds[k];
+-            const uint32_t data = F->cache_data[k];
+-            if (kind == TAPE_FRONT_PARAMETER)
++            const __m512i block = _mm512_loadu_si512(plan_kinds + b);
++            uint64_t at = (_mm512_cmpeq_epi8_mask(block, parameter) | _mm512_cmpeq_epi8_mask(block, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
++            while (at != 0)
+             {
+-                for (uint32_t t = starts[data]; t < ends[data]; t += 1)
++                const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
++                const uint32_t marker = plan_data[k];
++                front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, k - from);
++                out += k - from;
++                if (plan_kinds[k] == TAPE_FRONT_PARAMETER)
+                 {
+-                    tape->kinds[out] = F->xbuf[t].kind;
+-                    tape->data[out] = F->xbuf[t].data;
+-                    out += 1;
++                    for (uint32_t t = starts[marker]; t < ends[marker]; t += 1)
++                    {
++                        kinds[out] = (uint8_t)F->xbuf[t].kind;
++                        data[out] = (uint32_t)F->xbuf[t].data;
++                        out += 1;
++                    }
+                 }
+-            }
+-            else if (kind == TAPE_FRONT_DYNAMIC)
+-            {
+-                tape->kinds[out] = (uint8_t)made[data].kind;
+-                tape->data[out] = (uint32_t)made[data].data;
+-                out += made_state[data];
+-            }
+-            else
+-            {
+-                tape->kinds[out] = kind;
+-                tape->data[out] = data;
+-                out += 1;
++                else
++                {
++                    kinds[out] = (uint8_t)made[marker].kind;
++                    data[out] = (uint32_t)made[marker].data;
++                    out += made_state[marker];
++                }
++                from = k + 1u;
++                at &= at - 1u;
+             }
+         }
++        front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, length - from);
++        out += length - from;
+         tape->count = out;
+     }
+     return done;
+ }
+ 
++// The kinds of 16 list tokens (12 bytes each, the kind at byte 8) picked out of three 64-byte loads by
++// front_engine_plan: tokens 0 to 9 from the first two loads, 10 to 15 from the last two.
++static const uint8_t front_list_kind_low[64] __attribute__((aligned(64))) = { 8, 20, 32, 44, 56, 68, 80, 92, 104, 116 };
++static const uint8_t front_list_kind_high[64] __attribute__((aligned(64))) = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 76, 88, 100, 112, 124 };
++
+ // An invocation the engine reads whole in its top list, where no frame collects tokens and no trial is made: its
+ // expansion written to the tape from its macro's plan (or kept expansion, for a body that uses no parameter), where
+ // the engine would have collected the arguments, substituted the body and read it again. Taken where each argument
+@@ -8394,6 +8540,59 @@ static bool front_engine_plan(TapeFront* F)
+             bool fits = true;
+             bool clean = true;
+             starts[0] = j;
++            // An X-macro list's entry, `X(AL, 1, rax, 0, 1)`, is read by masks over the next 16 tokens where its `)`
++            // is among them with no `(` before it and the macro isn't variadic: their kinds picked out of three loads
++            // of the tokens (12 bytes each; bytes past the list's end aren't read) by two permutes, the arguments'
++            // edges from the commas' places, and the names' macros looked up one by one. The loop below read a token
++            // at a time, some 23 instructions each, a sixth of an entry's (#3743, CV_Reg_X64_XList's 700 entries). It
++            // reads what this leaves.
++            if (!variadic)
++            {
++                const uint32_t avail = end - j < 16u ? end - j : 16u;
++                const uint32_t bytes = avail * (uint32_t)sizeof(FrontTok);
++                const uint8_t* const base = (const uint8_t*)(F->xbuf + j);
++                const __m512i block0 = _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), bytes < 64u ? bytes : 64u), base);
++                const __m512i block1 = _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), bytes > 64u ? bytes - 64u : 0u), base + 64);
++                const __m512i block2 = _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), bytes > 128u ? bytes - 128u : 0u), base + 128);
++                const __m512i low = _mm512_permutex2var_epi8(block0, _mm512_load_si512(front_list_kind_low), block1);
++                const __m512i high = _mm512_permutex2var_epi8(block1, _mm512_load_si512(front_list_kind_high), block2);
++                const __m512i kinds = _mm512_mask_blend_epi8((__mmask64)0xfc00u, low, high);
++                const uint64_t lanes = _bzhi_u64(~UINT64_C(0), avail);
++                const uint64_t shuts = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)TAPE_RPAREN));
++                const uint64_t shut = _blsi_u64(shuts);
++                const uint64_t inside = shut - 1u;
++                const uint64_t opens = _mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)TAPE_LPAREN));
++                if (shut != 0 && (opens & inside) == 0)
++                {
++                    const uint64_t separators = _mm512_mask_cmpeq_epi8_mask(inside, kinds, _mm512_set1_epi8((char)TAPE_COMMA));
++                    const uint64_t fronts = _mm512_mask_cmpge_epu8_mask(inside, kinds, _mm512_set1_epi8((char)TAPE_FRONT_FIRST));
++                    uint64_t names = _mm512_mask_cmpeq_epi8_mask(inside, kinds, _mm512_set1_epi8((char)TAPE_IDENT)) |
++                                     (_mm512_mask_cmpge_epu8_mask(inside, kinds, _mm512_set1_epi8((char)TAPE_KW_FIRST)) & _mm512_mask_cmple_epu8_mask(inside, kinds, _mm512_set1_epi8((char)TAPE_KW_LAST)));
++                    bool macro = false;
++                    while (names != 0)
++                    {
++                        macro = macro || front_macro_of(F, F->xbuf[j + (uint32_t)_tzcnt_u64(names)].data) != 0;
++                        names &= names - 1u;
++                    }
++                    const uint32_t given = (uint32_t)_mm_popcnt_u64(separators) + 1u;
++                    uint64_t bounds = separators | shut;
++                    uint32_t from = 0;
++                    for (uint32_t p = 0; p < given && p < parameters; p += 1)
++                    {
++                        const uint32_t at = (uint32_t)_tzcnt_u64(bounds);
++                        starts[p] = j + from;
++                        ends[p] = j + at;
++                        from = at + 1u;
++                        bounds &= bounds - 1u;
++                    }
++                    ends[0] = given == 1u ? j + (uint32_t)_tzcnt_u64(shut) : ends[0];
++                    argument = given - 1u;
++                    fits = given <= parameters || (parameters == 0 && given == 1u);
++                    clean = fronts == 0 && !macro;
++                    closed = true;
++                    j += (uint32_t)_tzcnt_u64(shut);
++                }
++            }
+             while (fits && clean && !closed && j < end)
+             {
+                 const FrontTok* const tok = F->xbuf + j;
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index 6fe4bda55..a703d2c94 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -1629,10 +1629,12 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
+ // are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
+ // BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
+ // used" compiles with its definitions in its own file, which are read at once: the same 176. The second is of
+-// object-like ones, and one of them must leave: a body right after its name. One is a line a deferral must not take, a
+-// comment over two lines. Then four units the path must leave: a header's macro whose backslash and newline are apart,
+-// which a deferral must not take either; one defined again with another body in the unit's file; one used with an
+-// argument too few; and an unused one whose # stringifies no parameter (clang's error where it is defined).
++// object-like ones, the third of lines with block comments, the fourth of macros defined again and the fifth of a run
++// of #define lines in every form; and two must leave: a body right after an object-like macro's name, and a #defineX in
++// a run. One is a line a deferral must not take, a comment over two lines. Then four units the path must leave: a
++// header's macro whose backslash and newline are apart, which a deferral must not take either; one defined again with
++// another body in the unit's file; one used with an argument too few; and an unused one whose # stringifies no
++// parameter (clang's error where it is defined).
+ typedef struct TapeTestLazyUnit TapeTestLazyUnit;
+ struct TapeTestLazyUnit
+ {
+@@ -1683,6 +1685,60 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
+             .reason = NULL,
+             .expected = 199,
+         },
++        {
++            // Lines whose block comments close on them, deferred with the comments passed (#3743: glibc's elf.h and
++            // X11's keysymdef.h end most #defines with one): used and unused, a comment before the body, two of them,
++            // an empty one, a function-like macro's, a splice after one, one in the larger header; and read at once, a
++            // comment that holds a `/*` (clang's -Wcomment) and one with a byte past ASCII. clang 23.1 gives 65351 at
++            // -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
++            .name = "a system header's macros whose lines have block comments",
++            .header = "#define EI_MAG0 0 /* File identification byte 0 index */\n#define XK_BackSpace 0xff08 /* Back space, back char */\n"
++                      "#define BEFORE /* first */ 21\n#define TWO_CMT 3 /* a */ /* b */\n#define EMPTY_CMT 4 /**/\n#define F_CMT(x) ((x) + 1) /* f */\n"
++                      "#define NESTED 5 /* a /* b */\n#define AFTER 6 /* c */ \\\n + 1\n#define NONASCII 9 /* caf\xc3\xa9 */\n#define UNUSED_C 7 /* never used */\n",
++            .big_tail = "#define BIG_CMT 8 /* big */\n",
++            .source = "#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n    return EI_MAG0 + XK_BackSpace + BEFORE + TWO_CMT + EMPTY_CMT + F_CMT(v) + NESTED + AFTER + BIG_CMT + NONASCII;\n}\n",
++            .reason = NULL,
++            .expected = 65351,
++        },
++        {
++            // Macros defined again in a system header (#3743: X11's keysymdef.h has no guard, and the RAD Debugger's
++            // units include it twice): lazy.h included twice, a used macro read between (K2, by the #if, so its second
++            // line is compared and quietly the same), and in lazy_big.h another body for an unread one (K3) and a
++            // function-like macro for an object-like one (K4); then one defined twice is #undef'd, and its name is a
++            // variable's (the name's own kind restored). clang 23.1 gives 65327 at -O0 and at -O2 with -fwrapv, and
++            // under its undefined-behaviour sanitizer.
++            .name = "a system header's macros defined again",
++            .header = "#define K1 0xff08 /* Back space */\n#define K2 5\n#define F2(x) ((x) + 2) /* f */\n#define K3 1 /* first */\n#define K4 7\n",
++            .big_tail = "#define K3 2 /* again, another value */\n#define K4(x) ((x) * 3)\n#define K5 9\n",
++            .source = "#include <lazy.h>\n#if K2 != 5\n#error K2\n#endif\n#include <lazy.h>\n#include <lazy_big.h>\nlong run(long v)\n{\n"
++                      "    long sum = K1 + K2 + F2(v) + K3 + K4(v) + K5;\n#undef K1\n    long K1 = 1;\n    return sum + K1;\n}\n",
++            .reason = NULL,
++            .expected = 65327,
++        },
++        {
++            // A run of #define lines (#3743, front_define_next): each next line's `#define` found where it is the line's
++            // first bytes with a space or a tab after it, and every other form left to the segment's loop (white space
++            // before or after the `#`); an #undef and an #ifdef in the run, a line read at once inside it (a string),
++            // a function-like macro, lazy_big.h's last line without its newline, and a run in the unit's own file.
++            // clang 23.1 gives 209 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
++            .name = "a system header's run of #define lines in every form",
++            .header = "#define A1 1\n#define\tA2 2\n  #define A3 3\n# define A4 4\n#define A5 5 /* c */\n#undef A5\n#define A5 50\n#define F1(x) ((x) + A1)\n"
++                      "#ifdef A2\n#define A6 6\n#endif\n#define A7 7\n#define A8 \"eight\"\n#define A9 sizeof(A8)\n",
++            .big_tail = "#define B1 11\n#define B2 12",
++            .source = "#include <lazy.h>\n#include <lazy_big.h>\n#define U1 100\n#define U2 (U1 + 1)\nlong run(long v)\n{\n"
++                      "    return A1 + A2 + A3 + A4 + A5 + F1(v) + A6 + A7 + (long)A9 + B1 + B2 + U2;\n}\n",
++            .reason = NULL,
++            .expected = 209,
++        },
++        {
++            // A line in a run that starts with `#define` and goes on with a letter is no #define (clang: an invalid
++            // directive), which the run mustn't take for one.
++            .name = "a system header's run of #define lines with a #defineX in it",
++            .header = "#define A1 1\n#defineX 2\n#define A2 2\n",
++            .big_tail = "\n",
++            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v + A1;\n}\n",
++            .reason = "a directive the front doesn't take",
++        },
+         {
+             // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the
+             // line's read at once says, unused as it is.
+diff --git a/src/buster/compiler/c_tape_test_cases.inc b/src/buster/compiler/c_tape_test_cases.inc
+index d41c94247..9e1504401 100644
+--- a/src/buster/compiler/c_tape_test_cases.inc
++++ b/src/buster/compiler/c_tape_test_cases.inc
+@@ -1714,6 +1714,61 @@
+           "    return r;\n"
+           "}\n",
+     },
++    {
++        // X-macro lists the engine reads (#3743, front_engine_plan): entries read by masks (a name and numbers), and
++        // those the token loop reads (an argument in parentheses, more than 16 tokens, a variadic X); an argument that
++        // is a macro's name (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63
++        // or fewer); pastes that make keywords and pastes of them (`in ## t`); an entry a `)` follows within 16 tokens
++        // (a list in parentheses, whose X has tokens after its last parameter, so that a `)` taken into the argument
++        // shows); and an X of no parameters. clang 23.1 gives -167894978 at -O0 and at -O2 with -fwrapv, and under
++        // its undefined-behaviour sanitizer.
++        .name = "X-macro lists read by masks, and names pasted",
++        .argument = 5,
++        .expected = INT64_C(-167894978),
++        .source =
++          "#define ONE 1\n"
++          "#define REGS(X) X(AL, 1, 8) X(CL, 2, 8) X(DL, 3, 8) X(BL, 4, 8) X(AX, 5, 16) X(CX, 6, 16) X(EAX, 7, 32) X(RAX, 8, 64) \\\n"
++          "    X(NEST, (9), 8) X(SUM, 5 + 5, 8) X(BIG, 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, 8) X(MAC, ONE + 11, 8) \\\n"
++          "    X(Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, 13, 1) X(Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy, 14, 2) X(Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz, 15, 4) X(LAST, 16, 128)\n"
++          "enum E\n"
++          "{\n"
++          "#define X(N, C, B) E_##N = C,\n"
++          "    REGS(X)\n"
++          "#undef X\n"
++          "};\n"
++          "static long bits(int r)\n"
++          "{\n"
++          "    switch (r)\n"
++          "    {\n"
++          "#define X(N, C, B) case E_##N: return B;\n"
++          "        REGS(X)\n"
++          "#undef X\n"
++          "    }\n"
++          "    return 0;\n"
++          "}\n"
++          "#define CAT(a, b) a##b\n"
++          "#define TYPES(X) X(in, t) X(lo, ng) X(sh, ort) X(ch, ar) X(dou, ble)\n"
++          "#define X(a, b) static CAT(a, b) v_##a##b##_##a = sizeof(CAT(a, b));\n"
++          "TYPES(X)\n"
++          "#undef X\n"
++          "#define VLIST(X) X(1, 2, 3) X(4, 5) X(6) X(7, 8)\n"
++          "#define X(first, ...) + first\n"
++          "static long vsum = 0 VLIST(X);\n"
++          "#undef X\n"
++          "#define PAREN(X) (X(1, 2) + X(3, 4))\n"
++          "#define X(a, b) ((a) - (b) * 10)\n"
++          "static long paren = PAREN(X) + PAREN(X) + PAREN(X);\n"
++          "#undef X\n"
++          "#define ZLIST(X) X() X() X() X()\n"
++          "#define X() + 1\n"
++          "static long zsum = 0 ZLIST(X);\n"
++          "#undef X\n"
++          "long run(long v)\n"
++          "{\n"
++          "    return bits(E_RAX) * 1000 + bits(E_SUM) + bits(E_Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) + bits(E_Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy) + bits(E_Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) + E_NEST * 100 + E_BIG + E_MAC + E_LAST\n"
++          "           + v_int_in + v_long_lo + v_short_sh + v_char_ch * 7 + v_double_dou * 3 + vsum + zsum * 10000 + paren * 1000000 + v;\n"
++          "}\n",
++    },
+     {
+         // A plan's uses in the text, as front_expand_fast takes them (#3743): simple invocations, whole in a block of 64
+         // raw kinds with no parenthesis before their `)` (their arguments read from masks), with one marker, two in
