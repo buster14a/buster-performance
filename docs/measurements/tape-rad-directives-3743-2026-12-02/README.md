@@ -1,0 +1,48 @@
+# System headers' object-like macros read where they are first used, and the directives' names scanned at once: the RAD Debugger's units on the 9700X
+
+buster#3743's ninth round, after buster#3945 (kept expansions, a plan's plain uses). Two commits:
+
+1. An object-like `#define` in a system header is recorded without its line being read, as #3911 did for function-like ones (`front_define_lazy`). Its first use reads it (`front_macro_read`) and makes it simple where its body is one token.
+2. A lazy `#define`'s name is found 64 bytes a step (`front_name_end`), a directive's name by one 16-byte compare, and `front_macro_add` is inlined.
+
+The units are the frozen bundle of [tape-rad-9700x-2026-12-01](../tape-rad-9700x-2026-12-01/). Release builds for `znver5`, timed under the 9700X's lock on CPU 2, five rounds at each of eight placements ([`bp-ab.sh`](scripts/bp-ab.sh), summed by [`ab-sweep.py`](scripts/ab-sweep.py)). `n10` is `main` d23342429 with #3943's merge ([`m10.patch` and `n10.patch`](../tape-rad-kept-3743-2026-12-02/), #3945's two commits).
+
+## What the system headers hold
+
+The system headers a unit includes hold 6,000 to 20,000 object-like `#define` lines, every group counted ([`define-shapes.txt`](census/define-shapes.txt), [`define_shapes.py`](scripts/define_shapes.py)). `metagen_main.c`'s: 6,562 function-like (lazy since #3911), 4,909 object-like whose line meets the lazy bytes, 867 that have one comment besides, and some 520 others. `raddbg_main.c`'s: 14,146, 4,759 and some 830 (glext.h's 5,110 constants, elf.h's, keysymdef.h's).
+
+## The first form was slower
+
+Taking an object-like line as the function-like ones are taken (`obj`, [patch](scripts/obj-src.patch), [`measure-obj.sh`](scripts/measure-obj.sh)) cost every unit ([summed](9700x/sweep-obj/summary.txt)): `n10` was 3.1% faster on `metagen_main.c`, 1.1% on the five and 3.0% on `sqlite3.c`, with some 10 M fewer instructions each. The census of the macro engine ([`census3.patch`](scripts/census3.patch)) gave `metagen_main.c` 11,639 engine substitutions against 5,993 ([before](census/metagen_main-before.txt), [first form](census/metagen_main-first-form.txt)), nearly all in math.h's declarations: `__MATHCALL_VEC` 320 fast uses to none, `__MATHDECL_1_IMPL` 0 substitutions to 762, `__CONCAT` 0 to 847. An instructions profile ([`bp-insn.sh`](scripts/bp-insn.sh); [before](9700x/insn-n10-metagen.txt), [after](9700x/insn-obj-metagen.txt)) put the increase in `front_substitute` and `front_engine`, and the cut in `front_number`, `front_lex_line`, `front_define_from` and `front_line_word`.
+
+Two causes, each a use that a plan or a kept expansion had taken and the engine now did:
+
+- **Names lexed before the first read.** The lexer writes a lazy macro's name as a macro's (`TAPE_FRONT_MACRO`), where a simple macro's is its one token. math.h's `_Mdouble_`, defined anew for each precision, is in every `__MATHCALL_VEC`'s arguments. The read now rewrites the raw tokens the lexer wrote since the `#define` (`front_raw_simplified`). That alone left 11,540 substitutions ([census](census/metagen_main-rewrite.txt)).
+- **A kept expansion's check.** `front_kept_stands` refused a lazy macro: glibc's empty `__DECL_SIMD_cos` and its kin are each met first as the name a `##` of `__MATHCALL_VEC`'s plan makes. The check now reads a lazy object-like macro first: 6,088 substitutions ([census](census/metagen_main-final.txt); `radbin_main.c` 17,663 against 17,446).
+
+With both (`obj2`, [patch](scripts/obj2-src.patch)) and the resolution copying a rewritten token with its run (`obj3`, [patch](scripts/obj3-src.patch)), against `n10` ([obj2](9700x/sweep-obj2/summary.txt), [obj3](9700x/sweep-obj3/summary.txt)):
+
+| user cycles | `n10` | `obj3` | |
+| --- | ---: | ---: | ---: |
+| `metagen_main.c` | 49.89 M | 49.13 M | -1.5% |
+| `raddbg_server_main.c` | 57.18 M | 56.15 M | -1.8% |
+| `radbin_main.c` | 91.68 M | 91.00 M | -0.7% |
+| `lnk.c` | 109.13 M | 108.55 M | -0.5% |
+| `raddbg_main.c` | 321.42 M | 319.34 M | -0.6% |
+| the five | 629.31 M | 624.17 M | -0.8% |
+| `sqlite3.c` | 68.86 M | 68.42 M | -0.6% |
+
+`obj2` reads the same within 0.1%: few rewritten tokens are hits.
+
+## The names scanned at once
+
+The second commit (`obj4`, [patch](scripts/obj4-src.patch), against `obj3`, [summed](9700x/sweep-obj4/summary.txt)): the five units 0.9% fewer user cycles, `metagen_main.c` 1.4%, `raddbg_server_main.c` 2.0%, `radbin_main.c` 0.8%, `lnk.c` 0.7%, `raddbg_main.c` 0.6%, `sqlite3.c` 0.4%, with 1.6% to 4.5% fewer mispredicted branches. A perf annotate had 88% of `front_macro_add`'s cycles on its copy of the caller's struct ([`bp-annotate.sh`](../tape-rad-kept-3743-2026-12-02/scripts/bp-annotate.sh)). `obj5` ([patch](scripts/obj5-src.patch), [summed](9700x/sweep-obj5/summary.txt)) is `obj4` without the inlining. It is 0.14% slower on the five units: four of the five RAD units are 0.13% to 0.22% slower, `metagen_main.c` and `sqlite3.c` within noise the other way.
+
+## Correctness
+
+- **The objects are the same**: the five units' and `sqlite3.c`'s, plain and `-g`, compiled in a cloud container by #3943's merge and by each form. `lnk.c` has `__TIME__`, so two of its compiles a second apart differ: compared back to back, they are the same.
+- **`test-tape`** has a program of object-like macros in a system header (clang 23.1's 199 at `-O0`, at `-O2 -fwrapv` and under its undefined-behaviour sanitizer) and two units that must leave (a body right after a name, a name a splice joins to the next line).
+- **Fuzzers.** [`obj_fuzz.py`](scripts/obj_fuzz.py), aimed at these macros: half the macros object-like, one-token, empty and spliced bodies, a body right after the name, a name a splice joins, a trailing comment, uses in `#if`, as plans' arguments, as the names a `##` makes, and many uses in a segment. It ran 1,500 units on the first form and 1,000 on the last, and the lazy macros' fuzzer 600 on the last, against #3943's merge: no difference ([outputs](fuzz/)).
+- **Faults.** [`faults_obj.py`](scripts/faults_obj.py) ([log](faults/first-campaign.txt)), [`faults_obj2.py`](scripts/faults_obj2.py) ([log](faults/replanted.txt)), [`faults_obj3.py`](scripts/faults_obj3.py) ([log](faults/with-the-tests.txt)).
+  - Correctness faults: any byte after an object-like name taken, a splice right after a name taken, a lazy macro standing unread, and every macro token rewritten. The fuzzer caught all four. `test-tape` caught the last at once, and the other three once its new units were in.
+  - Speed-only faults: no simplification at the read, the raw tokens not rewritten, and stale hits taken. Neither caught them, as expected, since they only send uses to slower paths.
