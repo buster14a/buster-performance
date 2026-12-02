@@ -102,6 +102,35 @@ User instructions differed by about 0.01% for each revision. These counts
 describe this rehearsal. The native workload used three repetitions per
 placement. [Baseline samples](baseline/) · [Bundle samples](candidate/)
 
+
+## Native behavioral qualification
+
+The sealed native capture covered both revisions, the ordinary compiler and
+all four checker placements, for both build paths. The off-host report
+verified the independent capture digest and found equivalent behavior across
+all 200 compiler cases and the oracle's version and pragma cases. It compared
+diagnostics, preprocessing, emitted objects, executed output, baked tables
+and the frozen SQLite workload. All 71 CPU and OS capability checks passed.
+[Qualification verdict](qualification-report.tsv) · [Raw sealed capture](capture/)
+
+The Ubuntu producer added the explicit target, sysroot and GCC toolchain
+paths. The recorded target macro probes matched for both revisions. The
+prepared oracle's named libraries and interpreter resolved inside its
+sealed runtime. [Build flag differences](capture.report/) · [Loader trace](capture/oracle-loader.stdout)
+
+The first capture stopped at an address-only leading row from the sealed
+glibc loader. The second stopped when the supervisor detected the host
+compiler's asynchronous exit helper. The accepted rerun recognized the one
+leading unnamed mapping and kept compiler teardown inside every supervised
+probe. The complete capture held Benchpress for about 26.659 seconds in a
+separate hold. The 95.305-second comparison above excludes this diagnostic
+capture. [Initial loader record](capture-initial/) · [Exit helper record](capture-exit-helper/) · [Accepted capture hold](qualify/)
+
+This rehearsal verifies a representative immutable bundle and measures the
+actual manual lock holds. The production gate still calls for reviewed
+runner-hook evidence and rollout through the nightly and requested benchmark
+workflows. [Buster PR #3981](https://github.com/buster14a/buster/pull/3981)
+
 The published waiting lines omit other sessions' commands. The lock and
 phase timestamp files retain their original bytes.
 
