@@ -54,3 +54,19 @@ An `#include`'s search asks, before each directory's open, whether the unit has 
 ## A directive's name by a perfect hash (the same pull request's second commit)
 
 `front_directive_name` tested a name's length and then `memcmp`'d it against each directive's in turn, about 47 cycles a directive in `metagen_main.c` (1.49% of its profile). The name's first 8 bytes, zero past its end, are now hashed by a multiplier that gives each of the 12 keys a slot of 16 (`include_next` is `include_` and a tail of `next`), and one compare of the key and the length decides ([patch](scripts/dname-src.patch), [`measure-dname.sh`](scripts/measure-dname.sh)). Against the path table's tree, eight placements ([summed](9700x/sweep-dname/summary.txt)): the five units 0.19% fewer user cycles, every unit 0.08% to 0.25% fewer, `sqlite3.c` 0.34%. [`dname_check.py`](scripts/dname_check.py) compiled 290 names (the directives, their near-misses with a byte more or less, other cases, 15 to 17 letters) as live directives and in skipped groups with both builds: 580 units, no difference. Every object is the same bytes.
+
+## The whole, then and now
+
+The tree the speed-ups started from (`start`: `main` 76a77abcd with #3883's fixes, as in [tape-rad-total-3743-2026-12-01](../tape-rad-total-3743-2026-12-01/)) against #3947's (`now`: `main` d23342429 with #3943, #3945, #3946 and #3947), eight placements ([summed](9700x/sweep-whole/summary.txt), [`measure-whole.sh`](scripts/measure-whole.sh)). `now` also has what other sessions merged in between.
+
+| | ms, start | now | | user cycles, start | now | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `metagen_main.c` | 13.34 | 10.44 | -21.7% | 59.68 M | 48.29 M | -19.1% |
+| `raddbg_server_main.c` | 14.93 | 11.84 | -20.7% | 66.96 M | 55.00 M | -17.9% |
+| `radbin_main.c` | 22.40 | 18.87 | -15.8% | 103.48 M | 89.73 M | -13.3% |
+| `lnk.c` | 25.39 | 22.01 | -13.3% | 120.52 M | 106.57 M | -11.6% |
+| `raddbg_main.c` | 80.10 | 63.58 | -20.6% | 390.82 M | 315.28 M | -19.3% |
+| the five | 156.14 | 126.72 | **-18.8%** | 741.47 M | 614.88 M | **-17.1%** |
+| `sqlite3.c` | 13.52 | 13.41 | -0.8% | 68.54 M | 67.85 M | -1.0% |
+
+The kernel's cycles fell with them (`metagen_main.c` 14.13 M to 9.49 M, `raddbg_main.c` 53.17 M to 36.99 M). `sqlite3.c` runs 3.4% more instructions (162.97 M to 168.50 M, the identifier table's slots fetched ahead) in fewer cycles.
