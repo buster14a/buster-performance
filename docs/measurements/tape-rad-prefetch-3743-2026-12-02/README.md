@@ -47,6 +47,14 @@ skipped groups (`fast7`, [`fast7-src.patch`](scripts/fast7-src.patch), against `
 [summary](9700x/sweep-fast7/summary.txt)) measured +0.12% on the five: those loops are slower than the stream. Every
 unit's object is one hash from both builds of each sweep.
 
+## The names' distance
+
+The name lookups make a name's hash and fetch its pair of slots 8 names before its lookup
+(`BUSTER_FRONT_NAMES_AHEAD`). With `fast6`, 16 names ahead ([`ahead16-src.patch`](scripts/ahead16-src.patch)) and 4
+([`ahead4-src.patch`](scripts/ahead4-src.patch)) against 8 ([`measure-dist.sh`](scripts/measure-dist.sh),
+[summary](9700x/sweep-dist/summary.txt)), user cycles: 16 ahead -0.03% on the five (`raddbg_main.c` +0.18%, Zydis alone
+-0.45%, `sqlite3.c` -0.24%), 4 ahead +0.60% (every unit slower, 0.4 to 0.9%). The distance stays 8.
+
 ## Tests
 
 - **Objects** (Develop builds, local, round 21's [`obj-local.sh`](../tape-rad-lexer-3743-2026-12-02/scripts/obj-local.sh)):
