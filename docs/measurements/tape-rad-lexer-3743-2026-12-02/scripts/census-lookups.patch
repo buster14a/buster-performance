@@ -1,0 +1,127 @@
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index 8d023866c..b2703ce92 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -124,6 +124,10 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
+         {
+             *request->out_bail_reason = bail;
+         }
++        if (tape.front != NULL)
++        {
++            front_census_print(&tape);
++        }
+         if (request->release || status != 0)
+         {
+             tape_arena_destroy(&arena);
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 6f412b5bb..5194e2525 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -553,6 +553,8 @@ struct TapeFront
+ #define BUSTER_FRONT_CLOCK_INCLUDE 7u
+ #define BUSTER_FRONT_CLOCK_DIRECTIVE 8u
+ #define BUSTER_FRONT_CLOCK_COUNT 9u
++#define BUSTER_FRONT_CLOCK 1
++#define BUSTER_FRONT_CENSUS 1
+ #ifdef BUSTER_FRONT_CLOCK
+ static uint64_t front_clock_ticks[BUSTER_FRONT_CLOCK_COUNT];
+ static uint64_t front_clock_last;
+@@ -577,6 +579,7 @@ static inline uint32_t front_clock(uint32_t activity)
+ #ifdef BUSTER_FRONT_CENSUS
+ static uint64_t front_counts[40];
+ #define BUSTER_FRONT_COUNT(i, n) (front_counts[i] += (n))
++static uint64_t census_lex[64];
+ #else
+ #define BUSTER_FRONT_COUNT(i, n) ((void)0)
+ #endif
+@@ -2017,6 +2020,7 @@ static __attribute__((noinline)) const uint8_t* front_lex_settle(TapeFront* F, c
+ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront* F, FrontSink* sink, FrontCursor* cursor, const bool line_mode, const uint32_t budget)
+ {
+     const uint8_t* p = cursor->cur;
++    const uint8_t* const census_start = p;
+     const uint8_t* const end = cursor->end;
+     const uint8_t* const text = F->text;
+     uint8_t* const kinds = sink->kinds;
+@@ -2449,6 +2453,12 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+             const TapeSlot* slot = pair + (differs_first != 0);
+             bool found = (differs_first == 0) | (differs_second == 0);
++            census_lex[line_mode ? 32 : 0] += 1;
++            census_lex[(line_mode ? 32 : 0) + 1] += differs_first == 0;
++            census_lex[(line_mode ? 32 : 0) + 2] += differs_first != 0 && differs_second == 0;
++            census_lex[(line_mode ? 32 : 0) + 3] += length > 16u;
++            census_lex[(line_mode ? 32 : 0) + 4] += length > 16u && found;
++            census_lex[(line_mode ? 32 : 0) + 8 + (length < 8u ? length : length < 12u ? 8 : length < 17u ? 9 : length < 25u ? 10 : length < 33u ? 11 : 12)] += 1;
+             if (__builtin_expect(length > 16u, 0))
+             {
+                 found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
+@@ -2469,6 +2479,8 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+                     }
+                     near = (near + 1u) & slot_mask;
+                 }
++                census_lex[(line_mode ? 32 : 0) + 5] += 1;
++                census_lex[(line_mode ? 32 : 0) + 6] += slot != NULL;
+                 if (slot == NULL)
+                 {
+                     slot = front_ident_slow(F, q, length);
+@@ -2511,6 +2523,10 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+         memcpy(&word, q, 8);
+         uint32_t value = 0;
+         const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
++        census_lex[22] += 1;
++        census_lex[23] += plain;
++        census_lex[24] += !plain && length >= 3u && length <= 10u && q[0] == '0' && (q[1] | 0x20u) == 'x';
++        census_lex[25 + (length < 6u ? length : 6u)] += 1;
+         if (__builtin_expect(plain, 1))
+         {
+             kinds[index] = TAPE_INT;
+@@ -2533,6 +2549,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+         }
+         sink->hit_count = hit_count;
+     }
++    BUSTER_FRONT_COUNT(line_mode ? 24 : 23, (uint64_t)(p - census_start));
+     cursor->cur = p;
+     if (!line_mode)
+     {
+@@ -9809,3 +9826,41 @@ static void tape_front_close(Tape* tape)
+ }
+ 
+ #endif
++
++static void front_census_print(Tape* tape)
++{
++    static const char* const names[] = { "other", "lex", "resolve", "engine", "define", "condition", "skip", "include", "directive" };
++    for (uint32_t i = 0; i < BUSTER_FRONT_CLOCK_COUNT; i += 1)
++    {
++        fprintf(stderr, "census clock %-10s %12llu\n", names[i], (unsigned long long)front_clock_ticks[i]);
++    }
++    for (uint32_t i = 0; i < 40; i += 1)
++    {
++        fprintf(stderr, "census count %2u %12llu\n", i, (unsigned long long)front_counts[i]);
++    }
++    for (uint32_t i = 0; i < 64; i += 1)
++    {
++        fprintf(stderr, "census lex %2u %12llu\n", i, (unsigned long long)census_lex[i]);
++    }
++    fprintf(stderr, "census idents count %u capacity %u limit %u\n", tape->idents.count, tape->idents.capacity, tape->idents.limit);
++    {
++        // Displacement histogram of the slots: distance from the hash's pair.
++        uint64_t hist[8] = { 0 };
++        const TapeIdents* const idents = &tape->idents;
++        for (uint32_t at = 0; at < idents->capacity; at += 1)
++        {
++            const TapeSlot* const slot = idents->slots + at;
++            if (slot->id != 0)
++            {
++                const uint32_t length = slot->length;
++                uint8_t buffer[128] = { 0 };
++                memcpy(buffer, idents->bytes + slot->text, length < 100u ? length : 100u);
++                const uint32_t hash = tape_ident_hash(tape_ident_fold(tape_ident_first32(buffer, length)), length);
++                const uint32_t home = hash & idents->mask & ~1u;
++                const uint32_t distance = (at - home) & idents->mask;
++                hist[distance < 2u ? 0 : distance < 4u ? 1 : distance < 8u ? 2 : distance < 16u ? 3 : 4] += 1;
++            }
++        }
++        fprintf(stderr, "census displacement pair %llu next-pair %llu <8 %llu <16 %llu more %llu\n", (unsigned long long)hist[0], (unsigned long long)hist[1], (unsigned long long)hist[2], (unsigned long long)hist[3], (unsigned long long)hist[4]);
++    }
++}

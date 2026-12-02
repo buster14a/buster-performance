@@ -1,0 +1,257 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 6f412b5bb..2bf67dedb 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -1922,6 +1922,131 @@ static uint32_t front_dots_before(const FrontCursor* cursor, const uint8_t* q)
+     return dots;
+ }
+ 
++// The names a call of the lexer made, looked up in the text's order: each name's token gets its slot's kind and data
++// (in a directive's line its own name's: the id, and for a macro's name the kind it had before it was a macro). A
++// function of its own, so that the loop's values keep registers: as part of the lexer's call the table, its mask, the
++// kinds and the data went to the stack and back at every name (#3743).
++static __attribute__((noinline)) void front_lex_names(TapeFront* F, uint8_t* kinds, uint32_t* data, uint32_t name_tokens, bool line_mode)
++{
++    const uint8_t* const text = F->text;
++    const uint32_t* const names = F->name_places;
++    const uint32_t* const word_tokens = F->word_tokens;
++    TapeIdents* const idents = &F->tape->idents;
++    const TapeSlot* slots = idents->slots;
++    const uint8_t* const name_bytes = idents->bytes;
++    uint32_t slot_mask = idents->mask;
++    // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
++    // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
++    // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
++    // grow in the loop, and the lookup masks it with the mask it has then.
++    uint32_t ahead[BUSTER_FRONT_NAMES_AHEAD];
++    const uint32_t primed = name_tokens < BUSTER_FRONT_NAMES_AHEAD ? name_tokens : BUSTER_FRONT_NAMES_AHEAD;
++    for (uint32_t k = 0; k < primed; k += 1)
++    {
++        ahead[k] = front_name_hash(text, names, k);
++        _mm_prefetch((const char*)(slots + (ahead[k] & slot_mask & ~1u)), _MM_HINT_T0);
++    }
++    for (uint32_t k = 0; k < name_tokens; k += 1)
++    {
++        const uint8_t* const q = text + names[k * 2u];
++        const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
++        const uint32_t index = word_tokens[k];
++        const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
++        const uint32_t hash = ahead[k % BUSTER_FRONT_NAMES_AHEAD];
++        if (k + BUSTER_FRONT_NAMES_AHEAD < name_tokens)
++        {
++            const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
++            ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
++            _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
++        }
++        // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
++        const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
++        const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
++        const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
++        const TapeSlot* slot = pair + (differs_first != 0);
++        bool found = (differs_first == 0) | (differs_second == 0);
++        if (__builtin_expect(length > 16u, 0))
++        {
++            found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
++        }
++        if (__builtin_expect(!found, 0))
++        {
++            // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
++            // free one. A new name, or one longer than BUSTER_FRONT_IDENT_INLINE bytes, is the table's to find or
++            // add.
++            uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
++            slot = NULL;
++            while (length <= BUSTER_FRONT_IDENT_INLINE && slot == NULL && slots[near].id != 0)
++            {
++                if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length &&
++                    (length <= 16u || front_ident_rest_same(q, length, name_bytes + slots[near].text)))
++                {
++                    slot = slots + near;
++                }
++                near = (near + 1u) & slot_mask;
++            }
++            if (slot == NULL)
++            {
++                slot = front_ident_slow(F, q, length);
++                slots = idents->slots;
++                slot_mask = idents->mask;
++                if (slot == NULL)
++                {
++                    slot = slots;
++                }
++            }
++        }
++        uint32_t slot_kind = slot->kind;
++        uint32_t slot_data = slot->data;
++        if (line_mode)
++        {
++            slot_data = slot->id;
++            if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
++            {
++                slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
++            }
++        }
++        kinds[index] = (uint8_t)slot_kind;
++        data[index] = slot_data;
++    }
++}
++
++// The numbers a call of the lexer made, converted: an int of eight decimal digits or fewer, or of 0x and one to eight
++// hexadecimal digits, is taken without a branch on which it is; any other number (a suffix, a floating constant, an
++// octal int, a longer one) is front_lex_number's. The RAD Debugger's embedded files are 1.3 M numbers like 0x0b in
++// raddbg_main.c, and each was a call of front_lex_number once the decimal test had failed (#3743).
++static __attribute__((noinline)) void front_lex_numbers(TapeFront* F, uint8_t* kinds, uint32_t* data, uint32_t number_tokens)
++{
++    const uint8_t* const text = F->text;
++    const uint32_t* const numbers = F->number_places;
++    const uint32_t* const number_word_tokens = F->number_tokens;
++    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
++    {
++        const uint8_t* const q = text + numbers[k * 2u];
++        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
++        const uint32_t index = number_word_tokens[k];
++        uint64_t word;
++        memcpy(&word, q, 8);
++        uint32_t decimal = 0;
++        const bool digits = front_decimal(word, length <= 8u ? length : 8u, &decimal);
++        const bool plain = length <= 8u && digits && (q[0] != '0' || length == 1u);
++        // (The digits of a number that isn't 0x and one to eight digits are read as one digit's, and not taken.)
++        const uint32_t hex_digits = length - 2u;
++        uint32_t hex = 0;
++        const bool hex_valid = front_hex_int(q + 2, hex_digits - 1u < 8u ? hex_digits : 1u, &hex);
++        const bool hexadecimal = hex_digits - 1u < 8u && (word & 0xdfffu) == 0x5830u && hex_valid;
++        if (__builtin_expect(plain | hexadecimal, 1))
++        {
++            kinds[index] = TAPE_INT;
++            data[index] = plain ? decimal : hex;
++        }
++        else
++        {
++            kinds[index] = front_lex_number(F, q, length, data + index);
++        }
++    }
++}
++
+ // What one block leaves for the next (all zero where a block ends at a token's edge outside every comment).
+ typedef struct FrontCarry FrontCarry;
+ struct FrontCarry
+@@ -2413,113 +2538,21 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+     }
+     BUSTER_FRONT_COUNT(4, name_tokens);
+     BUSTER_FRONT_COUNT(5, number_tokens);
+-    if (!F->bailed && name_tokens * 2u == name_count)
+-    {
+-        TapeIdents* const idents = &F->tape->idents;
+-        const TapeSlot* slots = idents->slots;
+-        const uint8_t* const name_bytes = idents->bytes;
+-        uint32_t slot_mask = idents->mask;
+-        // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
+-        // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
+-        // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
+-        // grow in the loop, and the lookup masks it with the mask it has then.
+-        uint32_t ahead[BUSTER_FRONT_NAMES_AHEAD];
+-        const uint32_t primed = name_tokens < BUSTER_FRONT_NAMES_AHEAD ? name_tokens : BUSTER_FRONT_NAMES_AHEAD;
+-        for (uint32_t k = 0; k < primed; k += 1)
+-        {
+-            ahead[k] = front_name_hash(text, names, k);
+-            _mm_prefetch((const char*)(slots + (ahead[k] & slot_mask & ~1u)), _MM_HINT_T0);
+-        }
+-        for (uint32_t k = 0; k < name_tokens; k += 1)
+-        {
+-            const uint8_t* const q = text + names[k * 2u];
+-            const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+-            const uint32_t index = word_tokens[k];
+-            const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+-            const uint32_t hash = ahead[k % BUSTER_FRONT_NAMES_AHEAD];
+-            if (k + BUSTER_FRONT_NAMES_AHEAD < name_tokens)
+-            {
+-                const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
+-                ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
+-                _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
+-            }
+-            // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
+-            const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
+-            const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);
+-            const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+-            const TapeSlot* slot = pair + (differs_first != 0);
+-            bool found = (differs_first == 0) | (differs_second == 0);
+-            if (__builtin_expect(length > 16u, 0))
+-            {
+-                found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
+-            }
+-            if (__builtin_expect(!found, 0))
+-            {
+-                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
+-                // free one. A new name, or one longer than BUSTER_FRONT_IDENT_INLINE bytes, is the table's to find or
+-                // add.
+-                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
+-                slot = NULL;
+-                while (length <= BUSTER_FRONT_IDENT_INLINE && slot == NULL && slots[near].id != 0)
+-                {
+-                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length &&
+-                        (length <= 16u || front_ident_rest_same(q, length, name_bytes + slots[near].text)))
+-                    {
+-                        slot = slots + near;
+-                    }
+-                    near = (near + 1u) & slot_mask;
+-                }
+-                if (slot == NULL)
+-                {
+-                    slot = front_ident_slow(F, q, length);
+-                    slots = idents->slots;
+-                    slot_mask = idents->mask;
+-                    if (slot == NULL)
+-                    {
+-                        slot = slots;
+-                    }
+-                }
+-            }
+-            uint32_t slot_kind = slot->kind;
+-            uint32_t slot_data = slot->data;
+-            if (line_mode)
+-            {
+-                slot_data = slot->id;
+-                if ((slot->flags & BUSTER_FRONT_SLOT_MACRO) != 0)
+-                {
+-                    slot_kind = F->macros[F->macro_of[slot_data]].saved_kind;
+-                }
+-            }
+-            kinds[index] = (uint8_t)slot_kind;
+-            data[index] = slot_data;
+-        }
+-    }
+-    else if (!F->bailed)
++    if (!F->bailed && name_tokens * 2u != name_count)
+     {
+         front_bail(F, "the lexer's names don't pair up");
+     }
++    if (!F->bailed && name_tokens != 0)
++    {
++        front_lex_names(F, kinds, data, name_tokens, line_mode);
++    }
+     if (!F->bailed && number_tokens * 2u != number_count)
+     {
+         front_bail(F, "the lexer's numbers don't pair up");
+     }
+-    for (uint32_t k = 0; k < number_tokens && !F->bailed; k += 1)
++    if (!F->bailed && number_tokens != 0)
+     {
+-        const uint8_t* const q = text + numbers[k * 2u];
+-        const uint32_t length = numbers[k * 2u + 1u] - numbers[k * 2u];
+-        const uint32_t index = number_word_tokens[k];
+-        uint64_t word;
+-        memcpy(&word, q, 8);
+-        uint32_t value = 0;
+-        const bool plain = length <= 8u && front_decimal(word, length, &value) && (q[0] != '0' || length == 1u);
+-        if (__builtin_expect(plain, 1))
+-        {
+-            kinds[index] = TAPE_INT;
+-            data[index] = value;
+-        }
+-        else
+-        {
+-            kinds[index] = front_lex_number(F, q, length, data + index);
+-        }
++        front_lex_numbers(F, kinds, data, number_tokens);
+     }
+     // The tokens the resolution must look at: the kinds of the front's own.
+     if (!line_mode)
