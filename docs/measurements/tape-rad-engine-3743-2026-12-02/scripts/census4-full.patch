@@ -1,0 +1,300 @@
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index 8d023866c..b2703ce92 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -124,6 +124,10 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
+         {
+             *request->out_bail_reason = bail;
+         }
++        if (tape.front != NULL)
++        {
++            front_census_print(&tape);
++        }
+         if (request->release || status != 0)
+         {
+             tape_arena_destroy(&arena);
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 710d18fe0..5c497d5fd 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -537,6 +537,8 @@ struct TapeFront
+ #define BUSTER_FRONT_CLOCK_INCLUDE 7u
+ #define BUSTER_FRONT_CLOCK_DIRECTIVE 8u
+ #define BUSTER_FRONT_CLOCK_COUNT 9u
++#define BUSTER_FRONT_CLOCK 1
++#define BUSTER_FRONT_CENSUS 1
+ #ifdef BUSTER_FRONT_CLOCK
+ static uint64_t front_clock_ticks[BUSTER_FRONT_CLOCK_COUNT];
+ static uint64_t front_clock_last;
+@@ -4094,8 +4096,20 @@ static void front_builtin_function(TapeFront* F, const FrontMacro* macro, const
+ 
+ // A macro's replacement list pushed for rescanning, the macro disabled while it is read. `frame` has a function-like
+ // macro's arguments; an object-like macro's body is taken as it is. `end_text`: where the expansion ends in the text.
++static uint32_t census_substitutes[1u << 16];
++static uint32_t census_fast[1u << 16];
++static uint32_t census_planned[1u << 16];
++static uint32_t census_hits[1u << 16];
++static uint64_t census_directives[16];
++static uint32_t census_refused[1u << 16];
++static uint32_t census_noplan[1u << 16];
++static uint64_t census_hit_ticks[1u << 16];
++static uint64_t census_trial_ticks[1u << 16];
++static uint32_t census_trials[1u << 16];
++static uint64_t census_path[16];
+ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, const FrontFrame* frame, uint32_t end_text)
+ {
++    census_substitutes[m & 0xffffu] += 1;
+     const FrontMacro* const macro = F->macros + m;
+     const uint32_t body = macro->body;
+     const uint32_t count = macro->body_count;
+@@ -4246,6 +4260,9 @@ static void front_substitute(TapeFront* F, uint32_t m, const FrontTok* name, con
+         }
+     }
+     F->current_end = end_text;
++    census_path[6] += F->xbuf_count - out_start;
++    census_path[7] += F->trial ? 1 : 0;
++    census_path[8] += F->trial ? F->xbuf_count - out_start : 0;
+     if (ok && !F->bailed && front_context_push(F, BUSTER_FRONT_CONTEXT_LIST, out_start, F->xbuf_count, m, (name->flags & BUSTER_FRONT_TOK_SPACE) != 0 ? BUSTER_FRONT_FIRST_SPACE : BUSTER_FRONT_FIRST_CLEAR))
+     {
+         F->contexts[F->context_count - 1u].tail_space = carry_space ? 1 : 0;
+@@ -4358,6 +4375,7 @@ static uint32_t front_next(TapeFront* F, FrontTok* tok)
+ static bool front_frame_push(TapeFront* F, uint32_t m, const FrontTok* name, uint8_t state)
+ {
+     const bool ok = front_reserve(F, &F->frames, &F->frame_capacity, F->frame_count, (uint64_t)F->frame_count + 1u, sizeof(FrontFrame), 0);
++    census_path[5] += 1;
+     if (ok)
+     {
+         FrontFrame* const frame = F->frames + F->frame_count;
+@@ -4476,6 +4494,46 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
+     }
+ }
+ 
++// The tokens of the top list that nothing more is done to, put on the tape together: where no frame collects them, no
++// trial or plan is being made and no directive's line is read, a token that is no name of a macro (or a painted one)
++// and of none of the front's own kinds goes to the tape as it is, and its white space is no longer anyone's. One step
++// for the run, where each token took front_next, the run's tests and front_emit: an expansion's tokens are most of
++// what the engine reads (#3743, the RAD Debugger's X-macro lists). True when it moved any.
++static bool front_engine_inert(TapeFront* F)
++{
++    bool moved = false;
++    if (F->frame_count == 0 && F->context_count != 0 && !F->trial && !F->planning && F->defined_skip == 0)
++    {
++        FrontContext* const context = F->contexts + (F->context_count - 1u);
++        const uint32_t start = context->cur;
++        uint32_t at = start;
++        bool inert = context->kind == BUSTER_FRONT_CONTEXT_LIST;
++        while (inert && at < context->end)
++        {
++            const FrontTok* const tok = F->xbuf + at;
++            inert = tok->kind < TAPE_FRONT_FIRST && (!front_kind_is_name(tok->kind) || (tok->flags & BUSTER_FRONT_TOK_NOEXPAND) != 0 || front_macro_of(F, tok->data) == 0);
++            at += inert ? 1u : 0u;
++        }
++        const uint32_t count = at - start;
++        if (count != 0 && front_tape_reserve(F, count))
++        {
++            Tape* const tape = F->tape;
++            for (uint32_t i = 0; i < count; i += 1)
++            {
++                tape->kinds[tape->count + i] = F->xbuf[start + i].kind;
++                tape->data[tape->count + i] = F->xbuf[start + i].data;
++            }
++            tape->count += count;
++            context->cur = at;
++            context->space = BUSTER_FRONT_FIRST_AS_IS;
++            F->pending_space = false;
++            F->current_end = context->end_text;
++            moved = true;
++        }
++    }
++    return moved;
++}
++
+ static FrontEngineStatus front_engine(TapeFront* F)
+ {
+     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_ENGINE);
+@@ -4545,6 +4603,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
+             {
+                 FrontTok tok;
+                 const uint32_t next = front_next(F, &tok);
++                census_path[4] += 1;
+                 if (next == BUSTER_FRONT_NEXT_BARRIER)
+                 {
+                     front_bail(F, "a macro's arguments without their end");
+@@ -4711,11 +4770,18 @@ static FrontEngineStatus front_engine(TapeFront* F)
+                 }
+             }
+         }
++        else if (census_path[15] = F->tape->count, front_engine_inert(F))
++        {
++            census_path[2] += F->tape->count - census_path[15];
++            census_path[3] += 1;
++            // (A run of the top list's tokens went to the tape.)
++        }
+         else
+         {
+             // A run: the next token from the lists; a name that is a macro is expanded, anything else is final.
+             FrontTok tok;
+             const uint32_t next = front_next(F, &tok);
++            census_path[F->frame_count == 0 ? 0 : 1] += next == BUSTER_FRONT_NEXT_TOKEN;
+             if (next == BUSTER_FRONT_NEXT_BARRIER)
+             {
+                 if (frame != NULL && frame->state == BUSTER_FRONT_FRAME_RUN)
+@@ -6176,6 +6242,7 @@ static void front_directive(TapeFront* F, bool inside)
+     const uint8_t* const at = cursor->cur;
+     const uint8_t* after = at;
+     const FrontDirective directive = front_directive_name(at, &after);
++    census_directives[directive] += 1;
+     const uint32_t clock = front_clock(directive == FRONT_DIRECTIVE_DEFINE ? BUSTER_FRONT_CLOCK_DEFINE : directive == FRONT_DIRECTIVE_INCLUDE || directive == FRONT_DIRECTIVE_INCLUDE_NEXT ? BUSTER_FRONT_CLOCK_INCLUDE : BUSTER_FRONT_CLOCK_DIRECTIVE);
+     cursor->cur = after;
+     // An include guard: #ifndef as the file's first directive, nothing before it and nothing after its #endif.
+@@ -7575,6 +7642,8 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
+ {
+     if (F->macros[m].cache_epoch != F->epoch)
+     {
++        const uint64_t census_t0 = __rdtsc();
++        census_trials[m & 0xffffu] += 1;
+         FrontTrial saved;
+         const FrontTok name = { .data = F->macros[m].ident, .spell = 0, .kind = F->macros[m].saved_kind, .flags = 0 };
+         F->macros[m].cache_epoch = F->epoch;
+@@ -7614,6 +7683,7 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
+             }
+         }
+         front_trial_end(F, &saved);
++        census_trial_ticks[m & 0xffffu] += __rdtsc() - census_t0;
+     }
+     return F->macros[m].cache_count != UINT32_MAX;
+ }
+@@ -7643,6 +7713,8 @@ static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t
+ {
+     if (F->macros[m].cache_epoch != F->epoch)
+     {
++        const uint64_t census_t0 = __rdtsc();
++        census_trials[m & 0xffffu] += 1;
+         FrontTrial saved;
+         const uint32_t parameters = F->macros[m].parameter_count;
+         const bool variadic = (F->macros[m].flags & BUSTER_FRONT_MACRO_VARIADIC) != 0;
+@@ -7723,6 +7795,7 @@ static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t
+         }
+         BUSTER_FRONT_COUNT(F->macros[m].cache_count != UINT32_MAX ? 27 : 28, 1);
+         front_trial_end(F, &saved);
++        census_trial_ticks[m & 0xffffu] += __rdtsc() - census_t0;
+     }
+     return F->macros[m].cache_count != UINT32_MAX;
+ }
+@@ -8111,8 +8184,15 @@ static bool front_expand_fast(TapeFront* F)
+             }
+             const bool plain = (any & 0x80u) == 0 && F->cache_data[F->macros[m].cache_start] == 0;
+             done = plain ? front_plan_use_plain(F, m, starts, ends, j) : front_plan_use(F, m, starts, ends, fronts, j);
++            census_planned[m & 0xffffu] += done;
++            census_refused[m & 0xffffu] += !done;
++        }
++        else
++        {
++            census_noplan[m & 0xffffu] += 1;
+         }
+     }
++    census_fast[m & 0xffffu] += done;
+     F->fast_expansions += done ? 1u : 0u;
+     return done;
+ }
+@@ -8126,6 +8206,8 @@ static void front_expand_hit(TapeFront* F)
+     F->current_end = front_line_place(F, tok.spell);
+     F->pending_space = false;
+     const uint32_t m = front_kind_is_name(tok.kind) ? front_macro_use(F, tok.data) : 0;
++    census_hits[m & 0xffffu] += 1;
++    const uint64_t census_t0 = __rdtsc();
+     if (m == 0)
+     {
+         front_emit(F, &tok);
+@@ -8158,6 +8240,7 @@ static void front_expand_hit(TapeFront* F)
+         }
+         F->kept_wanted_count = 0;
+     }
++    census_hit_ticks[m & 0xffffu] += __rdtsc() - census_t0;
+ }
+ 
+ // The raw segment into the tape: the tokens between two macros' names as they are, each macro expanded.
+@@ -8563,3 +8646,83 @@ static void tape_front_close(Tape* tape)
+ }
+ 
+ #endif
++
++static void front_census_print(Tape* tape)
++{
++    TapeFront* const F = (TapeFront*)tape->front;
++    static const char* const names[] = { "other", "lex", "resolve", "engine", "define", "condition", "skip", "include", "directive" };
++    uint64_t total = 0;
++    for (uint32_t i = 0; i < BUSTER_FRONT_CLOCK_COUNT; i += 1)
++    {
++        total += front_clock_ticks[i];
++    }
++    for (uint32_t i = 0; i < BUSTER_FRONT_CLOCK_COUNT; i += 1)
++    {
++        fprintf(stderr, "census clock %-10s %12llu %5.1f%%\n", names[i], (unsigned long long)front_clock_ticks[i], 100.0 * (double)front_clock_ticks[i] / (double)total);
++    }
++    static const char* const directives[] = { "null", "if", "ifdef", "ifndef", "elif", "else", "endif", "define", "undef", "include", "include_next", "pragma", "line", "other" };
++    for (uint32_t i = 0; i < 14; i += 1)
++    {
++        fprintf(stderr, "census directive %-12s %llu\n", directives[i], (unsigned long long)census_directives[i]);
++    }
++    for (uint32_t i = 0; i < 40; i += 1)
++    {
++        if (front_counts[i] != 0)
++        {
++            fprintf(stderr, "census count %2u %llu\n", i, (unsigned long long)front_counts[i]);
++        }
++    }
++    uint64_t subs = 0, fast = 0, planned = 0, hits = 0;
++    for (uint32_t m = 1; m < (1u << 16); m += 1)
++    {
++        subs += census_substitutes[m];
++        fast += census_fast[m];
++        planned += census_planned[m];
++        hits += census_hits[m];
++    }
++    fprintf(stderr, "census path: run tokens top %llu nested %llu, inert tokens %llu in %llu runs, collect reads %llu, frames %llu, substituted tokens %llu (in trials: %llu substitutions, %llu tokens)\n",
++            (unsigned long long)census_path[0], (unsigned long long)census_path[1], (unsigned long long)census_path[2], (unsigned long long)census_path[3], (unsigned long long)census_path[4], (unsigned long long)census_path[5], (unsigned long long)census_path[6], (unsigned long long)census_path[7], (unsigned long long)census_path[8]);
++    for (uint32_t round = 0; round < 40; round += 1)
++    {
++        uint32_t best = 0;
++        for (uint32_t m = 1; m < (1u << 16) && m < F->macro_count; m += 1)
++        {
++            if (census_hit_ticks[m] + census_trial_ticks[m] > census_hit_ticks[best] + census_trial_ticks[best])
++            {
++                best = m;
++            }
++        }
++        if (best == 0)
++        {
++            break;
++        }
++        const uint32_t id = F->macros[best].ident;
++        const TapeSlot* const slot = tape->idents.slots + tape->idents.slot_of[id];
++        fprintf(stderr, "census ticks %-36.*s hits %6u engine %10llu per %8llu  trials %5u %10llu  noplan %5u refused %5u function %d\n", (int)slot->length, (const char*)tape->idents.bytes + slot->text, census_hits[best],
++                (unsigned long long)census_hit_ticks[best], (unsigned long long)(census_hits[best] ? census_hit_ticks[best] / census_hits[best] : 0), census_trials[best], (unsigned long long)census_trial_ticks[best], census_noplan[best], census_refused[best], (F->macros[best].flags & BUSTER_FRONT_MACRO_FUNCTION) != 0);
++        census_hit_ticks[best] = 0;
++        census_trial_ticks[best] = 0;
++    }
++    fprintf(stderr, "census macros: engine substitutions %llu, fast %llu (planned %llu), engine's first hits %llu (macro 0: %u)\n", (unsigned long long)subs, (unsigned long long)fast, (unsigned long long)planned, (unsigned long long)hits, census_hits[0]);
++    for (uint32_t round = 0; round < 30; round += 1)
++    {
++        uint32_t best = 0;
++        for (uint32_t m = 1; m < (1u << 16) && m < F->macro_count; m += 1)
++        {
++            if (census_substitutes[m] + census_fast[m] > census_substitutes[best] + census_fast[best])
++            {
++                best = m;
++            }
++        }
++        if (best == 0)
++        {
++            break;
++        }
++        const uint32_t id = F->macros[best].ident;
++        const TapeSlot* const slot = tape->idents.slots + tape->idents.slot_of[id];
++        fprintf(stderr, "census macro %-40.*s substitutions %8u fast %8u planned %8u hits %8u function %d\n", (int)slot->length, (const char*)tape->idents.bytes + slot->text, census_substitutes[best], census_fast[best],
++                census_planned[best], census_hits[best], (F->macros[best].flags & BUSTER_FRONT_MACRO_FUNCTION) != 0);
++        census_substitutes[best] = 0;
++        census_fast[best] = 0;
++    }
++}
