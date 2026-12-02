@@ -1,0 +1,175 @@
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index d6bf8e9c0..50239b12d 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -576,6 +576,7 @@ struct TapeIdents
+     uint32_t bytes_used;
+     uint32_t bytes_capacity;
+     uint32_t id_capacity;
++    uint32_t generation;   // the table's growths: a name's slot index holds until the next
+ };
+ 
+ #define BUSTER_TAPE_IDENT_SLOTS_MAX (UINT32_C(1) << 21)
+@@ -701,6 +702,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
+         idents->capacity = capacity;
+         idents->mask = mask;
+         idents->limit = capacity / 5u * 3u;
++        idents->generation += 1;
+     }
+     return ok;
+ }
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 197ba04c5..6eb09e685 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -397,6 +397,7 @@ struct TapeFront
+     FrontSink paste;
+     uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
+     uint32_t* number_places;   // and its numbers'
++    struct FrontRecent* recent; // BUSTER_FRONT_RECENT names the lexer looked up lately the slow way (front_lex_core)
+     uint32_t* word_tokens;     // the tokens of the names, in order,
+     uint32_t* number_tokens;   // and of the numbers
+     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+@@ -1677,6 +1678,23 @@ static inline bool front_ident_rest_same(const uint8_t* q, uint32_t length, cons
+     return length <= BUSTER_FRONT_IDENT_INLINE && _mm512_mask_cmpneq_epi8_mask(rest, _mm512_maskz_loadu_epi8(rest, q + 16), _mm512_maskz_loadu_epi8(rest, slot_text + 16)) == 0;
+ }
+ 
++// A long name, or one not in its pair of slots, that the lexer looked up lately, at a place its hash picks
++// (front_lex_core): its first 32 bytes (zero past its end), its length (0: no name), its slot's index and the table's
++// generation then. One cache line.
++#define BUSTER_FRONT_RECENT 1024u
++#define BUSTER_FRONT_RECENT_SHIFT 21u
++typedef struct FrontRecent FrontRecent;
++struct FrontRecent
++{
++    uint8_t name[32];
++    uint32_t length;
++    uint32_t slot;
++    uint32_t generation;
++    uint8_t unused[20];
++};
++
++_Static_assert(sizeof(FrontRecent) == 64u, "a recent name is a cache line");
++
+ // How many names before its lookup a name's hash is made and its pair of slots fetched (front_lex_core).
+ #define BUSTER_FRONT_NAMES_AHEAD 8u
+ 
+@@ -2674,6 +2692,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+         const TapeSlot* slots = idents->slots;
+         const uint8_t* const name_bytes = idents->bytes;
+         uint32_t slot_mask = idents->mask;
++        FrontRecent* const recents = F->recent;
+         // Each name's hash is made BUSTER_FRONT_NAMES_AHEAD names before its lookup, and its pair of slots fetched
+         // then: a unit of headers has a table past the second-level cache (2 MB and 4 MB in the RAD Debugger's), and a
+         // lookup's line, at a hashed place, waited on the third-level cache (#3743). A hash is kept whole: the table may
+@@ -2697,6 +2716,10 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+                 const uint32_t later = front_name_hash(text, names, k + BUSTER_FRONT_NAMES_AHEAD);
+                 ahead[k % BUSTER_FRONT_NAMES_AHEAD] = later;
+                 _mm_prefetch((const char*)(slots + (later & slot_mask & ~1u)), _MM_HINT_T0);
++                // (A long name's recent place too; a short one's pair again.)
++                const uint32_t later_length = names[(k + BUSTER_FRONT_NAMES_AHEAD) * 2u + 1u] - names[(k + BUSTER_FRONT_NAMES_AHEAD) * 2u];
++                const char* const second = later_length > 16u ? (const char*)(recents + ((later >> BUSTER_FRONT_RECENT_SHIFT) & (BUSTER_FRONT_RECENT - 1u))) : (const char*)(slots + (later & slot_mask & ~1u));
++                _mm_prefetch(second, _MM_HINT_T0);
+             }
+             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
+             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
+@@ -2704,34 +2727,58 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+             const uint32_t differs_second = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[1].name)) | (pair[1].length ^ length);
+             const TapeSlot* slot = pair + (differs_first != 0);
+             bool found = (differs_first == 0) | (differs_second == 0);
+-            if (__builtin_expect(length > 16u, 0))
+-            {
+-                found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
+-            }
+-            if (__builtin_expect(!found, 0))
++            if (__builtin_expect((length > 16u) | !found, 0))
+             {
+-                // A name that found its pair full went on to the next free slot: the slots after the pair, up to a
+-                // free one. A new name, or one longer than BUSTER_FRONT_IDENT_INLINE bytes, is the table's to find or
+-                // add.
+-                uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
+-                slot = NULL;
+-                while (length <= BUSTER_FRONT_IDENT_INLINE && slot == NULL && slots[near].id != 0)
++                // The rare ways: a long name, whose rest is the table's bytes (another line, which the lookup waits on),
++                // and a name its pair doesn't hold (past it, or new). A name of 32 bytes or fewer that came this way
++                // lately is at its recent place with its slot: of raddbg_main.c's lookups a quarter were long names and
++                // a fifth missed their pair, and walked past it with a mispredicted branch (#3743).
++                FrontRecent* const recent = recents + ((hash >> BUSTER_FRONT_RECENT_SHIFT) & (BUSTER_FRONT_RECENT - 1u));
++                const __m256i name32 = _mm256_maskz_loadu_epi8((__mmask32)_bzhi_u32(UINT32_MAX, length), q);
++                const uint32_t recent_differs = (uint32_t)_mm256_cmpneq_epi8_mask(name32, _mm256_load_si256((const __m256i*)recent->name)) | (recent->length ^ length) | (recent->generation ^ idents->generation);
++                if (recent_differs == 0)
+                 {
+-                    if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length &&
+-                        (length <= 16u || front_ident_rest_same(q, length, name_bytes + slots[near].text)))
+-                    {
+-                        slot = slots + near;
+-                    }
+-                    near = (near + 1u) & slot_mask;
++                    slot = slots + recent->slot;
+                 }
+-                if (slot == NULL)
++                else
+                 {
+-                    slot = front_ident_slow(F, q, length);
+-                    slots = idents->slots;
+-                    slot_mask = idents->mask;
+-                    if (slot == NULL)
++                    if (length > 16u)
+                     {
+-                        slot = slots;
++                        found = found && front_ident_rest_same(q, length, name_bytes + slot->text);
++                    }
++                    if (!found)
++                    {
++                        // A name that found its pair full went on to the next free slot: the slots after the pair, up
++                        // to a free one. A new name, or one longer than BUSTER_FRONT_IDENT_INLINE bytes, is the table's
++                        // to find or add.
++                        uint32_t near = ((hash & slot_mask & ~1u) + 2u) & slot_mask;
++                        slot = NULL;
++                        while (length <= BUSTER_FRONT_IDENT_INLINE && slot == NULL && slots[near].id != 0)
++                        {
++                            if (_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)slots[near].name)) == 0 && slots[near].length == length &&
++                                (length <= 16u || front_ident_rest_same(q, length, name_bytes + slots[near].text)))
++                            {
++                                slot = slots + near;
++                            }
++                            near = (near + 1u) & slot_mask;
++                        }
++                        if (slot == NULL)
++                        {
++                            slot = front_ident_slow(F, q, length);
++                            slots = idents->slots;
++                            slot_mask = idents->mask;
++                            if (slot == NULL)
++                            {
++                                slot = slots;
++                            }
++                        }
++                    }
++                    if (length <= 32u && !F->bailed)
++                    {
++                        _mm256_store_si256((__m256i*)recent->name, name32);
++                        recent->length = length;
++                        recent->slot = (uint32_t)(slot - slots);
++                        recent->generation = idents->generation;
+                     }
+                 }
+             }
+@@ -9901,10 +9948,16 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest*
+         F->includes = (FrontIncludeEntry*)front_heap(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
+         F->info_path_capacity = 1024;
+         F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
++        F->recent = (FrontRecent*)front_heap(F, (uint64_t)BUSTER_FRONT_RECENT * sizeof(FrontRecent), 64);
++        if (F->recent != NULL)
++        {
++            // (No name: a heap another unit wrote may hold entries of its table's generations.)
++            memset(F->recent, 0, (uint64_t)BUSTER_FRONT_RECENT * sizeof(FrontRecent));
++        }
+         F->names_used = 1;
+         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+-        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
++        ok = F->includes != NULL && F->info_paths != NULL && F->recent != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
+              front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 4u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+              front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
+              front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
