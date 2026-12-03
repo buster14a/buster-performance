@@ -64,6 +64,21 @@ mapfile -d '' -t flags < <(BUSTER_HOST_ARCH=vector ./build.sh print-compile-flag
 build/check-row-boundaries head
 ~~~
 
+## Locked Ryzen 7 9700X
+
+The output-size improvement reproduces across the SQLite, Lua and musl corpus above. The native compile-time measurements depend on the initial state of the output file.
+
+| Workload | Base median (ms) | Candidate median (ms) | Identical base copy (ms) | All samples |
+| --- | ---: | ---: | ---: | --- |
+| Alternating objects of different sizes on Btrfs | 15.916 | 30.208 | 15.797 | [Receipt](benchpress/sqlite/README.md) |
+| Fresh Btrfs object | 16.052 | 15.786 | 15.845 | [Receipt](benchpress/sqlite-new/README.md) |
+| Rebuild of own same-sized Btrfs object | 15.815 | 15.746 | 15.808 | [Receipt](benchpress/sqlite-rebuild/README.md) |
+| Alternating objects on tmpfs | 15.694 | 15.583 | 15.647 | [Receipt](benchpress/sqlite-tmpfs/README.md) |
+
+The original alternating-file test made every measured candidate overwrite the larger baseline object. Buster’s tape writer calls `ftruncate` after `writev` when the destination is longer than the new object. Median candidate CPU time in that run was 15.56 ms. Rebuilding each binary’s own object, creating a new file, and writing to tmpfs removed the large wall-time difference. The evidence supports an output-size reduction, with a one-time cost observed when replacing a larger Btrfs file.
+
+Each row includes one warmup per binary and six measured runs per binary in balanced order. Each invocation separately acquired the host lock. Each receipt links the result to exact input and build hashes, raw hardware counters, output checks and host load.
+
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6
