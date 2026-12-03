@@ -32,6 +32,18 @@ In `writer-counts.tsv`, `sizing_rows` counts visits to the base's preliminary sy
 
 `object-sha256.tsv` compares complete objects from the uninstrumented compilers. Each object carried the tape producer tag. Each debug object passed `llvm-dwarfdump --verify`. Absolute source and working-directory paths affect debug digests, so use matching paths across a replay's two revisions.
 
+## Locked Ryzen 7 9700X
+
+The candidate retired about 118,687 fewer user instructions per SQLite compile (0.076%). All 21 objects were byte-identical. The elapsed-time difference is smaller than the base-to-copy difference.
+
+| Workload | Base median (ms) | Candidate median (ms) | Identical base copy (ms) | All samples |
+| --- | ---: | ---: | ---: | --- |
+| Compile the frozen SQLite amalgamation | 13.961 | 13.846 | 13.821 | [Receipt](benchpress/sqlite/README.md) |
+
+The base copy retired only 70.5 more user instructions than the base in the median. The size of the virtual-arena reservation on the unused-declarations case is recorded above.
+
+Each row includes one warmup per binary and six measured runs per binary in balanced order. Each invocation separately acquired the host lock. Each receipt links the result to exact input and build hashes, raw hardware counters, output checks and host load.
+
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6
