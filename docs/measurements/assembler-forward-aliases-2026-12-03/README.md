@@ -43,6 +43,26 @@ gcc -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 \
 
 In addition to these inputs, 42 seeded forward-edge graphs with shuffled declarations supplied object and linked-address comparisons. Across all 47 generated inputs the complete Buster objects matched. Base, candidate and selected GNU as outputs contributed 73,043 linked address checks. An additional 256 graphs varied symbol order, type, size, binding, cycles and terminal definitions. They produced 173 byte-identical objects and 83 identical diagnostics. Nine explicit cases preserved the existing outcome on cycles, section and external symbols, common symbols, constants, TLS and wide addends.
 
+## Whole-process work
+
+Buster's `compile-count` reader also summed Clang's source-region execution counters across each complete invocation of `compiler assemble`. The 16,384-forward-alias input went from 696,873,445 to 26,058,595 executions, a 96.26% reduction. The shuffled 4,096-alias input went from 8,363,225 to 8,236,923, a 1.51% reduction. The reverse-order input and all three musl controls had matching counts. `process-counts.tsv` includes the three individual runs for each input and revision. All 48 output objects matched their uninstrumented counterpart.
+
+Use clean checkouts without the resolver counter patches for this comparison. The following example counts the forward chain. Repeat for each input and use a fresh directory for each replay. Set `src` to the absolute path of the assembly input.
+
+~~~sh
+cc -std=c11 -O2 "$head/tools/ci/compile-count.c" -o profile-sum
+for tree in "$base" "$head"
+do
+    BUSTER_HOST_ARCH=vector "$tree/tools/ci/compile-count.sh" build "$tree" "$tree/build/alias-profile"
+    for run in 1 2 3
+    do
+        prof="$tree/build/alias-profile/forward-16384-$run.profraw"
+        LLVM_PROFILE_FILE="$prof" "$tree/build/alias-profile/compiler" assemble -o "$tree/build/alias-profile/chain.o" "$src"
+        ./profile-sum sum "$prof"
+    done
+done
+~~~
+
 Both normal and ASan/UBSan/bounds candidate builds passed `test-assembler --cross-check` against GNU as 2.47 with 1,974,427 successful checks. This includes 160 GCC and Clang generated assembly programs that assembled, linked and ran.
 
 ---
