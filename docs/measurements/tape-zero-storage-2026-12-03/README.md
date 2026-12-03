@@ -34,6 +34,25 @@ OUTPUT_DIR=/tmp/buster-zero-storage bash replay.sh
 
 The compiler implementation, runtime fixtures and ELF checker are original. The frozen SQLite and musl sources and the Debian musl development package are external inputs. [Exact object hashes](expected.sha256) · [Normal compiler command lines](workload.sh)
 
+## Locked Ryzen 7 9700X
+
+Fresh compilation of the explicitly zero-initialized 8 MiB workspace took 3.633 ms with the base and 0.510 ms with the candidate (7.12× as fast). It avoided writing 8 MiB and retired 156 more user instructions. Giving the same workspace a nonzero byte in its last or middle position retained its file bytes and comparable wall times. The musl and SQLite reductions are reproducible object-size improvements. Their compile medians increased by 0.009 and 0.049 ms in this series.
+
+| Workload | Base median (ms) | Candidate median (ms) | Base-copy median (ms) | Base user instructions | Candidate user instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| zero | 3.633 | 0.510 | 3.628 | 647,239 | 647,395 |
+| last | 3.588 | 3.575 | 3.572 | 648,938 | 649,094 |
+| middle | 3.608 | 3.573 | 3.597 | 648,979 | 649,128 |
+| tentative | 0.517 | 0.504 | 0.505 | 647,418 | 647,508 |
+| pthread | 1.062 | 1.071 | 1.049 | 6,281,710 | 6,284,420 |
+| sqlite | 13.642 | 13.691 | 13.639 | 155,866,522 | 155,908,213 |
+
+The `zero`, `last`, `middle` and `tentative` rows use the same workspace source with the four initializers in the table above. `pthread` and `sqlite` compile the exact frozen sources with their flags in the replay. The compiler wrote to a fresh tmpfs pathname per run. All 234 native object SHA-256 values matched their expected cloud artifact. The three controls produced byte-identical base and candidate objects.
+
+Each exact compiler used `BUSTER_HOST_ARCH=znver5 ./build.sh --config Release --jobs 8`. All builds and measured invocations acquired the project lock on benchpress, AMD Ryzen 7 9700X, Linux 6.18.50-2-lts, CPU 2, performance governor, perf 7.2.9-1. There was a warmup for each side, then 12 samples each in the orders BHC, HCB, CBH, BCH, HBC, CHB repeated twice. B is base, H candidate and C a byte-identical copy of the base compiler. A common `CLOCK_MONOTONIC_RAW` timer covers fork through wait4, with file creation included and digest verification after the timer. User-mode counters include the common timer.
+
+[Individual samples](benchpress/samples.tsv) · [Compiler hashes](benchpress/compilers.sha256) · [Raw perf and timer output](benchpress/perf.txt.gz) · [Host load](benchpress/host-load.txt.gz) · [Timer source](benchpress/timed-child.c)
+
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6
