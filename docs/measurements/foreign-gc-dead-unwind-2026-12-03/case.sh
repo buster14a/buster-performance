@@ -12,7 +12,7 @@ case "$name" in
     no-gc) opts=(--lanes 1 --no-gc-sections -static -e _start); test "$mode" != scalar || opts+=(--scalar); objs=(entry.o functions.o);;
     lib-adler) objs=(adler-entry.o zlib/*.o);;
     zlib-dead) objs=(entry.o zlib/*.o);;
-    zstd-work) opts=(--lanes 1 --gc-sections -no-pie -e _start); test "$mode" != scalar || opts+=(--scalar); objs=(zstd-entry.o zstd-work.o zstd/*.o "${UNWIND_LIBC:-/lib/x86_64-linux-gnu/libc.so.6}");;
+    zstd-work) opts=(--lanes 1 --gc-sections -no-pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -e _start); test "$mode" != scalar || opts+=(--scalar); objs=(zstd-entry.o zstd-work.o zstd/*.o "${UNWIND_LIBC:-/lib/x86_64-linux-gnu/libc.so.6}");;
     zstd-dead) objs=(entry.o zstd/*.o);;
 esac
 if test -n "${UNWIND_EXEC:-}"; then exec "$UNWIND_EXEC" "$compiler" link-foreign "${opts[@]}" -o "$output" "${objs[@]}"; fi
