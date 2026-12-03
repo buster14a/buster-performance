@@ -2,7 +2,7 @@
 
 On a chain of 16,384 forward GNU assembly symbol aliases, Buster combined addends 134,209,536 times at the base and 55,899 times with forward-path shortening. Both assemblers emitted the same object. Three musl source files whose GCC assembly uses only direct aliases required zero combinations at either revision. [Compiler change](https://github.com/buster14a/buster/commit/104bdf51a74c4227557e1b1df98ed1ca1f6754ef)
 
-The comparison used the standalone assembler from Buster revisions `bcb74f73a362cc453ad5cb1e9c1c168176a3874e` and `104bdf51a74c4227557e1b1df98ed1ca1f6754ef`. Both were vector Debug builds with the repository's pinned Clang 23.1.4. The counts measure work in `asm_resolve_aliases`. Wall-clock performance on the locked Ryzen 7 9700X remains unqualified.
+The comparison used the standalone assembler from Buster revisions `bcb74f73a362cc453ad5cb1e9c1c168176a3874e` and `104bdf51a74c4227557e1b1df98ed1ca1f6754ef`. Both were vector Debug builds with the repository's pinned Clang 23.1.4. The counts measure work in `asm_resolve_aliases`.
 
 ## Reproduction
 
@@ -64,6 +64,20 @@ done
 ~~~
 
 Both normal and ASan/UBSan/bounds candidate builds passed `test-assembler --cross-check` against GNU as 2.47 with 1,974,427 successful checks. This includes 160 GCC and Clang generated assembly programs that assembled, linked and ran.
+
+## Locked Ryzen 7 9700X
+
+On the forward chain, the whole assembler invocation ran 32.7× as fast and retired 90.47% fewer user instructions. Each of the six candidate runs was faster than every measured base or control run. All three workloads produced byte-identical objects across every side.
+
+| Workload | Base median (ms) | Candidate median (ms) | Identical base copy (ms) | All samples |
+| --- | ---: | ---: | ---: | --- |
+| 16,384 forward aliases | 341.978 | 10.472 | 336.093 | [Receipt](benchpress/forward-16384-wall/README.md) |
+| 4,096 shuffled aliases | 3.385 | 3.278 | 3.339 | [Receipt](benchpress/shuffled-4096-1/README.md) |
+| GCC assembly from musl strtol.c | 0.713 | 0.723 | 0.719 | [Receipt](benchpress/strtol-gcc/README.md) |
+
+The shuffled workload retired 0.52% fewer user instructions. One base wall-time sample was substantially shorter than its charged CPU time, so the table includes all samples and supports no precise small wall-time claim for this case. The direct-alias musl control showed overlapping wall ranges and about 0.51% more user instructions on the candidate. The large forward-chain gain is specific to long alias chains.
+
+Each row includes one warmup per binary and six measured runs per binary in balanced order. Each invocation separately acquired the host lock. Each receipt links the result to exact input and build hashes, raw hardware counters, output checks and host load.
 
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
