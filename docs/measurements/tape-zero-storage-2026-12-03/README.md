@@ -18,7 +18,7 @@ Both vector Debug and address/undefined/bounds sanitizer builds passed `test-tap
 
 ## Replay
 
-Build base `a86d7d8aaef9a7c14763f084865cd48491c21cd7` and candidate `c27bf4c40f37fdea1ace3ec8e356467f0b7a7b16` with `BUSTER_HOST_ARCH=vector ./build.sh --config Debug --jobs 3`. Use the frozen `preprocessor-391e729af658` corpus and Clang 23.1.4. Set `MUSL_SDK` to a directory containing the extracted development package to link the pthread client, and `GDB` to GNU GDB for its nine value checks.
+Build base `a86d7d8aaef9a7c14763f084865cd48491c21cd7` and candidate `18821d8085152eea612682701b95d232f01254fa` with `BUSTER_HOST_ARCH=vector ./build.sh --config Debug --jobs 3`. Use the frozen `preprocessor-391e729af658` corpus and Clang 23.1.4. Set `MUSL_SDK` to a directory containing the extracted development package to link the pthread client, and `GDB` to GNU GDB for its nine value checks.
 
 ```sh
 curl -fsSLO 'https://deb.debian.org/debian/pool/main/m/musl/musl-dev_1.2.5-3.1~deb13u1_amd64.deb'
@@ -34,7 +34,24 @@ OUTPUT_DIR=/tmp/buster-zero-storage bash replay.sh
 
 The compiler implementation, runtime fixtures and ELF checker are original. The frozen SQLite and musl sources and the Debian musl development package are external inputs. [Exact object hashes](expected.sha256) · [Normal compiler command lines](workload.sh)
 
-## Locked Ryzen 7 9700X
+## Final revision on the locked Ryzen 7 9700X
+
+The final revision moves the regression away from another open PR’s test insertion. Its compiler implementation matches the first revision. The two PR heads merge cleanly in a local trial. The final Debug and sanitizer suites passed again. All nine open campaign PRs also passed the tape cross-check when applied together locally. [Final compiler revision](https://github.com/buster14a/buster/commit/18821d8085152eea612682701b95d232f01254fa)
+
+The native builds, six workloads and measurement protocol were repeated from scratch on the final revision. All 234 objects again matched the expected SHA-256. Compiling the 8 MiB zero workspace went from 3.575 to 0.514 ms (6.96×), musl from 1.061 to 1.077 ms, and SQLite from 13.736 to 13.783 ms. The difference in file size was identical on both revisions.
+
+| Workload | Base median (ms) | Candidate median (ms) | Base-copy median (ms) | Base user instructions | Candidate user instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| zero | 3.575 | 0.514 | 3.618 | 647,276 | 647,416 |
+| last | 3.606 | 3.580 | 3.563 | 648,973 | 649,118 |
+| middle | 3.594 | 3.589 | 3.576 | 649,000 | 649,160 |
+| tentative | 0.504 | 0.513 | 0.502 | 647,441 | 647,534 |
+| pthread | 1.061 | 1.077 | 1.064 | 6,281,710 | 6,284,401 |
+| sqlite | 13.736 | 13.783 | 13.769 | 155,866,533 | 155,908,263 |
+
+[Final sample data](benchpress-final/samples.tsv) · [Compiler hashes](benchpress-final/compilers.sha256) · [Raw perf and timer output](benchpress-final/perf.txt.gz) · [Host load](benchpress-final/host-load.txt.gz)
+
+## First revision on the locked Ryzen 7 9700X
 
 Fresh compilation of the explicitly zero-initialized 8 MiB workspace took 3.633 ms with the base and 0.510 ms with the candidate (7.12× as fast). It avoided writing 8 MiB and retired 156 more user instructions. Giving the same workspace a nonzero byte in its last or middle position retained its file bytes and comparable wall times. The musl and SQLite reductions are reproducible object-size improvements. Their compile medians increased by 0.009 and 0.049 ms in this series.
 
