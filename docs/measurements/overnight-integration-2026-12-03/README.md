@@ -120,6 +120,19 @@ The first combined tape executable also passed all 1,451 scripts in SQLite’s f
 
 Two unrelated checker PRs landed after the timed comparisons. All 16 final patches also applied without manual resolution to morning main `8652fde9418d4ec593f987a4318ab5978213db66`, producing tree `e3409b0f48fee25acff2fd48ef585562e0833e13`. All reported timings use the pinned comparison revision recorded for their series. [Morning main](https://github.com/buster14a/buster/commit/8652fde9418d4ec593f987a4318ab5978213db66) · [Final PR check totals](pull-request-checks.tsv)
 
+
+## Morning checkpoint
+
+The final combined tape, Tier 0 and Tier 1 compilers passed the required 1,215-script suite against Clang. We extended it with scripts from the full 1,451-script SQLite permutation and compared every completed script’s result, error count and test count. For the identical Tier 0 executables, the SHA-256 verified that the original and refined builds emitted the same binary. The reference repeated the four path-dependent fault-injection scripts on disk. A concurrent temporary-volume exhaustion interrupted part of the extended run. SQLite’s retest command reran affected tape cases after scratch space was released. The published per-script file distinguishes qualified cases from remaining work. [Final per-script status](final/sqlite-scripts.tsv.gz)
+
+| Final mode | Verified upstream scripts | Passed checks in those scripts | Scripts left |
+| --- | ---: | ---: | ---: |
+| tape | 1,451 | 1,031,251 | 0 |
+| tier1 | 1,301 | 264,552 | 150 |
+| tier0 | 1,345 | 513,931 | 106 |
+
+The combined source on morning main `8652fde94` passed the tape suite, DWARF/GDB checks, the 13 SQLite CLI inputs, the guarded copies and all 49,948 upstream xxHash sanity cases. The xxHash library matched the earlier final object byte for byte. The 16 changes also applied cleanly at the later main revision `546be525b005ac92bb133598e9149b81cc3e51b7`, producing Git tree `4bf6cbe0ca6eaaa61041cde57411ecab20becd9a`. All 16 PRs remained open. Across their final heads GitHub recorded 357 successful and 334 skipped checks, zero failures and no submitted reviews at the checkpoint.
+
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6
