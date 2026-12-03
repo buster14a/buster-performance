@@ -48,6 +48,22 @@ done
 
 The compiler lowering, regression and workloads are original work from this session. The matrix client invokes `_MM_TRANSPOSE4_PS` from the pinned Clang header under Apache-2.0 WITH LLVM-exception. [LLVM source](https://github.com/llvm/llvm-project/blob/7a941dfb2877a0b8cf30323fefa85ad019e0b0f5/clang/lib/Headers/xmmintrin.h)
 
+## Locked Ryzen 7 9700X
+
+The generated matrix transpose ran 2.18× as fast and the red/blue channel permutation ran 3.60× as fast. Every candidate run of both shuffle workloads finished faster than every base and base-copy run. All 117 invocations verified all 16,384 output words. The copy object and executable were byte-identical across revisions.
+
+| Workload | Base median (ms) | Candidate median (ms) | Base-copy median (ms) | Base user instructions | Candidate user instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clang header matrix transpose | 24.206 | 11.103 | 24.164 | 174,536,528.5 | 161,929,027.0 |
+| Red/blue channel permutation | 7.408 | 2.059 | 7.411 | 59,493,160.0 | 48,986,916.0 |
+| Vector copy control | 1.727 | 1.728 | 1.723 | 31,972,131.0 | 31,972,131.0 |
+
+Buster compiled the kernels with the same frozen flags shown above, using `BUSTER_HOST_ARCH=znver5 ./build.sh --config Release --jobs 8` for each compiler. Clang 23.1.4 compiled each verification driver once at `-O2` and linked the common driver with each generated kernel using `-no-pie`. A byte-identical copy of the base executable served as a third build. Each program starts with 1,024 matrices or 4,096 four-word vectors and performs 513 passes.
+
+Each native build, link and timed execution separately acquired the project’s shared host lock. The host was `benchpress`, AMD Ryzen 7 9700X, Linux 6.18.50-2-lts, CPU 2, performance governor, Linux perf 7.2.9-1. After one warmup per binary, the six orders BHC, HCB, CBH, BCH, HBC and CHB ran twice. The table gives the median of the 12 measured observations per binary. B is base, H is candidate and C is the base copy. The timer used `CLOCK_MONOTONIC_RAW` from fork to `wait4`. `perf stat` monitored the timer and its child, so counters include the common launcher.
+
+[Sample results and hardware counters](benchpress/samples.tsv) · [Compiler, input, driver, object and executable hashes](benchpress/artifacts.tsv) · [Raw perf and timer output](benchpress/perf.txt.gz) · [Host load](benchpress/host-load.txt.gz) · [Timer source](benchpress/timed-child.c)
+
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6
