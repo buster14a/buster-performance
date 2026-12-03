@@ -19,6 +19,8 @@ Each timed sample calls the actual `sqlite3GetVarint` function 8,388,608 times. 
 
 SQLite's full `speedtest1 --testset mix1` workload at size 5 used WAL journaling, repreparation, heap allocation and memory shrinking. On the host filesystem, median wall time went from 2,029.113 to 2,059.168 ms (+1.48%). Individual copy comparisons ranged from −1.45% to +3.94%. Median user cycles fell 0.24% and retired instructions fell 1.93%. Baseline, candidate and Clang 23.1.4 produced the same verification hash, `1248168 a7fa3957840af6d608d53fcdd57a125b35385b9d1e813739`. [Raw disk-backed samples](speedtest-native.log)
 
+With the same WAL workload on a private tmpfs database, the median was 145.711 ms before and 145.744 ms after (+0.02%). Individual copy comparisons ranged from −0.21% to +0.21%. Retired instructions fell 1.93%. Reproduce this run by supplying a fresh database path under `/dev/shm` to the same disk-backed command below. [Raw tmpfs samples](speed-memory-native.log)
+
 ## Generated code size
 
 | Corpus | Compiled functions | Tier 1 function bytes, baseline → changed | Whole .text bytes, baseline → changed |
