@@ -10,7 +10,7 @@ The tape backend copied small structures with pairs of scalar loads and stores, 
 | Same two functions with eight-byte rows | 362 | 362 | 100 | 100 |
 | Frozen SQLite amalgamation, 2,674 functions | 939,986 | 939,581 | 221,086 | 220,947 |
 
-Each complete chunk eliminates one load and one store. All 49 eligible assignment functions shrank. The machine-code bytes matched for the other 31 tested sizes, including sizes above 64 that use REP MOVSB. The eight-byte merge/gather control objects matched in full. Function size totals exclude variable alignment gaps. SQLite’s entire aligned `.text` section went from 959,654 to 959,222 bytes, while `.eh_frame` stayed at 85,592 bytes. The native program counters appear separately when available. [Per-function disassembly inventory](functions.tsv)
+Each complete chunk eliminates one load and one store. All 49 eligible assignment functions shrank. The machine-code bytes matched for the other 31 tested sizes, including sizes above 64 that use REP MOVSB. The eight-byte merge/gather control objects matched in full. Function size totals exclude variable alignment gaps. SQLite’s entire aligned `.text` section went from 959,654 to 959,222 bytes, while `.eh_frame` stayed at 85,592 bytes. [Per-function disassembly inventory](functions.tsv)
 
 Each revision passed 23,120 disjoint copies and 23,120 exact self-assignments for sizes 1 through 80. Each size used all combinations of 17 source and 17 destination positions. The positions covered offsets 0 through 15 from the start of a writable page and an object ending on the last writable byte. Inaccessible guard pages checked bounds. A bytewise comparator checked every copied byte and sentinels covered the rest of the destination page. A separate compiler regression passes and returns an unaligned 63-byte record alongside nine floating-point arguments, modifies its middle byte, and checks the entire source, destination and adjacent sentinels. Clang 23.1.4 returned the same frozen value at `-O0`, `-O2 -fwrapv` and with undefined-behavior and bounds sanitizers.
 
@@ -51,6 +51,26 @@ python3 inspect.py .
 ```
 
 The merge workload combines two sorted runs. The gather follows a permutation to materialize records in output order. Each program makes 513 passes over 4,096 records, checks one row on every pass and compares every final row byte with an independent oracle. The C sources and analysis are original work from this session.
+
+## Locked Ryzen 7 9700X
+
+Generated 64-byte records merged 1.30× as fast and gathered 1.39× as fast. With 24-byte records the corresponding gains were 1.14× and 1.10×. The 8-byte control produced byte-identical kernel objects and comparable timings. SQLite’s verified database workload retired fewer instructions. The gap between its base and candidate wall medians was smaller than the gap between its two identical base builds.
+
+| Workload | Base median (ms) | Candidate median (ms) | Base-copy median (ms) | Base user instructions | Candidate user instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| merge-24 | 2.388 | 2.097 | 2.390 | 54,511,294 | 50,308,798 |
+| merge-64 | 3.742 | 2.868 | 3.743 | 76,525,804 | 59,715,819 |
+| gather-24 | 2.400 | 2.189 | 2.401 | 40,852,692 | 36,650,196 |
+| gather-64 | 4.434 | 3.196 | 4.430 | 62,867,204 | 46,057,218 |
+| merge-8 | 1.775 | 1.773 | 1.774 | 45,716,844 | 45,716,845 |
+| gather-8 | 1.640 | 1.639 | 1.637 | 27,855,751 | 27,855,752 |
+| sqlite | 121.282 | 121.096 | 122.117 | 1,672,909,093 | 1,672,886,414 |
+
+Each compiler was built with `BUSTER_HOST_ARCH=znver5 ./build.sh --config Release --jobs 8` at the revisions above. Each row kernel used the same single-lane tape flags as in the replay. Pinned Clang 23.1.4 compiled one common driver per width and linked it with each generated object using `-no-pie`. The SQLite test linked each generated amalgamation with one unchanged upstream speedtest1 driver and ran `--memdb --size 8 --testset main --verify`. All 273 executions passed their oracle, including identical SQLite verification hashes on all 39 database runs.
+
+The host was benchpress, AMD Ryzen 7 9700X, Linux 6.18.50-2-lts, CPU 2, performance governor, with Linux perf 7.2.9-1. Each build and measured process acquired the project lock separately. Each workload used a warmup on all three programs and 12 measured samples per program in the orders BHC, HCB, CBH, BCH, HBC and CHB repeated twice. B stands for base, H for candidate and C for a byte-identical copy of the base executable. The table reports the wall median from a `CLOCK_MONOTONIC_RAW` timer around fork through wait4. The user-mode counters include the common timer process and the child. The full-program timings include driver setup and byte verification.
+
+[Sample data](benchpress/samples.tsv) · [Artifact hashes](benchpress/artifacts.tsv) · [Raw counters, timer and program outputs](benchpress/perf.txt.gz) · [Host load](benchpress/host-load.txt.gz) · [Timer source](benchpress/timed-child.c)
 
 ---
 Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
