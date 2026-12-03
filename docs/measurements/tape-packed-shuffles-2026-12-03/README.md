@@ -50,7 +50,7 @@ The compiler lowering, regression and workloads are original work from this sess
 
 ## Locked Ryzen 7 9700X
 
-The generated matrix transpose ran 2.18× as fast and the red/blue channel permutation ran 3.60× as fast. Every candidate run of both shuffle workloads finished faster than every base and base-copy run. All 117 invocations verified all 16,384 output words. The copy object and executable were byte-identical across revisions.
+The generated matrix transpose ran 2.18× as fast and the red/blue channel permutation ran 3.60× as fast. Every candidate run of both shuffle workloads finished faster than every base and base-copy run. All 117 invocations verified all 16,384 output words. The copy kernel objects were byte-identical. The two linked copy executables had the same program headers and matching bytes in every section except `.strtab`, where the linker recorded the different input object filenames.
 
 | Workload | Base median (ms) | Candidate median (ms) | Base-copy median (ms) | Base user instructions | Candidate user instructions |
 | --- | ---: | ---: | ---: | ---: | ---: |
