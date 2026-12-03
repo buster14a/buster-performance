@@ -1,0 +1,39 @@
+# Zero-initialized storage in tape ELF objects
+
+The tape compiler previously emitted a file-backed writable definition even when its explicit initializer produced only zero bytes. The candidate keeps the initializer’s type checking and determines whether the part it actually wrote is zero. The implicit suffix already consists of zeros. An eligible object moves to ELF `.bss`, which records its size and alignment without file payload. Explicitly named sections, TLS, read-only objects, nonzero bytes and relocations retain their established representations.
+
+| Ordinary compilation | Base object bytes | Candidate object bytes | Change |
+| --- | ---: | ---: | ---: |
+| musl pthread-key implementation | 9,160 | 8,072 | −1,088 |
+| SQLite 3.53.2 amalgamation | 1,449,024 | 1,448,672 | −352 |
+| 8 MiB mutable workspace initialized with `{0}` | 8,390,520 | 1,912 | −8,388,608 |
+| Same workspace with a nonzero final or middle byte | 8,390,520 | 8,390,520 | Byte-identical |
+| Same workspace as a tentative definition | 1,912 | 1,912 | Byte-identical |
+
+The musl input was the unmodified `src/thread/pthread_key_create.c` in the frozen corpus, Zig’s vendored musl 1.2.5. The candidate moved the 1,024-byte main-thread key array and the 56-byte key lock. The decrease in `.data` includes alignment. The real static musl executable shrank from 51,568 to 50,480 bytes. Each version created and deleted 512 pthread keys across four rounds, checked capacity and thread-local isolation, and ran 32 thread destructors. The SQLite object moved 16 symbols. The official SQLite CLI ran its nine script fixtures and four repository scripts on the candidate, Tier 0, Tier 1 and Clang, with matching outputs. [Vendored musl source](https://github.com/ziglang/zig/blob/d03a147ea0a590ca711b3db07106effc559b0fc6/lib/libc/musl/src/thread/pthread_key_create.c) · [SQLite](https://www.sqlite.org/) · [ELF comparison counts](comparison.txt)
+
+The ELF comparison checked names, symbol properties, sizes, initial bytes, and relocation sites and targets. Sites were compared relative to their original objects when `.data` was compacted. DWARF section-relative addresses were mapped through the corresponding object. The comparison covered all 2,674 SQLite functions and 8,501 relocations, as well as all 43 musl functions and 46 relocations. All four workspace programs checked every one of their 8,388,608 initial bytes, wrote every byte and verified the resulting hash. A mixed fixture ran 65,536 cases in plain, PIC and debug builds on both revisions and in Clang. It includes aliases, earlier and block-local section attributes, explicit alignment, designated initializers, bit-fields, strings, pointers, TLS and the sign bit of negative floating-point zero. GNU GDB checked nine addresses or values, and LLVM verified both debug objects. A 256 MiB tentative object and a separate explicitly initialized byte also retained first- and last-byte access and 4,096-byte alignment.
+
+Both vector Debug and address/undefined/bounds sanitizer builds passed `test-tape --cross-check`, including 115 fixtures at four window sizes, 208 refusals, 121 debug objects, six debugger probes and the new zero-storage object-size and execution regression. [Compiler commit](https://github.com/buster14a/buster/commit/c27bf4c40f37fdea1ace3ec8e356467f0b7a7b16)
+
+## Replay
+
+Build base `a86d7d8aaef9a7c14763f084865cd48491c21cd7` and candidate `c27bf4c40f37fdea1ace3ec8e356467f0b7a7b16` with `BUSTER_HOST_ARCH=vector ./build.sh --config Debug --jobs 3`. Use the frozen `preprocessor-391e729af658` corpus and Clang 23.1.4. Set `MUSL_SDK` to a directory containing the extracted development package to link the pthread client, and `GDB` to GNU GDB for its nine value checks.
+
+```sh
+curl -fsSLO 'https://deb.debian.org/debian/pool/main/m/musl/musl-dev_1.2.5-3.1~deb13u1_amd64.deb'
+echo 'a3f7d47e452129bb65aae201d6c115abf4d5d3efb136b38b7c6b4fa03ec065e9  musl-dev_1.2.5-3.1~deb13u1_amd64.deb' | sha256sum -c -
+dpkg-deb -x musl-dev_1.2.5-3.1~deb13u1_amd64.deb sdk
+BASE=/absolute/base/build/compiler \
+HEAD_COMPILER=/absolute/candidate/build/compiler \
+CLANG=/absolute/llvm-23.1.4/bin/clang \
+BUSTER_FROZEN_CORPUS=/absolute/preprocessor-391e729af658 \
+MUSL_SDK="$PWD/sdk" GDB=/absolute/gdb \
+OUTPUT_DIR=/tmp/buster-zero-storage bash replay.sh
+```
+
+The compiler implementation, runtime fixtures and ELF checker are original. The frozen SQLite and musl sources and the Debian musl development package are external inputs. [Exact object hashes](expected.sha256) · [Normal compiler command lines](workload.sh)
+
+---
+Agent session: 6b10a339-cc48-83eb-b530-cc5ac6960050 (Codex thread ID, no share URL is exposed)
+Model: OpenAI / GPT-6
