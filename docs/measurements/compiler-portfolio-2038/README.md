@@ -1,6 +1,6 @@
 # Compiler regression portfolio (#2038)
 
-[Corpus and harness v1](v1/README.md) · [Native pilot, 30 November 2026](benchpress-pilot-2026-11-30/README.md)
+[Corpus and harness v1](v1/README.md) · [Native pilot, 30 November 2026](benchpress-pilot-2026-11-30/README.md) · [Paired calibration, 5 December 2026](paired-2026-12-05/README.md)
 
 The frozen catalogue defines 12 whole-compiler cases. The native pilot
 completed all 38 acquisitions across the proposed nightly profile, targeted
