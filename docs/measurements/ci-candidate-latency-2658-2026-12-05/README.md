@@ -1,5 +1,23 @@
 # Merge-queue latency and runner time, December 5, 2026
 
+## Passing candidate
+
+The first attempt for merged PR #4188 passed in **14m32s and 323 separately rounded runner-minutes**, including Integration qualification and Coverage record. Both numbers beat the issue's limits of 16m24s and 481. The issue's reference predates the December 5 controls and includes work by other contributors between the two runs. [Qualifying run](https://github.com/buster14a/buster/actions/runs/47562753143) · [Issue reference](https://github.com/buster14a/buster/actions/runs/43481767714) · [All accounting records](criterion-methods.tsv)
+
+| Complete workflow | Wall | Runner-minutes, summed | Runner-minutes, each job rounded up |
+| --- | ---: | ---: | ---: |
+| Issue reference | 33m17s | 962.52 | 1,024 |
+| Qualifying candidate | 14m32s | 270.02 | 323 |
+| Reduction | 56.3% | 71.9% | 68.5% |
+
+Using the issue's earlier endpoint, through the last verdict before the two final jobs, the same comparison is 32m47s to 14m00s and 962.10 to 269.57 summed runner-minutes. All 84 executed jobs on the qualifying candidate succeeded. The five correctness rows each dealt all 172 inventory headings exactly once across four shards at O3. There were 852 passes, eight existing policy skips, zero failures and zero commands left unstarted. Every heading's outcome matched #4185. Each instrumented shard passed its fatal, symbolized detector probes. The qualification job accepted native, all four vector configurations, and the fuzz row. This ordinary cost-table change selected no auxiliary workflows. The adjacent #4186 candidate selected build and self-host checks and took 33m50s and 449 rounded runner-minutes. [Coverage by shard and detector](qualified-candidate-coverage.tsv) · [All selected jobs](qualification-jobs.tsv) · [Adjacent queue run](https://github.com/buster14a/buster/actions/runs/47560821089)
+
+All three sanitizer owners reused compiler objects from passing run #4185, two first-parent links away. ASan and MSan each hit 28 of 28 cacheable calls and TSan hit 37 of 37. Both helpers verified the current instrumented IR and native build graph, and both owners accepted the resulting checker. The checker steps took 3s for ASan and 4s for MSan. TSan verified the baked tables on independent start 23. MSan verified them on start one. In the previous #4186 run, the selected ancestor preceded a build-graph change, and every cacheable call compiled. [Compiler-object receipts](parent-object-queue.tsv) · [Checker receipts](linked-checker-queue.tsv) · [Timed steps](qualification-steps.tsv) · [Verified hosted tool cache](queue-verified-tools.tsv)
+
+Against the first December 5 control, 170 common TSan headings on EPYC 9V45 used 9,863.5 CPU-seconds before and 7,334.2 after. The 170 common MSan headings on that model went from 7,614.7 to 5,671.2. The ASan comparisons cover 22 common headings on EPYC 9V45 and 64 on EPYC 9V74, down 19.1% and 10.9%. Against the issue's older reference, the 59 common TSan headings on EPYC 9V45 fell 29.2%, while 56 common plain-vector headings on EPYC 9V74 grew 4.0%. The final fuzz and vector verdicts arrived 840s and 834s after creation. Within the correctness work, TSan finished last, followed by ASan and MSan. The individual job and command timings identify those costs for future work. [Matched CPU models and headings](same-model-command-totals.tsv) · [Per-command timings](qualification-commands.tsv) · [Product pickup timings](later-product-publication-to-use.tsv)
+
+## Baseline and accounting
+
 The issue's reference run took 32.8 minutes and 962 runner-minutes. Its 106 jobs through the last vector verdict took 1,967 seconds wall and 962.10 total job-minutes. Including Integration qualification and Coverage record gives 1,997 seconds from workflow creation to completion, 962.52 job-minutes and 1,024 if each executed job is rounded up separately. This report uses the stricter acceptance limits of 984 seconds for the entire workflow and 481 separately rounded job-minutes. [Baseline jobs](baseline-job-timings.tsv) · [Both accounting methods](criterion-methods.tsv)
 
 Four of the five successive baseline candidates below took 1,401–1,467 seconds and 430–440 rounded job-minutes. The candidate that also checked fresh, incremental, failed and switched builds took 2,026 seconds and 508 rounded job-minutes. [Issue #2658](https://github.com/buster14a/buster/issues/2658) · [Original run](https://github.com/buster14a/buster/actions/runs/43481767714)
