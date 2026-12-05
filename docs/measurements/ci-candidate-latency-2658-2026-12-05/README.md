@@ -71,3 +71,9 @@ The table compares only inventory headings that ran on the same CPU model in bot
 | Memory | EPYC 9V45 | Typed checker | 8 | 764.2 | 686.0 |
 
 Join by sanitizer, CPU model and inventory heading between the two runs. The semantic-driver family includes the heading that exercises differential mode. [Per-command data](qualification-commands.tsv)
+
+## Recalibrating shard costs after #4146
+
+The first two consecutive passing candidates containing #4146 supplied the training logs (47521496113 and 47521497233). The next two passing candidates supplied independent holdouts (47522122467 and 47522745624). All four ran the five active rows with four items each. The new deal shortened the predicted longest shard in all ten row/holdout pairs. The largest reductions were 81.2 and 111.0 seconds for ASan, 43.1 and 21.1 for MSan, and 114.9 and 11.1 for TSan. Each comparison uses the same held-out command times for both schedules. Actual workflow time also includes builds, transfers, dispatch and final qualification. [Held-out results](recalibrated-shards.tsv)
+
+Use the whole-job text logs in each run's attempt 1 log archive. Select the twenty correctness candidates that recorded both a selected vector item and a passing test inventory, including the native plain row. Run `costs collect --tests tools/ci/correctness.tests --output TRAIN LOG...` with the first two runs’ forty logs. Repeat separately with the twenty logs from each held-out run to produce HOLDOUT. For each of the five common cost files, run `costs plan --tests tools/ci/correctness.tests --costs HOLDOUT/ROW.costs --deal DEAL/ROW.costs --shards 4` using first the checked-in costs at `78e19d727`, then TRAIN.
