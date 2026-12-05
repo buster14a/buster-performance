@@ -69,6 +69,27 @@ it needs the producer's Ninja dependency graph. This trial held the lock for
 ownership check on the original hosted build graph and includes its result in
 the verified bundle. [Retry job](https://github.com/buster14a/buster/actions/runs/47522344103/job/145681300537) · [Raw hook and phase records](pilot-bundle-retry-hooks.log)
 
+## Ownership correction and third native attempt
+
+The corrected bundle at `fde23e8499a2380dad4c977232e5ed3e1a4440ab` used the
+same compiler sources and comparison base. Both ownership checks passed on
+their hosted build trees. The hosted verifier checked the relocated archive
+and both records. The paired build barrier took 652.062 seconds, and the
+published ZIP was 1,226,293,116 bytes. [Corrected build](https://github.com/buster14a/buster/actions/runs/47526497246) · [Raw producer log](pilot-ownership-producer.log)
+
+The hosted admission step verified the unchanged compiler inputs, executable
+test inventory, earlier full hosted verdicts and new archive. Benchpress
+downloaded the ZIP in 22 seconds. The runner then reported `No space left on
+device` while writing its own worker log, during installation. GitHub has no
+job log or runner release marker for this attempt. Lock occupation and the
+corrected artifact's native verdict remain unmeasured for this replay.
+[Native replay](https://github.com/buster14a/buster/actions/runs/47528220160/job/145699588103) · [Runner failure annotation](pilot-ownership-replay-failure.json)
+
+The rollout branch checks free space before download, expansion and activation.
+It retires download parts as it appends them and releases the uncompressed tar
+before activation. The small archive fixture verifies that full volumes fail
+with an explicit diagnosis before staging data.
+
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
 Model: OpenAI / GPT-6 (Codex)
