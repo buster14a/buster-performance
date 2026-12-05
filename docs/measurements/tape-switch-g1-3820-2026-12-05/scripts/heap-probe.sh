@@ -1,7 +1,7 @@
 #!/bin/bash
 # buster#3820 G1 (2026-12-05): the empty unit's front heap, a probe. One binary (the G1 commit with a knob,
 # BUSTER_PROBE_TAPE_HEAP: 1 gives a main file under 64 KB a heap of base pages, 2 that and a first identifier table
-# of 2,048 slots), against the direct path in the same binary: 500 empty compiles and Lua's 34 units a round, the
+# of 2,048 slots), against the direct path in the same binary: 500 empty compiles and Lua's 33 units a round, the
 # variants' order rotating each round, round 0 a warm-up. Each build and round holds the lock on its own.
 set -uo pipefail
 W=$HOME/buster-fast-bench/3820-claude-g1

@@ -1,0 +1,611 @@
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index 7226fcc5..1fd899b0 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -20,12 +20,9 @@
+ #include "buster/compiler/c_tape_cc.c"
+ 
+ #include <stdio.h>
+-#include <sys/stat.h>
+ 
+ // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
+ #define BUSTER_TAPE_RESERVATION (UINT64_C(1) << 34)
+-// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
+-#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
+ 
+ static bool c_tape_default_output_path(const char* input_path, char* buffer, size_t capacity)
+ {
+@@ -66,9 +63,8 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
+     TapeArena arena = { 0 };
+     if (ready && tape_arena_init(&arena, BUSTER_TAPE_RESERVATION))
+     {
+-        struct stat status_of_input;
+-        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : tape_huge_way();
+-        arena.huge = !request->avoid_huge_pages && stat(request->input_path, &status_of_input) == 0 && (uint64_t)status_of_input.st_size >= BUSTER_TAPE_LARGE_UNIT;
++        // (Whether the unit is large, the front decides from the main file it opens.)
++        arena.huge_way = request->avoid_huge_pages ? BUSTER_TAPE_HUGE_NONE : BUSTER_TAPE_HUGE_UNREAD;
+         Tape tape = { 0 };
+         const char* bail = NULL;
+         if (tape_front_open(&tape, &arena, request))
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index dd570908..1c58a1b0 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -436,6 +436,8 @@ struct TapeArena
+ #define BUSTER_TAPE_HUGE_NONE 0u   // no huge pages
+ #define BUSTER_TAPE_HUGE_ASK 1u    // MADV_HUGEPAGE
+ #define BUSTER_TAPE_HUGE_PLAIN 2u  // a mapping of its own, as the system gives every mapping
++#define BUSTER_TAPE_HUGE_UNREAD 3u // the system's mode, not read yet: a unit that never needs a huge page never reads
++                                   // it (three system calls, 1.4 us of an empty unit's compile on the 9700X, #3820)
+ 
+ // A test's: the way every compile takes whatever the system's mode, or 0 for the system's. (The unit with debug
+ // information has no tests of its own to set it, and no second copy of the state: the system's mode there.)
+@@ -448,6 +450,7 @@ static uint8_t tape_huge_way_forced;
+ static uint8_t tape_huge_way(void)
+ {
+     uint8_t way = tape_huge_way_forced;
++    // (Read where a span first needs it: BUSTER_TAPE_HUGE_UNREAD until then.)
+     if (way == BUSTER_TAPE_HUGE_NONE)
+     {
+         char text[16] = { 0 };
+@@ -479,6 +482,8 @@ static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
+ }
+ 
+ #define BUSTER_TAPE_HUGE_PAGE (UINT64_C(1) << 21)
++// The main file's size from which the unit's large tables are of huge pages (tape_arena_span_huge).
++#define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
+ 
+ #define BUSTER_TAPE_PAGE UINT64_C(4096)
+ 
+@@ -509,6 +514,16 @@ static void tape_arena_destroy(TapeArena* arena)
+     arena->used = 0;
+ }
+ 
++// The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
++static uint8_t tape_arena_huge_way(TapeArena* arena)
++{
++    if (arena->huge_way == BUSTER_TAPE_HUGE_UNREAD)
++    {
++        arena->huge_way = tape_huge_way();
++    }
++    return arena->huge_way;
++}
++
+ // A span of the reservation, page aligned (so that two tables never share a page), NULL when it is spent.
+ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
+ {
+@@ -535,7 +550,7 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
+     {
+         result = arena->base + arena->used + padding;
+         arena->used += padding + rounded;
+-        if (arena->huge && !tape_huge_span(result, rounded, arena->huge_way))
++        if (arena->huge && !tape_huge_span(result, rounded, tape_arena_huge_way(arena)))
+         {
+             result = NULL;
+         }
+@@ -617,8 +632,9 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
+ // `first`, where the caller gives it, is the first table: a page-aligned block of `first_capacity` slots (a power of
+ // two of at least 1024) that the caller has not written. The front gives a block of its heap, whose first huge page
+ // its own state's first write has already taken and cleared: a span of the table's own was 64 base pages more that
+-// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743).
+-static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first)
++// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743). `populate`: whether the table's
++// pages are populated here; false where the caller populates them with more of its own (a small unit's front).
++static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first, bool populate)
+ {
+     uint32_t capacity = 1024;
+     while (capacity < first_capacity && capacity < BUSTER_TAPE_IDENT_SLOTS_MAX)
+@@ -650,7 +666,10 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
+         // reaches every page: the keywords' and the predefined macros' names are some 700, at hashed places. One call
+         // for all of them is a fifth of that on the 9700X. A kernel before Linux 5.14 answers EINVAL, and the pages
+         // come as before. (A block in a huge page that is mapped already costs the call a walk of one entry.)
+-        (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
++        if (populate)
++        {
++            (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
++        }
+     }
+     return ok;
+ }
+@@ -674,6 +693,7 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
+     // fresh mapping (tape_huge_span's own) reads as zero, so what an earlier table left in it needs no clearing.
+     if (ok && idents->grown_way != BUSTER_TAPE_HUGE_NONE && (uint64_t)capacity * sizeof(TapeSlot) >= BUSTER_TAPE_HUGE_PAGE)
+     {
++        idents->grown_way = idents->grown_way == BUSTER_TAPE_HUGE_UNREAD ? tape_huge_way() : idents->grown_way;
+         ok = tape_huge_span(slots, (uint64_t)capacity * sizeof(TapeSlot), idents->grown_way);
+         used = idents->grown_way == BUSTER_TAPE_HUGE_PLAIN ? 0u : used;
+     }
+@@ -781,7 +801,7 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents,
+     return id;
+ }
+ 
+-// The slot of a name, made at its first sight: NULL only when the tables are full. `text` has 16 readable bytes.
++// The slot of a name, made at its first sight: NULL only when the tables are full. No byte past the name is read.
+ // The slot's address is good until the next new name (the table may grow); its id for good.
+ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text, uint32_t length)
+ {
+@@ -814,16 +834,15 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
+     return result;
+ }
+ 
+-// A name's id (0 when the tables are full), from text that need not be padded: a copy on the stack is.
++// A name's id (0 when the tables are full), from text that need not be padded: tape_intern_slot reads no byte past
++// the name (its loads are masked to the length), so the name is read where it is. (A padded copy on the stack took a
++// frame of 4 KB, a fresh page of the stack in an empty unit's compile, #3820.)
+ static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
+ {
+     uint32_t id = 0;
+     if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
+     {
+-        uint8_t padded[BUSTER_TAPE_IDENT_LENGTH_MAX + 16];
+-        memcpy(padded, text, length);
+-        memset(padded + length, 0, 16);
+-        const TapeSlot* const slot = tape_intern_slot(idents, padded, length);
++        const TapeSlot* const slot = tape_intern_slot(idents, (const uint8_t*)text, length);
+         id = slot != NULL ? slot->id : 0;
+     }
+     return id;
+diff --git a/src/buster/compiler/c_tape_elf.c b/src/buster/compiler/c_tape_elf.c
+index de59a8df..ef6c10a4 100644
+--- a/src/buster/compiler/c_tape_elf.c
++++ b/src/buster/compiler/c_tape_elf.c
+@@ -605,19 +605,27 @@ static bool tape_object_finish(TapeCompiled* compiled)
+     }
+ 
+     // The symbol table: the null symbol, the local ones (the sections' first), then the others; only what the unit
+-    // defines or uses. `number` is each symbol's place in the file.
+-    uint32_t* const number = (uint32_t*)tape_arena_span(arena, (uint64_t)sym_count * 4u);
++    // defines or uses. `number` is each symbol's place in the file. The file's image, `number`, the symbol table and
++    // the string table share one span, the string table last, to the span's end: an empty unit's object writes one
++    // page of them, where a span each took four (#3820).
+ #if BUSTER_TAPE_DWARF
+     // (Three more: the symbols of the debug sections a relocation names.)
+-    Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym));
++    const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 4u) * sizeof(Elf64_Sym);
+     uint32_t debug_symbols[3] = { 0, 0, 0 };
+ #else
+-    Elf64_Sym* const elf_syms = (Elf64_Sym*)tape_arena_span(arena, ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym));
++    const uint64_t elf_sym_bytes = ((uint64_t)sym_count + 1u) * sizeof(Elf64_Sym);
+ #endif
++    const uint64_t image_bytes = (sizeof(TapeElfImage) + 63u) & ~UINT64_C(63);
++    const uint64_t number_bytes = ((uint64_t)sym_count * 4u + 63u) & ~UINT64_C(63);
++    const uint64_t strtab_start = image_bytes + number_bytes + ((elf_sym_bytes + 63u) & ~UINT64_C(63));
++    const uint64_t span_bytes = (strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
++    uint8_t* const tables = (uint8_t*)tape_arena_span(arena, span_bytes);
++    uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
++    Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
+     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
+     // as emitted names fill it, including across the local/global boundary.
+-    uint64_t strtab_capacity = BUSTER_TAPE_PAGE;
+-    char* const strtab = (char*)tape_arena_span(arena, strtab_capacity);
++    uint64_t strtab_capacity = span_bytes - strtab_start;
++    char* const strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
+     uint32_t elf_sym_count = 1;
+     uint32_t strtab_used = 1;
+     uint32_t first_global = 1;
+@@ -663,13 +671,14 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                         const uint64_t end = (uint64_t)strtab_used + length + 1u;
+                         if (__builtin_expect(end > strtab_capacity, 0))
+                         {
+-                            const uint64_t grown = (end + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+-                            if (end > UINT32_MAX || tape_arena_span(arena, grown - strtab_capacity) == NULL)
++                            // (The table ends at a page's boundary: the pages after it extend it.)
++                            const uint64_t extra = (end - strtab_capacity + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
++                            if (end > UINT32_MAX || tape_arena_span(arena, extra) == NULL)
+                             {
+                                 compiled->bail = "the object's tables don't fit";
+                                 break;
+                             }
+-                            strtab_capacity = grown < UINT32_MAX ? grown : UINT32_MAX;
++                            strtab_capacity = strtab_capacity + extra < UINT32_MAX ? strtab_capacity + extra : UINT32_MAX;
+                         }
+                         out->st_name = strtab_used;
+                         memcpy(strtab + strtab_used, name, length + 1u);
+@@ -839,11 +848,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
+     }
+ #endif
+ 
+-    TapeElfImage* const image = compiled->bail == NULL ? (TapeElfImage*)tape_arena_span(arena, sizeof(TapeElfImage)) : NULL;
+-    if (image == NULL && compiled->bail == NULL)
+-    {
+-        compiled->bail = "the object's tables don't fit";
+-    }
++    TapeElfImage* const image = compiled->bail == NULL ? (TapeElfImage*)tables : NULL;
+     if (image != NULL)
+     {
+         // Lay the file out: one vector a section's bytes, padding between them where the next one's alignment asks.
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index c9a6bc9c..1ccaef3f 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -63,6 +63,7 @@
+ #define BUSTER_FRONT_WINDOW_TOKENS 16384u       // new tokens a refill aims for
+ #define BUSTER_FRONT_SEGMENT_TOKENS 2048u       // raw tokens a segment stops at
+ #define BUSTER_FRONT_SLACK 192u                 // tokens past a budget a lexer step may write (a block's 64, a vector store's 64)
++#define BUSTER_FRONT_SMALL_UNIT (UINT64_C(1) << 16) // a main file below this that includes nothing is a small unit
+ #define BUSTER_FRONT_PARAMETERS 127u            // a macro's parameters (clang takes more; the front leaves)
+ #define BUSTER_FRONT_NAME_BYTES 4096u           // a path's bytes
+ 
+@@ -500,8 +501,7 @@ struct TapeFront
+     bool pending_space;        // an expansion gave no token: the next token takes its name's leading space
+     bool any_pragma;           // a test's knob (tape_front_window): a pragma the front doesn't know is passed over
+ 
+-    // Files.
+-    FrontFile files[BUSTER_FRONT_FILE_DEPTH];
++    // Files (the stack itself is the state's last field).
+     uint32_t file_depth;
+     FrontFileInfo* infos;
+     uint32_t info_count;
+@@ -574,6 +574,9 @@ struct TapeFront
+     uint16_t* source_file_slots;  // newest file index plus one by exact name, once #line needs a larger table
+     uint32_t source_slot_count;
+ #endif
++    // The files being read, last: an empty unit reads three, and the rest of the 19 KB stack stays untouched after
++    // the fields every unit writes (#3820).
++    FrontFile files[BUSTER_FRONT_FILE_DEPTH];
+ };
+ 
+ // A measuring build's clock (BUSTER_FRONT_CLOCK): the time-stamp counter's ticks by what the front is doing, each
+@@ -10164,6 +10167,114 @@ static void tape_front_window(Tape* tape, uint32_t window_tokens, uint32_t segme
+     F->any_pragma = any_pragma;
+ }
+ 
++// The front's first table sizes (tape_front_open): a large unit's, which sqlite3.c's size fills once, and a small
++// unit's, which an empty unit's few writes fill (front_small_unit). Tables of both grow as any.
++typedef struct FrontFirstSizes FrontFirstSizes;
++struct FrontFirstSizes
++{
++    uint32_t window;       // new tokens a refill aims for (the tape holds two windows)
++    uint32_t segment;      // raw tokens a segment stops at (the raw sink holds two segments)
++    uint32_t includes;     // the include cache's slots, a power of two
++    uint32_t info_paths;   // the file paths' slots, a power of two
++    uint32_t line;         // a directive line's tokens
++    uint32_t names;        // bytes of file names
++    uint32_t macros;       // past the main file's share (the predefined ones are some 450)
++    uint32_t body;         // macro bodies' tokens past the main file's share
++    uint32_t expansion;    // an expansion's tokens
++    uint32_t contexts;
++    uint32_t frames;
++    uint32_t ranges;
++    uint32_t literals;     // numbers and strings past the main file's share
++    uint32_t string_bytes; // past the main file's share
++    uint32_t infos;
++    uint32_t parameters;
++    uint32_t cache;
++};
++
++static const FrontFirstSizes front_large_sizes = {
++    .window = BUSTER_FRONT_WINDOW_TOKENS,
++    .segment = BUSTER_FRONT_SEGMENT_TOKENS,
++    .includes = 512,
++    .info_paths = 1024,
++    .line = 1024,
++    .names = 16384,
++    .macros = 512,
++    .body = 4096,
++    .expansion = 4096,
++    .contexts = 64,
++    .frames = 32,
++    .ranges = 256,
++    .literals = 256,
++    .string_bytes = 4096,
++    .infos = 256,
++    .parameters = 1024,
++    .cache = 8192,
++};
++
++static const FrontFirstSizes front_small_sizes = {
++    .window = 1024,
++    .segment = 256,
++    .includes = 32,
++    .info_paths = 64,
++    .line = 128,
++    .names = 256,
++    .macros = 384,
++    .body = 256,
++    .expansion = 64,
++    .contexts = 16,
++    .frames = 8,
++    .ranges = 64,
++    .literals = 64,
++    .string_bytes = 1024,
++    .infos = 16,
++    .parameters = 64,
++    .cache = 512,
++};
++
++// A small unit's first identifier slots: room for the 700-odd names every unit starts with (the keywords, the
++// builtins, the predefined macros) and 500 more at the table's load (BUSTER_TAPE_IDENT_GROWN past them).
++#define BUSTER_FRONT_SMALL_SLOTS 2048u
++
++// A test's: every unit compiled as a small one, whatever its main file.
++#if BUSTER_TAPE_DWARF
++static const bool tape_front_small_forced = false;
++#else
++static bool tape_front_small_forced;
++#endif
++
++// Whether a unit is small (#3820): its main file under 64 KB and naming no file to include, import or embed (no
++// "incl", "impo" or "embe" in its bytes, wherever they are), and no forced include. Such a unit reads its main file
++// and the predefined macros only, so its heap is of base pages and its tables start small (tape_front_open): an empty
++// unit's compile wrote 71 pages of the tape path's memory, 30 of them the first bytes of the front's tables, and one
++// huge page instead before. A unit that reads headers stays as it was: its heap fills a huge page's worth, which
++// costs less as one huge page than as base pages. The scan is 64 bytes a step and stops at the first name; a unit's
++// first lines are usually its includes.
++// The bytes of a 64-byte load `skip` bytes into a text that has `left` bytes from the block's start.
++static inline uint64_t front_left_mask(uint64_t left, uint64_t skip)
++{
++    return left >= 64u + skip ? ~UINT64_C(0) : left > skip ? _bzhi_u64(~UINT64_C(0), (uint32_t)(left - skip)) : 0u;
++}
++
++static bool front_small_unit(const CTapeRequest* request, const uint8_t* text, uint64_t size)
++{
++    bool small = size < BUSTER_FRONT_SMALL_UNIT && request->include_count == 0;
++    for (uint64_t at = 0; small && at < size; at += 64u)
++    {
++        // Each load masked to the text's end: the bytes after the mapping are another page's.
++        const uint64_t left = size - at;
++        const __m512i b0 = _mm512_maskz_loadu_epi8(front_left_mask(left, 0), text + at);
++        const __m512i b1 = _mm512_maskz_loadu_epi8(front_left_mask(left, 1), text + at + 1u);
++        const __m512i b2 = _mm512_maskz_loadu_epi8(front_left_mask(left, 2), text + at + 2u);
++        const __m512i b3 = _mm512_maskz_loadu_epi8(front_left_mask(left, 3), text + at + 3u);
++        const uint64_t include = _mm512_cmpeq_epi8_mask(b1, _mm512_set1_epi8('n')) & _mm512_cmpeq_epi8_mask(b2, _mm512_set1_epi8('c')) & _mm512_cmpeq_epi8_mask(b3, _mm512_set1_epi8('l'));
++        const uint64_t import = _mm512_cmpeq_epi8_mask(b1, _mm512_set1_epi8('m')) & _mm512_cmpeq_epi8_mask(b2, _mm512_set1_epi8('p')) & _mm512_cmpeq_epi8_mask(b3, _mm512_set1_epi8('o'));
++        const uint64_t embed = _mm512_cmpeq_epi8_mask(b1, _mm512_set1_epi8('m')) & _mm512_cmpeq_epi8_mask(b2, _mm512_set1_epi8('b')) & _mm512_cmpeq_epi8_mask(b3, _mm512_set1_epi8('e'));
++        const uint64_t found = (_mm512_cmpeq_epi8_mask(b0, _mm512_set1_epi8('i')) & (include | import)) | (_mm512_cmpeq_epi8_mask(b0, _mm512_set1_epi8('e')) & embed);
++        small = found == 0;
++    }
++    return small || tape_front_small_forced;
++}
++
+ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* request)
+ {
+     memset(tape, 0, sizeof(*tape));
+@@ -10177,15 +10288,14 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+     struct stat status;
+     ok = ok && main_fd >= 0 && fstat(main_fd, &status) == 0 && S_ISREG(status.st_mode) && (uint64_t)status.st_size < (UINT64_C(1) << 29);
+     const uint64_t main_size = ok ? (uint64_t)status.st_size : 0;
++    arena->huge = !request->avoid_huge_pages && main_size >= BUSTER_TAPE_LARGE_UNIT;
+     // The identifier table's first size: a slot for each 160 bytes of the main file. For sqlite3.c that is 65,536
+     // slots, two megabytes, for 17,397 names: at twice that load an eighth of the text's lookups left their pair of
+     // slots, and the compile had 2.4 M more cycles and 35 K more mispredictions of its 74 M and 820 K (the 9700X).
+-    // Four and eight times as many slots take no more cycles off and add huge pages to clear.
++    // Four and eight times as many slots take no more cycles off and add huge pages to clear. (A small unit's are
++    // fewer: front_small_unit.)
+     uint32_t slots = 8192;
+-    while ((uint64_t)slots * 160u < main_size)
+-    {
+-        slots *= 2u;
+-    }
++    bool small = false;
+     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
+     ok = ok && span != NULL;
+     TapeFront* F = NULL;
+@@ -10196,11 +10306,19 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
+         const uint64_t main_offset = BUSTER_TAPE_PAGE;
+         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
+-        ok = tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, arena->huge_way);
+-        if (ok && main_size != 0)
++        if (main_size != 0)
+         {
+             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+         }
++        small = ok && front_small_unit(request, span + main_offset, main_size);
++        slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
++        while ((uint64_t)slots * 160u < main_size)
++        {
++            slots *= 2u;
++        }
++        // A small unit's heap is of base pages (the reservation's): its first huge page took 78 K cycles of an
++        // empty unit's 0.32 M to clear and map, where the base pages it writes take a quarter of that (#3820).
++        ok = ok && (small || tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, tape_arena_huge_way(arena)));
+         F = (TapeFront*)(span + ((heap_start + 63u) & ~UINT64_C(63)));
+         if (ok)
+         {
+@@ -10219,40 +10337,63 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+         (void)close(main_fd);
+     }
+     // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
+-    // write took (tape_idents_init).
++    // write took, or the base pages after it (tape_idents_init).
+     const uint32_t first_capacity = slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX;
+     TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
+-    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
++    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots, !small);
+     if (ok)
+     {
+         front_tables(F);
+-        F->window_target = BUSTER_FRONT_WINDOW_TOKENS;
+-        F->segment_target = BUSTER_FRONT_SEGMENT_TOKENS;
+-        F->include_capacity = 512;
+-        F->includes = (FrontIncludeEntry*)front_heap(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
+-        F->info_path_capacity = 1024;
+-        F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
+-        F->names_used = 1;
+         // The tables' first sizes, by the main file's: a unit of sqlite3.c's size fills them once, without a move.
+         // The tape's are two windows' (room for 49,152 tokens): the most it held was 46,958 in raddbg_main.c, 40,203
+         // in Lua's lvm.c and 19,137 in sqlite3.c, and room for four took 240 KB more of the heap's first huge page,
+         // which most of Lua's units filled to within 0.25 MB of its end before the identifier table's first slots
+-        // came into it (#3743). A unit that holds more grows the tape (front_tape_grow).
++        // came into it (#3743). A unit that holds more grows the tape (front_tape_grow). A small unit's start small
++        // and grow as any (front_small_unit): an empty unit writes the first bytes of each, and the tables an empty
++        // unit writes share pages instead of taking one each.
++        const FrontFirstSizes* const first = small ? &front_small_sizes : &front_large_sizes;
++        F->window_target = first->window;
++        F->segment_target = first->segment;
++        F->include_capacity = first->includes;
++        F->includes = (FrontIncludeEntry*)front_heap(F, (uint64_t)F->include_capacity * sizeof(FrontIncludeEntry), 64);
++        F->info_path_capacity = first->info_paths;
++        F->info_paths = (uint32_t*)front_heap(F, (uint64_t)F->info_path_capacity * 4u, 64);
++        F->names_used = 1;
+         const uint32_t scale = (uint32_t)(main_size >> 10) + 64u;
+-        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, BUSTER_FRONT_SEGMENT_TOKENS * 2u, true) && front_sink_init(F, &F->line, 1024, false) && front_sink_init(F, &F->paste, 64, false) &&
+-             front_tape_reserve(F, BUSTER_FRONT_WINDOW_TOKENS * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, 16384, 1, 0) &&
+-             front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + 512u, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + 4096u) &&
+-             front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, 4096, sizeof(FrontTok), 0) &&
+-             front_reserve(F, &F->obuf, &F->obuf_capacity, 0, 4096, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, 64, sizeof(FrontContext), 0) &&
+-             front_reserve(F, &F->frames, &F->frame_capacity, 0, 32, sizeof(FrontFrame), 0) && front_reserve(F, &F->ranges, &F->range_capacity, 0, 256, 4, 0) &&
+-             front_reserve(F, &tape->numbers, &tape->number_capacity, 0, scale / 4u + 256u, sizeof(TapeNumber), 0) &&
+-             front_reserve(F, &tape->strings, &tape->string_capacity, 0, scale + 256u, sizeof(TapeString), 0) &&
+-             front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, (uint64_t)scale * 16u + 4096u, 1, 64) &&
+-             front_reserve(F, &F->infos, &F->info_capacity, 0, 256, sizeof(FrontFileInfo), 0) && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, 1024, sizeof(FrontTok), 0) &&
+-             front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, 1024, 4, 0) && front_cache_reserve(F, 8192);
++        ok = F->includes != NULL && F->info_paths != NULL && front_sink_init(F, &F->raw, first->segment * 2u, true) && front_sink_init(F, &F->line, first->line, false) && front_sink_init(F, &F->paste, 64, false) &&
++             front_tape_reserve(F, first->window * 2u) && front_reserve(F, &F->names, &F->names_capacity, 0, first->names, 1, 0) &&
++             front_reserve(F, &F->macros, &F->macro_capacity, 0, scale + first->macros, sizeof(FrontMacro), 0) && front_body_reserve(F, scale * 8u + first->body) &&
++             front_reserve(F, &F->macro_of, &F->macro_of_capacity, 0, small ? slots / 2u : slots, 4, 0) && front_reserve(F, &F->xbuf, &F->xbuf_capacity, 0, first->expansion, sizeof(FrontTok), 0) &&
++             front_reserve(F, &F->obuf, &F->obuf_capacity, 0, first->expansion, sizeof(FrontTok), 0) && front_reserve(F, &F->contexts, &F->context_capacity, 0, first->contexts, sizeof(FrontContext), 0) &&
++             front_reserve(F, &F->frames, &F->frame_capacity, 0, first->frames, sizeof(FrontFrame), 0) && front_reserve(F, &F->ranges, &F->range_capacity, 0, first->ranges, 4, 0) &&
++             front_reserve(F, &tape->numbers, &tape->number_capacity, 0, scale / 4u + first->literals, sizeof(TapeNumber), 0) &&
++             front_reserve(F, &tape->strings, &tape->string_capacity, 0, scale + first->literals, sizeof(TapeString), 0) &&
++             front_reserve(F, &tape->string_bytes, &tape->string_bytes_capacity, 0, (uint64_t)scale * 16u + first->string_bytes, 1, 64) &&
++             front_reserve(F, &F->infos, &F->info_capacity, 0, first->infos, sizeof(FrontFileInfo), 0) && front_reserve(F, &F->line_toks, &F->line_tok_capacity, 0, first->line, sizeof(FrontTok), 0) &&
++             front_reserve(F, &F->parameter_ids, &F->parameter_capacity, 0, first->parameters, 4, 0) && front_cache_reserve(F, first->cache);
+         F->macro_count = 1;
+         F->epoch = 1;
+     }
++    if (ok && small)
++    {
++        // A small unit's identifier table, its tables and the texts the setup copies in after them (the command line's
++        // macros, the predefined ones) are dense: one call populates them all, before the keywords are the table's
++        // first names. (The lexer's word lists, which the first segment would take, are taken now to be among them.)
++        // One call costs a fifth of the faults that would bring the pages one at a time (tape_idents_init).
++        ok = front_words_reserve(F, F->raw.capacity + BUSTER_FRONT_SLACK);
++        uint64_t texts = request->predefines_path == NULL ? request->predefines_length + 2u * BUSTER_FRONT_TEXT_PAD : 0;
++        for (uint32_t i = 0; i < request->macro_count; i += 1)
++        {
++            texts += request->macros[i] != NULL ? strlen(request->macros[i]) + 16u : 0;
++        }
++        const uint64_t end = (F->heap_used + texts + 4096u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
++        const uint8_t* const start = (const uint8_t*)first_slots;
++        if (ok && end <= F->heap_limit)
++        {
++            (void)madvise((void*)start, (uint64_t)(F->text + end - start), BUSTER_TAPE_MADV_POPULATE_WRITE);
++        }
++    }
++    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+     if (ok)
+     {
+         TapeIdents* const idents = &tape->idents;
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index f49aa87b..45d5d0bd 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -2745,7 +2745,8 @@ static int tape_test_compile(const TapeTestPaths* paths, uint32_t window_tokens,
+ 
+ // The window sizes every case is compiled at beside the path's own: {new tokens a refill, raw tokens a segment},
+ // and the way each of those compiles takes its huge pages (the first two whatever the system's mode: a span that
+-// asks, a span mapped afresh that asks for nothing).
++// asks, a span mapped afresh that asks for nothing). The last is compiled as a small unit too, whatever its main file
++// (front_small_unit): its tables start small and grow.
+ static const uint32_t tape_test_windows[][2] = {
+     { 1, 1 },
+     { 7, 3 },
+@@ -2779,8 +2780,10 @@ static uint8_t* tape_test_objects(const TapeTestPaths* paths, const char* name,
+     {
+         uint64_t other_size = 0;
+         tape_huge_way_forced = tape_test_huge_ways[w];
++        tape_front_small_forced = w + 1u == sizeof(tape_test_windows) / sizeof(tape_test_windows[0]);
+         const int other_status = tape_test_compile(paths, tape_test_windows[w][0], tape_test_windows[w][1], &bail);
+         tape_huge_way_forced = BUSTER_TAPE_HUGE_NONE;
++        tape_front_small_forced = false;
+         uint8_t* const other = other_status == 0 ? tape_test_read(paths->object, &other_size) : NULL;
+         if (other == NULL || other_size != *size || memcmp(other, object, (size_t)other_size) != 0)
+         {
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 143c56e4..74a836ca 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -675,7 +675,6 @@ struct TapeCC
+     TapeLabelRef* label_refs;
+     uint32_t label_ref_count;
+     uint32_t label_ref_capacity;
+-    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
+     uint32_t asm_local_count;
+     bool computed_gotos;       // the function has a `goto *`,
+     bool label_addresses;      // and a `&&name`
+@@ -725,16 +724,12 @@ struct TapeCC
+     uint32_t incomplete_tentatives; // tentative definitions of arrays without their sizes (BUSTER_TAPE_SYM_INCOMPLETE)
+     // Enums declared before their definitions: each one's placeholder type until its definition, and the file-scope
+     // typedefs of one, given the enum's type then (tape_cc_enum_forward, tape_cc_enum_complete).
+-    uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];
+     uint32_t forward_enum_count;
+-    uint32_t forward_typedefs[BUSTER_TAPE_FORWARD_TYPEDEFS];
+     uint32_t forward_typedef_count;
+     // Functions' static objects (each its function's name and its own, the first BUSTER_TAPE_LOCAL_STATICS of
+     // local_static_count) and the asm labels with a '.' (TapeCompiled.names), which clang's name for such an object
+     // could be: the full pipeline refuses a label that is (#3820).
+-    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
+     uint32_t local_static_count;
+-    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
+     uint32_t dotted_label_count;
+     uint32_t param_lists;      // the parameter lists the declarators have open: a tag new there is -Wvisibility's (#3820)
+     uint32_t detached;         // the unselected _Generic associations being read: run-time diagnostics speak there (#3820)
+@@ -756,26 +751,15 @@ struct TapeCC
+     uint32_t function_features;
+     uint64_t function_target;
+     bool target_calls;         // a function has a target attribute: calls are looked at (tape_cc_target_call)
+-    uint32_t target_hashes[BUSTER_TAPE_TARGET_CACHE];
+-    uint32_t target_answers[BUSTER_TAPE_TARGET_CACHE];
+-    uint32_t target_pair_callers[BUSTER_TAPE_TARGET_CACHE];
+-    uint32_t target_pair_callees[BUSTER_TAPE_TARGET_CACHE];
+-    uint8_t target_pair_answers[BUSTER_TAPE_TARGET_CACHE];
+     // Constant expressions' addresses whose offsets pass 32 bits (TAPE_VALUE_ADDR_WIDE, #3820): each offset, and the
+     // count its value names; the one tape_cc_constant hands to the static initializer that takes it; and the
+     // initializers' relocations of them, {offset: the relocation's index in its section's, sym: the section, addend:
+     // the offset's high half}, which the object's relocations take (TapeCompiled.wide_relocs).
+-    int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
+-    uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
+     uint32_t wide_offset_count;
+     bool wide_pending;
+     int64_t wide_pending_offset;
+-    TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
+     // The functions whose calls are checked (BUSTER_TAPE_CALL_FORMAT, #3820), open-addressed by symbol (0: empty): each
+     // one's format (kind | its index << 8 | the first data argument's << 16, 0xff: none) and nonnull parameters.
+-    uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
+-    uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
+-    uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+     uint32_t format_count;
+     uint32_t transparent_types[4]; // the first members' types transparent unions' typedefs name (their parameters take
+     uint32_t transparent_unions[4]; // any member's type), the unions and the typedefs' names, for tape_cc_qualifier_check
+@@ -826,12 +810,12 @@ struct TapeCC
+     uint32_t attribute_ids[128];
+     uint8_t* attribute_actions;    // an identifier's attribute action + 1 (0: not an attribute's name), by its slot (#3820)
+     uint32_t mode_ids[16];
++    TapeArena* arena;
+ 
+     TapeValue values[BUSTER_TAPE_VALUE_STACK];
+     TapeOp ops[BUSTER_TAPE_OP_STACK];
+ 
+     // What a unit that uses none of it never touches, after everything else so that nothing above moves.
+-    TapeArena* arena;
+     uint32_t vector_pending;   // vector_size attributes read and not yet applied by a typedef (tape_cc_declaration)
+     uint32_t pack;             // #pragma pack's packing from here on: 1, or 0 for none (TAPE_PRAGMA_PACK)
+     // Static nodebug functions' bodies, set aside as tokens at their definitions and compiled at the unit's end
+@@ -858,6 +842,25 @@ struct TapeCC
+     uint32_t compound_frame_count;
+     TapeStmtExpr stmt_exprs[BUSTER_TAPE_STMT_EXPR_OPEN];
+     uint32_t stmt_expr_count;
++    // The fixed tables of the fields above (asm labels, forward enums and typedefs, static locals, dotted labels, the
++    // target cache, wide offsets, checked calls), here so that a unit that uses none of them writes the state's first
++    // page and its stacks' only: an empty unit's compile wrote four pages of it, the stacks two (#3820).
++    TapeAsmLocal asm_locals[BUSTER_TAPE_ASM_LOCALS];
++    uint32_t forward_enums[BUSTER_TAPE_FORWARD_ENUMS];
++    uint32_t forward_typedefs[BUSTER_TAPE_FORWARD_TYPEDEFS];
++    uint32_t local_statics[2u * BUSTER_TAPE_LOCAL_STATICS];
++    uint32_t dotted_labels[BUSTER_TAPE_DOTTED_LABELS];
++    uint32_t target_hashes[BUSTER_TAPE_TARGET_CACHE];
++    uint32_t target_answers[BUSTER_TAPE_TARGET_CACHE];
++    uint32_t target_pair_callers[BUSTER_TAPE_TARGET_CACHE];
++    uint32_t target_pair_callees[BUSTER_TAPE_TARGET_CACHE];
++    uint8_t target_pair_answers[BUSTER_TAPE_TARGET_CACHE];
++    int64_t wide_offsets[BUSTER_TAPE_WIDE_OFFSETS];
++    uint32_t wide_owners[BUSTER_TAPE_WIDE_OFFSETS];
++    TapeReloc wide_relocs[BUSTER_TAPE_WIDE_OFFSETS];
++    uint32_t format_syms[BUSTER_TAPE_CALL_TABLE];
++    uint32_t format_marks[BUSTER_TAPE_CALL_TABLE];
++    uint32_t format_nonnull[BUSTER_TAPE_CALL_TABLE];
+ #if BUSTER_TAPE_DWARF
+     // -g's (c_tape_dwarf.c). Beside kinds and data: each token's line and file, the window's or a set-aside run's.
+     const uint32_t* lines;
