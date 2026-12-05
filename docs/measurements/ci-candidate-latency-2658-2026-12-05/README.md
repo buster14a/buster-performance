@@ -27,7 +27,7 @@ As a sensitivity check, subtract the complete thread-sanitizer build step's dura
 
 ## Measurement method
 
-The Actions workflow-runs endpoint for `9700x.yml` supplies the merge-group SHA, creation, and update times. Use the job timestamps from the matching attempt and the logged times from the step files in the Actions log archive. The five baselines above are attempt 1. Compute wall as workflow update minus creation. Sum elapsed seconds over all non-skipped jobs for the unrounded measure. Round each job up independently to minutes before summing for the historical runner-minute comparison. These elapsed-time estimates include self-hosted jobs. [Workflow totals](baseline.tsv) · [All job timestamps](jobs.tsv)
+The Actions workflow-runs endpoint for `9700x.yml` supplies the merge-group SHA, creation, and update times. Use the job and step timestamps from the matching attempt’s jobs endpoint. A shell step can run quietly after its last log line, so the step log alone can undercount its duration. The five baselines above are attempt 1. Compute wall as workflow update minus creation. Sum elapsed seconds over all non-skipped jobs for the unrounded measure. Round each job up independently to minutes before summing for the historical runner-minute comparison. These elapsed-time estimates include self-hosted jobs. [Workflow totals](baseline.tsv) · [All job timestamps](jobs.tsv)
 
 For the overlap replay, take the smaller of the preparation job duration and the time from the later of selector and evidence completion to measurement-policy completion. Actual scheduling and runner dispatch can alter the result. PR #4142 makes this overlap possible. [Workflow change](https://github.com/buster14a/buster/pull/4142)
 
@@ -49,3 +49,25 @@ Run `test-checker --seed 133 --part 6/8` or `test-checker-driver --executable "$
 ## Ryzen 7 9700X comparison
 
 On the locked Ryzen 7 9700X, ThreadSanitizer checker part 6/8 took 107.303 seconds before and 63.948 seconds after the change. Driver part 8/16 took 71.191 seconds before and 30.745 seconds after. Both revisions passed all 91,095 checker and 13,099 driver checks. Each observation used the same four logical CPUs (4,12,5,13), Clang 23.1.4, vector Release, ThreadSanitizer and `-O3`. Both compilers used the normal parallel native build. The driver used the same verified Clang 23.1.4 server built from the pinned LLVM release. The host's trimmed tool installation omits the static Clang archives needed to link that server locally. [Raw timings](9700x-tsan.tsv)
+
+## Passing merge-queue qualification
+
+| Merged change | Passing queue run | Wall | Job-minutes | Sum of rounded job-minutes | Actual policy and tools overlap |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [#4142](https://github.com/buster14a/buster/pull/4142) | [47519286940](https://github.com/buster14a/buster/actions/runs/47519286940) | 23m02s | 377.77 | 429 | 14 s |
+| [#4146](https://github.com/buster14a/buster/pull/4146) | [47521496113](https://github.com/buster14a/buster/actions/runs/47521496113) | 23m06s | 379.47 | 431 | 30 s |
+
+Both workflows passed under 481 rounded job-minutes. Their walls exceeded 16m24s by 398 and 402 seconds. On the second run AddressSanitizer item 1 drew an EPYC 9V74, built the compiler and Clang oracles in 507 seconds and ran its suite in 624 seconds. That item finished last among the correctness producers. MemorySanitizer item 1 drew an EPYC 9V45 and spent 491 seconds building and 522 seconds in its suite. The thread and memory owners’ separate main.c compiles took 91 and 55 seconds. [Totals](qualification.tsv) · [Jobs](qualification-jobs.tsv) · [Step timings](qualification-steps.tsv)
+
+The table compares only inventory headings that ran on the same CPU model in both candidates. Each cell sums the runner-reported CPU seconds for those matching headings. The CPU mix differed between the two runs.
+
+| Sanitizer | CPU model | Command family | Matched headings | Before #4146 | With #4146 |
+| --- | --- | --- | ---: | ---: | ---: |
+| Address | EPYC 9V74 | Semantic driver | 8 | 716.6 | 474.1 |
+| Address | EPYC 9V74 | Typed checker | 3 | 194.7 | 190.0 |
+| Thread | EPYC 9V45 | Semantic driver | 13 | 2,152.2 | 1,366.7 |
+| Thread | EPYC 9V45 | Typed checker | 8 | 874.5 | 739.1 |
+| Memory | EPYC 9V45 | Semantic driver | 17 | 2,155.8 | 1,352.8 |
+| Memory | EPYC 9V45 | Typed checker | 8 | 764.2 | 686.0 |
+
+Join by sanitizer, CPU model and inventory heading between the two runs. The semantic-driver family includes the heading that exercises differential mode. [Per-command data](qualification-commands.tsv)
