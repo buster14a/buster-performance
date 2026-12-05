@@ -186,6 +186,25 @@ copies after activation. The follow-up replay uses the same successful
 hosted producer and verified ZIP, with the updated transfer and installer.
 [Runner job](https://github.com/buster14a/buster/actions/runs/47538885750/job/145746701276) · [Raw hook and phase records](pilot-refreshed-head-hooks.log) · [Follow-up replay](https://github.com/buster14a/buster/actions/runs/47543941850)
 
+## Successful replay with both staging fallbacks
+
+The follow-up selected private `/tmp` staging for both the ZIP transfer and
+the expanded bundle. Its installer was `7e3eea641073fa875f790c499336ee3ec3dfd1a3`.
+The replay checked the producer ZIP's GitHub digest and carried both inner
+digests into native admission. Transfer took 18 seconds by the job timestamps.
+Verification and extraction took 17 seconds. Activation took 23 seconds,
+including 7 seconds for baking and table checks. The runner hooks recorded
+301.710 seconds of exclusive occupation through the seal.
+
+The full native inventory completed 171 commands with zero failures and one
+producer-attested ownership skip. Both typed-postorder checker shards passed.
+The archived preparation receipt records `native=passed`, the exact source
+and base above, and the installed runtime digest
+`7790aa94bb104316941d28ea41e220134a3b50367ee19d04fb63461e282f1d62`.
+This replay covers full preparation and native correctness for the refreshed
+pair. The earlier matched control and replay provide the lock comparison.
+[Passing runner job](https://github.com/buster14a/buster/actions/runs/47543941850/job/145748453961) · [Raw hooks and verdicts](pilot-refreshed-replay-hooks.log) · [Job timings](pilot-refreshed-replay-job.json) · [Verified preparation receipt](pilot-refreshed-replay-preparation.json)
+
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
 Model: OpenAI / GPT-6 (Codex)
