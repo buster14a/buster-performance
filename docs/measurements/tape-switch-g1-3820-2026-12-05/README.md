@@ -98,7 +98,8 @@ between probes with the host (the direct path's 500 compiles took 71.28 to 74.25
   container, the layout being the build's whatever its configuration) found that a9acc98e's small unit populated 61
   pages of the front's heap and wrote 50: the middles of the tables a small unit's window and segment size (the tape,
   the raw sink, the lexer's word lists), the macros' last two pages, the paste sink's 5 KB and a page past the texts.
-  efe9005a populates 52 and writes 47; every object is the same bytes.
+  efe9005a populates 52 and writes 47; every object is the same bytes. The build's probe (the setup's ticks and the
+  heap's listing) is `scripts/heap-listing.patch`, written against 38575132.
 - **`small3-probe`**: the tape path took 71.68 ms against the direct path's 72.71 (-1.4%; faster in 13 of the 16
   rounds, paired by round) and a9acc98e's 72.96: user cycles 93.3 M against 98.4 M, kernel cycles 293.6 M against
   293.5 M (a9acc98e 300.0 M). Lua's units took 39.75 ms, as a9acc98e's 39.70 (the direct path 56.47).
