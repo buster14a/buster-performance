@@ -32,3 +32,16 @@ The Actions workflow-runs endpoint for `9700x.yml` supplies the merge-group SHA,
 For the overlap replay, take the smaller of the preparation job duration and the time from the later of selector and evidence completion to measurement-policy completion. Actual scheduling and runner dispatch can alter the result. PR #4142 makes this overlap possible. [Workflow change](https://github.com/buster14a/buster/pull/4142)
 
 To reproduce the first-parent calculation, request all pages of `actions/workflows/9700x.yml/runs` with `event=merge_group`, `status=success` and `created=2026-12-01..2026-12-05`. Resolve each candidate's first parent with `git rev-parse <head-sha>^1` and join to the passing workflow by exact SHA. A positive parent lead means the parent finished before the child started. Later queries for this date range include later candidates. For job-level evidence, request all pages of `actions/runs/<run>/attempts/1/jobs` and the archive from `actions/runs/<run>/attempts/1/logs`. For vector commands, use the job's selected `BUSTER_VECTOR_ITEM`, recorded CPU model and inventory's “passed in … s, … s of CPU” lines. The same draw candidate number occurs in several matrices, so match the full matrix name when joining a sanitizer job.
+
+## Local compiler comparison
+
+With Clang 23.1.4, vector Release, MemorySanitizer, origin tracking level 2 and `-O3`, the checker and driver kept the same check counts with zero failures. Each command ran pinned to a single logical CPU of the same EPYC 9V74. Several tests ran on separate CPUs at once. The driver used the in-process mode and the same pinned Clang server. These local compiler builds used whole-unit native code generation. Hosted queue and 9700X measurements use the separately built products from those environments. [Local observations](local-msan.tsv) · [Compiler PR #4146](https://github.com/buster14a/buster/pull/4146)
+
+| Command | Baseline wall | PR wall | Checks in each |
+| --- | ---: | ---: | ---: |
+| Typed checker part 6/8 | 194.9 s | 144.0 s | 91,095 |
+| Semantic driver part 2/16 | 55.2 s | 40.8 s | 13,695 |
+| Semantic driver part 8/16 | 169.9 s | 61.2 s | 13,099 |
+| Semantic driver part 13/16 | 176.2 s | 67.1 s | 19,325 |
+
+Run `test-checker --seed 133 --part 6/8` or `test-checker-driver --executable "$compiler" --in-process --clang-server "$server" --part N/16` from the checkout. Use the same official Clang on PATH and its `clang -print-resource-dir` as `BUSTER_CLANG_RESOURCE_DIR`, set `BUSTER_ORACLE_CACHE=check`, and time the command with `taskset -c CPU`. The interleaved target-version spot check also produced byte-identical ELF objects, SHA-256 `4d9979fe63ddb7e3c413d4a929282f89bf45d1057546b6cc19e04a937c0c0db2`. It included two interleaved multiversioned functions, a target-clones function and 600 ordinary target-attributed declarations.
