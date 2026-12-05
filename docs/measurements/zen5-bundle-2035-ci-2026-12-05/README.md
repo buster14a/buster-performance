@@ -102,6 +102,34 @@ eliminates the 4,766,955,520-byte temporary tar for this artifact. The small
 archive fixtures exercise a short stream, trailing data, invalid tar entries
 and a full volume.
 
+## Successful Benchpress replay
+
+The streamed replay used the corrected hosted artifact and installer
+`62bf6f3087b6329ca760eb0e28c1e5d048e6f04a`. The hosted preflight measured a
+6,261,683,160-byte staging requirement. The runner volume had 5,549,498,368
+bytes free, so this replay staged in a job-owned directory on `/tmp` after
+checking available filesystem space and RAM. It removed that directory before
+native correctness. The sealed runtime stayed in the runner's campaign cache.
+[Replay job](https://github.com/buster14a/buster/actions/runs/47531133378/job/145708620307) · [Raw hook and phase records](pilot-streamed-hooks.log) · [Job timings](pilot-streamed-job.json)
+
+| Preparation phase | Host-built control | Streamed bundle replay |
+| --- | ---: | ---: |
+| Exclusive time from runner hooks | 389.937 s | 302.890 s |
+| Paired build barrier | 124.456 s on Benchpress | 652.062 s hosted |
+| Artifact transfer, from Actions step times | — | 16 s |
+| Archive verification and extraction | — | 17 s |
+| Native activation, including 5 s for baking and table checks | — | 11 s |
+| Native correctness, from Actions step times | 244 s | 243 s |
+
+The replay held the lock for 87.047 seconds less than the control, a 22.3%
+reduction in preparation occupation for this pair of runs. The native suite
+ran 171 commands successfully with zero failures. It used the archived pass
+for the remaining Unity ownership command, which needs the live build graph
+and passed on both original hosted build trees. The replay sealed the executables
+and complete case inventory. Its preparation receipt is in the Actions artifact
+`campaign-prepare-1` (ID `15937543495`). The comparison covers preparation and
+correctness. Measurements in subsequent campaign blocks have separate holds.
+
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
 Model: OpenAI / GPT-6 (Codex)
