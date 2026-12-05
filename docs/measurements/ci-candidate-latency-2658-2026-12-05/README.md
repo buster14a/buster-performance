@@ -45,3 +45,7 @@ With Clang 23.1.4, vector Release, MemorySanitizer, origin tracking level 2 and 
 | Semantic driver part 13/16 | 176.2 s | 67.1 s | 19,325 |
 
 Run `test-checker --seed 133 --part 6/8` or `test-checker-driver --executable "$compiler" --in-process --clang-server "$server" --part N/16` from the checkout. Use the same official Clang on PATH and its `clang -print-resource-dir` as `BUSTER_CLANG_RESOURCE_DIR`, set `BUSTER_ORACLE_CACHE=check`, and time the command with `taskset -c CPU`. The interleaved target-version spot check also produced byte-identical ELF objects, SHA-256 `4d9979fe63ddb7e3c413d4a929282f89bf45d1057546b6cc19e04a937c0c0db2`. It included two interleaved multiversioned functions, a target-clones function and 600 ordinary target-attributed declarations.
+
+## Ryzen 7 9700X comparison
+
+On the locked Ryzen 7 9700X, ThreadSanitizer checker part 6/8 took 107.303 seconds before and 63.948 seconds after the change. Driver part 8/16 took 71.191 seconds before and 30.745 seconds after. Both revisions passed all 91,095 checker and 13,099 driver checks. Each observation used the same four logical CPUs (4,12,5,13), Clang 23.1.4, vector Release, ThreadSanitizer and `-O3`. Both compilers used the normal parallel native build. The driver used the same verified Clang 23.1.4 server built from the pinned LLVM release. The host's trimmed tool installation omits the static Clang archives needed to link that server locally. [Raw timings](9700x-tsan.tsv)
