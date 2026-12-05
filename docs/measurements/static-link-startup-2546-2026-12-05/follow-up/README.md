@@ -75,6 +75,17 @@ All 83 sampled faults during the baseline writer came from anonymous or unidenti
 
 An independent capture ran 20 compilers per version without stage clocks and classified the faulting instruction. Baseline bind/check instructions touched a median of 53 snapshot and 19 anonymous or unidentified pages. Compact bind/check instructions touched one and five respectively.
 
+## Resident memory during binding
+
+A separate GDB run read the compiler’s `/proc/PID/smaps` at the two original source marks that bracket binding. Each cell is a median of five fresh processes. Values are changes in current resident KiB between the marks. The production stage report measures the increase in the process-wide peak. All programs ran and matched the two reference executables byte-for-byte.
+
+| Version | Snapshot | Anonymous and heap | Stack | Compiler image | Other files | Other mappings | All mappings |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| base | 3392 | 76 | 0 | 0 | 0 | 0 | 3468 |
+| columns | 2144 | 20 | 0 | 0 | 0 | 0 | 2164 |
+
+The `resident-raw.tar.gz` archive contains all ten GDB logs and the extracted TSV. The raw snapshots group private anonymous maps and the process heap together. The `resident-kib.tsv` file gives the two readings for every process, and `capture-resident.sh` and `resident.gdb` reproduce them. These runs are separate from the timing and fault-sampling runs.
+
 ## Reproduction
 
 The parent directory contains the timing and correctness scripts. Extract its preceding raw archive and this directory's `raw.tar.gz` into the same directory. Run `python3 ../scripts/summarize.py results baseline:1 src:4 src:5 src:7 src:8 src:9 src:10 src:11 src:12`. `candidates.tsv` and `fixed-and-clocks.tsv` contain the summarized results. `interleaved-stages.tsv`, `new-inputs.tsv`, and the hashes in this directory belong to the final candidate. The raw archive includes the corresponding vectors and native test logs for each version.
