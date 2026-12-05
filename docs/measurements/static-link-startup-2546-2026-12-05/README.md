@@ -23,6 +23,8 @@ The fresh static link improved by 15.1%. It still took 0.0814 ms more than the c
 
 A separate rotation ran 48 rounds of two fixtures, three executable kinds, both compilers, with and without stage clocks. The archived static fixture measured 0.4950 ms before and 0.3970 ms after. `interleaved-stages.tsv` includes all 12 combinations. Each plain and instrumented executable matched the baseline byte-for-byte, and all six fixture/kind combinations ran with the expected stdout. The six native suites passed, including binding and snapshot corruption, static, static PIE and dynamic output, and the cross-checks in `scripts/pr-check.tests`.
 
+A second check primed each runtime cache with a program returning 73. Three previously unseen sources exercised an application-provided `puts`, thread-local data, and `qsort` with a callback. All six static and static PIE outputs ran correctly and matched the baseline byte-for-byte. In 15 alternating runs per compiler with an empty cache each time, the median whole-process cost increased from 6.601 to 7.350 ms. The static snapshot grew from 8,812,092 to 9,068,448 bytes. `new-inputs.tsv` includes hashes, sizes and every cold duration. Reproduce it under the lock with `taskset -c 2 python3 new-inputs.py fullcheck` beside the two binaries.
+
 The snapshot writer lays out the startup archive members contiguously, records partial bindings and checks the imported runtime fixups. Each fresh process verifies the selected original bytes and the partial binding, checks current global symbol facts and validates application fixups. Different selections and conflicting definitions keep the existing archive-member path. The driver also reuses available workspace for the single-unit static link and its writer.
 
 ## Reproduction
