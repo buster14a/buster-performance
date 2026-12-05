@@ -1,5 +1,7 @@
 # Static runtime startup in a fresh compiler process
 
+The later replay identifies which mappings faulted and records the final PR revision, further optimizations and independent fixed-list repetitions. [Final measurements](follow-up/README.md)
+
 Issue [#2546](https://github.com/buster14a/buster/issues/2546) compares the first static link in a compiler process with its warm one-worker linker benchmark. This replay used the Ryzen 7 9700X, CPU 2, the shared benchpress lock, and Release compilers built from [the baseline](https://github.com/buster14a/buster/commit/e4cb8961a46ac274f9b52775393eaaa8fcc2889e) and [the candidate](https://github.com/buster14a/buster/commit/4d871ae7333d030f00b9d0ed8142ccc1b82a6279). `source.diff.gz` is the complete tested source difference. Linux 6.18.50-2-lts, glibc 2.44, transparent huge pages `always`. Each executable had its own runtime cache. The archive's actual `hello.c` calls `puts`. The interleaved comparison also includes a distinct `printf` fixture.
 
 ## Fixed list and warm comparison

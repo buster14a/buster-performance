@@ -1,30 +1,78 @@
 # Static startup follow-up on the 9700X
 
-The compact snapshot at [336cd8a2f](https://github.com/buster14a/buster/commit/336cd8a2f19d7510a1ca56dfab3dc663ee646fb7) puts naturally aligned columns in width order. The directory holds the size and member set of the CRT capacity closure, so the driver sizes only additional application dependencies. The parent record describes the prepared bindings and validation shared by all candidates. Each compressed source patch here is relative to the parent record's baseline, e4cb8961a.
+The final measured source is [d25ddb073](https://github.com/buster14a/buster/commit/d25ddb073842b95a389c43c2379f788c246da205). The archived fixed list ran under the shared lock on CPU 2 using the Release compiler. Both hello programs, the three independently primed application fixtures and the additional layout fixtures produced byte-identical runnable outputs. All six linker suites passed, including the focused checks for malformed application relocations and a runtime relocation whose final target becomes TLS.
 
-## Timing
+| Median | Baseline | Final candidate |
+| --- | ---: | ---: |
+| Whole static build, 31 fresh processes | 1.6584 ms | 1.5097 ms |
+| Whole dynamic build, 31 fresh processes | 1.2292 ms | 1.2459 ms |
+| Fresh static link, 11 independent stage-clock processes | 0.425 ms | 0.313 ms |
+| Snapshot open | 0.049 ms | 0.056 ms |
+| Bind and check | 0.199 ms | 0.106 ms |
+| Write | 0.176 ms | 0.151 ms |
+| Minor faults in the three link stages | 175 | 66 |
+| Increase in peak RSS across the stages | 4,828 KiB | 3,324 KiB |
+| Warm one-worker, four-unit direct static link | 0.2668 ms | 0.2690 ms |
+| First build with an empty cache, 15 runs per compiler | 6.640 ms | 7.573 ms |
+| Static snapshot size | 8,812,092 bytes | 9,582,952 bytes |
 
-The archived fixed list uses 31 whole compiler processes per row. Eleven separate stage-clock processes supply the median of each run's sum of snapshot open, bind/check and write. The warm comparison is the same compiler's one-worker, four-unit direct link. All measurements used Release on CPU 2 under the benchpress lock. Baseline medians were 1.6584 ms for the static build, 0.425 ms for the fresh link and 0.2668 ms warm. The compact snapshot measured 1.5505 ms, 0.357 ms and 0.2696 ms respectively. The 0.0874 ms fresh-to-warm gap remains. The fixed dynamic control rose from 1.2292 to 1.2468 ms. The `coarse` experiment combined larger groups and a writer relocation specialization. Its fresh link measured 0.359 ms.
+The measured fresh-to-warm gap is 0.0440 ms using the original stage clocks. Each fresh link is the sum of open, bind/check and write in the same process, then the median across processes. The warm comparison is the original benchmark, which uses a generated program and the copying bind API. The archived source calls `puts`. A separate fixture calls `printf`.
 
-In the 48-round interleaved comparison, compact's archived static link measured 0.392 ms against its paired baseline of 0.494 ms. A distinct program calling `printf` measured 0.394 ms against 0.4945 ms. The executables ran and matched byte-for-byte in all three link modes. Separate tests with an unrelated cache primer verified static and static PIE links for interposition, TLS and a callback into the program. Cold whole-build medians in 15 alternating runs per compiler were 6.585 and 7.263 ms. The static snapshot grew from 8,812,092 to 8,985,360 bytes. The six native suites include the focused regression for an invalid application relocation through the accelerated checker.
+In 48 interleaved rounds per compiler, the archived fixture's static link fell from 0.5015 to 0.3550 ms. The `printf` static link fell from 0.4930 to 0.3495 ms. The matched whole static build measured 1.7638 and 1.6412 ms. Its dynamic control measured 1.2609 and 1.2529 ms.
+
+## Fixed-list repetitions
+
+| Pair | Whole static baseline / PR, ms | Fresh link baseline / PR, ms | Warm direct PR, ms |
+| --- | ---: | ---: | ---: |
+| 1 | 1.6713 / 1.5052 | 0.432 / 0.560 | 0.2694 |
+| 2 | 1.6595 / 1.5054 | 0.427 / 0.313 | 0.2682 |
+| 3 | 1.6593 / 1.5012 | 0.430 / 0.315 | 0.2703 |
+
+The PR’s first clocked repetition took 0.560 ms. Its individual static links ranged from 0.317 to 0.707 ms. The median whole process in that clocked capture took 2.499 ms static and 1.734 ms dynamic. The next two clocked captures took 1.703–1.718 ms static and 1.417–1.419 ms dynamic. All three had the same median link fault count (66) and peak-resident growth (3,324 KiB). The cause of the slower capture is undetermined. All captures are included.
+
+## Comparing the same driver fresh and warm
+
+The production binary linked the archived source with its original stage clocks in 0.297 ms warm (median of invocations 2–12 in one process). The fresh median was 0.313 ms in the primary fixed-list capture. The warm generated-input benchmark reported 0.2690 ms for the same binary. Repeated driver invocations used the same tmpfs for output and a primed per-binary cache. GDB called the original main function and the exit helper was disabled for the repeated driver.
+
+A separately built diagnostic compiler placed six monotonic-clock reads around open, bind/check and write. The ordinary invocation used no stage-clock flag. A paired run enabled the original stage clocks and kept the six reads. The table shows medians of the per-invocation sums in milliseconds. Fresh cells have 31 processes each. Warm cells use invocations 2–12 of the same program in one process. Every output matched the primary binary byte for byte.
+
+| Timed interval begins at | Run | Fresh, ordinary command | Fresh, stage clocks enabled | Fresh, original stage report | Warm, ordinary command |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Driver entry | 1 | 0.2868 | 0.2861 | 0.300 | 0.2908 |
+
+
+
+The entry probe begins inside the executable driver, after the target-feature and alias checks that precede entry. The original stage clock includes those checks and also charges time spent collecting resource counters at the preceding marks. The production timings above use the unmodified stage reporter.
+
+The parent scripts prepare the fixed-list fixtures. The `warm-driver.sh` script exercises the production compiler. The `instrument-driver.py` and `measure-plain.sh` scripts instrument and run the driver control. The raw archive includes individual stderr files, invocation lists and the gdb repetition script.
+
+## What changed
+
+Static snapshots place startup members together and store partial bindings for both 64-member and larger archive windows. A prepared group records which COMDAT signatures it expects and the capacity its original members would have needed. The binder checks membership, strong definitions, signature state and the original and prepared bytes before replaying a group. It rechecks final global target classes and validates all application fixups. Other selections follow the ordinary archive path. The directory also records the capacity closure and stores naturally aligned packet columns in width order.
+
+The `coarse` trial used larger groups without preparing discarded COMDAT members, plus a writer relocation specialization. `compact` added the packed directory and capacity closure. `positions` saved static writer offsets during counting. `fragments` enabled the signature-aware groups. `combined` added the writer change to those groups. `columns` validated cumulative column widths and contiguous record intervals. `selected` used that directory check and limited eager page population to the spans of selected packets, with the original writer layout. All source patches are relative to e4cb8961a. The numbered timing captures correspond to `coarse` 5, `compact` 7, `positions` 8, `fragments` 9, `combined` 10, `columns` 11 and `selected` 12. The requested PR uses **columns**.
 
 ## Which pages faulted
 
-Ten separate compilers ran with stage clocks under `strace` and `perf`. Each run produced exactly one consecutive pair of `getrusage` deltas matching the reported executable and write stages. The syscall timestamps delimit those intervals in the realtime-clock fault stream. This diagnostic is separate from all wall and stage timing measurements.
+Ten additional compilers per version ran under `strace` and `perf`. The stage's resource-counter deltas and the three trailing release marks locate the bind and write intervals between the compiler's own `getrusage` calls. The realtime timestamps place fault samples within those intervals. All performance medians above come from separate runs.
 
-| Stage and binary | Clock minor faults | Sampled faults | Static snapshot | Anonymous or unidentified |
+| Bind/check, median per compiler | Clock minor faults | Sampled faults | Static snapshot | Anonymous or unidentified |
 | --- | ---: | ---: | ---: | ---: |
-| Baseline bind/check | 73 | 73 | 53 | 20 |
-| Compact bind/check | 31 | 7 | 1 | 6 |
-| Baseline write | 83 | 83 | 0 | 83 |
-| Compact write | 5 | 5 | 0 | 5 |
+| baseline | 73 | 73 | 53 | 20 |
+| compact | 31 | 7 | 1 | 6 |
+| fragments | 41 | 8 | 2 | 6 |
+| columns | 41 | 8 | 2 | 6 |
 
-Every row held in all ten runs. Compact prefaults selected snapshot ranges using `MADV_POPULATE_READ`. Its bind-stage resource counter includes 24 faults without address samples. The mapping columns classify only the sampled faults. Anonymous or unidentified combines heap, anonymous and unresolved mappings. The issue's original 103-fault observation was on an earlier compiler.
+All 83 sampled faults during the baseline writer came from anonymous or unidentified mappings. The final writer had six sampled faults, one in the compiler image and five anonymous or unidentified. The static binder uses `MADV_POPULATE_READ`. Its resource counter includes faults without separate address samples, so only sampled faults can be assigned a mapping. The issue's original 103-fault observation used an earlier compiler.
 
-An independent capture ran 20 compilers per version without stage clocks and classified the faulting instruction. Baseline bind/check instructions touched a median of 53 snapshot and 19 anonymous or unidentified pages. Compact bind/check instructions touched one and five respectively. The attribution by instruction and the attribution by stage have different boundaries.
+An independent capture ran 20 compilers per version without stage clocks and classified the faulting instruction. Baseline bind/check instructions touched a median of 53 snapshot and 19 anonymous or unidentified pages. Compact bind/check instructions touched one and five respectively.
 
 ## Reproduction
 
-The parent directory contains the timing and correctness scripts. Extract `raw.tar.gz` beside the parent raw archive, then run `python3 ../scripts/summarize.py results baseline:1 src:4 src:5 src:7`. The output includes all fixed-list rows, individual stages, stage fault and resident-set deltas, and warm times. `candidates.tsv` identifies the results by candidate. `snapshot-base.txt` and `snapshot-fullcheck.txt` in the archive are auxiliary nine-run static snapshot benchmarks of the baseline and the parent record's candidate.
+The parent directory contains the timing and correctness scripts. Extract its preceding raw archive and this directory's `raw.tar.gz` into the same directory. Run `python3 ../scripts/summarize.py results baseline:1 src:4 src:5 src:7 src:8 src:9 src:10 src:11 src:12`. `candidates.tsv` and `fixed-and-clocks.tsv` contain the summarized results. `interleaved-stages.tsv`, `new-inputs.tsv`, and the hashes in this directory belong to the final candidate. The raw archive includes the corresponding vectors and native test logs for each version.
 
-For native profiling, place `capture-faults.sh`, `stage-faults.sh`, `procbench`, and the two binaries beside the archived hello fixture. Run both scripts under the host lock for `base baseline` and `compact-bin compact`. For an offline replay, extract `fault-traces.tar.gz` and run `python3 stage-faults.py results/stage-faults-baseline base` and `python3 fault-summary.py results/faults-baseline/samples.gz base`. Use the compact directory and `compact-bin` for the other capture. The archived samples keep timestamps where needed, faulting instruction names and mapping names. Numerical addresses are omitted. Each replay was checked against its published TSV.
+`confirm-fixed.sh` repeats the unmodified fixed list, stage clocks and warm link three times per compiler. It alternates baseline-first, candidate-first and baseline-first pairs. Its per-replay tables are in the `confirm-*.tsv` files.
+
+`layout-inputs.py` compares the actual driver against the baseline for ordered constructors, naturally and explicitly aligned data, named section bounds and a zero-fill area larger than two GiB. Each source is compiled and executed as both a static executable and a static PIE. `snapshot-base.txt` and `snapshot-fullcheck.txt` in the archive are auxiliary nine-run static snapshot benchmarks of the baseline and the parent record's candidate.
+
+For native profiling, place `capture-faults.sh`, `stage-faults.sh`, `procbench` and the binaries beside the archived hello fixture. Run the scripts under the host lock. For an offline replay, extract `fault-traces.tar.gz` and run `python3 stage-faults.py results/stage-faults-baseline base` and `python3 fault-summary.py results/faults-baseline/samples.gz base`. Use the candidate's tag and binary name for its capture. The archived samples keep timestamps where needed, faulting instruction names and mapping names. Numerical addresses are omitted. Each replay was checked against its published TSV.

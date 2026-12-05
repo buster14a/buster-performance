@@ -16,7 +16,7 @@ for i in range(1,11):
     clock = {}
     for line in (folder / f'clock-{i}').read_text().splitlines():
         cells = line.split('\t')
-        if cells[:1] == ['time-stage'] and cells[1] in ('executable','write'):
+        if cells[:1] == ['time-stage'] and cells[1] in ('executable','write','release'):
             clock[cells[1]] = int(cells[5])
     matches = []
     for path in folder.glob(f'trace-{i}.*'):
@@ -26,7 +26,10 @@ for i in range(1,11):
                 marks.append((Decimal(m[1]), int(m[2])))
         for j in range(len(marks)-2):
             a,b,c = marks[j:j+3]
-            if b[1]-a[1] == clock['executable'] and c[1]-b[1] == clock['write']:
+            # The single-source driver marks release at the executable, frontend and command levels,
+            # then reads getrusage once to print its final report. Match both the position and deltas.
+            if (len(marks)-j == 7 and marks[-2][1]-c[1] == clock['release'] and
+                    b[1]-a[1] == clock['executable'] and c[1]-b[1] == clock['write']):
                 matches.append((path.suffix[1:], (a[0], b[0], c[0]), clock, i))
     assert len(matches) == 1, (i, clock, matches)
     pid, *meta = matches[0]
