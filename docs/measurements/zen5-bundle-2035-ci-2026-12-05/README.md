@@ -85,10 +85,22 @@ job log or runner release marker for this attempt. Lock occupation and the
 corrected artifact's native verdict remain unmeasured for this replay.
 [Native replay](https://github.com/buster14a/buster/actions/runs/47528220160/job/145699588103) · [Runner failure annotation](pilot-ownership-replay-failure.json)
 
+## Capacity checks and streamed installation
+
+The next replay measured the compressed bundle at 1,226,292,184 bytes and the
+unpacked tar at 4,766,955,520 bytes on a hosted runner. Benchpress had
+5,180,272,640 bytes available. It released the lock after 0.155 seconds and
+never checked out the source or downloaded the bundle. This replay used the
+first capacity guard, with 11,028,638,680 bytes required for the compressed
+archive, temporary tar, extraction and headroom.
+[Capacity replay](https://github.com/buster14a/buster/actions/runs/47530557047/job/145706761409) · [Raw runner-hook excerpt](pilot-capacity-hooks.log)
+
 The rollout branch checks free space before download, expansion and activation.
-It retires download parts as it appends them and releases the uncompressed tar
-before activation. The small archive fixture verifies that full volumes fail
-with an explicit diagnosis before staging data.
+It retires download parts as it appends them. The updated installer validates
+the entire archive as a stream before extracting it in a second pass. This
+eliminates the 4,766,955,520-byte temporary tar for this artifact. The small
+archive fixtures exercise a short stream, trailing data, invalid tar entries
+and a full volume.
 
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
