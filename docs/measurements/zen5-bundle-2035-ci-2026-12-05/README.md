@@ -127,8 +127,28 @@ ran 171 commands successfully with zero failures. It used the archived pass
 for the remaining Unity ownership command, which needs the live build graph
 and passed on both original hosted build trees. The replay sealed the executables
 and complete case inventory. Its preparation receipt is in the Actions artifact
-`campaign-prepare-1` (ID `15937543495`). The comparison covers preparation and
-correctness. Measurements in subsequent campaign blocks have separate holds.
+`campaign-prepare-1` (ID `15937543495`). The published receipt records the native
+verdict and runtime digest. The comparison covers preparation and correctness.
+Measurements in subsequent campaign blocks have separate holds.
+[Verified preparation receipt](pilot-streamed-preparation.json)
+
+## Replay through the shared runtime installer
+
+The next replay used installer `7b567c5e0715c90771ffef581ce950c12b2d1e36`
+with the same successful producer, archive, compiler source and base. It used
+the normal runner volume for the download. The installer reported 2,973,798,400
+free bytes on that volume and selected its private `/tmp` staging directory.
+Transfer took 17 seconds, archive verification and extraction took 17 seconds,
+and native activation took 30 seconds, including 9 seconds for baking and
+table checks. The feature gate and source parse also passed.
+
+The same native inventory then ran 556.7 seconds with 1,179.3 seconds of CPU
+time. It reported 169 passes, one hosted-attested ownership skip, and failures
+in two typed postorder checker shards. The runner released the lock after
+631.462 seconds. This replay ended before sealing because of those checker
+failures. The hook record and the separate job's step times retain the exact
+result and the fixture directory names printed by the checker.
+[Replay job](https://github.com/buster14a/buster/actions/runs/47533722338/job/145716666745) · [Raw hook and phase records](pilot-runtime-staging-hooks.log) · [Job timings](pilot-runtime-staging-job.json)
 
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
