@@ -107,3 +107,18 @@ On the locked Ryzen 7 9700X, the same source tree and vector MSan Release config
 ## ASan and MSan handoffs in the queue
 
 The #4155 candidate passed in 37m38s and 455 rounded runner-minutes. Its changes selected the separate full build-regression job. The next ordinary candidate, #4133, passed in 22m05s and 413 rounded runner-minutes. Both owners logged Ninja verifying the sanitizer checker's optimized IR and native code. On #4133, the ASan owner's build of the final compiler and Clang tools took 12 s on EPYC 9V74, and the MSan owner's took 9 s on EPYC 9V45. TSan items 2, 3 and 4 ran their correctness inventories in 862, 868 and 863 s on EPYC 9V74. [#4155 run](https://github.com/buster14a/buster/actions/runs/47528938703) · [#4133 run](https://github.com/buster14a/buster/actions/runs/47529802450) · [Per-job and per-command receipts](qualification-commands.tsv)
+
+## Indexed generator in the queue
+
+The #4159 merge group passed in 18m11s with 386 rounded runner-minutes. The next two ordinary passing candidates took 20m10s with 404 rounded minutes (#4135) and 19m02s with 394 (#4144). On EPYC 9V74, TSan item 2's complete c-testsuite assembly-output command took 321.7 seconds wall and 251.8 seconds CPU before #4159 (#4133). It took 256.7 seconds wall and 185.8 seconds CPU on #4135. The same command on EPYC 9V45 took 226.7 seconds wall and 165.3 seconds CPU on #4159, and 215.7 seconds wall and 155.9 seconds CPU on #4144. These are measurements of actual queue commits, which include other changes and different CPU draws. [Workflow totals](qualification.tsv) · [Per-command CPU models and times](qualification-commands.tsv)
+
+## Verified tables in sanitizer PIEs
+
+The locked Ryzen 7 9700X ran the vector Release builds of both sanitizers at `-O3` on CPUs 4,12,5,13. Each comparison used the same link, with the original cold ELF and its published table-initialized ELF in cold/baked/baked/cold order. A fresh instrumented process verified the 9,145,920 table bytes at a different load address. Each assembly observation checked the first 48 numeric c-testsuite cases at both tiers. All 96 round trips and all 477 checks passed. Both products of each pair emitted the same small object, SHA-256 `1fc006c62668675c78c07ccccfee0b91b72d7394ddb2dbe256ae0ed51ad6304d`. The 9700X source included the indexed Tier 1 generator in both products.
+
+| Workload | MSan cold | MSan baked | TSan cold | TSan baked |
+| --- | ---: | ---: | ---: | ---: |
+| 48 fresh Tier 1 compiles | 1.221–1.226 s | 0.284–0.286 s | 1.597–1.617 s | 0.402–0.417 s |
+| 48 assembly cases at both tiers | 14.880–14.990 s | 3.729–3.763 s | 14.946–15.063 s | 4.799–4.850 s |
+
+The two executable SHA-256 values in each row identify the cold link and the product after rewriting the tables and build ID. The raw observations include wall, user and system time. [All 16 timings](9700x-pie-tables.tsv) · [Compiler PR #4160](https://github.com/buster14a/buster/pull/4160)
