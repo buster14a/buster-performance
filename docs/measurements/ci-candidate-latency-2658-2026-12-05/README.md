@@ -221,3 +221,9 @@ The ordinary #4170 and #4184 queue candidates passed in 20m52s/393 and 20m34s/39
 ## Experimental request buffering
 
 The existing Clang server handled 1,363 requests for typed-checker part 1. A local trace counted 242,296 server reads with the existing protocol implementation and 8,228 with a buffered reader. On the exclusive four-CPU 9700X the server-only elapsed timings overlapped. With client and server batching together, TSan part 1 took 13.161–13.178 seconds versus 13.285–13.300, and part 3 took 14.942–15.191 versus 15.023–15.028. Mixed client/server versions passed, as did the independent comparisons on both parts, with 307,704 and 22,566 checks. The experiment remains outside the queue changes. [Every 9700X trial](9700x-oracle-request-buffering.tsv)
+
+## Reusing an exact, verified hosted tool cache
+
+The preparation job verified the complete release set, then on a hit staged a copy of every file and checked it again. Each consumer also read and hashed the same verified cache immediately after the cache check, with both recovery steps skipped. The proposed change uses the preparation result on exact verified hits and checks the consumer handoff again whenever bytes were recovered. Setup and installation still verify the release inputs before extraction.
+
+The locked 9700X used the actual six release archives and license from the candidate's lockfile, on CPUs 4,12,5,13 and a tmpfs with 1.27 GB of input files. Old/new/new/old elapsed times for preparation were 1.905, 0.533, 0.533 and 1.850 seconds. For a consumer's cache-hit verification they were 1.064, 0.533, 0.532 and 1.077 seconds. These timings exclude the remote cache transfer and tool installation. [All trials and CPU times](9700x-verified-tool-handoff.tsv) · [Earlier queue preparation stages](queue-tool-cache-prepare.tsv)
