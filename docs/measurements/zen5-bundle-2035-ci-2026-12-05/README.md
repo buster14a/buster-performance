@@ -150,6 +150,23 @@ failures. The hook record and the separate job's step times retain the exact
 result and the fixture directory names printed by the checker.
 [Replay job](https://github.com/buster14a/buster/actions/runs/47533722338/job/145716666745) · [Raw hook and phase records](pilot-runtime-staging-hooks.log) · [Job timings](pilot-runtime-staging-job.json)
 
+A host-built qualification for #2036 immediately before this replay failed the
+same two checker shards. It reported the same `generic-rounding-unwinder-and-trap`
+and `terminal-helper-has-no-continuation` fixtures, with wall times of 144.6 and
+135.7 seconds for their shards. The bundle replay recorded 145.6 and 136.4 seconds
+respectively. This reproduces the failure with both preparation paths. #4138
+tracks a candidate change to the terminal-probe harness.
+[Host-built job](https://github.com/buster14a/buster/actions/runs/47529108714/job/145715709821) · [Host-built failure excerpt](pilot-host-checker-failures.log) · [Harness follow-up](https://github.com/buster14a/buster/pull/4138)
+
+A locked diagnostic then verified the shared-installer replay's exact runtime
+digest `bd2033ef10d2c231234f1e741d2032e3c7057473d0b5af497700d5b874e03d7f`.
+All four retained cases contained linked executables and empty stdout and
+stderr. Shards 2 and 4 passed in isolation against that runtime with 29,421
+and 62,731 checks respectively. This confirms the failures were intermittent
+across the recorded runs. The cause of the earlier execution failures remains
+unresolved, and the later full native replay remains failed.
+[Isolated checker replay](https://github.com/buster14a/buster/actions/runs/47536922661/job/145726319207) · [Raw fixtures and verdicts](pilot-checker-replay.log)
+
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
 Model: OpenAI / GPT-6 (Codex)
