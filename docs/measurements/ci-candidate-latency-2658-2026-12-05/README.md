@@ -12,6 +12,9 @@ Four of the five successive baseline candidates below took 1,401–1,467 seconds
 | [47513710657](https://github.com/buster14a/buster/actions/runs/47513710657) | 23m 21s | 433 | 19 s |
 | [47514021872](https://github.com/buster14a/buster/actions/runs/47514021872) | 23m 43s | 440 | 33 s |
 
+
+The original run's vector inventories and the December 5 controls provide two references for CPU-model comparisons. For each sanitizer, CPU model and reference, the comparison includes command headings that occur once on that model in both runs. The totals are child CPU-seconds summed over those headings. Counts can vary with the hardware draw and inventory changes. On #4164, 170 common TSan headings on EPYC 9V45 used 7,439.9 CPU-seconds versus 9,863.5 on the first December 5 control. The 170 common MSan headings used 5,757.6 versus 7,614.7. [Original vector commands](baseline-vector-commands.tsv) · [Matched CPU-model totals](same-model-command-totals.tsv)
+
 ## Test work by sanitizer
 
 Average CPU seconds per candidate, summing every part of each command family. The runner reports child CPU for commands run in parallel. Each command record includes its actual CPU model. Each candidate uses a mixture of runner models. [Per-command data](commands.tsv) · [Per-step data](vector-steps.tsv)
@@ -194,3 +197,9 @@ The final assembly fixture implementation keeps the byte emitter in the link com
 On the same locked 9700X, the verified ASan checker handoff used queue state 71f2cb44 as the producer and its actual first-parent successor b29ebbdc (#4172) as the consumer. That change updated the ASan cost table. Every consumer started with a fresh build tree and local store and received the same verified optimized-IR record. With four jobs on CPUs 4,12,5,13, two local native builds took 69.09 and 68.93 seconds. The interleaved verified restores took 1.86 and 1.87 seconds, including current IR production, build-graph comparison, extraction and hashing. These are elapsed times for the helper command. The source archive was 39,038,925 bytes. Its creation and GitHub transfer are outside those timings.
 
 All four consumers reproduced the producer's optimized IR and native object digests. The same-attempt owner checked the helper identity and Ninja's verifier compared the local IR and native bytes. The producer linked the object into its compiler, checked 9,148,096 baked bytes and passed 81 link tests. The producer's ccache counts include its full build. The four consumer counts cover the measured helper. [Paired checker timings and hashes](9700x-linked-checker.tsv)
+
+## Native checker publication and the frozen musl oracle
+
+The first producer under #4181 accepted independent ASan and MSan helpers. Each owner confirmed 28 compiler-object records and uploaded 29 files, including its linked checker. The protected run passed in 21m01s and 408 separately rounded runner-minutes. Its source artifact predated the new cache identity, so each owner compiled all of its current records. The next group, #4182, started before this producer passed. [Checker handoffs](linked-checker-queue.tsv) · [Object receipts](parent-object-queue.tsv)
+
+The frozen musl command in #4182 took 46.9 CPU-seconds on ASan EPYC 9V74, compared with 72.1 on #4181. TSan EPYC 9V45 took 71.9 versus 159.8 CPU-seconds. Both TSan products used cold tables. On the locked 9700X, all five report files from standalone, served and differential runs matched. [Per-command data](qualification-commands.tsv) · [9700X comparison](9700x-musl-checker-oracle.tsv)
