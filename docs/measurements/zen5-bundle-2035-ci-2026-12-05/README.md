@@ -33,6 +33,11 @@ correctness inventory. The build step took 129 seconds, including 124.456
 seconds in the build barrier, and correctness took 244 seconds. The runner
 hooks recorded **389.937 seconds** under lock. [Host pilot job](https://github.com/buster14a/buster/actions/runs/47517608904/job/145679816413) · [Runner-hook excerpt](pilot-host-hooks.log)
 
+The host pilot's subsequent backend measurement block failed with supervisor
+status 125. The remaining host pilot blocks were cancelled after retaining
+the preparation record so the shared runner could serve queued work. These
+records compare the preparation jobs and native correctness. [Backend block](https://github.com/buster14a/buster/actions/runs/47517608904/job/145683867940)
+
 The paired hosted build barrier took **670.726 seconds**. The producer's
 prepare-and-pack step took **867 seconds**, and the artifact upload took
 8 seconds by GitHub's step timestamps. The published ZIP was 1,226,227,661
@@ -53,6 +58,16 @@ and fuzzing, and the original ZIP digest. The retry changes the installer to
 `7b3b32b0f21a84df1378b9f8b965301028cd1d5f` and retains the original native
 correctness command and the same runner hooks. It checks out a separate copy
 of the installer and seals preparation only. [Retry dispatch](https://github.com/buster14a/buster/actions/runs/47522344103)
+
+The retry verified the published archive, attached its base, and passed the
+capability checks, table baking and initial source parse. Transfer took 21
+seconds. The installer reported 80 seconds to verify and 10 seconds to
+activate, including 4 seconds for baking and table checks. The full native
+inventory passed 171 of 172 commands. Unity fixture ownership failed because
+it needs the producer's Ninja dependency graph. This trial held the lock for
+**371.826 seconds** and ended before sealing preparation. The fix runs the same
+ownership check on the original hosted build graph and includes its result in
+the verified bundle. [Retry job](https://github.com/buster14a/buster/actions/runs/47522344103/job/145681300537) · [Raw hook and phase records](pilot-bundle-retry-hooks.log)
 
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
