@@ -27,6 +27,11 @@ In 48 interleaved rounds per compiler, the archived fixture's static link fell f
 | 1 | 1.6713 / 1.5052 | 0.432 / 0.560 | 0.2694 |
 | 2 | 1.6595 / 1.5054 | 0.427 / 0.313 | 0.2682 |
 | 3 | 1.6593 / 1.5012 | 0.430 / 0.315 | 0.2703 |
+| 4 | 1.6606 / 1.5252 | 0.429 / 0.318 | 0.2661 |
+| 5 | 1.6573 / 1.5010 | 0.428 / 0.319 | 0.2671 |
+| 6 | 1.6654 / 1.4983 | 0.431 / 0.315 | 0.2695 |
+
+Across the six repeated captures, the median of the fresh link medians was 0.3165 ms. The median of the corresponding warm one-worker benchmark results was 0.2688 ms. Each individual pair is shown above.
 
 The PR’s first clocked repetition took 0.560 ms. Its individual static links ranged from 0.317 to 0.707 ms. The median whole process in that clocked capture took 2.499 ms static and 1.734 ms dynamic. The next two clocked captures took 1.703–1.718 ms static and 1.417–1.419 ms dynamic. All three had the same median link fault count (66) and peak-resident growth (3,324 KiB). The cause of the slower capture is undetermined. All captures are included.
 
@@ -39,12 +44,15 @@ A separately built diagnostic compiler placed six monotonic-clock reads around o
 | Timed interval begins at | Run | Fresh, ordinary command | Fresh, stage clocks enabled | Fresh, original stage report | Warm, ordinary command |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Driver entry | 1 | 0.2868 | 0.2861 | 0.300 | 0.2908 |
+| Driver entry | 2 | 0.2886 | 0.2853 | 0.298 | — |
+| Driver entry | 3 | 0.2865 | 0.2845 | 0.297 | — |
+| End of selection | 1 | 0.2848 | 0.2843 | 0.297 | 0.2886 |
+| End of selection | 2 | 0.2867 | 0.2854 | 0.298 | 0.2842 |
+| End of selection | 3 | 0.2852 | 0.2837 | 0.297 | 0.2838 |
 
+The end-of-selection probe starts the open interval immediately after the selection mark, including the target-feature and alias checks before driver entry. Both probes include the same bind and write work. Their reads bracket productive work, and the original stage report also charges time spent collecting resource counters at the preceding marks. The production timings above use the unmodified stage reporter.
 
-
-The entry probe begins inside the executable driver, after the target-feature and alias checks that precede entry. The original stage clock includes those checks and also charges time spent collecting resource counters at the preceding marks. The production timings above use the unmodified stage reporter.
-
-The parent scripts prepare the fixed-list fixtures. The `warm-driver.sh` script exercises the production compiler. The `instrument-driver.py` and `measure-plain.sh` scripts instrument and run the driver control. The raw archive includes individual stderr files, invocation lists and the gdb repetition script.
+To reproduce the driver control, use the parent scripts to build the final source and prepare the tool directory described in the parent README. Run `warm-driver.sh` with the production compiler. `instrument-driver.py` adds the entry probe to the compiler, and `instrument-selection.py` moves its first timestamp back to the original selection boundary. `measure-plain.sh` runs the fresh commands. `measure-boundaries.sh` records the end-of-selection control and `diag-host.sh` records the driver-entry control. Each reported row has its individual stderr files and invocation list under `results/untimed-*` in the archive.
 
 ## What changed
 
