@@ -28,11 +28,31 @@ The two explicit dispatches use the same head
 host-built run uses `measurement_bundle=host` and the candidate uses
 `measurement_bundle=bundle`. [Host dispatch](https://github.com/buster14a/buster/actions/runs/47517608904) · [Bundle dispatch](https://github.com/buster14a/buster/actions/runs/47517611864)
 
+The host-built pilot sealed the campaign after passing the full native
+correctness inventory. The build step took 129 seconds, including 124.456
+seconds in the build barrier, and correctness took 244 seconds. The runner
+hooks recorded **389.937 seconds** under lock. [Host pilot job](https://github.com/buster14a/buster/actions/runs/47517608904/job/145679816413) · [Runner-hook excerpt](pilot-host-hooks.log)
+
 The paired hosted build barrier took **670.726 seconds**. The producer's
 prepare-and-pack step took **867 seconds**, and the artifact upload took
 8 seconds by GitHub's step timestamps. The published ZIP was 1,226,227,661
 bytes. These stages ran on a hosted runner before the native dependency
 could request Benchpress. [Producer log excerpt](pilot-hosted-producer.log) · [Job step records](pilot-hosted-producer-job.json)
+
+The first bundle job downloaded the ZIP in 17 seconds and verified it before
+attempting to attach the base source. Git's shared clone could not resolve the
+comparison commit after the shallow checkout fetched it into `FETCH_HEAD`.
+The job failed before native correctness and released the lock after **109.599
+seconds**. The shallow-fetch fixture reproduces the conditions and exercises
+the fix, which attaches a worktree directly to the fetched object store.
+[Failed job](https://github.com/buster14a/buster/actions/runs/47517611864/job/145679589964) · [Runner-hook excerpt](pilot-bundle-initial-hooks.log)
+
+The retry uses the same head, base and artifact. Its hosted admission step
+checks the prior run's successful full correctness verdicts, including SQLite
+and fuzzing, and the original ZIP digest. The retry changes the installer to
+`7b3b32b0f21a84df1378b9f8b965301028cd1d5f` and retains the original native
+correctness command and the same runner hooks. It checks out a separate copy
+of the installer and seals preparation only. [Retry dispatch](https://github.com/buster14a/buster/actions/runs/47522344103)
 
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
