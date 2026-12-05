@@ -26,6 +26,21 @@ Buster `3807becb` (base) and the change on top of it (head, commit `7d8e9a71` of
 
 Every object carried the `buster tape` producer and each unit's objects were the same bytes in all four columns, radlink's within a second (it embeds `__TIME__`). `logs/final1-e.log` has every reading.
 
+## After the merge with main
+
+The pull request's branch merged with main `4ac7e36c` (commit `b85dfba8`), where a plain `-c` is the tape path and the path reads more of what a unit can hold (#3820), built for `znver5` without debug information. `perf stat -r 20` of whole compiler processes under the host's lock, after three warm compiles; milliseconds, both readings where a unit was read twice (`logs/merge1.log`, `scripts/merge1.sh`):
+
+| Unit | One thread | Piped, one core | Piped, two cores |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c` | 12.906, 13.324 | 11.372, 11.377 | 9.305, 9.509 |
+| RAD metagen | 9.371 | 8.470 | 6.821 |
+| RAD server | 10.634 | 9.653 | 7.962 |
+| RAD radbin | 16.866 | 14.467 | 11.453 |
+| RAD radlink | 20.122 | 17.212 | 13.835 |
+| RAD GUI | 58.120 | 51.011 | 39.428 |
+
+The pipe's share is what it was: `sqlite3.c` 1.13 to 1.17 times one thread on one core and 1.39 to 1.40 on two; RAD's five units 115.1 ms, 100.8 (1.14) and 79.5 (1.45). The path itself reads more instructions at this main than at `3807becb` (`sqlite3.c` 165.64 M for 159.06 M on one thread), which is main's and on both sides of each ratio. Each unit's objects were the same bytes in the three columns but radlink's on two cores, compiled in a later second (it embeds `__TIME__`).
+
 ## What bounds one core
 
 - Two compiles of `sqlite3.c` at once on core 3's two threads took 18.74 ms each for 12.77 ms alone (`logs/smt1.log`): the core gives two busy threads 1.36 times what it gives one.
