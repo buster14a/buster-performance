@@ -1,6 +1,8 @@
 # Merge-queue latency and runner time, December 5, 2026
 
-The original passing candidate took 32.8 minutes wall and 962 rounded runner-minutes. Half is 984 seconds and 481 rounded runner-minutes. Four of the five successive baseline candidates below took 1,401–1,467 seconds and 430–440 rounded job-minutes. The candidate that also checked fresh, incremental, failed and switched builds took 2,026 seconds and 508 rounded job-minutes. [Issue #2658](https://github.com/buster14a/buster/issues/2658) · [Original run](https://github.com/buster14a/buster/actions/runs/43481767714)
+The issue's reference run took 32.8 minutes and 962 runner-minutes. Its 106 jobs through the last vector verdict took 1,967 seconds wall and 962.10 total job-minutes. Including Integration qualification and Coverage record gives 1,997 seconds from workflow creation to completion, 962.52 job-minutes and 1,024 if each executed job is rounded up separately. This report uses the stricter acceptance limits of 984 seconds for the entire workflow and 481 separately rounded job-minutes. [Baseline jobs](baseline-job-timings.tsv) · [Both accounting methods](criterion-methods.tsv)
+
+Four of the five successive baseline candidates below took 1,401–1,467 seconds and 430–440 rounded job-minutes. The candidate that also checked fresh, incremental, failed and switched builds took 2,026 seconds and 508 rounded job-minutes. [Issue #2658](https://github.com/buster14a/buster/issues/2658) · [Original run](https://github.com/buster14a/buster/actions/runs/43481767714)
 
 | Passing queue run | Wall | Sum of rounded job minutes | Potential preparation overlap |
 | --- | ---: | ---: | ---: |
