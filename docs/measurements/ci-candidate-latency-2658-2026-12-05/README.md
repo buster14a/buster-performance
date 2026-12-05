@@ -122,3 +122,13 @@ The locked Ryzen 7 9700X ran the vector Release builds of both sanitizers at `-O
 | 48 assembly cases at both tiers | 14.880–14.990 s | 3.729–3.763 s | 14.946–15.063 s | 4.799–4.850 s |
 
 The two executable SHA-256 values in each row identify the cold link and the product after rewriting the tables and build ID. The raw observations include wall, user and system time. [All 16 timings](9700x-pie-tables.tsv) · [Compiler PR #4160](https://github.com/buster14a/buster/pull/4160)
+
+## First two ordinary candidates with PIE baking
+
+The #4148 merge group passed in 18m48s with 390 rounded job-minutes. Its MSan owner verified baked tables and its TSan owner reported the same load address and selected cold tables. The next group, #4161, passed in 19m09s with 388 rounded job-minutes. Both instrumented owners in that group selected cold tables for the same reason. The last vector jobs were ASan items on EPYC 9V74 in both workflows. The 16m24s latency goal remained open. [#4148 run](https://github.com/buster14a/buster/actions/runs/47535986021) · [#4161 run](https://github.com/buster14a/buster/actions/runs/47535987697) · [CPU models and timings](qualification-steps.tsv)
+
+## First-parent compiler objects on the 9700X
+
+On the locked Ryzen 7 9700X, clean build directories at the same path built the vector TSan Release compiler with Clang 23.1.4, four jobs on CPUs 4,12,5,13, optimization level 3, LLD and debug info disabled. The producer took 109.7 s in Ninja. It verified all 35 reusable objects against the product and exported a 98,821,192-byte directory in 0.554 s. In uncached/restored/restored/uncached order, the complete compiler took 108.0, 42.8, 42.6 and 107.5 s in Ninja. Both restores hit all 35 records and compiled the two unsupported inputs locally. These are isolated compiler builds. Queue dispatch, archive transfer, tool installation and the test inventory contribute separately to a hosted candidate. [Timing and compiler digests](9700x-parent-objects.tsv) · [PR #4167](https://github.com/buster14a/buster/pull/4167)
+
+Both restored compilers and links matched the producer byte for byte. All 19 CMake unit outputs matched across all five builds. The two independent uncached builds produced identical partition bitcode but different native code for backend partition 5, so their final ELF digests differed. The producer also differed from the first uncached build in checker partition 4. Every retained published compiler passed the table self-check. The source was `b8076050b9d9c945c01a8ef593cfcdbc74fdb383` in every trial. [Per-object SHA-256 receipts](9700x-parent-object-digests.tsv)
