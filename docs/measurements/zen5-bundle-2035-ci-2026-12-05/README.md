@@ -167,6 +167,25 @@ across the recorded runs. The cause of the earlier execution failures remains
 unresolved, and the later full native replay remains failed.
 [Isolated checker replay](https://github.com/buster14a/buster/actions/runs/47536922661/job/145726319207) · [Raw fixtures and verdicts](pilot-checker-replay.log)
 
+## Refreshed main-based draft
+
+The draft was updated with protected `main` at `e0a6cc17da796078513f68796b082072fe31f279`.
+The refreshed draft head `cefc6c40289d4e556086a2da5bb943dbf6bb2789` passed all
+four pull request workflows. Its separate full dispatch used that pinned base,
+passed all four hosted correctness verdicts, and published its own paired
+artifact, ID `15940852655`, with a 558.809-second hosted build barrier.
+[Full dispatch](https://github.com/buster14a/buster/actions/runs/47538885750) · [Artifact identity](pilot-refreshed-head-artifact.json)
+
+The Benchpress runner volume had 2,399,735,808 bytes available for staging the
+ZIP and its extracted compressed archive. The guard required 2,546,048,574
+bytes, rejected the download before requesting any ranges and released the
+lock after 7.217 seconds. The transfer now places the ZIP in private `/tmp`
+staging when the destination volume can hold the verified compressed archive
+alone. Both runtime consumers release the compressed and extracted staging
+copies after activation. The follow-up replay uses the same successful
+hosted producer and verified ZIP, with the updated transfer and installer.
+[Runner job](https://github.com/buster14a/buster/actions/runs/47538885750/job/145746701276) · [Raw hook and phase records](pilot-refreshed-head-hooks.log) · [Follow-up replay](https://github.com/buster14a/buster/actions/runs/47543941850)
+
 ---
 Agent session: 6b13fa0a-9604-83eb-acd8-d19fb054d049 (OpenAI Codex session ID; no share URL is exposed)
 Model: OpenAI / GPT-6 (Codex)
