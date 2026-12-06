@@ -255,6 +255,12 @@ the census missed no address. Seeds 1 to 1,000 with `--g` (each object checked
 by `llvm-dwarfdump --verify`): 966 ok, 0 DIFF, 0 dwarf, the same 34 bails
 ([results](results/homes-d1e27281-g-1-1000.tsv)).
 
+The branch then merged main: its head `d0dfd54a` is `d1e27281` plus a docs
+commit and main at `591953a4`. On the same 10,000 seeds it gave the same, seed
+for seed: 9,738 ok, 0 DIFF, 262 bails
+([results](results/homes-d0dfd54a-1-10000.tsv)). The fault patches apply to it
+unchanged.
+
 ### Planted faults
 
 Each fault is a patch to the homes branch at `d1e27281`
@@ -331,5 +337,5 @@ buster's terms.
 Compilers: buster Release builds, with buster's `./build.sh --config Release`,
 of main at `591953a4` (the 10,000 seeds; `fe606dc7` for the earlier 10,000 and
 `3866c56d` for the first run) and of `claude/gallant-einstein-adh2x7` at
-`d1e27281` (`992a2605` for the earlier fault table); Ubuntu clang 23.1.6 as the
-oracle and for lib.c.
+`d1e27281` and `d0dfd54a` (`992a2605` for the earlier fault table); Ubuntu
+clang 23.1.6 as the oracle and for lib.c.
