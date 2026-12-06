@@ -25,14 +25,24 @@ sqlite3 `3d046fb192041df6`, raddbg_server_main `6ecedf66ffd29026`, raddbg_main `
   to 28% fewer fills) run 12.7 to 20.4% more instructions and 8.2 to 11.0% more cycles on sqlite3.c.
 - **Why.** With every branch predicted the 9700X hides where code comes from: a block of 23 instructions costs 4.7
   cycles from the op cache, 6.2 to 6.5 from the decoders, and 6.4 to 6.7 with a fill from the second-level cache for
-  every block. What the compile pays for is its mispredicted branches, and their price is not the code's place: the
-  reorder buffer is empty 14.0 cycles a misprediction in the compile, where the machine's minimum for a restart into
-  code in the op cache is 15.0, and 13.6 to 13.7 with the code 29 to 40% smaller.
-- **What a misprediction costs.** A mispredicted jump costs the cycles its branch waits from dispatch to completion
-  plus 14 (0.93 cycles for each cycle the wait grows). The compile's mispredicted branches wait 18.5 cycles on
-  average in sqlite3.c and 20.3 in raddbg_server_main.c, where the minimum is 9.0 for a jump that waits for one load
-  and 6.1 for a branch whose inputs are ready: 32.5 and 34.3 cycles a misprediction, 26.1 M of sqlite3.c's 70.8 M
-  user cycles and 16.1 M of the server unit's 51.8 M.
+  every block. What the compile pays for is its mispredicted branches, and at a restart its code is at hand: the
+  reorder buffer is empty 14.0 cycles a misprediction in the compile, 14.2 with a third of the fills gone and 13.6
+  to 13.7 with the code 29 to 40% smaller.
+- **What a misprediction costs.** A mispredicted branch that no older work outlasts costs the cycles it waits from
+  dispatch to completion plus 14 (0.93 cycles for each cycle the wait grows): 20 at the least, for a branch whose
+  inputs are ready when it is dispatched, and 23 for a jump that waits for one load. Where older work that the right
+  path waits for is still under way when the branch is found out, the restart hides behind it cycle for cycle, down
+  to nothing (`restart/behind.c`). The compile's mispredicted branches wait 18.5 cycles on average in sqlite3.c and
+  20.3 in raddbg_server_main.c, and half of them are the last of their work to finish: a misprediction costs between
+  14.0 and 32.5 cycles (11.2 to 26.1 M of sqlite3.c's 70.8 M user cycles) and between 13.4 and 34.3 (6.3 to 16.1 M
+  of the server unit's 51.8 M).
+- **Where the lateness is.** With every wait at the least, sqlite3.c's compile would be 6.3 to 10.0 M cycles
+  shorter. A tenth of its mispredicted branches are at two indirect jumps that wait 24 to 25 cycles and are the last
+  of their work to finish, the statement loop's on a statement's first token and the expression loop's on an
+  expression's first pair: 1.2 to 1.4 M of that. Neither was changed here.
+- **One placement.** No sweep of placements was run. Each build is one placement of its code, and a placement alone
+  moves this path's compile of sqlite3.c by 1 to 3%: the layouts' rows rule out a gain of the size the supply was
+  thought to hold, not a difference of 1%.
 
 ## The build, the trace and the variants
 
@@ -76,7 +86,7 @@ sqlite3.c, `perf stat -r 10` to `-r 20` a row:
 | user cycles | 70.5 to 71.3 M | 7.4 to 7.5 | 98.5 to 99.6 |
 | the kernel's cycles | 5.3 to 6.6 M | 0.56 to 0.70 | 7.4 to 9.2 |
 | instructions (user) | 174.05 M | 18.3 | 243 |
-| mispredicted branches | 803 to 806 K | 0.084 | 1.12 |
+| mispredicted branches | 803 to 806 K | 0.085 | 1.12 |
 | wall time | 14.04 to 14.48 ms | | |
 
 Of the 804 K mispredictions 589 K are conditional branches' directions (17.03 M conditional branches retire) and
@@ -167,6 +177,15 @@ to 24.6% of the fills, add 10.8 to 16.0% to the ops from the decoders, and leave
 the empty-queue cycles within 1.1% (`results/lay2-one-*.txt`). The layout is sqlite3.c's trace's: for the RAD units
 it is a profile of another program.
 
+**What one placement can say.** The path's own sweeps (a pad of 0 to 3,696 bytes of nops ahead of the code, eight
+placements; `sweep.sh` in
+[`tape-path-3743-2026-11-29/generator-round`](../tape-path-3743-2026-11-29/generator-round)) move one build's user
+cycles for sqlite3.c by 0.6 to 1.8 M from end to end, and its mispredictions by 4 to 9 K. No sweep was run here, so
+each variant is one placement; the four layouts, which are four placements of the hot blocks, span 1.3% among
+themselves. These rows do not show that a layout is slower, and they could not have shown a gain of 1%. They show
+that no gain of the size the fills and the taken branches suggested is there. The rows of wall time where a layout
+is ahead (two compiles on one core's two threads, 1 to 2%) are one build's at one placement as well.
+
 **The front on a thread of its own** (`--tape-pipe`; user cycles summed over both threads; `results/lay3-*.txt`):
 
 | | main | `L1` | `L64` | `SH` |
@@ -256,9 +275,11 @@ decoders. Mispredicted, where the code is decides: nothing was fetched ahead.
 
 **The compile against that** (`scripts/layn.sh`, `results/lay5-one-sqlite3.txt`, 8 rounds): the cycles nothing
 retires because the reorder buffer is empty, for each mispredicted branch: 13.95 in main's build, 14.22 in `L64`,
-17.02 in `SH`, 13.57 and 13.74 in the two size builds. The compile's restarts are at the minimum for code in the op
-cache, and neither a layout that removes a third of the fills nor code 40% smaller lowers them. (Cycles with the op
-queue empty a misprediction: 25.8, 24.8, 34.6, 29.3, 29.1; the benchmark's minimum is 11.0 to 11.7.)
+17.02 in `SH`, 13.57 and 13.74 in the two size builds. Neither a layout that removes a third of the fills nor code
+40% smaller changes what a restart finds: the code a mispredicted branch goes to is at hand. (The figure answers to
+the supply and is not the restart's cost: it is shorter by whatever older work is still in the buffer, and in
+`behind.c` below it goes to nothing while the cost stays whole. Cycles with the op queue empty a misprediction:
+25.8, 24.8, 34.6, 29.3, 29.1; the benchmark's least is 11.0 to 11.7.)
 
 **`restart/depth.c`** (`scripts/depth.sh`, `results/depth.txt`): the same benchmark with the jump's target passed
 through 0 to 8 multiplications by one, three cycles each, so that a mispredicted jump is found out later; with every
@@ -292,16 +313,15 @@ is when it is resolved. The measure's check is `depth.c`: its mispredicted jumps
 In sqlite3.c the predicted branches wait 14.8 cycles, the loads 16.7 and every op 17.4, where the benchmark's ops wait
 6 to 9: the back end runs behind the front end throughout. The rounds alone read 17.9 to 18.9 for sqlite3.c and 19.8
 to 20.9 for the server unit (`results/ibsop-rounds.txt`). By function (sqlite3.c; mispredictions a compile and their
-mean wait): `tape_cc_expr` 151 K, 16.5; `front_lex_text` 92 K, 23.6; `tape_cc_function` 92 K, 19.6; `tape_cc_call`
+mean wait): `tape_cc_expr` 152 K, 16.5; `front_lex_text` 92 K, 23.6; `tape_cc_function` 92 K, 19.6; `tape_cc_call`
 57 K, 13.2; `front_window_fill` 52 K, 18.2; `front_segment` 35 K, 27.4; `tape_cc_reduce` 33 K, 14.1;
 `tape_cc_binary` 18 K, 11.4; `front_skip` 16 K, 23.5; `tape_cc_load_into` 16 K, 17.5; `tape_cc_census` 15 K, 24.0;
 `tape_cc_spec_token` 10 K, 26.5.
 
 By the benchmark's rule (the wait plus 14 cycles) a misprediction costs sqlite3.c's compile 32.5 cycles and 26.1 M
-cycles in all, 37% of its user cycles; the server unit's 34.3 and 16.1 M, 31%. Had every mispredicted branch the
-benchmark's 9.0, the compiles would be 7.6 M and 5.3 M cycles shorter, 11% and 10%: that is the most that resolving
-the unpredictable branches sooner can give. The fit over functions charges a misprediction 46 cycles; the 13 between
-are not placed by these measurements.
+cycles in all, 37% of its user cycles; the server unit's 34.3 and 16.1 M, 31%. That is the most they cost: the rule
+is for a branch that no older work outlasts, with a right path that waits for nothing the branch waited for. The
+other case, and the range the samples leave, are under `behind.c` below.
 
 The same samples' loads (`results/ibsop-sqlite3.txt`): 42.7 M loads a compile, 0.708 M miss the first-level cache;
 0.626 M of those report a latency of 200 cycles or less (median 12, 13.5 M cycles summed and overlapping), and
@@ -313,25 +333,110 @@ dispatch and do not retire 87 ops a misprediction (sqlite3.c), 98 (raddbg_main.c
 (metagen_main.c); the benchmark's minimum is 62. By part in sqlite3.c: the generator 75, the front 109 (the lexer
 141, the homes census 158).
 
+**`restart/behind.c`** (`scripts/behind.sh`, `scripts/behind.py`, `logs/behind1.log`, `results/behind.txt`): the
+benchmark with work that outlasts the jump. Each block has a chain of 0 to 16 multiplications, three cycles each,
+which the jump does not wait for (the jump waits 9 cycles for its target, as `depth.c`'s does at depth 0).
+*Carried*, the chain goes on from block to block, so the next block's work waits for this block's; *local*, each
+block begins its chain anew, so the next block waits for nothing. 128 blocks of 128 bytes, 20 M blocks a run, CPU 3
+(`behind.sh` built the benchmark on the 9700X from a copy of the source beside the script):
+
+| the chain, cycles a block | 0 | 6 | 12 | 18 | 24 | 30 | 36 | 48 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| carried: a block, every jump predicted | 2.49 | 6.43 | 12.42 | 18.41 | 24.41 | 30.42 | 36.42 | 48.42 |
+| carried: a mispredicted jump adds | 24.15 | 20.18 | 14.21 | 9.19 | 3.35 | 0.22 | 0.22 | 0.22 |
+| carried: of that, the reorder buffer empty | 14.99 | | 9.93 | 4.97 | 0.05 | 0.00 | 0.00 | 0.00 |
+| local: a block, every jump predicted | 2.47 | 3.41 | 3.42 | 4.00 | 4.57 | 5.11 | 5.76 | 8.04 |
+| local: a mispredicted jump adds | 24.17 | 23.23 | 23.25 | 24.31 | 23.14 | 23.57 | 23.07 | 21.68 |
+| local: of that, the reorder buffer empty | 15.00 | 14.97 | 9.99 | 5.66 | 0.05 | 0.02 | 0.01 | 0.01 |
+
+(The carried chain of 6 cycles has no reorder-buffer figure: that row's three runs were more than 5% apart.) With
+the jump's target 12 cycles later, carried: 34.66, 26.42, 15.29, 4.28 and 0.22 at chains of 0, 12, 24, 36 and 48.
+
+Carried, a block whose jump is mispredicted takes 26.6 cycles at every chain up to 12 (27.6 and 27.8 at 18 and 24)
+and the chain's own time from 30 on: the restart and the older work overlap, and the misprediction costs what the
+restart outlasts the chain by, down to nothing. Local, the misprediction costs the same 23 to 24 cycles at every
+chain, though from a chain of 24 on the reorder buffer is never empty: older work that the right path does not wait
+for hides nothing, and the cycles with the reorder buffer empty are not what a restart costs.
+
+Op samples of six of the points (`logs/prof-behind1`, as `ibsop.sh` records them): a mispredicted jump's cycles from
+completion to retirement are 5 where nothing outlasts it, and as many more as older work is still under way: 0.0,
+4.9 and 20.5 above the 5 for local chains of 0, 12 and 24 cycles, 5.0 and 20.6 for carried chains of 12 and 24 (a
+carried chain of 36 never catches up and reads about 200); the waits read 9.0, 8.1 and 9.0. That gives a sample of
+the compile two ends. Its misprediction costs its wait plus 14 if the right path waits for none of the older work,
+and 19 less the cycles older work outlasts it, never less than nothing, if the right path waits for all of it (the
+carried chain of 12 costs 14.2 and reads 5.0; the sampled chains of 24 and 36 cost 3.4 and 0.2, at or above it).
+
+**The compile's mispredicted branches by that** (`scripts/ibsretire.py`, `results/ibsretire-*.txt`; all four rounds
+of op samples, 6,525 mispredicted branches of sqlite3.c's compile and 3,755 of the server unit's):
+
+| mispredicted branches | older work outlasts them by 0 or 1 cycles | 2 to 13 | 14 or more | mean | a misprediction costs between |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sqlite3.c | 51.4% | 31.5% | 17.1% | 8.9 | 14.0 and 32.5 cycles: 11.2 and 26.1 M |
+| the generator | 55.1% | 34.2% | 10.7% | 5.7 | 15.0 and 30.4 |
+| the front | 45.2% | 26.7% | 28.0% | 14.5 | 12.2 and 35.9 |
+| raddbg_server_main.c | 50.7% | 28.6% | 20.8% | 9.8 | 13.4 and 34.3 cycles: 6.3 and 16.1 M |
+| the generator | 54.6% | 32.6% | 12.8% | 7.9 | 14.8 and 30.7 |
+| the front | 47.7% | 26.4% | 25.8% | 10.3 | 12.6 and 37.1 |
+
+With every wait at 6.1 cycles, which is what a branch reads whose inputs are ready when it is dispatched, sqlite3.c's
+compile would be 10.0 M cycles shorter at the higher price and 6.3 M at the lower, and the server unit's 6.7 and
+3.6 M. By function (sqlite3.c; mispredicted a compile, their wait, the share that are the last of their work to
+finish, the two ends of their cost, and their waits above 6.1):
+
+| | mispredicted | wait | last to finish | cost between | waits above 6.1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `front_lex_text` | 92 K | 23.6 | 31% | 0.82 and 3.47 M | 1.62 M |
+| `tape_cc_expr` | 152 K | 16.5 | 48% | 2.14 and 4.62 M | 1.57 M |
+| `tape_cc_function` | 92 K | 19.6 | 71% | 1.51 and 3.08 M | 1.24 M |
+| `front_segment` | 35 K | 27.4 | 74% | 0.54 and 1.44 M | 0.74 M |
+| `front_window_fill` | 52 K | 18.2 | 27% | 0.63 and 1.68 M | 0.63 M |
+| `tape_cc_call` | 57 K | 13.2 | 40% | 0.77 and 1.54 M | 0.40 M |
+| `front_skip` | 16 K | 23.5 | 84% | 0.28 and 0.61 M | 0.28 M |
+| `tape_cc_reduce` | 33 K | 14.1 | 49% | 0.49 and 0.94 M | 0.27 M |
+| `tape_cc_census` | 15 K | 24.0 | 36% | 0.14 and 0.55 M | 0.26 M |
+| `front_lex_plain` | 10 K | 31.6 | 15% | 0.05 and 0.44 M | 0.25 M |
+| `tape_cc_spec_token` | 10 K | 26.5 | 90% | 0.19 and 0.42 M | 0.21 M |
+| `tape_cc_load_into` | 16 K | 17.5 | 79% | 0.28 and 0.49 M | 0.18 M |
+
+**By address** (`scripts/ibssites.py`, `results/ibssites-*.txt`): the same samples by the branch instruction, with
+how often each site's branches were taken. A site that mispredicts and is taken every time is an indirect jump; the
+instructions in the tables are from a disassembly of main's link (`llvm-objdump -d --no-show-raw-insn
+--start-address=0x4b20000 --stop-address=0x4bb0000 main.link`, the link `SHA256SUMS` names; the listing is not
+kept). sqlite3.c:
+
+| site | what it is | turns a compile | mispredicted | wait | older work outlasts it by | cost between | less at a wait of 6.1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tape_cc_function+0x17d7`, `jmpq *%rcx` | the statement loop's switch on a statement's first token | 89.0 K | 46.5 K | 24.8 | 1.4 | 0.84 and 1.80 M | 0.73 to 0.87 M |
+| `tape_cc_expr+0x258`, `jmpq *%rcx` | the expression loop's switch on a pair: the operand state's own jump | 70.8 K | 29.6 K | 23.8 | 0.6 | 0.55 and 1.12 M | 0.44 to 0.52 M |
+| `tape_cc_expr`'s 16 other jumps (`jmpq *%rbp`, `*%rax`) | its handlers' exits, the next handler loaded as a handler starts | 181.5 K | 79.5 K | 12.7 | 9.0 | 0.92 and 2.12 M | 0.39 to 0.52 M |
+| `tape_cc_load_into+0x35`, `jmpq *%rax` | the switch on an operand's kind | 40.2 K | 14.5 K | 18.3 | 1.4 | 0.26 and 0.47 M | 0.17 to 0.18 M |
+| `tape_cc_reduce+0x64`, `jmpq *%rcx` | the reduction's switch | 57.0 K | 11.0 K | 19.5 | 0.6 | 0.20 and 0.37 M | 0.14 to 0.15 M |
+| `tape_cc_expr+0xa9b`, `cmpl; jne` | the member table's first compare | 37.2 K | 8.2 K | 33.0 | 0.1 | 0.16 and 0.39 M | 0.13 to 0.22 M |
+| `front_segment+0x4fe`, `jmpq *%rdi` | a switch in the segment reader | 11.9 K | 4.8 K | 44.1 | 0.7 | 0.09 and 0.28 M | 0.08 to 0.18 M |
+
+The first two together: 76.1 K mispredictions a compile, 91% of them the last of their work to finish, 1.39 to
+2.92 M cycles as they stand and 1.17 to 1.39 M less at a wait of 6.1 (1.7 to 2.0% of the compile's user cycles). In
+the server unit they are 6.8 K and 7.6 K at waits of 26.3 and 21.9: 0.22 to 0.26 M less. Nothing here changed either
+jump; these are the samples' waits at the benchmarks' prices.
+
 ## The machine around the runs
 
 `results/conditions.txt` (`scripts/conditions.py`) has, for each log, its time stamps, the load averages it printed
-and the busiest other process its holds saw before or after their runs. `top2`, `lay1` to `lay3`, `wall1`,
-`restart1`, `depth1`, `flush1` and `ibsop1` saw nothing above 0.1% of a CPU and one-minute loads of 0.16 to 2.61 (the
+and the busiest other process its holds saw before or after their runs. `top2`, `lay1` to `lay3`, `wall1`, `restart1`,
+`depth1`, `flush1`, `ibsop1` and `behind1` saw nothing above 0.1% of a CPU and one-minute loads of 0.16 to 2.61 (the
 runs' own included). `small1` and `wall2-fourteen-raddbg` saw nothing above 0.2% and loads of 4.69 and 5.59, other
-sessions' runs between their holds among them; `wall2-fourteen-sqlite3` a `git` at 100% of a CPU at a hold's edge
-(its round 5, above).
-`base1.log`, `top1.log`, `size1.log`, `lay4-one-server.log` and `lay5-one-sqlite3.log` each saw a just-started
-process of another session or of the run itself at 96 to 100% of another CPU at a hold's edge (`git`, `rm`,
-`sha256sum`, `perf`) and loads of 3.4 to 5.7; their rows' spreads are in the logs, and `lay4-one-sqlite3.log` saw a
-`git` at 19%. `restart.py` and `depth.py` do not use the cycles of a row whose three runs differ by more than 5% (five
-rows, named at the tables' ends).
+sessions' runs between their holds among them; `wall2-fourteen-sqlite3` a `git` at 100% of a CPU at a hold's edge (its
+round 5, above). `base1.log`, `top1.log`, `size1.log`, `lay4-one-server.log` and `lay5-one-sqlite3.log` each saw a
+just-started process of another session or of the run itself at 96 to 100% of another CPU at a hold's edge (`git`,
+`rm`, `sha256sum`, `perf`) and loads of 3.4 to 5.7; their rows' spreads are in the logs, and `lay4-one-sqlite3.log`
+saw a `git` at 19%. `restart.py`, `depth.py` and `behind.py` do not use the cycles of a row whose three runs differ by
+more than 5% (six rows, named at the tables' ends).
 
 ## What this record does not have
 
-- The binaries, links, objects and the unpacked trace: `SHA256SUMS` has their hashes and the scripts make them.
-- The op samples of rounds 2 to 4 (`logs/prof-ibsop1` keeps the benchmark's and each unit's first round; the tables
-  are of all four, `results/ibsop-rounds.txt` has each round's line, and `SHA256SUMS` every file's hash).
+- The binaries, links, objects, the disassembly and the unpacked trace: `SHA256SUMS` has their hashes and the
+  scripts make them.
+- A sweep of placements for any variant, and any change to the two jumps the samples name.
 - A layout from a profile of the RAD units, a layout of the code outside the tape unit, and any change to the path's
   source: the experiment moved blocks and nothing else.
 - A row of sixteen compiles at once: CPU 10 was offline on 2026-12-06, and the row with every thread busy is fourteen
@@ -342,11 +447,12 @@ rows, named at the tables' ends).
 - `study.patch`, `SHA256SUMS`
 - `scripts/`: the builds (`variant.sh`, `cc_tape.sh`, `mklayout.py`, `mklink.sh`, `ship.sh`, `shipd.sh`), the runs
   (`base1.sh`, `rows.sh`, `topdown.sh`, `top2.sh`, `trace.sh`, `lay.sh`, `layn.sh`, `flush.sh`, `wall.sh`,
-  `small.sh`, `restart.sh`, `depth.sh`, `ibsop.sh`) and the tables (`parts.py`, `fit.py`, `footprint.py`, `hotset.py`,
-  `mkinsn.py`, `band.py`, `ibs.py`, `ibs_hot.py`, `lay.py`, `wall.py`, `restart.py`, `depth.py`, `flush.py`,
-  `ibsop.py`, `conditions.py`)
+  `small.sh`, `restart.sh`, `depth.sh`, `behind.sh`, `ibsop.sh`) and the tables (`parts.py`, `fit.py`,
+  `footprint.py`, `hotset.py`, `mkinsn.py`, `band.py`, `ibs.py`, `ibs_hot.py`, `lay.py`, `wall.py`, `restart.py`,
+  `depth.py`, `behind.py`, `flush.py`, `ibsop.py`, `ibsretire.py`, `ibssites.py`, `conditions.py`)
 - `sim/opsim.c` (the op-cache and instruction-cache model), `sim/steptrace.c` (the first tracer, by
-  `PTRACE_SINGLESTEP`; the hook in `study.patch` replaced it), `restart/restart.c`, `restart/depth.c`
+  `PTRACE_SINGLESTEP`; the hook in `study.patch` replaced it), `restart/restart.c`, `restart/depth.c`,
+  `restart/behind.c`
 - `layout/`: each variant's clusters, order and summary; `bbmap.txt.xz`, the unit's basic blocks
   (`llvm-readobj --bb-addr-map`)
 - `trace/`: the trace and what the model and the layouts read from it
