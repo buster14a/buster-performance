@@ -1,0 +1,106 @@
+diff --git a/src/buster/compiler/debug.c b/src/buster/compiler/debug.c
+index bde0a5191..be9ef3902 100644
+--- a/src/buster/compiler/debug.c
++++ b/src/buster/compiler/debug.c
+@@ -176,6 +176,38 @@ static void debug_length(DebugWriter* writer, uint64_t offset, uint64_t value)
+     }
+ }
+ 
++// CENSUS (#3454, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++#include <stdlib.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/mman.h>
++static uint64_t debug_census_local[64];
++static uint64_t* debug_census = debug_census_local;
++__attribute__((constructor)) static void debug_census_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0)
++        {
++            if (ftruncate(fd, (off_t)sizeof(debug_census_local)) == 0)
++            {
++                void* mapping = mmap(NULL, sizeof(debug_census_local), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++                if (mapping != MAP_FAILED)
++                {
++                    debug_census = (uint64_t*)mapping;
++                }
++            }
++            close(fd);
++        }
++    }
++}
++static uint32_t debug_census_bucket(uint32_t rows)
++{
++    return rows <= 4 ? rows : rows <= 8 ? 5 : rows <= 16 ? 6 : rows <= 32 ? 7 : rows <= 64 ? 8 : rows <= 256 ? 9 : 10;
++}
++
+ // A row, its offset and line from the row before's; `prologue_end` marks it the function body's start.
+ static void debug_row_scalar(DebugWriter* writer, uint32_t offset, int32_t line, bool prologue_end)
+ {
+@@ -255,6 +287,11 @@ static void debug_rows_vector(DebugWriter* writer, __m128i offset, __m128i line)
+     const __mmask8 special = 0x0f & _mm512_cmplt_epu64_mask(adjusted, _mm512_set1_epi64(BUSTER_DEBUG_LINE_RANGE)) &
+                              _mm512_cmple_epu64_mask(opcode, _mm512_set1_epi64(UINT8_MAX));
+     const __m128i opcodes = _mm512_cvtepi64_epi8(opcode);
++    if (writer->bytes != 0)
++    {
++        debug_census[12] += 1;
++        debug_census[13] += special == 0x0f;
++    }
+     if (special == 0x0f)
+     {
+         debug_integer(writer, (uint32_t)_mm_cvtsi128_si32(opcodes), 4);
+@@ -313,6 +350,29 @@ static void debug_line(const DebugUnit* unit, DebugWriter* output, uint32_t* add
+         uint32_t file = entry->file;
+         // The body's row, which the groups stop before, written alone with its flag.
+         const uint32_t body = entry->prologue_end != 0 ? entry->prologue_end - 1 : UINT32_MAX;
++        if (writer->bytes != 0)
++        {
++            debug_census[0] += 1;
++            debug_census[1] += entry->row_count;
++            debug_census[16 + debug_census_bucket(entry->row_count)] += 1;
++            debug_census[32 + (body == UINT32_MAX ? 0 : body < 6 ? 1 + body : 7)] += 1;
++            uint32_t o = 0;
++            int32_t l = 1;
++            for (uint32_t r = 0; r < entry->row_count; r += 1)
++            {
++                const uint32_t d = unit->offsets[entry->first_row + r] - o;
++                const int32_t dl = (int32_t)unit->lines[entry->first_row + r] - l;
++                const uint32_t adjusted = (uint32_t)dl - BUSTER_DEBUG_LINE_BASE;
++                const uint64_t special = BUSTER_DEBUG_OPCODE_BASE + (uint64_t)d * BUSTER_DEBUG_LINE_RANGE + adjusted;
++                debug_census[2] += adjusted < BUSTER_DEBUG_LINE_RANGE && special <= UINT8_MAX;
++                debug_census[8] += adjusted >= BUSTER_DEBUG_LINE_RANGE;
++                debug_census[9] += d > 17;
++                debug_census[10] += d > 127;
++                debug_census[11] += dl > 63 || dl < -64;
++                o = unit->offsets[entry->first_row + r];
++                l = (int32_t)unit->lines[entry->first_row + r];
++            }
++        }
+         while (row < entry->row_count)
+         {
+             // A row in another file than the row before's (DebugUnit.row_files) stops the groups too: DW_LNS_set_file goes
+@@ -331,6 +391,7 @@ static void debug_line(const DebugUnit* unit, DebugWriter* output, uint32_t* add
+                 const __m128i lines = _mm_loadu_si128((const __m128i*)(unit->lines + first));
+                 const __m128i previous_offsets = _mm_insert_epi32(_mm_slli_si128(offsets, 4), offset, 0);
+                 const __m128i previous_lines = _mm_insert_epi32(_mm_slli_si128(lines, 4), line, 0);
++                debug_census[3] += writer->bytes != 0 ? 4 : 0;
+                 debug_rows_vector(writer, _mm_sub_epi32(offsets, previous_offsets), _mm_sub_epi32(lines, previous_lines));
+                 offset = unit->offsets[first + 3];
+                 line = (int32_t)unit->lines[first + 3];
+@@ -340,6 +401,12 @@ static void debug_line(const DebugUnit* unit, DebugWriter* output, uint32_t* add
+             {
+                 const uint32_t index = entry->first_row + row;
+                 const uint32_t row_file = unit->row_files != 0 ? unit->row_files[index] : file;
++                if (writer->bytes != 0)
++                {
++                    debug_census[4] += 1;
++                    debug_census[5] += row == body;
++                    debug_census[6] += row_file != file;
++                }
+                 if (row_file != file)
+                 {
+                     debug_integer(writer, 4, 1); // DW_LNS_set_file
