@@ -78,7 +78,7 @@ C++ `-O2` program's one-lane link:
 Leaving out the discarded sections' atoms and names took 1 ms of the section pass's 8. The rest was the pass's reads
 of each section's name, which the final change takes from the header pass: on the 7940HS, where the same
 instrumented builds were run first, the section pass went from 7.3 to 2.0 ms with the names' matches kept, and the
-header pass, which then compares every pattern, from 8.2 to 9.4 ms without a prefetch and to 6.0 to 6.5 ms with one
+header pass, which then compares every pattern, from 8.2 to 9.4 ms without a prefetch and to 5.8 to 7.0 ms with one
 16 to 64 sections ahead (9.7 to 10.5 ms in the same build with the prefetch out of reach). After the change the
 step's largest parts on this input are the unwind pruning, the section pass's read of the section headers, and the
 locals.
