@@ -8,8 +8,6 @@ frames. The comparison base is `3866c56df05054e3baeeaccda147d3391453923c`.
 
 ## Exact source and binaries
 
-The exact candidate is `ee3f1a84d260edd09b75d9280eed33e36fd5288f`. [Candidate patch](production.patch)
-
 | Material | SHA-256 |
 | --- | --- |
 | `production.patch` | `dff3d6fa14db3c3e9a5811ad7091723bb26d572e4c0210996e08502c19541108` |
@@ -64,7 +62,7 @@ frame. GNU readelf decoded the same CFA transitions from byte-identical Tier 1
 probe objects. The Cloud VM lacked the hardware cycles event required for
 that host's optional perf sampling check.
 
-## Commit and queued follow-ups
+## Signed commit and complete native qualification
 
 The exact tested patch is the signed-off commit
 `ee3f1a84d260edd09b75d9280eed33e36fd5288f`. It is based on
@@ -72,13 +70,41 @@ The exact tested patch is the signed-off commit
 parent, patch hash, source hash, and sign-off. The committed diff matches the
 native build's `production.patch` byte for byte.
 
-The full native Release build completed. The native debugger and perf replay,
-native emitted-code replay, Tier 1 probe object byte/CFI comparison, and
-complete Tier 1 timings for the 128-probe and ordinary compiler-corpus
-workloads are queued follow-ups. The timings use independently measured
-base-again and head-again controls on the Ryzen 9700X. The completed native
-per-size measurements and Cloud debugger checks are recorded above.
+All five separate native checks completed after the exact Release build.
+`test-unwind --cross-check` passed 7,621 analyzer checks, all three GDB
+consumers, and all three perf call-graph consumers.
+`test-emitted-code --cross-check` passed 57,774 checks, including 73 GDB
+stops in the Tier 1 probe frame. A Tier 1 compile with a 64 KiB stack probe
+produced identical ELF object bytes, `.eh_frame` bytes, and GNU readelf frame
+output. The `.eh_frame` SHA-256 was
+`15c21f73e3b10f548dc64a69013f1816f237ab6956861d063afcf759b27ad3b6`.
 
-The optional full native debugger replays, probe compilation, and whole Tier 1 timings were queued when this record was published. The per-size Benchpress sweeps and the exact native Release build completed.
+The complete native `--tier1 -g -O2 -fomit-frame-pointer
+-fstack-clash-protection -c` timing exercised a file with 128 probe frames
+and an ordinary eight-FDE corpus. Both builds emitted identical objects.
+Each timing ran 33 measured processes per label. Both the base and head used
+independent same-binary labels to measure placement variation. Pooled
+candidate medians against pooled baseline medians were as follows.
+
+| Workload | Wall | User cycles | Instructions |
+| --- | ---: | ---: | ---: |
+| 128 probe frames | −0.247% | +0.166% | −0.118% |
+| Ordinary compiler corpus | −0.535% | −0.309% | +0.003% |
+
+Probe user cycles varied +0.225% between the baseline labels and −0.163%
+between the candidate labels. The pooled +0.166% cycle shift was within the
+matched-control variation. Ordinary wall medians for the baseline labels
+differed by −0.569%. `qualification/records/` contains each locked command's
+raw runs and pass status alongside the GNU readelf decoder outputs and the
+aggregate `qualification/timing-summary.log`.
+
+To reproduce the integrated run, extract `git archive --prefix=tree/
+3866c56df05054e3baeeaccda147d3391453923c` into `qualification/`, apply
+`production.patch` in `tree/`, and place the checksum-verified native
+baseline executable at `qualification/compiler-base`. Run
+`bash qualify-full.sh` from `qualification/` on benchpress. It invokes each
+native build, test, or comparison through its own shared lock hold. Run
+`python3 summarize-timing.py records/compile-probe.log records/compile-corpus.log`
+there to regenerate the complete timing summary.
 
 The extracted unwind sources retain their original license and copyright notice, Copyright (c) 2026 David Gonzalez Martin, Apache-2.0 WITH LLVM-exception. [Source license](https://github.com/buster14a/buster/blob/3866c56df05054e3baeeaccda147d3391453923c/LICENSE)
