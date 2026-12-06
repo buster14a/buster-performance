@@ -52,3 +52,37 @@ its assets file are the frozen bundle's (`tape-rad-9700x-2026-12-01`), by its `c
   printf families: calls of the library's function, or what it computes) about 17; `__builtin_setjmp` with
   `__builtin_longjmp` 9; the floating classification builtins about 8; the overflow builtins 6;
   `__builtin_verbose_trap` 5; `__builtin_clear_padding` 4; the alignment builtins 4.
+
+## After: the families taken (`after/`)
+
+[buster#4261](https://github.com/buster14a/buster/pull/4261), branch `claude/determined-rubin-ssbdxm` at `1be58786`, on main
+`fe606dc70c9dcefaac26b3fd87522a5acd6368c0`, takes `cleanup` (`c_tape_cleanup.c`) and four builtin families bound
+where they are first named (`c_tape_builtins.c`): float classification and `fabs`, the fences, the alignment builtins
+and the overflow builtins. Same container, same differential and options as above.
+
+| corpus | silent units the path writes, main | the branch | differences |
+| --- | ---: | ---: | ---: |
+| `tests/` | 513 | 543 | 0 |
+| c-testsuite | 198 | 198 | 0 |
+| musl (bails) | 291 leave | the same 291, same reasons | |
+
+- **The 30 units `tests/` gained** (`gained.tsv`: each unit, main's first reason, the names it uses): `cleanup` 17,
+  the overflow builtins 6, the alignment builtins 3, the fences 2, the classification builtins 2. `tests.txt` is the
+  branch's verdicts.
+- **Against the upper bound above**: `cleanup` alone was 27 units, 17 taken. Ten still leave (`left.tsv`): a goto or a
+  label in a cleanup's scope 4, a for statement's first clause 2, a record returned past one 2, a statement
+  expression's variable 1, two cleanups on one declaration 1 (clang's `-Wignored-attributes`, which the full pipeline
+  doesn't print). The overflow builtins were 6, all taken. The alignment builtins were 4, 3 taken: `align/0043.c`'s
+  alignment is a const local's, whose initializer the path doesn't keep. The classification builtins were about 8, 2
+  taken: the others need `__builtin_fpclassify` (4; clang evaluates only the selected class's argument, the path every
+  argument before a call), a `long double`'s classes (2, both also fpclassify's), `__builtin_isfpclass` (1), or the
+  comparison builtins with `__builtin_memcpy` (1).
+- **G2** (`compile-count.txt`, `tools/ci/compile-count.sh` on the frozen `sqlite3.c`): main 23,791,927; with the
+  cleanup attribute 23,790,581 (−1,346, −0.006%); with the builtins too 23,790,584 (+3). The one-function unit's start
+  counts 62,567 and 62,615: the attribute table's `cleanup` entry; the builtins add nothing at init.
+- **The empty unit** (`faults.c`): #3817's empty unit (`tape-small-memory-3743-2026-12-03/units/empty.c`) with musl's
+  options, by Release builds of main and of the branch at `d95438a3` (the last commit binds the vector builtins with
+  another type, which a unit without the intrinsic headers never reaches), 2×400 runs each, each child's `ru_minflt`:
+  183 faults at the median, 182 to 185, both. The executable carries the catalog `c_builtin_catalog.c` in each tape
+  unit (plain and `-g`): `.rodata` +43,072 bytes, `.text` +22,400, `.data.rel.ro.buster` +10,480, touched by no unit
+  that names no taken builtin. Counts in a container, no timings.
