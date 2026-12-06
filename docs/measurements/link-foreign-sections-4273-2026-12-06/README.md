@@ -82,3 +82,59 @@ header pass, which then compares every pattern, from 8.2 to 9.4 ms without a pre
 16 to 64 sections ahead (9.7 to 10.5 ms in the same build with the prefetch out of reach). After the change the
 step's largest parts on this input are the unwind pruning, the section pass's read of the section headers, and the
 locals.
+
+## The step on lanes
+
+A second change, on top of the first: each lane imports its objects' sections and local symbols into its room of the
+link's tables, lane 0 moves the lanes' records together and the lanes rebase their ids; each lane prunes its objects'
+unwind frames; and the room for the relocations comes from the relocation sections' sizes, summed by the header pass
+(`patches/d-dcd456b82.patch`, both changes against main; `scripts/run-d2.sh`, `results/d2` and `results/d2-phases`).
+`base` is main, `c` the first change as timed above and `d` both. Medians of 21 or 31 links, ms:
+
+One lane, CPU 2:
+
+| Input | base | c | d | d / base | fastest other |
+| --- | ---: | ---: | ---: | ---: | --- |
+| hello, PIE | 0.697 | 0.673 | 0.572 | -17.9% | wild 1.675 |
+| SQLite `-O2 -g` | 2.248 | 1.919 | 1.852 | -17.6% | bald 5.043 |
+| RAD Debugger unit, `-O0 -g` | 3.218 | 2.923 | 2.757 | -14.3% | bald 7.377 |
+| 512 C objects `-O2` | 59.24 | 59.10 | 59.45 | +0.4% | bald 88.45 |
+| 512 C objects `-O2 -g` | 91.78 | 91.91 | 92.37 | +0.6% | bald 130.5 |
+| buster's 45 objects, static `-g` | 71.51 | 71.26 | 71.90 | +0.5% | bald 104.4 |
+| 128 C++ objects `-O2` | 58.29 | 53.80 | 52.97 | -9.1% | bald 43.59 |
+
+Default lanes:
+
+| Input | base | c | d | d / base | fastest other |
+| --- | ---: | ---: | ---: | ---: | --- |
+| hello, PIE | 1.171 | 1.169 | 1.186 | +1.2% | wild 2.749 |
+| SQLite `-O2 -g` | 2.537 | 2.523 | 2.381 | -6.1% | wild 4.536 |
+| RAD Debugger unit, `-O0 -g` | 3.231 | 3.227 | 3.152 | -2.4% | wild 6.367 |
+| 512 C objects `-O2` | 30.44 | 30.70 | 30.25 | -0.6% | wild 26.17 |
+| 512 C objects `-O2 -g` | 56.89 | 56.64 | 56.13 | -1.3% | bald 41.00 |
+| buster's 45 objects, static `-g` | 56.89 | 56.55 | 55.62 | -2.2% | bald 49.28 |
+| 128 C++ objects `-O2` | 34.90 | 30.37 | 24.19 | -30.7% | bald 14.05 |
+
+
+The kernel stalled in compaction during the default-lanes lists of the larger inputs (677, 468, 191 and 174 times),
+none of the one-lane lists but twice. `link-foreign --time` (`results/d2-phases`, medians of 3 to 5 runs, ms):
+
+| Input, lanes | Build | Whole link | resolve | convert | of it sections | write |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 128 C++ `-O2`, 1 | main | 57.58 | 30.46 | 20.89 | 15.92 | 3.56 |
+| | first change | 53.08 | 30.09 | 17.05 | 12.11 | 3.53 |
+| | both | 51.96 | 29.78 | 15.65 | 10.61 | 3.90 |
+| 128 C++ `-O2`, 8 | main | 32.57 | 8.62 | 19.41 | 16.51 | 1.81 |
+| | first change | 28.19 | 8.52 | 15.03 | 12.16 | 1.83 |
+| | both | 21.70 | 8.69 | 8.21 | 4.93 | 1.81 |
+| 512 C `-O2`, 8 | main | 28.51 | 11.09 | 9.17 | 2.97 | 4.68 |
+| | both | 27.46 | 10.67 | 8.31 | 1.92 | 4.80 |
+| 512 C `-O2 -g`, 8 | main | 52.91 | 10.71 | 23.90 | 3.38 | 12.54 |
+| | both | 52.59 | 11.12 | 23.31 | 2.03 | 12.68 |
+| buster's objects, 8 | main | 57.03 | 2.09 | 27.09 | 5.33 | 21.92 |
+| | both | 54.73 | 1.97 | 25.84 | 3.84 | 21.43 |
+
+`results/d` and `results/d-phases` are an earlier run of the same lists with the build before the lanes shared the
+objects by cost (`patches/d-ecebf8d4e.patch`, `scripts/run-d.sh`). Its C++ one-lane list was disturbed for its first
+twelve rounds (952 compaction stalls, links up to 138 ms), so its medians there are not the builds'; its default-lanes
+C++ medians were 34.52, 30.36 and 24.24 ms.
