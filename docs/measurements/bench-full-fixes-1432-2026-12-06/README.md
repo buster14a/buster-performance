@@ -92,6 +92,25 @@ Against main's own +0.81 M over the same span, the branch's net is the +6.09 M t
 - **-Wunsequenced, +1.59 M.**
 - **The rest, +0.73 M.**
 
+The commits themselves, each counted against the commit before it on one main base:
+
+| Commit | What it adds | Count | Move |
+| --- | --- | ---: | ---: |
+| `8ebde6365` | main, the branch's base | 155,873,406 | |
+| `c471518d7` | leaves where clang refuses a declared name; musl's warnings gated on `-w` | 155,917,448 | +0.04 M |
+| `bd0991aca` | **a pointer's own const and records' const fields kept on the path** | 157,722,306 | **+1.80 M** |
+| `29e75a058` | main, merged at `b869170c2` (157,840,269) | 155,983,624 | |
+| `d88d78353` | leaves where a value that is no object is assigned or addressed | 158,193,155 | +0.35 M |
+| `bf7e9eb50` | unevaluated strings, UCNs, visibility, `__alignof__`, const divisors | 158,874,976 | +0.68 M |
+| `a06232fd7` | initializer overrides, literal ranges, null arguments, type-name attributes | 159,844,926 | +0.97 M |
+| `594fb0a06` | main `a8dcf3e14` (156,991,639) merged | 160,761,348 | |
+| `efd89e5b1` | **-Wunsequenced** | 162,777,524 | **+2.02 M** |
+| `d8e707a1a` | -Wunsequenced's first look by pairs, and its own-operand rule | 162,352,136 | -0.43 M |
+
+`bd0991aca`'s code is a flags byte on values, an extra shift and OR in the const check, and a record bit tested on
+assignment. None of that is new work in a loop, so its 1.80 M is probably the hot functions' code (`tape_cc_member`,
+`tape_cc_reduce`, `tape_cc_assign`), which a profile would show.
+
 The hosted proxy, `tools/ci/compile-count.sh`, counts front-end blocks in an instrumented build. It read the branch
 as -0.02%. -Wunsequenced's full-expression bookkeeping is written as "no branch, no call", so that the proxy's count
 stays the same where nothing is looked at (`c_tape_sequence.c`'s header). The 9700X's user instructions still pay
