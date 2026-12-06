@@ -1,0 +1,62 @@
+diff --git a/src/buster/compiler/ir.c b/src/buster/compiler/ir.c
+index c26763652..cc429b299 100644
+--- a/src/buster/compiler/ir.c
++++ b/src/buster/compiler/ir.c
+@@ -2940,6 +2940,40 @@ static __mmask16 ir_check_batch(const IrFunction* f, __m512i head, __m512i initi
+     return active & (bad | ~proved);
+ }
+ 
++// CENSUS (#3449, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++#include <stdlib.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/mman.h>
++typedef uint64_t IrCensusPatch[1024][2];
++static IrCensusPatch ir_census_patch_local;
++static IrCensusPatch* ir_census_patch = &ir_census_patch_local;
++__attribute__((constructor)) static void ir_census_patch_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0)
++        {
++            if (ftruncate(fd, (off_t)sizeof(IrCensusPatch)) == 0)
++            {
++                void* mapping = mmap(NULL, sizeof(IrCensusPatch), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++                if (mapping != MAP_FAILED)
++                {
++                    ir_census_patch = (IrCensusPatch*)mapping;
++                }
++            }
++            close(fd);
++        }
++    }
++}
++static void ir_census_patch_add(uint32_t id, uint64_t amount)
++{
++    __atomic_fetch_add(&(*ir_census_patch)[id][0], 1, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&(*ir_census_patch)[id][1], amount, __ATOMIC_RELAXED);
++}
++
+ // The verifier's and the derived arrays' hot functions (this one, ir_cfg_validated, ir_check_dominance, ir_verify
+ // and ir_uses_validated) stay out of line and start lines of their own, so that where the code before them ends doesn't
+ // move their loops within lines, which changed their times between builds of the same code (#786).
+@@ -2981,6 +3015,16 @@ static __attribute__((noinline, aligned(64))) IrCheck ir_check_rows(const IrFunc
+         uint32_t pending = ir_check_batch(f, head, initial_high, first, count, &actual, &fields_checked);
+         const uint32_t bad_terms = actual ^ expected;
+         pending |= bad_terms;
++        ir_census_patch_add(0, count);
++        ir_census_patch_add(1, (uint32_t)__builtin_popcount(pending));
++        for (uint32_t census = pending; census != 0; census &= census - 1)
++        {
++            const uint32_t row = first + (uint32_t)__builtin_ctz(census);
++            const uint32_t census_op = f->op[row];
++            ir_census_patch_add(16 + (census_op < IR_OP_COUNT ? ir_rule_table[census_op] : 0), 1);
++            ir_census_patch_add(256 + (census_op & 255), 1);
++            if (census_op == IR_CALL && f->b[row] < f->call_count) { ir_census_patch_add(2, f->calls[f->b[row]].argument_count); }
++        }
+         while (check.error == IR_OK && pending != 0)
+         {
+             const uint32_t lane = (uint32_t)__builtin_ctz(pending);
