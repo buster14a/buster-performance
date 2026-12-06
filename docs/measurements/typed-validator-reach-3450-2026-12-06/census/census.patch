@@ -1,0 +1,348 @@
+diff --git a/src/buster/compiler/typed_stream.c b/src/buster/compiler/typed_stream.c
+index 219dbad88..a9c4c032e 100644
+--- a/src/buster/compiler/typed_stream.c
++++ b/src/buster/compiler/typed_stream.c
+@@ -3282,6 +3282,12 @@ static bool tier0_scan_locals_valid(const Tier0Function* function)
+                               _mm512_cmpgt_epu8_mask(alignments, _mm512_set1_epi8(BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)));
+         refused |= ~objects & (_mm512_cmpeq_epi8_mask(classes, _mm512_setzero_si512()) | _mm512_cmpgt_epu8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_F64)));
+         valid = (refused & lanes) == 0;
++        if (!valid && getenv("BUSTER_CENSUS_DUMP") != NULL)
++        {
++            const uint32_t lane = (uint32_t)__builtin_ctzll(refused & lanes);
++            fprintf(stderr, "LOCAL class %u flags %02x size %u object %u parameter %u\n", function->local_classes[first + lane], function->local_flags[first + lane],
++                    function->local_sizes != 0 ? function->local_sizes[first + lane] : 0, (unsigned)((objects >> lane) & 1), (unsigned)((parameters >> lane) & 1));
++        }
+     }
+     return valid && (uint64_t)_mm512_reduce_add_epi64(object_bytes) <= BUSTER_TIER0_MAX_OBJECT_BYTES;
+ }
+@@ -3385,6 +3391,14 @@ static bool tier0_scan_arguments(const Tier0Function* function)
+                                (x87 & ~x87_placed);
+             refused |= _mm512_cmpeq_epi64_mask(classes, zero) | _mm512_cmpgt_epu64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
+             valid = (refused & lanes) == 0;
++            if (!valid && getenv("BUSTER_CENSUS_DUMP") != NULL)
++            {
++                const uint32_t lane = (uint32_t)__builtin_ctz(refused & lanes);
++                uint64_t location; memcpy(&location, (const char*)function->argument_locations + ((uintptr_t)first + a + lane) * sizeof(AbiLocation), 8);
++                fprintf(stderr, "ARG class %u location %016llx stack_bytes %u placed %u regs %u argreg %u stack %u slot %u floating %u vector %u conflicts %u x87 %u flags %u\n", function->argument_classes[first + a + lane],
++                        (unsigned long long)location, function->calls[c].stack_bytes, (placed >> lane) & 1, (registers >> lane) & 1, (argument_register >> lane) & 1, (stack >> lane) & 1, (slot >> lane) & 1,
++                        (floating >> lane) & 1, (vector >> lane) & 1, _mm512_test_epi64_mask(conflicts, conflicts) >> lane & 1, (x87 >> lane) & 1, (unsigned)function->calls[c].flags);
++            }
+             taken |= count > 8 ? (uint64_t)_mm512_mask_reduce_or_epi64(registers, bit) : 0;
+         }
+     }
+@@ -3430,6 +3444,7 @@ static uint32_t tier0_scan_lane(__m512i bytes, uint32_t lane)
+ // calls 16 at a time and each one's arguments 8 at a time (tier0_scan_call_pass, tier0_scan_arguments), and the scalar
+ // helpers' for the parameters and the rest; the scalar helpers' alone for a function with them. Either way the calls'
+ // tables for the blocks (tier0_scan_call_pass: `tables`, or `call_words` and `call_bases`).
++static void typed_census_patch_add(uint32_t id, uint64_t amount);
+ static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tables, uint32_t* call_words, uint32_t* call_bases)
+ {
+     const bool plain = function->argument_sizes == 0 && function->call_result_objects == 0 && function->incoming_variadic == 0 && function->result_size == 0 &&
+@@ -3438,18 +3453,26 @@ static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tab
+     if (valid && !plain)
+     {
+         valid = tier0_frame_input_valid(function) && tier0_calls_valid(function) && tier0_parameters_valid(function);
++        if (!valid) { typed_census_patch_add(!tier0_frame_input_valid(function) ? 40 : !tier0_calls_valid(function) ? 41 : 42, function->count); }
+         Tier0Validator scalar_tables;
+         memset(&scalar_tables, 0, sizeof(scalar_tables));
+         if (valid)
+         {
+             tier0_validate_tables(function, &scalar_tables);
+         }
++        if (valid && scalar_tables.check.error != TIER0_OK) { typed_census_patch_add(43, function->count); }
++        const bool census_before = valid && scalar_tables.check.error == TIER0_OK;
+         valid = valid && scalar_tables.check.error == TIER0_OK && tier0_scan_call_pass(function, false, tables, call_words, call_bases);
++        if (census_before && !valid) { typed_census_patch_add(44, function->count); }
+     }
+     else if (valid)
+     {
+-        valid = tier0_scan_locals_valid(function) && tier0_scan_call_pass(function, true, tables, call_words, call_bases) && tier0_scan_arguments(function) &&
+-                tier0_parameters_valid(function);
++        valid = tier0_scan_locals_valid(function);
++        if (!valid) { typed_census_patch_add(45, function->count); }
++        if (valid) { valid = tier0_scan_call_pass(function, true, tables, call_words, call_bases); if (!valid) { typed_census_patch_add(46, function->count); } }
++        if (valid) { valid = tier0_scan_arguments(function); if (!valid) { typed_census_patch_add(47, function->count); } }
++        if (valid) { valid = tier0_parameters_valid(function); if (!valid) { typed_census_patch_add(48, function->count); } }
++        const bool census_parameters = valid;
+         // Each parameter that isn't an object in a register of its kind or on the stack (tier0_parameters_valid checks the
+         // registers and the slots).
+         for (uint32_t p = 0; valid && p < function->parameter_count; p += 1)
+@@ -3459,10 +3482,13 @@ static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tab
+             const bool vector = (location.registers[0] & BUSTER_ABI_REGISTER_VECTOR) != 0;
+             valid = tier0_is_object(function, p) || location.kind == BUSTER_ABI_LOCATION_STACK || (location.kind == BUSTER_ABI_LOCATION_REGISTERS && floating == vector);
+         }
++        if (census_parameters && !valid) { typed_census_patch_add(49, function->count); }
++        const bool census_x87 = valid;
+         // Long double's constants, and its result: one long double in st0, in a function with x87.
+         const uint32_t parts = tier0_x87_parts(function->result);
+         valid = valid && (function->x87_constant_count == 0 || function->x87_constants != 0) && (parts == 0 || (parts == 1 && tier0_x87_result_valid(function->result, 0))) &&
+                 !(tier0_x87_returns(function) && !function->x87);
++        if (census_x87 && !valid) { typed_census_patch_add(50, function->count); }
+     }
+     return valid;
+ }
+@@ -3513,8 +3539,10 @@ struct Tier0ScanBlock
+ 
+ // The vector path: whether it takes the function's stream, which is then one tier0_validate_scalar takes too. False
+ // leaves the function to the scalar validator, for the verdict and the rule.
++static void typed_census_patch_add(uint32_t id, uint64_t amount);
+ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function* function)
+ {
++    uint32_t census_reason = 0;
+     const uint32_t count = function->count;
+     const uint32_t local_count = function->local_count;
+     const uint32_t call_count = function->call_count;
+@@ -3545,6 +3573,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+     uint8_t* room = valid ? (uint8_t*)arena_push(scratch.arena, depth_bytes + expected_bytes + arrival_bytes + zero_bytes + local_bytes + 2 * call_bytes + argument_bytes + block_bytes, 64)
+                           : 0;
+     valid = valid && room != 0;
++    if (!valid && census_reason == 0) { census_reason = 3547; }
+     // Carved by address, so that a stream refused before the push (no room, a null base) forms no pointer from null;
+     // nothing reads them unless `valid`.
+     const uintptr_t expected_at = (uintptr_t)room + depth_bytes;
+@@ -3606,6 +3635,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+     // What tier0_validate_scalar checks before the stream: the frame, the calls, the parameters and the tables; and the
+     // calls' tables.
+     valid = valid && tier0_scan_tables(function, call_tables, few_operands ? 0 : call_words, call_bases);
++    if (!valid && census_reason == 0) { census_reason = 3608; }
+     for (uint32_t l = 0; valid && !few_locals && l < local_count; l += 1)
+     {
+         local_words[l] = tier0_scan_local(function, l);
+@@ -3650,6 +3680,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+     {
+         const uint32_t target = function->label_entries[k];
+         valid = target <= count;
++        if (!valid && census_reason == 0) { census_reason = 3652; }
+         if (valid)
+         {
+             expected[target] = 0;
+@@ -3692,6 +3723,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             _Static_assert(BUSTER_TYPED_TAIL_CALL + 1 == BUSTER_TYPED_X86, "a tail call and the vectors' kind are the kinds past the others");
+             __mmask64 refused = lanes & (_mm512_cmpeq_epi8_mask(kinds, zero) | _mm512_cmpge_epu8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_TAIL_CALL)) |
+                                          _mm512_cmpge_epu8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_VECTOR)));
++            if (refused != 0 && census_reason == 0) { census_reason = 3693; }
+             const __m512i shapes = tier0_lookup(tier0_scan_shapes, kinds);
+             const __m512i sides = tier0_lookup(tier0_scan_sides, kinds);
+             const __mmask64 x87_constants = _mm512_cmpeq_epi8_mask(kinds, _mm512_set1_epi8(BUSTER_TYPED_CONST)) &
+@@ -3732,10 +3764,12 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             }
+             const __mmask64 bounded = _mm512_kunpackd(_mm512_kunpackw(inside[3], inside[2]), _mm512_kunpackw(inside[1], inside[0]));
+             refused |= lanes & ~bounded;
++            if (refused != 0 && census_reason == 0) { census_reason = 3734; }
+             const __mmask64 sized = lanes & _mm512_test_epi8_mask(shapes, _mm512_set1_epi8(BUSTER_TIER0_SCAN_NONZERO));
+             if (sized != 0)
+             {
+                 refused |= sized & ~_mm512_kunpackd(_mm512_kunpackw(nonzero[3], nonzero[2]), _mm512_kunpackw(nonzero[1], nonzero[0]));
++                if (refused != 0 && census_reason == 0) { census_reason = 3738; }
+             }
+             const __m512i indices = tier0_scan_bytes(block->words);
+             // What each entry pops: its kind's, a call's operands, nothing for a RETURN of nothing; and what it pushes: a
+@@ -3781,15 +3815,18 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             // A call's own class, by its result (tier0_validate_scalar's: VOID alone where an object takes it, no 128-bit
+             // integer, F80 exactly where it is a long double's value in st0).
+             refused |= calls & bounded & ~tier0_scan_member(results_low, results_high, classes);
++            if (refused != 0 && census_reason == 0) { census_reason = 3783; }
+             // One comparison register holds at most 64 operands. An indirect call with 64 arguments has 65; its
+             // complete operand check belongs to the scalar validator rather than dropping the last argument.
+             refused |= calls & _mm512_cmpgt_epu8_mask(operands, _mm512_set1_epi8(64));
++            if (refused != 0 && census_reason == 0) { census_reason = 3786; }
+             __m512i pops = _mm512_and_si512(shapes, _mm512_set1_epi8(3));
+             pops = _mm512_mask_mov_epi8(pops, calls, operands);
+             pops = _mm512_mask_mov_epi8(pops, empty_returns, zero);
+             const __mmask64 pushes = lanes & _mm512_test_epi8_mask(shapes, _mm512_set1_epi8(BUSTER_TIER0_SCAN_PUSH)) & ~(calls & _mm512_cmpeq_epi8_mask(classes, zero));
+             // A block whose pops come to more than BUSTER_TIER0_SCAN_POPS: its relative depths leave a byte.
+             refused |= (uint64_t)_mm512_reduce_add_epi64(_mm512_sad_epu8(pops, zero)) > BUSTER_TIER0_SCAN_POPS ? lanes | 1 : 0;
++            if (refused != 0 && census_reason == 0) { census_reason = 3792; }
+             // The depths before and after each entry, relative to the block's start: prefix sums of the effects in six
+             // shifted adds, and its floor, the depth after its pops.
+             const __m512i effects = _mm512_sub_epi8(_mm512_maskz_mov_epi8(pushes, one), pops);
+@@ -3818,6 +3855,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             block->under = _mm512_permutexvar_epi8(block->second, classes);
+             // Each entry's class by its kind's mask (bit 15 for LOCAL_ADDRESS, the local's address taken).
+             refused |= lanes & ~tier0_scan_member(_mm512_permutexvar_epi8(kinds, own_low), _mm512_permutexvar_epi8(kinds, own_high), classes);
++            if (refused != 0 && census_reason == 0) { census_reason = 3820; }
+             // A local's classes by the function's table (the bit LOCAL_ADDRESS tests, 15, where its address is taken).
+             const __mmask64 locals = lanes & _mm512_test_epi8_mask(sides, _mm512_set1_epi8(BUSTER_TIER0_SIDE_LOCAL | BUSTER_TIER0_SIDE_ADDRESS));
+             __m512i local_classes_low = zero;
+@@ -3840,6 +3878,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             }
+             const __m512i local_bit = _mm512_mask_mov_epi8(classes, _mm512_test_epi8_mask(sides, _mm512_set1_epi8(BUSTER_TIER0_SIDE_ADDRESS)), _mm512_set1_epi8(15));
+             refused |= locals & ~tier0_scan_member(local_classes_low, local_classes_high, local_bit);
++            if (refused != 0 && census_reason == 0) { census_reason = 3842; }
+             // Each call of one or two operands (an indirect call's callee, U64, then its arguments, the first pushed first):
+             // the classes its top and the one below must have, from the arguments' column at the call's base (where the
+             // function has 128 arguments or fewer; by gathers in the second pass otherwise), which the second pass checks.
+@@ -3890,6 +3929,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+                     const __m512i wanted = _mm512_mask_mov_epi8(_mm512_permutex2var_epi8(argument_tables[0], at, argument_tables[1]), block->callees,
+                                                                 _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64));
+                     refused |= block->fed & _mm512_cmpneq_epi8_mask(wanted, classes);
++                    if (refused != 0 && census_reason == 0) { census_reason = 3892; }
+                 }
+             }
+             // The values the block leaves on the stack: each lane's that pushes and whose floor is below every later lane's,
+@@ -3931,8 +3971,10 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             const __m512i before = block->before;
+             const __m512i floors = block->floors;
+             __mmask64 refused = block->refused;
++            if (refused != 0 && census_reason == 0) { census_reason = 3933; }
+             // An operand the stack doesn't have: the lowest place an entry reads below the stack's bottom.
+             refused |= lanes & _mm512_cmplt_epi8_mask(block->lowest, _mm512_set1_epi8((char)-(int32_t)base));
++            if (refused != 0 && census_reason == 0) { census_reason = 3935; }
+             // The operands' classes: the block's producers', or the carried stack's below the block's start.
+             const __m512i top = _mm512_mask_blend_epi8(~_mm512_movepi8_mask(block->first), _mm512_permutexvar_epi8(_mm512_add_epi8(before, _mm512_set1_epi8((char)(base - 1))), carried),
+                                                        block->top);
+@@ -3946,26 +3988,34 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             top_fits |= _mm512_test_epi8_mask(rules, _mm512_set1_epi8(BUSTER_TIER0_RULE_CONVERT)) &
+                         tier0_scan_member(tier0_lookup(tier0_scan_convert_low, classes), tier0_lookup(tier0_scan_convert_high, classes), top);
+             refused |= block->tops & ~top_fits;
++            if (refused != 0 && census_reason == 0) { census_reason = 3948; }
+             __mmask64 second_fits = tier0_scan_member(tier0_lookup(tier0_scan_second_low, kinds), tier0_lookup(tier0_scan_second_high, kinds), second);
+             second_fits |= _mm512_test_epi8_mask(rules, _mm512_set1_epi8(BUSTER_TIER0_RULE_SECOND_SELF)) & _mm512_cmpeq_epi8_mask(second, classes);
+             second_fits |= _mm512_test_epi8_mask(rules, _mm512_set1_epi8(BUSTER_TIER0_RULE_COMPARE)) & _mm512_cmpeq_epi8_mask(second, top);
+             refused |= lanes & _mm512_test_epi8_mask(rules, _mm512_set1_epi8(BUSTER_TIER0_RULE_SECOND)) & ~second_fits;
++            if (refused != 0 && census_reason == 0) { census_reason = 3952; }
+             refused |= lanes & _mm512_test_epi8_mask(rules, _mm512_set1_epi8(BUSTER_TIER0_RULE_LAST)) & ~block->empty_returns & _mm512_cmpneq_epi8_mask(top, previous_classes);
++            if (refused != 0 && census_reason == 0) { census_reason = 3953; }
+             const __mmask64 emptied = _mm512_cmpeq_epi8_mask(floors, _mm512_set1_epi8((char)-(int32_t)base));
+             refused |= lanes & _mm512_test_epi8_mask(rules, _mm512_set1_epi8((char)BUSTER_TIER0_RULE_FLOOR)) & ~emptied;
++            if (refused != 0 && census_reason == 0) { census_reason = 3955; }
+             // One class for every RETURN: the first one's.
+             const uint32_t first_return = block->returns != 0 ? tier0_scan_lane(classes, (uint32_t)__builtin_ctzll(block->returns)) : return_class;
+             return_class = return_class == BUSTER_TIER0_SCAN_UNREACHED ? first_return : return_class;
+             refused |= block->returns & _mm512_cmpneq_epi8_mask(classes, _mm512_set1_epi8((char)return_class));
++            if (refused != 0 && census_reason == 0) { census_reason = 3959; }
+             // The short calls' operands (where the function has 128 calls and arguments or fewer).
+             if (few_operands)
+             {
+                 refused |= block->one_operand & _mm512_cmpneq_epi8_mask(top, block->operand_first);
++                if (refused != 0 && census_reason == 0) { census_reason = 3963; }
+                 refused |= (block->short_calls & ~block->one_operand) & (_mm512_cmpneq_epi8_mask(top, block->operand_second) | _mm512_cmpneq_epi8_mask(second, block->operand_first));
++                if (refused != 0 && census_reason == 0) { census_reason = 3964; }
+             }
+             // The lane-at-a-time checks below index the producer stack and shift by classes. Only a block whose
+             // kinds, classes, bounds and depths already passed may execute them; malformed byte depths can wrap.
+             valid = valid && refused == 0;
++            if (!valid && census_reason == 0) { census_reason = 3968; }
+             const __m512i depth = _mm512_add_epi8(before, _mm512_set1_epi8((char)base));
+             _mm512_storeu_si512(depths + first, depth);
+             // The targets the block holds, as forward arrivals from earlier blocks left them: read before this block's own
+@@ -4043,9 +4093,12 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             // before a target, after a jump or a return, at depth 0, where tier0_validate_scalar starts again.
+             const __mmask64 arrived = lanes & _mm512_cmpneq_epi8_mask(expectations, _mm512_set1_epi8((char)BUSTER_TIER0_SCAN_UNREACHED));
+             refused |= arrived & _mm512_cmpneq_epi8_mask(expectations, depth);
++            if (refused != 0 && census_reason == 0) { census_reason = 4045; }
+             refused |= lanes & _mm512_test_epi8_mask(tier0_lookup(tier0_scan_sides, previous_kinds), _mm512_set1_epi8(BUSTER_TIER0_SIDE_TRANSFER)) & ~(arrived | near) &
+                        _mm512_test_epi8_mask(depth, depth);
++            if (refused != 0 && census_reason == 0) { census_reason = 4046; }
+             valid = valid && refused == 0 && !failed;
++            if (!valid && census_reason == 0) { census_reason = 4048; }
+             for (uint64_t pending = far_reached; valid && pending != 0; pending &= pending - 1)
+             {
+                 const uint32_t lane = (uint32_t)__builtin_ctzll(pending);
+@@ -4119,6 +4172,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+                 }
+             }
+             valid = valid && refused == 0 && !failed;
++            if (!valid && census_reason == 0) { census_reason = 4121; }
+             const uint32_t left_depth = (uint32_t)((int32_t)base + block->effect);
+             if (valid && left_depth != 0)
+             {
+@@ -4140,6 +4194,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+             {
+                 base = left_depth;
+                 valid = base <= BUSTER_TIER0_SCAN_DEPTH;
++                if (!valid && census_reason == 0) { census_reason = 4142; }
+                 previous_kind = tier0_scan_lane(kinds, live - 1);
+                 previous_class = tier0_scan_lane(classes, live - 1);
+             }
+@@ -4158,6 +4213,7 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+         // A dword at each target's depth (depths has 64 bytes past the last entry), its low byte the depth.
+         const __m512i at = _mm512_mask_i32gather_epi32(zero, quarter & ~end, targets, (const void*)depths, 1);
+         valid = _mm512_mask_test_epi32_mask(quarter & ~end, at, _mm512_set1_epi32(0xff)) == 0;
++        if (!valid && census_reason == 0) { census_reason = 4160; }
+         ended |= end != 0;
+     }
+     if (valid)
+@@ -4165,11 +4221,47 @@ static __attribute__((noinline)) bool tier0_validate_accepts(const Tier0Function
+         const bool falls = count == 0 || (tier0_scan_sides[function->kinds[count - 1]] & BUSTER_TIER0_SIDE_TRANSFER) == 0;
+         const bool jumped = expected[count] != BUSTER_TIER0_SCAN_UNREACHED || ended;
+         valid = base == 0 && (expected[count] == BUSTER_TIER0_SCAN_UNREACHED || expected[count] == 0) && !(aggregate && (falls || jumped));
++        if (!valid && census_reason == 0) { census_reason = 4167; }
+     }
++    if (!valid) { typed_census_patch_add(64 + census_reason, count); }
+     scratch_end(scratch);
+     return valid;
+ }
+ 
++
++// CENSUS (#3450, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++#include <stdlib.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/mman.h>
++typedef uint64_t TypedCensusPatch[8192][2];
++static TypedCensusPatch typed_census_patch_local;
++static TypedCensusPatch* typed_census_patch = &typed_census_patch_local;
++__attribute__((constructor)) static void typed_census_patch_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0)
++        {
++            if (ftruncate(fd, (off_t)sizeof(TypedCensusPatch)) == 0)
++            {
++                void* mapping = mmap(NULL, sizeof(TypedCensusPatch), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++                if (mapping != MAP_FAILED)
++                {
++                    typed_census_patch = (TypedCensusPatch*)mapping;
++                }
++            }
++            close(fd);
++        }
++    }
++}
++static void typed_census_patch_add(uint32_t id, uint64_t amount)
++{
++    __atomic_fetch_add(&(*typed_census_patch)[id][0], 1, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&(*typed_census_patch)[id][1], amount, __ATOMIC_RELAXED);
++}
+ // tier0_validate's body, for a function without segment overrides: the vector path, and the scalar validator for the
+ // verdict and the rule of a stream it doesn't take (#3394: every function, small ones too, takes the vector path first).
+ static Tier0Check tier0_validate_entries(const Tier0Function* function)
+@@ -4179,6 +4271,26 @@ static Tier0Check tier0_validate_entries(const Tier0Function* function)
+     if (!tier0_validate_accepts(function))
+     {
+         check = tier0_validate_scalar_entries(function);
++        const uint32_t reason = check.error != TIER0_OK ? 9 : function->vectors ? 1 : function->masks ? 2 : function->call_tails != 0 ? 3 : function->count > BUSTER_TIER0_MAX_ENTRIES ? 4 : 5;
++        typed_census_patch_add(reason, function->count);
++        if (function->vectors && function->masks) { typed_census_patch_add(6, function->count); }
++        if ((function->vectors || function->masks) && function->call_tails != 0) { typed_census_patch_add(7, function->count); }
++    }
++    else
++    {
++        typed_census_patch_add(0, function->count);
++        const bool plain = function->argument_sizes == 0 && function->call_result_objects == 0 && function->incoming_variadic == 0 && function->result_size == 0 &&
++                           function->result.kind != BUSTER_ABI_RESULT_MEMORY && function->vector_constant_count == 0 && function->operation_count == 0;
++        typed_census_patch_add(plain ? 10 : 11, function->count);
++        if (!plain)
++        {
++            if (function->argument_sizes != 0) { typed_census_patch_add(12, function->count); }
++            if (function->call_result_objects != 0) { typed_census_patch_add(13, function->count); }
++            if (function->incoming_variadic != 0) { typed_census_patch_add(14, function->count); }
++            if (function->result_size != 0 || function->result.kind == BUSTER_ABI_RESULT_MEMORY) { typed_census_patch_add(15, function->count); }
++            if (function->vector_constant_count != 0) { typed_census_patch_add(16, function->count); }
++            if (function->operation_count != 0) { typed_census_patch_add(17, function->count); }
++        }
+     }
+     return check;
+ }
+@@ -4212,6 +4324,7 @@ static __attribute__((noinline)) Tier0Check tier0_validate_segments(const Tier0F
+ 
+ static Tier0Check tier0_validate(const Tier0Function* function)
+ {
++    if (function->segments || function->volatiles) { typed_census_patch_add(20, function->count); }
+     return __builtin_expect(function->segments || function->volatiles, 0) ? tier0_validate_segments(function, true) : tier0_validate_entries(function);
+ }
+ 
