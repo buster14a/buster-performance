@@ -19,7 +19,7 @@ This record holds what was measured on the Ryzen 7 9700X (`benchpress`), Release
 | (c) operand order and dominance | A phi's inputs, a call's arguments in other blocks and a use of a later block's value go to a stream that one gather decides 16 at a time; listed operands of the use's own block are compared 16 at a time. The dominance check takes 0.877 of main's ticks, the lowered order check 0.772. | `v8` in `g6.md`, `g7.md`, `g8.md` |
 | (a) uncommon row rules | **Stay on the exact per-row check.** Three vector forms (`v4`, `v5`, `v6`) were faster only in functions under 128 rows and slower from 512 rows on. | `g2.md`, `g3.md`, `g4.md` |
 
-The merged change is `patches/v8.patch` (with the tests of the pull request).
+The change is `patches/v8.patch` with its tests: [buster14a/buster#4320](https://github.com/buster14a/buster/pull/4320). The row rules' vector form is tracked by [buster14a/buster#4317](https://github.com/buster14a/buster/issues/4317).
 
 ### `v8` against main (`g8.md`, medians of 5 rounds)
 
@@ -100,3 +100,20 @@ more of the batch's registers and masks live across the common path. No size is 
 - `patches/`: each variant's patch of `ir.c` against `403b0684`.
 - `builds/`: each compiler's SHA-256 and build status; `base.commit`.
 - `profile/`: `perf annotate` of main's `ir_check_rows` and `ir_check_dominance` and the reports of main and `v1`.
+- `mutants/`: the fault-injection harness and its results (below).
+- `objects.txt.xz`: the corpus objects' digests, main against the change.
+
+## Fault injection
+
+`mutants/mutants.py TREE` plants 41 switchable faults in the new code of a tree that holds the change (fault n is active
+where `BUSTER_MUTANT=n`); `mutants/run.sh COMPILER 1 41` runs `test-ir`, `test-ir-simd`, `test-ir-metamorphic` and
+`test-ir-optimize` against each. `mutants/results.txt`: 40 are killed, all by `test-ir`. The survivor, "flush: same block
+not exempt", makes the stream suspect a use of its own block's value, which only sends a correct function to the exact
+check; the verdict is the same. With no fault active every test passes.
+
+## Objects and sanitizers
+
+`-c --tier1` and `-c --tier1 --tier1-passes=+all` of sqlite3.c, Lua's and musl's units (one lane, in a cloud
+container): the same 1,371 objects and the same diagnostics from main `403b0684` and from the change
+(`objects.txt.xz`). `BUSTER_SANITIZER=address` and `BUSTER_SANITIZER=memory` builds of the change pass `test-ir`,
+`test-ir-simd`, `test-ir-metamorphic`, `test-ir-optimize`, `test-ssa` and `test-ir-lowering`.
