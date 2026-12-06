@@ -1,8 +1,20 @@
 # The tape path's function bodies on more than one thread: a design study on the Ryzen 7 9700X (buster#3743)
 
-Can the tape path compile function bodies on more than one thread, to the object the one-thread path writes, and what would it gain? This record holds the instrument, the scripts and every reading behind [the design document](https://github.com/buster14a/buster/blob/main/docs/tape-bodies.md). Nothing here is a build of the design: it is emulated on one thread inside the existing generator, and the threaded schedules are computed from one-thread traces by a model whose two parameters are measured or fitted here.
+Can the tape path compile function bodies on more than one thread, to the object the one-thread path writes, and what would it gain? This record holds the instrument, the scripts and every reading behind [the design document](https://github.com/buster14a/buster/blob/main/docs/tape-bodies.md) (added by [buster14a/buster#4268](https://github.com/buster14a/buster/pull/4268)). Nothing here is a build of the design: it is emulated on one thread inside the existing generator, and the threaded schedules are computed from one-thread traces by a model whose two parameters are measured or fitted here.
 
-**In progress (2026-12-06 01:20Z):** `run7.sh`'s seven rounds are in (`logs/run7.log`); `run8.sh`'s round, the schedules' printout and the summary follow in a later commit.
+## Results
+
+The document has the tables and what they mean; `results/` has every printout they come from. In short (one thread is CPU 3 of the 9700X; six units: `sqlite3.c` and the RAD Debugger's five):
+
+- **Where a compile's work is** (`results/trace-tables.txt`, `results/document-tables.md`): function bodies are 24.8 to 49.1% of a compile's user cycles, the front 42.5 to 56.9%, the file scope 8.0 to 18.9%.
+- **Passing a body** costs 0.75 to 1.30 cycles a token, and 1.56 to 2.31 with the tokens recorded.
+- **Every body compiled after the unit's last token and merged back**, on one thread: 2.3 to 4.9% more cycles in source order and 5.1 to 8.4% shuffled; 3.7 to 9.7% and 6.6 to 12.3% more time inside the process.
+- **The object is the one-thread path's** in 54 of 54 compiles of the six units (48 of 48 with the later instrument), and in 507 of the 512 programs of `tests/` that the tape path writes; the other 5 stop in the instrument with a reason.
+- **Whole processes** (`results/whole-process-rows.txt`): `sqlite3.c` takes 13.38 ms on one thread, 11.41 with the pipe on one core's two threads and 9.49 on two cores; the pipe is 1.11 to 1.18 times one thread on one core and 1.35 to 1.49 on two over the six units.
+- **Compiles at once** (`results/at-once.txt`): two of `sqlite3.c` on one core's two threads take 20.01 ms each (0.668 of one's speed alone); a core each, 14.32 to 14.36 ms on two cores (0.931), 14.66 to 14.67 on three (0.911), 15.38 to 15.40 on four (0.868) and 17.02 to 17.66 on eight (0.761).
+- **The schedule model** (`results/schedules.txt`): fitted a unit on the measured pipe on one core, it reads the measured pipe on two cores within -0.6 to +2.4%. Bodies on both threads of one core (the design with one walker) read 0.7 to 7.3% behind the measured pipe, and 1.7 to 6.3% ahead of it with every cost of the design at zero. On three cores the same design reads 3.8 to 23.2% under the measured two-core pipe, and four and eight cores read within 3% of three.
+
+Nothing beyond the pipe was run on threads: those figures are the model's.
 
 ## What was measured, and how
 
@@ -22,7 +34,20 @@ Inputs: the frozen `sqlite3.c` (`/var/lib/buster-9700x/corpora/preprocessor-391e
 
 ### The lock
 
-Every compile on the 9700X ran under `~/buster-fast-bench/exclusive.sh`, warm compiles included. The first three scripts (`run1.sh`, `run2.sh`, `run4.sh`) took the lock once a configuration: three warm compiles and one `perf stat -r 20`, about 0.3 s a hold. The lock had 10 to 27 waiters all evening and grants in no order, so a hold came every four to fifteen minutes and the series would have taken a day. `run5.sh`, `run7.sh` and `run8.sh` therefore take the lock once a **round**: 1 to 18 seconds of short processes (the configurations of one table, each warmed and then read with `perf stat -r 10`, or five to seven traces of each mode), each still its own measurement, with the busiest processes and the load average written inside the hold before and after. That is a departure from one run a hold, made to keep the queue short for everyone; the rounds' lengths are in the logs (`held N s`).
+Every compile on the 9700X ran under `~/buster-fast-bench/exclusive.sh`, warm compiles included. The first three scripts (`run1.sh`, `run2.sh`, `run4.sh`) took the lock once a configuration: three warm compiles and one `perf stat -r 20`, about 0.3 s a hold. The lock had 10 to 27 `exclusive.sh` processes queued whenever I counted them that evening (by `pgrep`; the logs do not record it) and grants in no order, so the series would have taken a day. `run5.sh`, `run7.sh` and `run8.sh` therefore take the lock once a **round**: one hold for the configurations of one table, each warmed and then read with `perf stat -r 10`, or for five to seven traces of each mode, each still its own measurement. That is a departure from one run a hold, made to keep the queue short for everyone. From the logs (`waits`, `holds` and `held N s` lines):
+
+| Log | Rounds | Each hold, s | Waited for each, s |
+| --- | ---: | --- | --- |
+| `logs/run5.log` | 2 | 2.5, 3.1 | 789, 403 |
+| `logs/run7.log` | 7 | 1.3, 17.5, 4.2, 4.9, 9.6, 6.5, 8.2 | 567, 932, 295, 194, 281, 129, 613 |
+| `logs/run8.log` | 1 | 5.4 | 729 |
+
+Each hold writes the three busiest processes (`ps`'s figure: a process's CPU time over its life so far) and the load average inside the hold, before and after its rows:
+
+- `logs/run7.log`: the one-minute load average was 0.75 to 4.87 and the five-minute one 2.04 to 6.43 (the fifteen-minute one up to 12.07, from before the series); the busiest process was a CI runner's worker at 2.1 to 2.6%, then kernel workers at 1.1% and less.
+- `logs/run8.log`: load 1.50 to 1.54 (five minutes: 2.96 to 2.98); a CI runner's worker six seconds old read 14.0% before the rows and 7.9% after, last seen on CPU 1, which is one of the eight CPUs of that round's eight-at-once rows.
+- `logs/run5.log`: the five-minute load average was 12.46 in the first round and 6.60 in the second; another session's `rm`, two minutes old, read 1.3% in the first.
+- `logs/run1.log` (a hold a configuration): load 1.51 to 5.54; in one hold another session's `git`, eight seconds old, read 264% before the row, and in another a `compile.sh` one second old read 10%. None of its readings is quoted.
 
 ## Logs and traces
 
@@ -56,15 +81,9 @@ A trace's time stamps are TSC ticks. Its header's own two clocks are not read to
 
 Three things about reading the logs:
 
-- **The first row of a round is sometimes not a reading.** A one-thread `perf stat -r 10` row whose mean wall time
-  is below its mean task clock (with a spread of 2 to 5% where the others have 0.01 to 0.3%) is the first row after
-  the lock was taken; `rows.py` marks it with `?` and `rows.py`, `atonce.py` and `project.py` leave it out. That
-  cost `metagen_main` its one-thread reading in `logs/run7.log`; `logs/run8.log` has it again, not first.
-- **A unit's traces and its whole-process rows come from different holds**, and the machine was not equally fast in
-  each: RAD's traces read up to 3% slower than the rows of the same compile. `project.py` therefore takes every
-  model figure as a ratio to the model's own one-thread time and applies it to the unit's measured one-thread time,
-  with 0.3 ms of a process outside its trace (its `scale` line prints the two times' ratio).
-- **A trace's own wall clock is not used**: see above.
+- **The first row of a round is sometimes not a reading.** A one-thread `perf stat -r 10` row whose mean wall time is below its mean task clock (with a spread of 2 to 5% where the others have 0.01 to 0.3%) is not a reading; in these logs it is the first row after the lock was taken, and one of `logs/run8.log`'s three-at-once rows. `rows.py` marks such a row with `?`, and `rows.py`, `atonce.py` and `project.py` leave it out. That cost `metagen_main` its one-thread reading in `logs/run7.log`; `logs/run8.log` has it again, not first.
+- **A unit's traces and its whole-process rows come from different holds**, and the machine was not equally fast in each: the traces' sum is between 2.9% above and 1.5% below the measured whole process (`project.py`'s `scale` line). `project.py` therefore takes every model figure as a ratio to the model's own one-thread time and applies it to the unit's measured one-thread time, with 0.3 ms of a process outside its trace.
+- **A trace's own wall clock is not used** (above): times inside a trace are TSC ticks at the machine's rate.
 
 ## Identity
 

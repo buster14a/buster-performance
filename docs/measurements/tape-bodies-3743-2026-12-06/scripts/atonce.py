@@ -18,7 +18,7 @@ for path in sys.argv[1:]:
         label = match["label"].strip()
         wall = float(match["wall"])
         task = float(match["task"])
-        if wall < task and "piped" not in label and ": " not in label:
+        if wall < task and "piped" not in label:
             continue
         if label not in rows:
             rows[label] = []
