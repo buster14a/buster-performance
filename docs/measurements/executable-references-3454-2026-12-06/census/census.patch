@@ -1,0 +1,76 @@
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 532556f7e..1baf560d8 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -5306,6 +5306,26 @@ static void executable_check_far(const Link* link, ExecutableShared* shared, con
+     }
+ }
+ 
++// CENSUS (#3454, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++static uint64_t executable_census_none[64];
++static uint64_t* executable_census = executable_census_none;
++static void executable_census_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL && executable_census == executable_census_none)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0 && ftruncate(fd, 512) == 0)
++        {
++            void* map = mmap(NULL, 512, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++            if (map != MAP_FAILED)
++            {
++                executable_census = map;
++            }
++        }
++    }
++}
++
+ // Fills this lane's range of the symbols' references and their GOT slots, and of the chunks' boundaries. Most symbols
+ // are in an atom that isn't thread-local, whose reference comes from the columns directly (in locals, which the stores
+ // to the references can't alias); executable_reference gives the others', and in a static executable, the lane's
+@@ -5359,6 +5379,30 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
+         const uint32_t preempted = library ? executable_bits16(shared->dynamic_bits, shared->words_per_lane, block) & lanes : 0;
+         const uint32_t stubbed = preempted != 0 ? executable_bits16(shared->stub_marks, shared->words_per_lane, block) & preempted : 0;
+         taken = defined == lanes && tls == 0 && ifuncs == 0;
++        {
++            // CENSUS: blocks and symbols by route; a block's reason bits: 1 undefined or past the limit, 2 TLS, 4 IFUNC.
++            executable_census_open();
++            const uint32_t n = (uint32_t)__builtin_popcount(lanes);
++            const uint32_t undefined_lanes = (uint32_t)__builtin_popcount((uint32_t)(lanes & ~defined));
++            const uint32_t tls_lanes = (uint32_t)__builtin_popcount(tls);
++            const uint32_t ifunc_lanes = (uint32_t)__builtin_popcount(ifuncs);
++            const uint32_t reason = (undefined_lanes != 0 ? 1u : 0) | (tls_lanes != 0 ? 2u : 0) | (ifunc_lanes != 0 ? 4u : 0);
++            __atomic_fetch_add(&executable_census[0], 1, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[1], n, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[2], taken ? 1 : 0, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[3], taken ? n : 0, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[4], undefined_lanes, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[5], tls_lanes, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[6], ifunc_lanes, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[8 + reason], 1, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&executable_census[16 + reason], n, __ATOMIC_RELAXED);
++            // The exceptional lanes of a block that isn't taken: 1 to 16.
++            if (!taken)
++            {
++                const uint32_t exceptional = (uint32_t)__builtin_popcount((uint32_t)((lanes & ~defined) | tls | ifuncs));
++                __atomic_fetch_add(&executable_census[24 + (exceptional > 16 ? 16 : exceptional)], 1, __ATOMIC_RELAXED);
++            }
++        }
+         if (taken)
+         {
+             __m256i references[2];
+@@ -5402,6 +5446,13 @@ static void executable_resolve(Link* link, ExecutableShared* shared, const Execu
+             const bool relaxed = symbol == shared->relaxed;
+             uint32_t reference = plain ? (uint32_t)(address_of[atom] + value_of[symbol]) : 0;
+             reference = stubbed ? reference_of[symbol] : reference;
++            __atomic_fetch_add(&executable_census[41 + (plain ? 0 : symbolic ? 1 : relaxed ? 2 : 3)], 1, __ATOMIC_RELAXED);
++            if (!(plain || symbolic || relaxed))
++            {
++                const uint8_t census_source = symbols->source[symbol];
++                const uint32_t kind = atom != 0 ? 0 : census_source == BUSTER_LINK_SOURCE_ABSOLUTE ? 1 : census_source == BUSTER_LINK_SOURCE_LINKER ? 2 : census_source == BUSTER_LINK_SOURCE_NONE ? 3 : 4;
++                __atomic_fetch_add(&executable_census[48 + kind], 1, __ATOMIC_RELAXED);
++            }
+             const ExecutableError failure = plain || symbolic || relaxed ? EXECUTABLE_ERROR_NONE : executable_reference(link, layout, symbol, &reference);
+             if (failure != EXECUTABLE_ERROR_NONE)
+             {
