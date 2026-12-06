@@ -26,10 +26,10 @@ together ([`g6-main-head.md`](g6-main-head.md); [`g5.md`](g5.md) is the same two
   0.24 from 512 on, 0.60 over all.
 - **The callees that went a node at a time** (2,321 of the 24,205 expansions, 19% of the rows) take 0.20 to 0.45 of
   the ticks: 34.4 ticks a row on main, 7.6 on head.
-- **The callees the vector splice already took** are 1 to 3% faster from 32 nodes up and at parity under 32 (0.995 to
-  1.006). That bin moves with the build as much: main's own splice, the same source in two builds (`base` `a6804c0c` and
-  `main` `c968022b1`, which differ in the verifier, #4320), measured 0.967 to 0.989 of one another by bin
-  ([`g6.md`](g6.md), column `main / base`).
+- **The callees the vector splice already took** are at parity under 64 nodes (0.990 to 1.006 over the two runs) and
+  1 to 3% faster from 64 up (0.966 to 0.987). The small bins move with the build by more than that: main's own splice,
+  the same source in two builds (`base` `a6804c0c` and `main` `c968022b1`, which differ in the verifier, #4320),
+  measured 0.967 to 0.989 of one another by bin ([`g6.md`](g6.md), column `main / base`).
 - No corpus callee has more than 16 parameters that begin its body, so that route (a gather for the values past the
   first 16) is measured by no row here; `test-ir-inline`'s fixtures run it.
 - **Objects**: `-c --tier1` and `-c --tier1 --tier1-passes=+all` of sqlite3.c, Lua 5.4.8 and musl give the same 1,371
@@ -39,8 +39,8 @@ together ([`g6-main-head.md`](g6-main-head.md); [`g5.md`](g5.md) is the same two
 ## Reach
 
 `-c --tier1 --lanes 1`, default passes: 9,736 general expansions (sqlite3.c 7,663, Lua 1,297, musl 776). 917 of them
-(9.4%, and 18% of the rows: 135,709 of 741,210) are of callees whose parameters don't begin the body: a constant or a
-frame address ahead of a parameter. None has more than 16 leading parameters. With `--tier1-passes=+all` they are 1,404
+(9.4%, and 18% of the rows: 135,709 of 741,210) are of callees whose parameters don't begin the body. None has more
+than 16 leading parameters. With `--tier1-passes=+all` they are 1,404
 of 14,469. The gate's tables give the counts by corpus and size.
 
 ## What was measured
