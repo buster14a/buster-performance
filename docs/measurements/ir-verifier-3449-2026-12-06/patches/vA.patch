@@ -1,0 +1,62 @@
+--- a/src/buster/compiler/ir.c
++++ b/src/buster/compiler/ir.c
+@@ -2730,9 +2730,11 @@
+ }
+ 
+ // The types of one operand column's `valid` lanes, and zero in the others. `low` and `high` hold the 128 types from
+-// `base`, which end with the batch's own; `head` holds the function's first 64, its parameters' and its entry's
+-// constants'. A value in neither, rare in a producer's local code, is a load of its own (#786).
+-static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, __m512i head, uint32_t base, __m512i value, __mmask16 valid)
++// `base`, which end with the batch's own; `head` and `second` hold the function's first 128, its parameters', its
++// entry's constants' and its first frame slots' addresses'. A value in neither is past the first 128, so the four bytes
++// that end with its type are the column's own: one gather of them for all such lanes, which reads no padding (#3449).
++// The gather's index is signed, so a value from 2^31 + 3 on is gathered from the column's upper half.
++static __m512i ir_operand_types(const IrFunction* f, __m512i low, __m512i high, __m512i head, __m512i second, uint32_t base, __m512i value, __mmask16 valid)
+ {
+     // A function of at most 128 instructions has all its types in the window, from 0.
+     const __m512i local = f->instruction_count <= 2 * 64 ? value : _mm512_sub_epi32(value, _mm512_set1_epi32((int)base));
+@@ -2741,22 +2743,19 @@
+     const __mmask16 outside = valid & ~near;
+     if (outside != 0)
+     {
+-        const __mmask16 early = outside & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32(64));
+-        result = _mm512_mask_mov_epi32(result, early, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_zextsi128_si512(_mm512_cvtepi32_epi8(value)), head))));
+-        uint32_t far = outside & ~early;
++        const __mmask16 early = outside & _mm512_cmplt_epu32_mask(value, _mm512_set1_epi32(2 * 64));
++        result = _mm512_mask_mov_epi32(result, early, _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_permutex2var_epi8(head, _mm512_zextsi128_si512(_mm512_cvtepi32_epi8(value)), second))));
++        const __mmask16 far = outside & ~early;
+         if (far != 0)
+         {
+-            uint32_t values[BUSTER_IR_VECTOR_COUNT];
+-            uint32_t types[BUSTER_IR_VECTOR_COUNT];
+-            _mm512_storeu_si512(values, value);
+-            const __mmask16 loaded = (__mmask16)far;
+-            while (far != 0)
++            const __m512i ending = _mm512_sub_epi32(value, _mm512_set1_epi32(3));
++            const __mmask16 upper = far & _mm512_movepi32_mask(ending);
++            __m512i bytes = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), far & ~upper, ending, f->type, 1);
++            if (upper != 0)
+             {
+-                const uint32_t lane = (uint32_t)__builtin_ctz(far);
+-                far &= far - 1;
+-                types[lane] = f->type[values[lane]];
++                bytes = _mm512_mask_i32gather_epi32(bytes, upper, _mm512_xor_si512(ending, _mm512_set1_epi32(INT32_MIN)), f->type + (UINT64_C(1) << 31), 1);
+             }
+-            result = _mm512_mask_loadu_epi32(result, loaded, types);
++            result = _mm512_mask_srli_epi32(result, far, bytes, 24);
+         }
+     }
+     return result;
+@@ -2855,9 +2854,9 @@
+     const uint32_t base = first + count > 2 * 64 ? first + count - 2 * 64 : 0;
+     const __m512i types_low = base == 0 ? head : _mm512_loadu_si512(f->type + base);
+     const __m512i types_high = base == 0 ? initial_high : _mm512_loadu_si512(f->type + base + 64);
+-    const __m512i ta = ir_operand_types(f, types_low, types_high, head, base, a, valid_a);
+-    const __m512i tb = ir_operand_types(f, types_low, types_high, head, base, b, valid_b);
+-    const __m512i tc = ir_operand_types(f, types_low, types_high, head, base, c, valid_c);
++    const __m512i ta = ir_operand_types(f, types_low, types_high, head, initial_high, base, a, valid_a);
++    const __m512i tb = ir_operand_types(f, types_low, types_high, head, initial_high, base, b, valid_b);
++    const __m512i tc = ir_operand_types(f, types_low, types_high, head, initial_high, base, c, valid_c);
+     bad |= use_a & (_mm512_cmpeq_epi32_mask(ta, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(ta, _mm512_set1_epi32(IR_TYPE_COUNT)));
+     bad |= use_b & (_mm512_cmpeq_epi32_mask(tb, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tb, _mm512_set1_epi32(IR_TYPE_COUNT)));
+     bad |= use_c & (_mm512_cmpeq_epi32_mask(tc, _mm512_setzero_si512()) | _mm512_cmpge_epu32_mask(tc, _mm512_set1_epi32(IR_TYPE_COUNT)));
