@@ -67,7 +67,8 @@ latest patch's comparison; in the reviewed patch's retained pair, `sqlite3.c`'s
 functions change size, and the example's only change is the scratch register used
 for three stores. That is not automatically a semantic difference, but it means the
 prototype does not preserve object bytes, and object identity must be checked per
-workload.
+workload. The measured object files themselves were not retained; their SHA-256s are
+in `raw/primary/objects.sha256`, and the public base plus the patch regenerates them.
 
 ## Latest patch `55f7e0b5`: build and gates
 
