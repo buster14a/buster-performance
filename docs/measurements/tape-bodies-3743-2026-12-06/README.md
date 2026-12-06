@@ -2,7 +2,7 @@
 
 Can the tape path compile function bodies on more than one thread, to the object the one-thread path writes, and what would it gain? This record holds the instrument, the scripts and every reading behind [the design document](https://github.com/buster14a/buster/blob/main/docs/tape-bodies.md). Nothing here is a build of the design: it is emulated on one thread inside the existing generator, and the threaded schedules are computed from one-thread traces by a model whose two parameters are measured or fitted here.
 
-**In progress (2026-12-06 01:05Z):** four of `run7.sh`'s seven rounds are in (`logs/run7.log` is the log so far); the remaining rounds, `run8.sh`'s round, the printed tables and the summary follow in later commits.
+**In progress (2026-12-06 01:20Z):** `run7.sh`'s seven rounds are in (`logs/run7.log`); `run8.sh`'s round, the schedules' printout and the summary follow in a later commit.
 
 ## What was measured, and how
 
@@ -39,7 +39,32 @@ A trace's time stamps are TSC ticks. Its header's own two clocks are not read to
 
 ## Scripts and what they print
 
-In progress: `scripts/tables.py`, `docrows.py`, `spread.py`, `rows.py` and `project.py` print the document's tables from the traces' medians and the logs; their output goes under `results/` with the last readings.
+| Script | What it does | Its output here |
+| --- | --- | --- |
+| `scripts/ship.sh`, `fetch.sh` | send a linked `znver5` compiler to the 9700X (baked there under the lock); bring a run's log and traces back | |
+| `scripts/run1.sh` to `run8.sh`, `after7.sh` | the measurement scripts, as run (the numbers 3 and 6 were drafts that never ran); `after7.sh` starts `run8.sh` when `run7.sh` has ended, so that one round of the study waits for the lock at a time | `logs/` |
+| `scripts/events.py` | reads a trace: the time and the user-mode cycles between events, summed by part and by body; `median` joins a mode's traces | |
+| `scripts/tables.py` | joins each unit's and mode's traces into `UNIT.MODE.cycles.json` and prints the questions' tables | `results/trace-tables.txt` |
+| `scripts/docrows.py` | the document's tables from those medians, as markdown rows | `results/document-tables.md` |
+| `scripts/spread.py` | where in a unit its work is, window by window | `results/spread.txt` |
+| `scripts/rows.py` | the whole-process rows of the logs, a configuration a line, with the median over its readings | `results/whole-process-rows.txt` |
+| `scripts/atonce.py` | the compiles run at once: each group's times, the same compile alone, the speed that makes | `results/at-once.txt` |
+| `scripts/schedule.py` | the schedule model: a unit's one-thread trace replayed on several threads | |
+| `scripts/project.py` | the model's parameters (κ from the logs, σ fitted a unit), its check and every schedule's expected time for the six units | `results/schedules.txt` |
+| `scripts/check.sh`, `corpus.py`, `objdiff.py` | identity: the six units and buster's `tests/` compiled with the study unset and in each mode, the objects compared; which sections of two objects differ | `results/identity-*.log` |
+| `scripts/forward_calls.py` | the calls whose bytes depend on where the callee is defined | `results/forward-calls.log` |
+
+Three things about reading the logs:
+
+- **The first row of a round is sometimes not a reading.** A one-thread `perf stat -r 10` row whose mean wall time
+  is below its mean task clock (with a spread of 2 to 5% where the others have 0.01 to 0.3%) is the first row after
+  the lock was taken; `rows.py` marks it with `?` and `rows.py`, `atonce.py` and `project.py` leave it out. That
+  cost `metagen_main` its one-thread reading in `logs/run7.log`; `logs/run8.log` has it again, not first.
+- **A unit's traces and its whole-process rows come from different holds**, and the machine was not equally fast in
+  each: RAD's traces read up to 3% slower than the rows of the same compile. `project.py` therefore takes every
+  model figure as a ratio to the model's own one-thread time and applies it to the unit's measured one-thread time,
+  with 0.3 ms of a process outside its trace (its `scale` line prints the two times' ratio).
+- **A trace's own wall clock is not used**: see above.
 
 ## Identity
 
