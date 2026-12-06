@@ -1,0 +1,1436 @@
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index 9be7ddbd..042a8e92 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -70,8 +70,18 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
+         arena.piped = request->tape_pipe;
+         Tape tape = { 0 };
+         const char* bail = NULL;
++#if !BUSTER_TAPE_DWARF
++        if (!study.opened)
++        {
++            study_open();
++        }
++        STUDY_EVENT(STUDY_EV_START, 0, 0, 0, 0, 0, 0);
++#endif
+         if (tape_front_open(&tape, &arena, request))
+         {
++#if !BUSTER_TAPE_DWARF
++            STUDY_EVENT(STUDY_EV_OPENED, 0, 0, 0, 0, 0, 0);
++#endif
+             if (window_tokens != 0)
+             {
+                 tape_front_window(&tape, window_tokens, segment_tokens, false);
+@@ -90,6 +100,14 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
+                 tape_pipe_close(view, request->out_pipe_windows);
+             }
+             compiled_ok = compiled_ok && tape.bail == NULL;
++#if !BUSTER_TAPE_DWARF
++            if (study.mode == STUDY_SKIP || study.mode == STUDY_OWN)
++            {
++                // No object: the events are the run's result.
++                study_dump();
++                _exit(compiled_ok ? 0 : 3);
++            }
++#endif
+             if (compiled_ok && request->dependencies != NULL)
+             {
+                 // -MD and its kin (#3820): the files the front read, before the object is written, as the full pipeline
+@@ -107,6 +125,10 @@ static int c_tape_compile(const CTapeRequest* request, uint32_t window_tokens, u
+             if (compiled_ok)
+             {
+                 status = tape_object_write(&compiled, output) == 0 ? 0 : -1;
++#if !BUSTER_TAPE_DWARF
++                STUDY_EVENT(STUDY_EV_WRITE_END, tape.tokens, 0, 0, 0, 0, 0);
++                study_dump();
++#endif
+                 if (request->mark_stage != NULL)
+                 {
+                     request->mark_stage(request->clock_context, request->stage_object_write);
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index c293978b..810c9529 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -5429,6 +5429,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     if (compiled->function_count < compiled->function_capacity)
+     {
+         compiled->functions[compiled->function_count] = (TapeFunctionRange){ .start = start, .length = end - start };
++#if !BUSTER_TAPE_DWARF
++        if (STUDY_KEYED)
++        {
++            study.fn_keys[compiled->function_count] = study.key;
++        }
++#endif
+         compiled->function_count += 1;
+     }
+     else
+@@ -5437,6 +5443,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     }
+ }
+ 
++#include "buster/compiler/c_tape_study.c"
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // The unit.
+ 
+@@ -5528,6 +5536,9 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
+ {
+     TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
+     bool ok = cc != NULL && tape_object_init(compiled, arena, tape->names, request == NULL || request->unwind_tables) && tape_cc_init(cc, tape, arena, request, compiled);
++#if !BUSTER_TAPE_DWARF
++    ok = ok && study_init(cc);
++#endif
+     if (!ok)
+     {
+         if (tape->bail == NULL)
+@@ -5544,10 +5555,24 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
+             if (kind == TAPE_EOF)
+             {
+                 running = false;
++#if !BUSTER_TAPE_DWARF
++                STUDY_EVENT(STUDY_EV_EOF, study_token(cc), study.bodies, 0, 0, 0, 0);
++                if (study.rec_count != 0)
++                {
++                    study_flush(cc);
++                }
++                if (STUDY_KEYED)
++                {
++                    study_set_key(cc, UINT32_MAX - 1u);
++                }
++#endif
+                 if (cc->deferred_count != 0)
+                 {
+                     tape_cc_deferred_run(cc);
+                 }
++#if !BUSTER_TAPE_DWARF
++                STUDY_EVENT(STUDY_EV_DEFERRED_END, study_token(cc), cc->deferred_count, (uint32_t)(cc->cp - cc->text), 0, 0, 0);
++#endif
+                 if (cc->inline_definitions != 0)
+                 {
+                     tape_cc_inline_definitions_end(cc);
+@@ -5585,7 +5610,16 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
+             else if (cc->pending_function)
+             {
+                 cc->pending_function = false;
+-                tape_cc_function(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
++#if !BUSTER_TAPE_DWARF
++                if (__builtin_expect(STUDY_ACTIVE, 0))
++                {
++                    study_body(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
++                }
++                else
++#endif
++                {
++                    tape_cc_function(cc, cc->pending_sym, cc->pending_type, cc->pending_name);
++                }
+             }
+         }
+         compiled->sections[TAPE_SECTION_TEXT].used = (uint64_t)(cc->cp - cc->text);
+@@ -5606,10 +5640,20 @@ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* re
+         {
+             cc->bail = compiled->bail;
+         }
++#if !BUSTER_TAPE_DWARF
++        if (STUDY_KEYED && cc->bail == NULL)
++        {
++            study_merge(cc);
++        }
++#endif
+         if (cc->bail == NULL && !tape_object_finish(compiled))
+         {
+             cc->bail = compiled->bail != NULL ? compiled->bail : "the object can't be laid out";
+         }
++#if !BUSTER_TAPE_DWARF
++        STUDY_EVENT(STUDY_EV_FINISH_END, study.base, compiled->sym_count, compiled->reloc_counts[TAPE_SECTION_TEXT], compiled->fixup_count, compiled->function_count,
++                    (uint32_t)compiled->sections[TAPE_SECTION_STRINGS].used);
++#endif
+         ok = cc->bail == NULL;
+         if (!ok)
+         {
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index bd320cd0..09d1a523 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -933,7 +933,8 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
+     const TapeObjSym* const symbol = compiled->syms + sym;
+     uint32_t calls = compiled->sym_calls[sym] | BUSTER_TAPE_CALL_ASKED;
+     const CTapeRequest* const request = cc->request;
+-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
++    const uint32_t study_flags_now = STUDY_FLAGS(sym, symbol->flags);
++    if ((study_flags_now & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0 && request != NULL &&
+         request->feature_query != NULL)
+     {
+         const uint32_t marks = request->feature_query(request->feature_context, C_TAPE_QUERY_LIBRARY_FUNCTION_MARKS,
+@@ -949,7 +950,7 @@ static __attribute__((cold, noinline)) uint32_t tape_cc_call_ask(TapeCC* cc, uin
+             calls |= BUSTER_TAPE_CALL_FORMAT;
+         }
+     }
+-    if ((symbol->flags & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0)
++    if ((study_flags_now & (BUSTER_TAPE_SYM_STATIC | BUSTER_TAPE_SYM_DEFINED)) == 0 && symbol->ident != 0 && symbol->name == 0)
+     {
+         // The library's absolute value functions, by their names (#3820).
+         static const char* const absolutes[] = { "abs", "labs", "llabs", "fabs", "fabsf", "fabsl" };
+@@ -1163,8 +1164,15 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
+                 if (cc->dead == 0)
+                 {
+                     const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                    const uint32_t flags = symbol->flags;
+-                    if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
++                    const uint32_t flags = STUDY_FLAGS(callee->sym, symbol->flags);
++                    if (STUDY_KEYED && (flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
++                    {
++#if !BUSTER_TAPE_DWARF
++                        study.call_fixups += 1;
++#endif
++                        tape_object_fixup(cc->compiled, at, callee->sym);
++                    }
++                    else if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+                     {
+                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+                         memcpy(p + 1, &rel, 4);
+@@ -1648,9 +1656,17 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
+             if (cc->dead == 0)
+             {
+                 const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0 || (!cc->pic && (symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0))
++                const uint32_t study_flags_now = STUDY_FLAGS(callee->sym, symbol->flags);
++                if ((study_flags_now & BUSTER_TAPE_SYM_STATIC) != 0 || (!cc->pic && (study_flags_now & BUSTER_TAPE_SYM_DEFINED) != 0))
+                 {
+-                    if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
++                    if (STUDY_KEYED && (study_flags_now & BUSTER_TAPE_SYM_DEFINED) != 0)
++                    {
++#if !BUSTER_TAPE_DWARF
++                        study.call_fixups += 1;
++#endif
++                        tape_object_fixup(cc->compiled, at, callee->sym);
++                    }
++                    else if ((study_flags_now & BUSTER_TAPE_SYM_DEFINED) != 0)
+                     {
+                         const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+                         memcpy(p + 1, &rel, 4);
+@@ -3900,6 +3916,12 @@ static bool tape_cc_same_literal(const TapeSectionBytes* section, TapeLiteralSlo
+ static uint32_t tape_cc_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t length, bool persistent)
+ {
+     TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
++#if !BUSTER_TAPE_DWARF
++    if (STUDY_KEYED && persistent && !study.merging)
++    {
++        return study_store_literal(cc, bytes, length, 0);
++    }
++#endif
+     const uint32_t size = length + 1u;
+     uint32_t offset = (uint32_t)section->used;
+     uint32_t size_tag = size;
+@@ -4079,6 +4101,15 @@ static __attribute__((noinline, cold)) void tape_cc_function_name_operand(TapeCC
+     const char* const text = tape_ident_text(cc->tape->names, cc->pending_name);
+     const uint32_t length = tape_ident_length(cc->tape->names, cc->pending_name);
+     const uint64_t start = section->used;
++#if !BUSTER_TAPE_DWARF
++    if (STUDY_KEYED)
++    {
++        const uint32_t at = study_store_literal(cc, (const uint8_t*)text, length, 1);
++        const uint32_t type = tape_cc_array_of(cc, BUSTER_TAPE_T_CHAR | BUSTER_TAPE_TYPE_CONST, (uint64_t)length + 1u, false);
++        *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_GLOBAL, .disp = (int32_t)at, .sym = compiled->section_syms[TAPE_SECTION_STRINGS] };
++    }
++    else
++#endif
+     if (start + length + 1u > section->capacity)
+     {
+         tape_cc_bail(cc, "the string section is full");
+diff --git a/src/buster/compiler/c_tape_study.c b/src/buster/compiler/c_tape_study.c
+new file mode 100644
+index 00000000..d1ada166
+--- /dev/null
++++ b/src/buster/compiler/c_tape_study.c
+@@ -0,0 +1,774 @@
++// The bodies study's instrument (buster#3743), part two: a function body skipped, recorded, and compiled from the
++// record. Throwaway, as c_tape_study_early.h says. Included by c_tape_cc.c after tape_cc_function.
++
++#ifndef BUSTER_C_TAPE_STUDY_C
++#define BUSTER_C_TAPE_STUDY_C
++
++#if !BUSTER_TAPE_DWARF
++
++static bool study_init(TapeCC* cc)
++{
++    Study* const s = &study;
++    bool ok = true;
++    if (!s->opened)
++    {
++        study_open();
++    }
++    s->bodies = 0;
++    s->base = 0;
++    s->rec_used = 0;
++    s->rec_names_used = 0;
++    s->rec_count = 0;
++    s->replaying = false;
++    s->key = 0;
++    s->cur_body = UINT32_MAX;
++    s->sym_mark = 0;
++    s->string_count = 0;
++    s->merging = false;
++    if (s->keyed && s->sym_keys == NULL)
++    {
++        s->sym_keys = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)cc->compiled->sym_capacity * 4u);
++        s->def_body = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)cc->compiled->sym_capacity * 4u);
++        s->fn_keys = (uint32_t*)tape_arena_span(cc->arena, (uint64_t)cc->compiled->function_capacity * 4u);
++        s->strings = (StudyString*)tape_arena_span(cc->arena, STUDY_STRINGS_MAX * sizeof(StudyString));
++        s->perm = (uint32_t*)tape_arena_span(cc->arena, STUDY_BODIES_MAX * 4u);
++        ok = s->sym_keys != NULL && s->def_body != NULL && s->fn_keys != NULL && s->strings != NULL && s->perm != NULL;
++    }
++    if (ok && s->mode == STUDY_DEFER && s->rec_kinds == NULL)
++    {
++        s->rec_kinds = (uint8_t*)tape_arena_span(cc->arena, STUDY_RECORD_TOKENS + 4u * BUSTER_TAPE_WINDOW_PAD);
++        s->rec_data = (uint32_t*)tape_arena_span(cc->arena, (STUDY_RECORD_TOKENS + 4u * BUSTER_TAPE_WINDOW_PAD) * 4u);
++        s->rec_pairs = (uint8_t*)tape_arena_span(cc->arena, STUDY_RECORD_TOKENS + 4u * BUSTER_TAPE_WINDOW_PAD);
++        s->rec_names = (uint32_t*)tape_arena_span(cc->arena, STUDY_BODIES_MAX * 16u * 4u);
++        s->rec_bodies = (StudyBody*)tape_arena_span(cc->arena, STUDY_BODIES_MAX * sizeof(StudyBody));
++        ok = s->rec_kinds != NULL && s->rec_data != NULL && s->rec_pairs != NULL && s->rec_names != NULL && s->rec_bodies != NULL;
++    }
++    return ok;
++}
++
++// The segment at work changes: the symbols made since the last change are the old segment's.
++static void study_set_key(TapeCC* cc, uint32_t key)
++{
++    Study* const s = &study;
++    const uint32_t count = cc->compiled->sym_count;
++    for (uint32_t i = s->sym_mark; i < count; i += 1)
++    {
++        s->sym_keys[i] = s->key;
++    }
++    s->sym_mark = count;
++    s->key = key;
++}
++
++// What a body may not change when it is compiled away from its place: the data sections and their relocations, the
++// number the next static object's name takes, and the names.
++static uint64_t study_data_state(const TapeCC* cc)
++{
++    const TapeCompiled* const compiled = cc->compiled;
++    uint64_t state = cc->static_counter + ((uint64_t)compiled->names_used << 32);
++    for (uint32_t section = 0; section < TAPE_SECTION_COUNT; section += 1)
++    {
++        if (section != TAPE_SECTION_TEXT && section != TAPE_SECTION_STRINGS)
++        {
++            state = state * UINT64_C(0x9e3779b97f4a7c15) + compiled->sections[section].used * 31u + compiled->reloc_counts[section];
++        }
++    }
++    return state;
++}
++
++// The unit's token index of the generator's current token.
++static inline uint64_t study_token(const TapeCC* cc)
++{
++    return study.replaying ? study.body_token + cc->pos : study.base + cc->pos;
++}
++
++// A body passed without being compiled: from its { at the current token to after its }. The braces of 64 tokens are
++// two compares; a block that can't hold the body's end (fewer closing braces than the depth) is two counts. With
++// `record`, its tokens go to the record's end as they are passed. Returns the tokens passed.
++static uint32_t study_tied_bodies[16];
++static uint64_t study_tied_tokens[16];
++
++static uint32_t study_skip(TapeCC* cc, bool record, uint64_t* in_place)
++{
++    Study* const s = &study;
++    const __m512i kw_static = _mm512_set1_epi8((char)TAPE_KW_STATIC);
++    const __m512i kw_extern = _mm512_set1_epi8((char)TAPE_KW_EXTERN);
++    const __m512i kw_thread = _mm512_set1_epi8((char)TAPE_KW_THREAD_LOCAL);
++    const __m512i pragma_pack = _mm512_set1_epi8((char)TAPE_PRAGMA_PACK);
++    uint64_t ordered = 0;
++    uint32_t tied_kinds = 0;
++    const __m512i lbrace = _mm512_set1_epi8((char)TAPE_LBRACE);
++    const __m512i rbrace = _mm512_set1_epi8((char)TAPE_RBRACE);
++    const __m512i window_end = _mm512_set1_epi8((char)TAPE_END);
++    uint32_t depth = 0;
++    uint32_t passed = 0;
++    bool open = true;
++    while (open && cc->bail == NULL)
++    {
++        const uint32_t pos = cc->pos;
++        const __m512i kinds = _mm512_loadu_si512(cc->kinds + pos);
++        const uint64_t ends = _mm512_cmpeq_epi8_mask(kinds, window_end);
++        const uint64_t valid = ends != 0 ? (ends & (0 - ends)) - 1u : ~UINT64_C(0);
++        const uint64_t opens = _mm512_cmpeq_epi8_mask(kinds, lbrace) & valid;
++        const uint64_t closes = _mm512_cmpeq_epi8_mask(kinds, rbrace) & valid;
++        uint32_t take = ends != 0 ? (uint32_t)__builtin_ctzll(ends) : 64u;
++        const uint32_t close_count = (uint32_t)__builtin_popcountll(closes);
++        if (close_count >= depth)
++        {
++            uint64_t rest = closes;
++            uint32_t rank = 0;
++            while (rest != 0 && open)
++            {
++                const uint32_t at = (uint32_t)__builtin_ctzll(rest);
++                const uint32_t before = (uint32_t)__builtin_popcountll(opens & ((UINT64_C(1) << at) - 1u));
++                if (depth + before == rank + 1u)
++                {
++                    take = at + 1u;
++                    open = false;
++                }
++                rank += 1;
++                rest &= rest - 1u;
++            }
++        }
++        if (open)
++        {
++            depth += (uint32_t)__builtin_popcountll(opens);
++            depth -= close_count;
++        }
++        if (record)
++        {
++            if ((uint64_t)s->rec_used + 64u + BUSTER_TAPE_WINDOW_PAD + 1u > STUDY_RECORD_TOKENS)
++            {
++                tape_cc_bail(cc, "study: the record is full");
++            }
++            else
++            {
++                _mm512_storeu_si512(s->rec_kinds + s->rec_used, kinds);
++                const uint32_t* const data = cc->data + pos;
++                uint32_t* const out = s->rec_data + s->rec_used;
++                _mm512_storeu_si512(out, _mm512_loadu_si512(data));
++                _mm512_storeu_si512(out + 16, _mm512_loadu_si512(data + 16));
++                _mm512_storeu_si512(out + 32, _mm512_loadu_si512(data + 32));
++                _mm512_storeu_si512(out + 48, _mm512_loadu_si512(data + 48));
++                s->rec_used += take;
++            }
++        }
++        // The tokens that tie a body to its place: an object with static storage, a declaration with linkage, a pack.
++        const uint64_t within = take >= 64u ? ~UINT64_C(0) : (UINT64_C(1) << take) - 1u;
++        ordered |= (_mm512_cmpeq_epi8_mask(kinds, kw_static) | _mm512_cmpeq_epi8_mask(kinds, kw_extern) | _mm512_cmpeq_epi8_mask(kinds, kw_thread) |
++                    _mm512_cmpeq_epi8_mask(kinds, pragma_pack)) & within;
++        tied_kinds |= ((_mm512_cmpeq_epi8_mask(kinds, kw_static) & within) != 0 ? 1u : 0u) | ((_mm512_cmpeq_epi8_mask(kinds, kw_extern) & within) != 0 ? 2u : 0u) |
++                      ((_mm512_cmpeq_epi8_mask(kinds, kw_thread) & within) != 0 ? 4u : 0u) | ((_mm512_cmpeq_epi8_mask(kinds, pragma_pack) & within) != 0 ? 8u : 0u);
++        passed += take;
++        cc->pos = pos + take;
++        if (open && take < 64u && tape_cc_peek(cc, 0) == TAPE_EOF)
++        {
++            tape_cc_bail(cc, "the unit ends inside a function");
++        }
++    }
++    *in_place = ordered;
++    // What ties bodies to their place, by kind (BUSTER_STUDY_TIED): bodies and tokens for each set of kinds.
++    study_tied_bodies[tied_kinds] += 1;
++    study_tied_tokens[tied_kinds] += passed;
++    return passed;
++}
++
++// The same a token at a time, as tape_cc_defer passes one.
++static uint32_t study_skip_scalar(TapeCC* cc)
++{
++    uint32_t depth = 0;
++    uint32_t passed = 0;
++    bool open = true;
++    while (open && cc->bail == NULL)
++    {
++        const uint32_t kind = tape_cc_peek(cc, 0);
++        if (kind == TAPE_EOF)
++        {
++            tape_cc_bail(cc, "the unit ends inside a function");
++        }
++        else
++        {
++            depth += kind == TAPE_LBRACE;
++            depth -= kind == TAPE_RBRACE;
++            cc->pos += 1;
++            passed += 1;
++            open = depth != 0;
++        }
++    }
++    return passed;
++}
++
++// A recorded body compiled, its tokens read where the record has them.
++static void study_compile(TapeCC* cc, const StudyBody* body)
++{
++    Study* const s = &study;
++    const uint8_t* const kinds = s->rec_kinds + body->first;
++    tape_cc_pairs_of(kinds, s->rec_pairs + body->first, body->count + 1u);
++    const uint8_t* const window_kinds = cc->kinds;
++    const uint32_t* const window_data = cc->data;
++    const uint8_t* const window_pairs = cc->pairs;
++    const uint32_t pos = cc->pos;
++    const uint32_t hold = cc->hold;
++    const uint32_t seq_start = cc->seq_start;
++    const uint32_t pack = cc->pack;
++    const uint32_t declared_alignment = cc->declared_alignment;
++    cc->kinds = kinds;
++    cc->data = s->rec_data + body->first;
++    cc->pairs = s->rec_pairs + body->first;
++    cc->pos = 0;
++    cc->hold = UINT32_MAX;
++    cc->seq_start = UINT32_MAX;
++    memcpy(cc->param_names, s->rec_names + body->names_first, (size_t)body->name_count * 4u);
++    cc->param_name_count = body->name_count;
++    cc->register_params = body->register_params;
++    cc->array_params = body->array_params;
++    cc->const_params = body->const_params;
++    cc->pack = body->pack;
++    cc->declared_alignment = body->declared_alignment;
++    cc->pending_name = body->name;
++    cc->pending_sym = body->sym;
++    s->replaying = true;
++    s->body_token = body->token;
++    const uint32_t walker_key = s->key;
++    uint64_t data_state = 0;
++    if (s->keyed)
++    {
++        // The body is its own segment; the walker called its function defined when it passed it.
++        study_set_key(cc, 2u * body->index + 1u);
++        s->cur_body = body->index;
++        cc->compiled->syms[body->sym].flags &= (uint8_t)~BUSTER_TAPE_SYM_DEFINED;
++        data_state = study_data_state(cc);
++    }
++    STUDY_EVENT(STUDY_EV_BODY_BEGIN, body->token, body->index, body->sym, 0, 0, 0);
++    tape_cc_function(cc, body->sym, body->type, body->name);
++    STUDY_EVENT(STUDY_EV_BODY_END, body->token + cc->pos, (uint32_t)(cc->cp - cc->text), cc->compiled->reloc_counts[TAPE_SECTION_TEXT], cc->compiled->fixup_count, cc->compiled->sym_count,
++                (uint32_t)cc->compiled->sections[TAPE_SECTION_STRINGS].used);
++    s->replaying = false;
++    if (s->keyed)
++    {
++        study_set_key(cc, walker_key);
++        s->cur_body = UINT32_MAX;
++        if (!body->in_place && cc->bail == NULL && study_data_state(cc) != data_state)
++        {
++            tape_cc_bail(cc, "study: a body compiled away from its place made data");
++        }
++    }
++    if (cc->bail == NULL && cc->kinds[cc->pos] != TAPE_EOF)
++    {
++        tape_cc_bail(cc, "study: a recorded body not read to its end");
++    }
++    // What a body leaves for the code after it, as the unchanged compile has it: a #pragma pack inside it stays.
++    const bool pack_changed = cc->pack != body->pack || cc->declared_alignment != body->declared_alignment;
++    cc->kinds = window_kinds;
++    cc->data = window_data;
++    cc->pairs = window_pairs;
++    cc->pos = pos;
++    cc->hold = hold;
++    cc->seq_start = seq_start;
++    if (!pack_changed)
++    {
++        cc->pack = pack;
++        cc->declared_alignment = declared_alignment;
++    }
++    else if (s->batch != 1u && !body->in_place)
++    {
++        tape_cc_bail(cc, "study: a #pragma pack inside a body compiled away from its place");
++    }
++}
++
++// Every recorded body compiled, in source order; the record is empty again.
++static void study_flush(TapeCC* cc)
++{
++    Study* const s = &study;
++    STUDY_EVENT(STUDY_EV_FLUSH_BEGIN, study_token(cc), s->rec_count, 0, 0, 0, 0);
++    const uint32_t count = s->rec_count;
++    if (s->keyed && s->order == 2u)
++    {
++        uint64_t state = (uint64_t)s->seed * UINT64_C(0x9e3779b97f4a7c15) + count;
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            s->perm[i] = i;
++        }
++        for (uint32_t i = count; i > 1u; i -= 1)
++        {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            const uint32_t other = (uint32_t)(state % i);
++            const uint32_t held = s->perm[i - 1u];
++            s->perm[i - 1u] = s->perm[other];
++            s->perm[other] = held;
++        }
++    }
++    for (uint32_t i = 0; i < count && cc->bail == NULL; i += 1)
++    {
++        const uint32_t pick = !s->keyed || s->order == 0 ? i : s->order == 1u ? count - 1u - i : s->perm[i];
++        study_compile(cc, s->rec_bodies + pick);
++    }
++    STUDY_EVENT(STUDY_EV_FLUSH_END, study_token(cc), s->rec_count, 0, 0, 0, 0);
++    s->rec_count = 0;
++    s->rec_used = 0;
++    s->rec_names_used = 0;
++}
++
++// A function's definition read up to its body, in a study's mode: tape_cc_compile's call of tape_cc_function.
++static __attribute__((noinline)) void study_body(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
++{
++    Study* const s = &study;
++    const uint32_t index = s->bodies;
++    s->bodies = index + 1u;
++    const bool own = s->mode == STUDY_MARKS || (s->mode == STUDY_OWN && index % s->own_n == s->own_k);
++    if (own)
++    {
++        STUDY_EVENT(STUDY_EV_BODY_BEGIN, study_token(cc), index, sym, 0, 0, 0);
++        tape_cc_function(cc, sym, type, name);
++        STUDY_EVENT(STUDY_EV_BODY_END, study_token(cc), (uint32_t)(cc->cp - cc->text), cc->compiled->reloc_counts[TAPE_SECTION_TEXT], cc->compiled->fixup_count, cc->compiled->sym_count,
++                    (uint32_t)cc->compiled->sections[TAPE_SECTION_STRINGS].used);
++    }
++    else if (s->mode == STUDY_SKIP || s->mode == STUDY_OWN)
++    {
++        STUDY_EVENT(STUDY_EV_SKIP_BEGIN, study_token(cc), index, sym, 0, 0, 0);
++        uint64_t ordered = 0;
++        const uint32_t passed = s->scalar_skip ? study_skip_scalar(cc) : study_skip(cc, false, &ordered);
++        s->skipped_tokens += passed;
++        STUDY_EVENT(STUDY_EV_SKIP_END, study_token(cc), passed, 0, 0, 0, 0);
++        // The walker knows the function is defined; its place is another's to give.
++        TapeObjSym* const symbol = cc->compiled->syms + sym;
++        if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
++        {
++            tape_cc_bail(cc, "a function defined twice");
++        }
++        symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
++        symbol->section = TAPE_SECTION_TEXT;
++        symbol->type = type;
++    }
++    else if (s->rec_count >= STUDY_BODIES_MAX || (uint64_t)s->rec_names_used + cc->param_name_count > STUDY_BODIES_MAX * 16u)
++    {
++        tape_cc_bail(cc, "study: more bodies than the record holds");
++    }
++    else
++    {
++        StudyBody* const body = s->rec_bodies + s->rec_count;
++        *body = (StudyBody){ .sym = sym, .type = type, .name = name, .first = s->rec_used, .names_first = s->rec_names_used, .name_count = cc->param_name_count,
++                             .register_params = cc->register_params, .array_params = cc->array_params, .const_params = cc->const_params, .pack = cc->pack,
++                             .declared_alignment = cc->declared_alignment, .index = index, .token = study_token(cc) };
++        memcpy(s->rec_names + s->rec_names_used, cc->param_names, (size_t)cc->param_name_count * 4u);
++        s->rec_names_used += cc->param_name_count;
++        STUDY_EVENT(STUDY_EV_SKIP_BEGIN, body->token, index, sym, 0, 0, 0);
++        uint64_t ordered = 0;
++        const uint32_t passed = study_skip(cc, true, &ordered);
++        body->count = passed;
++        body->in_place = s->keyed && ordered != 0;
++        if (cc->bail == NULL)
++        {
++            // Its end, and the padding a window has after its tokens.
++            s->rec_kinds[s->rec_used] = TAPE_EOF;
++            s->rec_data[s->rec_used] = 0;
++            memset(s->rec_kinds + s->rec_used + 1u, TAPE_END, BUSTER_TAPE_WINDOW_PAD);
++            s->rec_used += 1u + BUSTER_TAPE_WINDOW_PAD;
++            s->recorded_tokens += passed;
++            s->rec_count += 1;
++        }
++        STUDY_EVENT(STUDY_EV_SKIP_END, study_token(cc), passed, body->in_place, 0, 0, 0);
++        if (s->keyed && cc->bail == NULL)
++        {
++            // The walker's own knowledge of the function, as the unchanged compile has it after the body.
++            TapeObjSym* const symbol = cc->compiled->syms + sym;
++            if (s->def_body[sym] != 0 || (symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
++            {
++                tape_cc_bail(cc, "a function defined twice");
++            }
++            s->def_body[sym] = index + 1u;
++            symbol->flags |= BUSTER_TAPE_SYM_DEFINED;
++            symbol->section = TAPE_SECTION_TEXT;
++            symbol->type = type;
++            if (body->in_place && cc->bail == NULL)
++            {
++                // A body tied to its place is compiled here, the bodies before it still waiting.
++                const StudyBody own = *body;
++                s->rec_count -= 1;
++                s->inplace_bodies += 1;
++                s->inplace_tokens += passed;
++                study_compile(cc, &own);
++                s->rec_used = own.first;
++                s->rec_names_used = own.names_first;
++            }
++        }
++        if (cc->bail == NULL && s->batch != 0 && s->rec_count >= s->batch)
++        {
++            study_flush(cc);
++        }
++        if (s->keyed)
++        {
++            study_set_key(cc, 2u * (index + 1u));
++        }
++    }
++}
++
++// The indices of `count` keys in the keys' order, equal keys in their own: two passes of sixteen bits.
++static void study_sort(TapeCC* cc, const uint32_t* keys, uint32_t count, uint32_t* order)
++{
++    uint32_t* const first = (uint32_t*)tape_arena_span(cc->arena, ((uint64_t)count + 1u) * 4u);
++    uint32_t* const counts = (uint32_t*)tape_arena_span(cc->arena, 65537u * 4u);
++    if (first == NULL || counts == NULL)
++    {
++        tape_cc_bail(cc, "study: no room to sort");
++    }
++    else
++    {
++        memset(counts, 0, 65537u * 4u);
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            counts[(keys[i] & 0xffffu) + 1u] += 1;
++        }
++        for (uint32_t i = 0; i < 65536u; i += 1)
++        {
++            counts[i + 1u] += counts[i];
++        }
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            first[counts[keys[i] & 0xffffu]++] = i;
++        }
++        memset(counts, 0, 65537u * 4u);
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            counts[(keys[i] >> 16) + 1u] += 1;
++        }
++        for (uint32_t i = 0; i < 65536u; i += 1)
++        {
++            counts[i + 1u] += counts[i];
++        }
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            order[counts[keys[first[i]] >> 16]++] = first[i];
++        }
++    }
++}
++
++// Whether the keys are in order already, sixteen compares a step: then nothing made under them moves.
++static bool study_ascending(const uint32_t* keys, uint32_t count)
++{
++    bool ascending = true;
++    uint32_t i = 0;
++    for (; ascending && i + 17u <= count; i += 16)
++    {
++        ascending = _mm512_cmpgt_epu32_mask(_mm512_loadu_si512(keys + i), _mm512_loadu_si512(keys + i + 1u)) == 0;
++    }
++    for (; ascending && i + 1u < count; i += 1)
++    {
++        ascending = keys[i] <= keys[i + 1u];
++    }
++    return ascending;
++}
++
++// The function (by the order they were compiled in, which is their code's) whose code holds `offset`.
++static uint32_t study_function_at(const TapeFunctionRange* functions, uint32_t count, uint32_t offset)
++{
++    uint32_t low = 0;
++    uint32_t high = count;
++    while (high - low > 1u)
++    {
++        const uint32_t middle = low + (high - low) / 2u;
++        if (functions[middle].start <= offset)
++        {
++            low = middle;
++        }
++        else
++        {
++            high = middle;
++        }
++    }
++    return low;
++}
++
++// The same for records met in the order their code was made: from the function the last one was in.
++static inline uint32_t study_function_near(const TapeFunctionRange* functions, uint32_t count, uint32_t offset, uint32_t hint)
++{
++    uint32_t k = hint;
++    if (functions[k].start > offset)
++    {
++        k = study_function_at(functions, count, offset);
++    }
++    else
++    {
++        while (k + 1u < count && functions[k + 1u].start <= offset)
++        {
++            k += 1;
++        }
++    }
++    return k;
++}
++
++// The merge: what the ordered stage of the design does as fragments arrive, here in one pass at the unit's end.
++// The functions' code goes in source order (each aligned as the unchanged compile aligns it), with everything that
++// names a place in it; the strings go through the pool in source order, and every address of one follows; the
++// symbols take the order the unchanged compile makes them in.
++static __attribute__((noinline)) void study_merge(TapeCC* cc)
++{
++    Study* const s = &study;
++    TapeCompiled* const compiled = cc->compiled;
++    TapeArena* const arena = cc->arena;
++    STUDY_EVENT(STUDY_EV_MERGE_BEGIN, study_token(cc), s->inplace_bodies, (uint32_t)s->inplace_tokens, s->call_fixups, s->string_count, 0);
++    const char* const tied_path = getenv("BUSTER_STUDY_TIED");
++    if (tied_path != NULL)
++    {
++        FILE* const tied_file = fopen(tied_path, "a");
++        if (tied_file != NULL)
++        {
++            // Bit 0 static, 1 extern, 2 _Thread_local, 3 #pragma pack: bodies and tokens for each set.
++            for (uint32_t kinds = 0; kinds < 16u; kinds += 1)
++            {
++                if (study_tied_bodies[kinds] != 0)
++                {
++                    fprintf(tied_file, "kinds %u bodies %u tokens %llu\n", kinds, study_tied_bodies[kinds], (unsigned long long)study_tied_tokens[kinds]);
++                }
++            }
++            fclose(tied_file);
++        }
++    }
++    study_set_key(cc, s->key);
++    const uint32_t function_count = compiled->function_count;
++    const uint32_t text_sym = compiled->section_syms[TAPE_SECTION_TEXT];
++    const uint32_t strings_sym = compiled->section_syms[TAPE_SECTION_STRINGS];
++    const uint32_t text_used = (uint32_t)(cc->cp - cc->text);
++    uint32_t* const order = (uint32_t*)tape_arena_span(arena, ((uint64_t)function_count + 1u) * 4u);
++    uint32_t* const rank = (uint32_t*)tape_arena_span(arena, ((uint64_t)function_count + 1u) * 4u);
++    int32_t* const delta = (int32_t*)tape_arena_span(arena, ((uint64_t)function_count + 1u) * 4u);
++    uint32_t* const run = (uint32_t*)tape_arena_span(arena, ((uint64_t)function_count + 2u) * 4u);
++    uint8_t* const text = (uint8_t*)tape_arena_span(arena, (uint64_t)text_used + 64u);
++    TapeFunctionRange* const functions = (TapeFunctionRange*)tape_arena_span(arena, ((uint64_t)function_count + 1u) * sizeof(TapeFunctionRange));
++    const uint32_t text_relocs = compiled->reloc_counts[TAPE_SECTION_TEXT];
++    TapeReloc* const relocs = (TapeReloc*)tape_arena_span(arena, ((uint64_t)text_relocs + 1u) * sizeof(TapeReloc));
++    if (compiled->wide_reloc_count != 0)
++    {
++        tape_cc_bail(cc, "study: wide relocations");
++    }
++    else if (order == NULL || rank == NULL || delta == NULL || run == NULL || text == NULL || functions == NULL || relocs == NULL)
++    {
++        tape_cc_bail(cc, "study: no room to merge");
++    }
++    else if (function_count != 0)
++    {
++        // 1. The code.
++        study_sort(cc, s->fn_keys, function_count, order);
++        const TapeFunctionRange* const old = compiled->functions;
++        uint32_t at = 0;
++        for (uint32_t i = 0; i < function_count; i += 1)
++        {
++            const uint32_t k = order[i];
++            while ((at & 15u) != 0)
++            {
++                text[at++] = 0xcc;
++            }
++            rank[k] = i;
++            delta[k] = (int32_t)(at - old[k].start);
++            s->moved_functions += delta[k] != 0;
++            memcpy(text + at, cc->text + old[k].start, old[k].length);
++            functions[i] = (TapeFunctionRange){ .start = at, .length = old[k].length };
++            at += old[k].length;
++        }
++        for (uint32_t k = 0; k < function_count; k += 1)
++        {
++            // Between two functions' code there is only the padding.
++            const uint32_t end = old[k].start + old[k].length;
++            const uint32_t next = k + 1u < function_count ? old[k + 1u].start : text_used;
++            if ((old[k].start & 15u) != 0 || next < end || next - end > 15u)
++            {
++                tape_cc_bail(cc, "study: code outside the functions' ranges");
++            }
++        }
++        // The relocations of .text, a function's together, in the code's new order.
++        memset(run, 0, ((uint64_t)function_count + 2u) * 4u);
++        const TapeReloc* const old_relocs = compiled->relocs[TAPE_SECTION_TEXT];
++        uint32_t near = 0;
++        for (uint32_t i = 0; i < text_relocs; i += 1)
++        {
++            near = study_function_near(old, function_count, old_relocs[i].offset, near);
++            run[rank[near] + 1u] += 1;
++        }
++        for (uint32_t i = 0; i < function_count; i += 1)
++        {
++            run[i + 1u] += run[i];
++        }
++        near = 0;
++        for (uint32_t i = 0; i < text_relocs; i += 1)
++        {
++            near = study_function_near(old, function_count, old_relocs[i].offset, near);
++            const uint32_t k = near;
++            TapeReloc reloc = old_relocs[i];
++            reloc.offset = (uint32_t)((int32_t)reloc.offset + delta[k]);
++            reloc.addend += reloc.sym == text_sym ? delta[k] : 0;
++            relocs[run[rank[k]]++] = reloc;
++        }
++        memcpy(compiled->relocs[TAPE_SECTION_TEXT], relocs, (uint64_t)text_relocs * sizeof(TapeReloc));
++        near = 0;
++        for (uint32_t i = 0; i < compiled->fixup_count; i += 1)
++        {
++            TapeReloc* const fixup = compiled->fixups + i;
++            near = study_function_near(old, function_count, fixup->offset, near);
++            fixup->offset = (uint32_t)((int32_t)fixup->offset + delta[near]);
++        }
++        // A label's address in an object's initializer, and the symbols in the code.
++        for (uint32_t section = 0; section < TAPE_SECTION_COUNT; section += 1)
++        {
++            TapeReloc* const data_relocs = compiled->relocs[section];
++            for (uint32_t i = 0; section != TAPE_SECTION_TEXT && data_relocs != NULL && i < compiled->reloc_counts[section]; i += 1)
++            {
++                if (data_relocs[i].sym == text_sym)
++                {
++                    data_relocs[i].addend += delta[study_function_at(old, function_count, (uint32_t)data_relocs[i].addend)];
++                }
++            }
++        }
++        // A function's symbol is its body's: the body's number finds its code without a search.
++        uint32_t* const body_fn = (uint32_t*)tape_arena_span(arena, ((uint64_t)s->bodies + 1u) * 4u);
++        for (uint32_t k = 0; body_fn != NULL && k < function_count; k += 1)
++        {
++            if ((s->fn_keys[k] & 1u) != 0 && (s->fn_keys[k] >> 1) < s->bodies)
++            {
++                body_fn[s->fn_keys[k] >> 1] = k;
++            }
++        }
++        for (uint32_t i = 1; i < compiled->sym_count; i += 1)
++        {
++            TapeObjSym* const symbol = compiled->syms + i;
++            if (symbol->section == TAPE_SECTION_TEXT && (symbol->flags & (BUSTER_TAPE_SYM_DEFINED | BUSTER_TAPE_SYM_SECTION)) == BUSTER_TAPE_SYM_DEFINED)
++            {
++                const uint32_t body = s->def_body[i];
++                uint32_t k = body != 0 && body_fn != NULL && body - 1u < s->bodies ? body_fn[body - 1u] : function_count;
++                if (k >= function_count || old[k].start != (uint32_t)symbol->value)
++                {
++                    k = study_function_at(old, function_count, (uint32_t)symbol->value);
++                }
++                symbol->value = (uint64_t)((int64_t)symbol->value + delta[k]);
++            }
++        }
++        memcpy(cc->text, text, at);
++        memcpy(compiled->functions, functions, (uint64_t)function_count * sizeof(TapeFunctionRange));
++        cc->cp = cc->text + at;
++        compiled->sections[TAPE_SECTION_TEXT].used = at;
++    }
++    STUDY_EVENT(STUDY_EV_MERGE_TEXT_END, study_token(cc), function_count, text_relocs, compiled->fixup_count, 0, 0);
++    if (cc->bail == NULL && s->string_count != 0)
++    {
++        // 2. The strings.
++        TapeSectionBytes* const section = compiled->sections + TAPE_SECTION_STRINGS;
++        const uint64_t old_used = section->used;
++        uint8_t* const old = (uint8_t*)tape_arena_span(arena, old_used + 64u);
++        uint32_t* const string_order = (uint32_t*)tape_arena_span(arena, (uint64_t)s->string_count * 4u);
++        uint32_t* const keys = (uint32_t*)tape_arena_span(arena, (uint64_t)s->string_count * 4u);
++        if (old == NULL || string_order == NULL || keys == NULL)
++        {
++            tape_cc_bail(cc, "study: no room to merge");
++        }
++        else
++        {
++            memcpy(old, section->bytes, old_used);
++            for (uint32_t i = 0; i < s->string_count; i += 1)
++            {
++                keys[i] = s->strings[i].key;
++            }
++            study_sort(cc, keys, s->string_count, string_order);
++            section->used = 0;
++            memset(cc->literal_sets, 0, sizeof(cc->literal_sets));
++            s->merging = true;
++            for (uint32_t i = 0; i < s->string_count && cc->bail == NULL; i += 1)
++            {
++                StudyString* const string = s->strings + string_order[i];
++                if (string->raw != 0)
++                {
++                    string->placed = (uint32_t)section->used;
++                    memcpy(section->bytes + section->used, old + string->offset, string->size);
++                    section->used += string->size;
++                }
++                else
++                {
++                    string->placed = tape_cc_store_literal(cc, old + string->offset, string->size - 1u, true);
++                }
++            }
++            s->merging = false;
++            for (uint32_t section_index = 0; section_index < TAPE_SECTION_COUNT && cc->bail == NULL; section_index += 1)
++            {
++                TapeReloc* const section_relocs = compiled->relocs[section_index];
++                for (uint32_t i = 0; section_relocs != NULL && i < compiled->reloc_counts[section_index]; i += 1)
++                {
++                    if (section_relocs[i].sym == strings_sym)
++                    {
++                        // The literal whose place (a few bytes before it to a few after) holds the address.
++                        const int64_t address = (int64_t)section_relocs[i].addend + 8;
++                        uint32_t low = 0;
++                        uint32_t high = s->string_count;
++                        while (high - low > 1u)
++                        {
++                            const uint32_t middle = low + (high - low) / 2u;
++                            if ((int64_t)s->strings[middle].offset <= address)
++                            {
++                                low = middle;
++                            }
++                            else
++                            {
++                                high = middle;
++                            }
++                        }
++                        const StudyString* const string = s->strings + low;
++                        const int64_t inside = (int64_t)section_relocs[i].addend - (int64_t)string->offset;
++                        if (inside < -8 || inside > (int64_t)string->size + 7)
++                        {
++                            tape_cc_bail(cc, "study: an address outside its string");
++                        }
++                        section_relocs[i].addend = (int32_t)(inside + (int64_t)string->placed);
++                        s->string_relocs += 1;
++                    }
++                }
++            }
++        }
++    }
++    STUDY_EVENT(STUDY_EV_MERGE_STRINGS_END, study_token(cc), s->string_count, s->string_relocs, 0, 0, 0);
++    if (cc->bail == NULL)
++    {
++        // 3. The symbols.
++        const uint32_t count = compiled->sym_count;
++        uint32_t* const sym_order = (uint32_t*)tape_arena_span(arena, (uint64_t)count * 4u);
++        uint32_t* const moved = (uint32_t*)tape_arena_span(arena, (uint64_t)count * 4u);
++        TapeObjSym* const syms = (TapeObjSym*)tape_arena_span(arena, (uint64_t)count * sizeof(TapeObjSym));
++        uint8_t* const calls = (uint8_t*)tape_arena_span(arena, count);
++        if (sym_order == NULL || moved == NULL || syms == NULL || calls == NULL)
++        {
++            tape_cc_bail(cc, "study: no room to merge");
++        }
++        else if (!study_ascending(s->sym_keys, count))
++        {
++            study_sort(cc, s->sym_keys, count, sym_order);
++            for (uint32_t i = 0; i < count; i += 1)
++            {
++                moved[sym_order[i]] = i;
++                syms[i] = compiled->syms[sym_order[i]];
++                calls[i] = compiled->sym_calls[sym_order[i]];
++                s->moved_symbols += sym_order[i] != i;
++            }
++            memcpy(compiled->syms, syms, (uint64_t)count * sizeof(TapeObjSym));
++            memcpy(compiled->sym_calls, calls, count);
++            for (uint32_t section = 0; section < TAPE_SECTION_COUNT; section += 1)
++            {
++                TapeReloc* const section_relocs = compiled->relocs[section];
++                for (uint32_t i = 0; section_relocs != NULL && i < compiled->reloc_counts[section]; i += 1)
++                {
++                    section_relocs[i].sym = moved[section_relocs[i].sym];
++                }
++                compiled->section_syms[section] = moved[compiled->section_syms[section]];
++            }
++            for (uint32_t i = 0; i < compiled->fixup_count; i += 1)
++            {
++                compiled->fixups[i].sym = moved[compiled->fixups[i].sym];
++            }
++            for (uint32_t i = 0; i < compiled->alias_count; i += 1)
++            {
++                compiled->aliases[i].offset = moved[compiled->aliases[i].offset];
++            }
++        }
++    }
++    STUDY_EVENT(STUDY_EV_MERGE_END, study_token(cc), s->moved_functions, s->moved_symbols, s->string_relocs, compiled->fixup_count, (uint32_t)compiled->sections[TAPE_SECTION_STRINGS].used);
++}
++
++#endif
++
++#endif
+diff --git a/src/buster/compiler/c_tape_study_early.h b/src/buster/compiler/c_tape_study_early.h
+new file mode 100644
+index 00000000..4df3fd30
+--- /dev/null
++++ b/src/buster/compiler/c_tape_study_early.h
+@@ -0,0 +1,374 @@
++// The bodies study's instrument (buster#3743), part one: its state, its counter and its events. Throwaway: it lives in
++// the study's own tree and in buster-performance's record, never on main. Included by c_tape_types.c after
++// c_tape_x86.c, so that the window's refill can mark itself; c_tape_study.c has the rest.
++//
++// BUSTER_STUDY selects a mode, read once:
++//   (unset)        nothing changes: every hook is one predictable branch
++//   marks          the unchanged compile, with an event at every body's start and end and at every refill
++//   skip           every function body skipped by the vector scan (the ordered walker alone); no object
++//   skipscalar     the same, a token at a time
++//   own:K:N        bodies whose index is K modulo N compiled, the others skipped; no object
++//   defer:B        every body's tokens recorded, and compiled from the record once B bodies wait (0: at the unit's end)
++//   deferkeyed:B[:O[:SEED]]  the same, as the design would do it: every body a fragment with its segment's key, the
++//                  bodies that make data (static, extern, _Thread_local, #pragma pack) compiled in place, the others
++//                  when B wait, in source order (O absent or s), in reverse (r) or shuffled by SEED (x); a call of a
++//                  function defined in the unit is a fixup; at the end the merge puts the functions' code, the
++//                  strings and the symbols in source order
++// BUSTER_STUDY_OUT names a file for the events (none: no events are kept); BUSTER_STUDY_EVENT picks the hardware
++// counter an event reads (cycles, instructions, misses; user mode only).
++
++#ifndef BUSTER_C_TAPE_STUDY_EARLY_H
++#define BUSTER_C_TAPE_STUDY_EARLY_H
++
++#if !BUSTER_TAPE_DWARF
++
++#include <linux/perf_event.h>
++#include <sys/mman.h>
++#include <sys/syscall.h>
++#include <time.h>
++#include <x86intrin.h>
++
++enum
++{
++    STUDY_OFF,
++    STUDY_MARKS,
++    STUDY_SKIP,
++    STUDY_OWN,
++    STUDY_DEFER
++};
++
++enum
++{
++    STUDY_EV_START = 1,      // c_tape_compile entered
++    STUDY_EV_OPENED,         // the front is open
++    STUDY_EV_REFILL_BEGIN,   // a: the tokens kept
++    STUDY_EV_REFILL_END,     // a: the window's tokens (the front's work is between the two)
++    STUDY_EV_PAIRS_END,      // the window's pairs made
++    STUDY_EV_BODY_BEGIN,     // a: the body's index; b: its symbol
++    STUDY_EV_BODY_END,       // a: .text's bytes; b: .text's relocations; c: fixups; d: symbols; e: string bytes
++    STUDY_EV_SKIP_BEGIN,     // a: the body's index
++    STUDY_EV_SKIP_END,       // a: the body's tokens
++    STUDY_EV_FLUSH_BEGIN,    // a: bodies waiting
++    STUDY_EV_FLUSH_END,
++    STUDY_EV_EOF,            // the unit's last token read
++    STUDY_EV_DEFERRED_END,   // the set-aside inline bodies compiled
++    STUDY_EV_FINISH_END,     // the object laid out
++    STUDY_EV_WRITE_END,      // the file written
++    STUDY_EV_MERGE_BEGIN,
++    STUDY_EV_MERGE_END,
++    STUDY_EV_MERGE_TEXT_END, // the merge's code is in place
++    STUDY_EV_MERGE_STRINGS_END
++};
++
++typedef struct StudyEvent StudyEvent;
++struct StudyEvent
++{
++    uint64_t tsc;
++    uint64_t pmc;
++    uint64_t token;        // the unit's tokens read so far
++    uint32_t kind;
++    uint32_t a;
++    uint32_t b;
++    uint32_t c;
++    uint32_t d;
++    uint32_t e;
++};
++
++// A string literal stored while the keyed mode compiles: where it is until the merge, and where the merge put it.
++typedef struct StudyString StudyString;
++struct StudyString
++{
++    uint32_t key;
++    uint32_t offset;
++    uint32_t size;             // with its NUL
++    uint32_t placed;
++    uint32_t raw;              // __func__'s: appended as it is, never looked up
++};
++
++#define STUDY_STRING_GAP 16u
++#define STUDY_STRINGS_MAX (UINT64_C(1) << 22)
++
++typedef struct StudyBody StudyBody;
++struct StudyBody
++{
++    uint32_t sym;
++    uint32_t type;
++    uint32_t name;
++    uint32_t first;            // in the record's tokens
++    uint32_t count;
++    uint32_t names_first;
++    uint32_t name_count;
++    uint32_t register_params;
++    uint32_t array_params;
++    uint32_t const_params;
++    uint32_t pack;
++    uint32_t declared_alignment;
++    uint32_t index;
++    bool in_place;             // the keyed mode: tied to its place, compiled as the walker passes it
++    uint64_t token;            // the unit's token index of its {
++};
++
++#define STUDY_EVENTS_MAX (UINT64_C(1) << 22)
++#define STUDY_RECORD_TOKENS (UINT64_C(1) << 26)
++#define STUDY_BODIES_MAX (UINT64_C(1) << 20)
++
++typedef struct Study Study;
++struct Study
++{
++    uint32_t mode;
++    bool opened;
++    bool scalar_skip;
++    bool keyed;
++    uint32_t own_k;
++    uint32_t own_n;
++    uint32_t batch;
++    uint32_t bodies;           // function bodies met so far
++    uint64_t base;             // the unit's token index of the window's first token
++    uint64_t body_token;       // while a recorded body compiles: its {'s token index
++    bool replaying;
++
++    StudyEvent* events;
++    uint64_t event_count;
++    volatile struct perf_event_mmap_page* page;
++    int fd;
++    uint64_t ns_start;
++    const char* out;
++
++    // The record: bodies' tokens, each followed by an end and the window's padding.
++    uint8_t* rec_kinds;
++    uint32_t* rec_data;
++    uint8_t* rec_pairs;
++    uint32_t rec_used;
++    uint32_t* rec_names;
++    uint32_t rec_names_used;
++    StudyBody* rec_bodies;
++    uint32_t rec_count;        // bodies recorded and not compiled yet
++    uint64_t skipped_tokens;
++    uint64_t recorded_tokens;
++
++    // The keyed mode.
++    uint32_t order;            // 0: source order; 1: reverse; 2: shuffled by `seed`
++    uint32_t seed;
++    bool merging;
++    uint32_t key;              // the segment at work: 2 * bodies at file scope, 2 * index + 1 in the body `index`
++    uint32_t cur_body;         // the body being compiled, or UINT32_MAX
++    uint32_t sym_mark;         // the symbols below it have their keys
++    uint32_t* sym_keys;
++    uint32_t* def_body;        // by symbol: 1 + the index of the body that defines it, or 0
++    uint32_t* fn_keys;         // by TapeCompiled.functions' index
++    uint32_t* perm;
++    StudyString* strings;
++    uint32_t string_count;
++    // What the keyed mode counted.
++    uint32_t inplace_bodies;
++    uint64_t inplace_tokens;
++    uint32_t call_fixups;      // calls the unchanged compile resolves as it writes them
++    uint32_t string_relocs;
++    uint32_t moved_functions;
++    uint32_t moved_symbols;
++};
++static Study study;
++
++static inline __attribute__((always_inline)) uint64_t study_counter(void)
++{
++    volatile struct perf_event_mmap_page* const page = study.page;
++    uint64_t count = 0;
++    if (page != NULL)
++    {
++        uint32_t seq;
++        do
++        {
++            seq = page->lock;
++            __asm__ volatile("" ::: "memory");
++            const uint32_t index = page->index;
++            count = (uint64_t)page->offset;
++            if (index != 0)
++            {
++                const uint32_t width = page->pmc_width;
++                uint64_t pmc = __rdpmc((int)(index - 1u));
++                pmc <<= 64u - width;
++                count += (uint64_t)((int64_t)pmc >> (64u - width));
++            }
++            __asm__ volatile("" ::: "memory");
++        } while (page->lock != seq);
++    }
++    return count;
++}
++
++static __attribute__((noinline, cold)) void study_open(void)
++{
++    Study* const s = &study;
++    s->opened = true;
++    const char* const mode = getenv("BUSTER_STUDY");
++    if (mode != NULL)
++    {
++        if (strcmp(mode, "marks") == 0)
++        {
++            s->mode = STUDY_MARKS;
++        }
++        else if (strcmp(mode, "skip") == 0 || strcmp(mode, "skipscalar") == 0)
++        {
++            s->mode = STUDY_SKIP;
++            s->scalar_skip = mode[4] != '\0';
++        }
++        else if (strncmp(mode, "own:", 4) == 0)
++        {
++            s->mode = STUDY_OWN;
++            char* end = NULL;
++            s->own_k = (uint32_t)strtoul(mode + 4, &end, 10);
++            s->own_n = end != NULL && *end == ':' ? (uint32_t)strtoul(end + 1, NULL, 10) : 1u;
++            s->own_n = s->own_n == 0 ? 1u : s->own_n;
++        }
++        else if (strncmp(mode, "defer:", 6) == 0)
++        {
++            s->mode = STUDY_DEFER;
++            s->batch = (uint32_t)strtoul(mode + 6, NULL, 10);
++        }
++        else if (strncmp(mode, "deferkeyed:", 11) == 0)
++        {
++            s->mode = STUDY_DEFER;
++            s->keyed = true;
++            char* end = NULL;
++            s->batch = (uint32_t)strtoul(mode + 11, &end, 10);
++            if (end != NULL && end[0] == ':')
++            {
++                s->order = end[1] == 'r' ? 1u : end[1] == 'x' ? 2u : 0u;
++                s->seed = end[1] != '\0' && end[2] == ':' ? (uint32_t)strtoul(end + 3, NULL, 10) : 1u;
++            }
++        }
++    }
++    s->out = getenv("BUSTER_STUDY_OUT");
++    if (s->mode != STUDY_OFF && s->out != NULL)
++    {
++        void* const events = mmap(NULL, STUDY_EVENTS_MAX * sizeof(StudyEvent), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        s->events = events != MAP_FAILED ? (StudyEvent*)events : NULL;
++        const char* const event = getenv("BUSTER_STUDY_EVENT");
++        struct perf_event_attr attr;
++        memset(&attr, 0, sizeof(attr));
++        attr.type = PERF_TYPE_HARDWARE;
++        attr.size = sizeof(attr);
++        attr.config = event != NULL && strcmp(event, "instructions") == 0 ? PERF_COUNT_HW_INSTRUCTIONS : event != NULL && strcmp(event, "misses") == 0 ? PERF_COUNT_HW_BRANCH_MISSES : PERF_COUNT_HW_CPU_CYCLES;
++        attr.exclude_kernel = 1;
++        attr.exclude_hv = 1;
++        attr.pinned = 1;
++        s->fd = (int)syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0);
++        if (s->fd >= 0)
++        {
++            void* const page = mmap(NULL, 4096, PROT_READ, MAP_SHARED, s->fd, 0);
++            if (page != MAP_FAILED && ((volatile struct perf_event_mmap_page*)page)->cap_user_rdpmc != 0 && ((volatile struct perf_event_mmap_page*)page)->index != 0)
++            {
++                s->page = (volatile struct perf_event_mmap_page*)page;
++            }
++        }
++        struct timespec now;
++        clock_gettime(CLOCK_MONOTONIC, &now);
++        s->ns_start = (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
++    }
++}
++
++static inline void study_event(uint32_t kind, uint64_t token, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
++{
++    Study* const s = &study;
++    if (__builtin_expect(s->events != NULL, 0) && s->event_count < STUDY_EVENTS_MAX)
++    {
++        StudyEvent* const event = s->events + s->event_count;
++        s->event_count += 1;
++        event->token = token;
++        event->kind = kind;
++        event->a = a;
++        event->b = b;
++        event->c = c;
++        event->d = d;
++        event->e = e;
++        event->pmc = study_counter();
++        event->tsc = __rdtsc();
++    }
++}
++
++// The events written: a header line's worth of numbers, then the events as they are.
++static __attribute__((noinline, cold)) void study_dump(void)
++{
++    Study* const s = &study;
++    if (s->events != NULL && s->out != NULL)
++    {
++        struct timespec now;
++        clock_gettime(CLOCK_MONOTONIC, &now);
++        const uint64_t ns_end = (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
++        const int fd = open(s->out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++        if (fd >= 0)
++        {
++            uint64_t header[8] = { UINT64_C(0x3359445554530a0a), s->event_count, s->ns_start, ns_end, __rdtsc(), s->page != NULL, s->skipped_tokens, s->recorded_tokens };
++            ssize_t ignored = write(fd, header, sizeof(header));
++            const uint8_t* at = (const uint8_t*)s->events;
++            uint64_t left = s->event_count * sizeof(StudyEvent);
++            while (left != 0)
++            {
++                const ssize_t wrote = write(fd, at, left);
++                if (wrote <= 0)
++                {
++                    break;
++                }
++                at += wrote;
++                left -= (uint64_t)wrote;
++            }
++            (void)ignored;
++            close(fd);
++        }
++    }
++}
++
++// A symbol's flags as the body being compiled has them at its own place: a function a later body defines isn't
++// defined yet, whenever that body was compiled.
++static __attribute__((noinline)) uint32_t study_flags(uint32_t sym, uint32_t flags)
++{
++    const uint32_t defined = study.def_body[sym];
++    uint32_t result = flags;
++    if (defined != 0)
++    {
++        result = defined - 1u <= study.cur_body ? flags | BUSTER_TAPE_SYM_DEFINED : flags & ~(uint32_t)BUSTER_TAPE_SYM_DEFINED;
++    }
++    return result;
++}
++
++// The keyed mode's string: at the section's end, a gap after it (so that an address a few bytes before or after a
++// literal still names it), and a line in the journal. The pool and its sets wait for the merge.
++static __attribute__((noinline)) uint32_t study_store_literal(TapeCC* cc, const uint8_t* bytes, uint32_t length, uint32_t raw)
++{
++    Study* const s = &study;
++    TapeSectionBytes* const section = cc->compiled->sections + TAPE_SECTION_STRINGS;
++    const uint32_t offset = (uint32_t)section->used;
++    const uint32_t size = length + 1u;
++    if (section->used + size + STUDY_STRING_GAP > section->capacity || s->string_count >= STUDY_STRINGS_MAX)
++    {
++        tape_cc_bail(cc, "the string section is full");
++    }
++    else
++    {
++        if (bytes != section->bytes + offset)
++        {
++            memmove(section->bytes + offset, bytes, length);
++        }
++        section->bytes[offset + length] = 0;
++        memset(section->bytes + offset + size, 0, STUDY_STRING_GAP);
++        section->used += size + STUDY_STRING_GAP;
++        s->strings[s->string_count] = (StudyString){ .key = s->key, .offset = offset, .size = size, .raw = raw };
++        s->string_count += 1;
++    }
++    return offset;
++}
++
++#define STUDY_EVENT(kind, token, a, b, c, d, e) study_event(kind, token, a, b, c, d, e)
++#define STUDY_ACTIVE (study.mode != STUDY_OFF)
++#define STUDY_KEYED __builtin_expect(study.keyed, 0)
++#define STUDY_FLAGS(sym, flags) (STUDY_KEYED ? study_flags(sym, flags) : (uint32_t)(flags))
++
++#else
++
++#define STUDY_EVENT(kind, token, a, b, c, d, e) ((void)0)
++#define STUDY_ACTIVE false
++#define STUDY_KEYED false
++#define STUDY_FLAGS(sym, flags) ((uint32_t)(flags))
++
++#endif
++
++#endif
+diff --git a/src/buster/compiler/c_tape_types.c b/src/buster/compiler/c_tape_types.c
+index ff31ae66..d45a79e7 100644
+--- a/src/buster/compiler/c_tape_types.c
++++ b/src/buster/compiler/c_tape_types.c
+@@ -23,6 +23,7 @@
+ #define BUSTER_C_TAPE_TYPES_C
+ 
+ #include "buster/compiler/c_tape_x86.c"
++#include "buster/compiler/c_tape_study_early.h"
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+ // The window.
+@@ -59,6 +60,10 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
+     Tape* const tape = cc->tape;
+     const uint32_t held = cc->hold < cc->pos ? cc->hold : cc->pos;
+     const uint32_t keep = cc->seq_start < held ? cc->seq_start : held;
++#if !BUSTER_TAPE_DWARF
++    STUDY_EVENT(STUDY_EV_REFILL_BEGIN, study.base + cc->pos, keep, 0, 0, 0, 0);
++    study.base += keep;
++#endif
+     if (tape->pipe != NULL)
+     {
+         // The front is on a thread of its own: its next window (c_tape_pipe.c).
+@@ -68,7 +73,13 @@ static __attribute__((noinline)) void tape_cc_refill(TapeCC* cc)
+     {
+         (void)tape_refill(tape, keep);
+     }
++#if !BUSTER_TAPE_DWARF
++    STUDY_EVENT(STUDY_EV_REFILL_END, study.base + cc->pos - keep, tape->count, keep, 0, 0, 0);
++#endif
+     tape_cc_window(cc);
++#if !BUSTER_TAPE_DWARF
++    STUDY_EVENT(STUDY_EV_PAIRS_END, study.base + cc->pos - keep, tape->count, 0, 0, 0, 0);
++#endif
+     cc->pos -= keep;
+     if (cc->hold != UINT32_MAX)
+     {
