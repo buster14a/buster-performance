@@ -36,9 +36,9 @@ flag; `entry` calls `emission_metadata_check` with no events and the flag a run-
 | | | 17 | **10.3** | **8.65** |
 | | | 1,024 | 0.120 | 0.095 |
 
-- **With room after the columns, the vector check is faster from two records up** (0.78 at 2, 0.14 at 16, 0.10 to
-  0.12 from 64), in all 101 of those sizes, and in all 103 sizes when the calls' layouts differ in length, as a
-  compile's functions do (0.10 to 0.63).
+- **With room after the columns, the vector check is faster from two records up** (0.78 at 2, 0.14 at 16, 0.11 to
+  0.15 from 64, `direct`), in all 101 of those sizes, and in all 103 sizes when the calls' layouts differ in length, as a
+  compile's functions do (0.12 to 0.58, `direct`).
 - **At one record, with one layout checked again and again, it is behind:** 5.47 ticks against 4.94 a call (1.11),
   and 1.24 through the entry. The scalar loop's exit is predicted there; with lengths that vary it mispredicts and the
   vector check takes 0.58 of its time. An empty function compiled by Tier 1 is one record (`ret`), so the size is real.
