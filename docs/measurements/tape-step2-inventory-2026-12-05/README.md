@@ -40,6 +40,8 @@ six seconds old: `results/census/musl.hold.log`. It changes no count.)
 - `scripts/families.awk` sorts the reasons into families (#3817's names, and groups of the rest);
   `scripts/tables.sh` makes `results/summary.txt`, `results/list1-by-unit.tsv` and `results/list1-by-family.tsv`.
   `scripts/types.sh` greps the types family's units for the type keywords they spell (`results/types.tsv`).
+- `scripts/g.sh` (list 3's `-g`, run after the rest): every unit a corpus's census says the tape path writes, compiled
+  once more with `-c -g --tape` and `BUSTER_TEST_TAPE_BAILS` (`scripts/g-one.sh`), a hold a corpus (`results/g/`).
 
 ## Step 0's gate on this commit
 
@@ -68,6 +70,13 @@ differ; c-testsuite, 220, 198 written, 0 differ. Both are the pins in `tools/ci/
   39 now.
 - musl's 252 printing units are list 2's (what a command prints), not list 1's: the full pipeline reports for them
   (236 of the tape path's leaves at #3820's switch were `-Wparentheses`' family).
+
+## `-g` (list 3)
+
+`results/g/`: the tape path writes with `-g --tape` every unit it writes without `-g`: `tests/` 513, c-testsuite 198,
+`sqlite3.c` 1, Lua 33, musl 1,064, the compiler's own 1; 1,810 of 1,810, each exiting 0, printing nothing, its object
+with a `.debug_info` section. Without `--tape`, the driver's gate sends every `-g` command to the full pipeline
+(`(!source_rows || tape_asked)` in `tape_eligible`). Nothing here is timed: `-g`'s switch still needs G1.
 
 ## List 1 by family
 
@@ -110,10 +119,12 @@ These are first reasons only: what the units need past them is not counted here.
 ## Files
 
 - `scripts/`: `common.sh`, `setup.sh`, `gate.sh`, `one.sh`, `census.sh`, `self.sh`, `run.sh` (setup, gate, census of
-  `tests cts sqlite lua musl`; `self.sh` after it), `census.patch`, `count.sh`, `families.awk`, `tables.sh`, `types.sh`.
+  `tests cts sqlite lua musl`; `self.sh` after it), `census.patch`, `count.sh`, `families.awk`, `tables.sh`, `types.sh`,
+  `g.sh` and `g-one.sh` (`-g`, after the census).
 - `results/run.log`, `results/self.log`: the two runs' logs. `results/build/`: the commits, the builds' logs, the
   patch's diffstat. `results/lists/`: `self`'s sources and flags. `results/gate/`: the two rows' logs and lists.
-  `results/census/`: a `.tsv` a corpus and its hold's log. `results/summary.txt`, `results/list1-by-family.tsv`,
+  `results/census/`: a `.tsv` a corpus and its hold's log. `results/g/` the same for `-g` (a line: the file, written
+  (1/0), reason, status, bytes printed, `.debug_info` (1/0)), `results/lists/g/` its lists, `results/g.log` its run's log. `results/summary.txt`, `results/list1-by-family.tsv`,
   `results/list1-by-unit.tsv`, `results/types.tsv`.
 - A line of `results/census/CORPUS.tsv`: the file; the full pipeline's exit status, bytes printed, warning and error
   lines; whether the tape path wrote it (1/0), its first reason, the default run's status and bytes, whether the two
