@@ -143,3 +143,47 @@ measurable cycles.
    declaration and frame work, which the knock-outs locate but no candidate moved.
 4. Pre-existing on main: the census counts `aligned` inside `__attribute__((aligned(16)))` as a name; harmless, it can
    waste a slot when a body names it three times.
+
+## Takeover: main 16319d60, the gather masked again (m23, m24, 2026-12-06 evening)
+
+A second session took [buster#4327](https://github.com/buster14a/buster/pull/4327) over, merged main 16319d60 into it
+(buster 6d13c315, `pr3`; the first census now marks setjmp's family in a piped compile too, by main's `special_ids`)
+and found the small unit's extra faults:
+
+- **One page, gone:** the change had made the census's bindings gather unmasked and zeroed 16 bindings past the
+  identifier slots at each init for its padding lanes: the bindings span's last page. Main's masked gather is back
+  and the span is main's size (buster 490ab5a7, `pr4`). Found in the container with `scripts/local/`: a gdb script
+  stops at `exit_group` and `resident.c` lists each mapping's present pages (`/proc/PID/pagemap`); diffed against
+  main's build, then each new page `mprotect`ed under gdb to trap its first writer.
+- **One page stays:** the scan's own blocks (its init scans an empty window, then every refill), which every unit
+  writes. A window over 512 tokens also writes its marks' and closers' pages at the far places (`lzio` in the
+  container); placing them by each window's length is what cost `sqlite3.c` 65 faults (m21).
+
+Page faults a compile on the 9700X, Release, `perf stat -r 40`, six rotated rounds (`scripts/fx.sh`, `logs/fx.log`;
+every round gave the same count): empty unit main3 142 / pr3 144 / pr4 142; Lua `lzio` 227.2 / 231.2 / 229.2.
+
+G1's compile under the lock while the host did not swap (`pswpin`/`pswpout` flat through every hold, `logs/m23.log`,
+`logs/m24.log`), task-clock ms, medians of 21 rounds (musl 9), CPU 2:
+
+| hold | unit | main3 | pr3 | pr4 |
+| --- | --- | ---: | ---: | ---: |
+| m23 | empty ×500 | 80.80 | 79.56 | |
+| m23 | Lua (33) | 41.42 | 40.92 | |
+| m23 | `sqlite3.c` | 14.97 | 14.83 | |
+| m23 | musl (1,355) | 934.24 | 931.24 | |
+| m24 | empty ×500 | 73.20 | 74.52 | 77.65 |
+| m24 | Lua (33) | 37.37 | 37.61 | 37.83 |
+| m24 | musl (1,355) | 926.74 | 930.63 | 927.93 |
+
+The two holds disagree on the small units by more than the trees differ (main3's empty ×500 is 80.8 ms in one and
+73.2 in the other), and m24's pr4 empty row is mostly kernel time (cycles:k +7.1%, cycles:u +2.6%) while `fx.sh`, run right
+after, shows pr4's faults equal to main's. Most likely the state of a freshly built executable file (as `filefx.txt`
+saw for final3), not the code; not proven. Within ±1–4% on the small units, the change does not regress them; m22's "wrong side" rows are not
+reproduced. `sqlite3.c`'s compile over eight placements, 16 rounds: m23 main3 74.787 / pr3 74.047 user Mcycles
+(−0.99%); m24 main3 73.927 / pr4 73.387 (−0.73%); instructions −0.15% / −0.17%.
+
+Gates on 490ab5a7 (container): `test-tape --cross-check` plain, under ASan (`BUSTER_SANITIZER=address`) and under
+MSan (`memory`) all pass (`results/local/test-tape-*-490ab5a7.log`); G2 against main 16319d60: 23,877,483 →
+23,860,193 (−0.072%), passed (`results/local/compile-count-490ab5a7.txt`).
+
+Still open: the ≈3 M cycles over pre-homes (item 3 of "Open"); `lzio`'s 2 faults (≈7 K cycles of its 5 M).

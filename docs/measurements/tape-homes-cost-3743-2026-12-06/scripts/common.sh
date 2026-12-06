@@ -10,9 +10,9 @@ MUSL=$CORPUS/libc/musl
 MUSLGEN=$CORPUS/musl-generated
 LUA=$O/inputs/lua-5.4.8/src
 # RUNLIST (compare-claude-hlhm2c/runlist) was removed on 2026-12-06: profile.sh loops in the shell.
-export EXCLUSIVE_OWNER=3743-claude-homes-cost
-export EXCLUSIVE_TITLE="buster#3743: the compile time homes cost the tape path"
-export EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/3743#issuecomment-7456320943
+export EXCLUSIVE_OWNER="${EXCLUSIVE_OWNER:-3743-claude-homes-cost}"
+export EXCLUSIVE_TITLE="${EXCLUSIVE_TITLE:-"buster#3743: the compile time homes cost the tape path"}"
+export EXCLUSIVE_LINK="${EXCLUSIVE_LINK:-https://github.com/buster14a/buster/issues/3743#issuecomment-7456320943}"
 LOCK=$HOME/buster-fast-bench/exclusive.sh
 # The placements of a tree's tape code (c_tape.c's unit): 528-byte steps, as tape-rad-tables-3743-2026-12-01's.
 PLACEMENTS="0 528 1056 1584 2112 2640 3168 3696"

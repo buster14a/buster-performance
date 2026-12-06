@@ -12,9 +12,9 @@ MUSL=$CORPUS/libc/musl
 MUSLGEN=$CORPUS/musl-generated
 LUA=$O/inputs/lua-5.4.8/src
 RUNLIST=$HOME/buster-fast-bench/3820-claude-g1/runlist
-export EXCLUSIVE_OWNER=3743-claude-homes-cost
-export EXCLUSIVE_TITLE="buster#3743: the compile time homes cost the tape path (run time)"
-export EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/3743#issuecomment-7456320943
+export EXCLUSIVE_OWNER="${EXCLUSIVE_OWNER:-3743-claude-homes-cost}"
+export EXCLUSIVE_TITLE="${EXCLUSIVE_TITLE:-"buster#3743: the compile time homes cost the tape path (run time)"}"
+export EXCLUSIVE_LINK="${EXCLUSIVE_LINK:-https://github.com/buster14a/buster/issues/3743#issuecomment-7456320943}"
 LOCK=$HOME/buster-fast-bench/exclusive.sh
 config_tree() { awk -F'\t' -v n="$1" '$1 == n { print $2 }' $W/configs.tsv; }
 config_full() { awk -F'\t' -v n="$1" '$1 == n { print $3 }' $W/configs.tsv; }
