@@ -2,8 +2,10 @@
 # wall.sh TAG MODE ROUNDS RUNS UNIT VARIANT...: wall time of the layout variants, as lay.sh takes its counters (a round
 # takes the variants in turn, each in a lock hold of its own: three unmeasured, then RUNS measured by perf stat).
 # MODE: one (CPU 3), pipe1 (--tape-pipe on CPUs 3 and 11), pipe2 (--tape-pipe on CPUs 3 and 4), twin (two plain
-# compiles at once, on CPUs 3 and 11), four (four at once on CPUs 2 to 5), eight (eight at once on CPUs 0 to 7).
-# A line of the log: TAG MODE UNIT ROUND VARIANT T seconds +- spread (for twin, four and eight: of the whole batch,
+# compiles at once, on CPUs 3 and 11), four (four at once on CPUs 2 to 5), eight (eight at once on CPUs 0 to 7),
+# fourteen (fourteen at once on both hardware threads of seven cores: CPUs 0, 1, 3 to 7 and their siblings 8, 9, 11 to
+# 15; CPU 10, core 2's second thread, was offline on 2026-12-06).
+# A line of the log: TAG MODE UNIT ROUND VARIANT T seconds +- spread (for the modes at once: of the whole batch,
 # with the shell that starts it).
 set -u
 tag=$1; mode=$2; rounds=$3; runs=$4; unit=$5; shift 5
@@ -17,7 +19,8 @@ sq=(-c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS
 cd $KIT/raddebugger/build && source ../../options.sh
 if [ "$unit" = sqlite3 ]; then dir=$SQ; args=("${sq[@]}"); else dir=$KIT/raddebugger/build; args=(); for a in "${rad_flags[@]}"; do [ "$a" = --tape ] || args+=("$a"); done; args+=(../src/$unit.c); fi
 case $mode in one) cpus="3"; path=--tape; at_once=0;; pipe1) cpus="3,11"; path=--tape-pipe; at_once=0;; pipe2) cpus="3,4"; path=--tape-pipe; at_once=0;;
-  twin) cpus="3 11"; path=--tape; at_once=1;; four) cpus="2 3 4 5"; path=--tape; at_once=1;; eight) cpus="0 1 2 3 4 5 6 7"; path=--tape; at_once=1;; *) echo "mode?"; exit 1;; esac
+  twin) cpus="3 11"; path=--tape; at_once=1;; four) cpus="2 3 4 5"; path=--tape; at_once=1;; eight) cpus="0 1 2 3 4 5 6 7"; path=--tape; at_once=1;;
+  fourteen) cpus="0 8 1 9 3 11 4 12 5 13 6 14 7 15"; path=--tape; at_once=1;; *) echo "mode?"; exit 1;; esac
 name=$(basename $unit)
 echo "== $(date -u +%FT%TZ) $tag $mode $name rounds $rounds runs $runs variants ${variants[*]} cpus $cpus"; cat /proc/loadavg
 n=${#variants[@]}

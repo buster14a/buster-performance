@@ -18,8 +18,9 @@ sqlite3 `3d046fb192041df6`, raddbg_server_main `6ecedf66ffd29026`, raddbg_main `
 - **Laying the hot code out by the trace gains nothing.** Three layouts that leave the instructions as they are and
   remove 30 to 38% of the taken branches, 6 to 13% of the op-cache misses and 15 to 33% of the instruction fills from
   the second-level cache change the compile's user cycles by +1.1 to +2.4% on sqlite3.c and +0.0 to +0.5% on the RAD
-  units, on one thread; -0.4 to +1.2% with the front on a second thread; and -2.2 to +1.3% in wall time in six
-  arrangements of threads and cores. The same blocks in a random order cost 12.8 to 22.7%.
+  units, on one thread; -0.4 to +1.2% with the front on a second thread; -1.2 to +1.4% on four small units; and -2.3
+  to +1.3% in wall time in seven arrangements of threads and cores (the layout is ahead only where two compiles share
+  a core's two threads, by 1 to 2%). The same blocks in a random order cost 12.8 to 22.7%.
 - **Smaller code gains nothing either.** The unit's functions compiled for size (static code 29 to 40% smaller, 18
   to 28% fewer fills) run 12.7 to 20.4% more instructions and 8.2 to 11.0% more cycles on sqlite3.c.
 - **Why.** With every branch predicted the 9700X hides where code comes from: a block of 23 instructions costs 4.7
@@ -178,7 +179,8 @@ it is a profile of another program.
 On one core's two threads the layouts take 4.3 to 5.6% of the empty-queue cycles (31.5 M for sqlite3.c, 90.1 M for
 raddbg_main.c, where the two threads share the op cache and the instruction cache) and 0.3 to 0.4% of the cycles.
 
-**Wall time**, median of 6 rounds (5 for raddbg_main.c) of `perf stat -r 5`, `results/wall.txt`:
+**Wall time**, median of 6 rounds (5 for raddbg_main.c) of `perf stat -r 5`, `results/wall.txt` (`logs/wall1-*.log`,
+and `logs/wall2-*.log` for the fourteen at once):
 
 | | main | `L64` | `SH` |
 | --- | ---: | ---: | ---: |
@@ -193,6 +195,28 @@ raddbg_main.c, where the two threads share the op cache and the instruction cach
 | raddbg_main.c, piped on two cores | 40.417 ms | +0.4% | +15.9% |
 | raddbg_main.c, two at once on one core's two threads | 95.070 ms | -1.1% | +21.8% |
 | raddbg_main.c, eight at once on CPUs 0 to 7 | 80.923 ms | +0.1% | +12.3% |
+| sqlite3.c, fourteen at once on both threads of seven cores, all done | 29.003 ms | -2.3% | +16.1% |
+| raddbg_main.c, fourteen at once on both threads of seven cores | 132.066 ms | -1.3% | +16.7% |
+
+The fourteen are CPUs 0, 1, 3 to 7 and their siblings 8, 9, 11 to 15 (`logs/wall2-fourteen-*.log`; CPU 10, core 2's
+second thread, was offline on 2026-12-06, so there is no row of sixteen). Round 5 of sqlite3.c's was disturbed (main's
+build read 48.786 ms +- 5.761 in it and `SH` 39.234 +- 2.996; a `git` at 100% of a CPU was at a hold's edge in that
+log): without that round main's median is 28.658 ms and `L64`'s 28.366, -1.0%.
+
+**Small units** (`scripts/small.sh`, `logs/small1.log`, `results/small.txt`; 6 rounds, a variant and unit a lock hold,
+100 compiles a row on CPU 3): an empty file, `hello.c` (`<stdio.h>` and one call) and Lua 5.4.8's `lapi.c` and
+`lvm.c`, each written by the tape path and to the same object by every variant.
+
+| | main: user cycles | `L1024` | `L64` | `SH` | main: the kernel's cycles | `L1024` | `L64` | `SH` | page faults, main |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| an empty file | 211.2 K | -0.8% | -0.6% | +16.8% | 542.2 K | +0.2% | +1.4% | +3.8% | 90 |
+| hello.c | 1,429.1 K | +1.3% | -1.2% | +22.2% | 1,371.0 K | +0.6% | +0.6% | +3.5% | 266 |
+| lapi.c (36,182 bytes) | 5.666 M | +1.4% | +0.4% | +18.5% | 2.064 M | +2.0% | +0.9% | +2.2% | the others within 0.4% |
+| lvm.c (59,115 bytes) | 10.695 M | +1.2% | +0.4% | +19.4% | 2.570 M | +0.8% | +0.2% | +1.6% | the others within 0.3% |
+
+The variants' page faults are 89 to 91 for the empty file and 267 to 268 for hello.c. Wall time: lapi.c 1.544 ms,
+`L1024` +1.3%, `L64` +0.5%, `SH` +12.7%; lvm.c 2.552 ms, +1.2%, +0.5%, +14.8%; the empty file's and hello.c's
+readings span 0.12 to 0.25 ms and 0.45 to 0.72 ms in every variant, wider than the variants differ, and say nothing.
 
 **Compiled for size** (`results/lay4-one-sqlite3.txt`, `lay4-one-server.txt`; 8 and 6 rounds). The executable has
 the tape unit twice (`c_tape.c` and `c_tape_g.c`); the two copies' functions together are 746.8 KB of generator and
@@ -294,7 +318,9 @@ dispatch and do not retire 87 ops a misprediction (sqlite3.c), 98 (raddbg_main.c
 `results/conditions.txt` (`scripts/conditions.py`) has, for each log, its time stamps, the load averages it printed
 and the busiest other process its holds saw before or after their runs. `top2`, `lay1` to `lay3`, `wall1`,
 `restart1`, `depth1`, `flush1` and `ibsop1` saw nothing above 0.1% of a CPU and one-minute loads of 0.16 to 2.61 (the
-runs' own included).
+runs' own included). `small1` and `wall2-fourteen-raddbg` saw nothing above 0.2% and loads of 4.69 and 5.59, other
+sessions' runs between their holds among them; `wall2-fourteen-sqlite3` a `git` at 100% of a CPU at a hold's edge
+(its round 5, above).
 `base1.log`, `top1.log`, `size1.log`, `lay4-one-server.log` and `lay5-one-sqlite3.log` each saw a just-started
 process of another session or of the run itself at 96 to 100% of another CPU at a hold's edge (`git`, `rm`,
 `sha256sum`, `perf`) and loads of 3.4 to 5.7; their rows' spreads are in the logs, and `lay4-one-sqlite3.log` saw a
@@ -308,13 +334,15 @@ rows, named at the tables' ends).
   are of all four, `results/ibsop-rounds.txt` has each round's line, and `SHA256SUMS` every file's hash).
 - A layout from a profile of the RAD units, a layout of the code outside the tape unit, and any change to the path's
   source: the experiment moved blocks and nothing else.
+- A row of sixteen compiles at once: CPU 10 was offline on 2026-12-06, and the row with every thread busy is fourteen
+  compiles on seven cores.
 
 ## Files
 
 - `study.patch`, `SHA256SUMS`
 - `scripts/`: the builds (`variant.sh`, `cc_tape.sh`, `mklayout.py`, `mklink.sh`, `ship.sh`, `shipd.sh`), the runs
   (`base1.sh`, `rows.sh`, `topdown.sh`, `top2.sh`, `trace.sh`, `lay.sh`, `layn.sh`, `flush.sh`, `wall.sh`,
-  `restart.sh`, `depth.sh`, `ibsop.sh`) and the tables (`parts.py`, `fit.py`, `footprint.py`, `hotset.py`,
+  `small.sh`, `restart.sh`, `depth.sh`, `ibsop.sh`) and the tables (`parts.py`, `fit.py`, `footprint.py`, `hotset.py`,
   `mkinsn.py`, `band.py`, `ibs.py`, `ibs_hot.py`, `lay.py`, `wall.py`, `restart.py`, `depth.py`, `flush.py`,
   `ibsop.py`, `conditions.py`)
 - `sim/opsim.c` (the op-cache and instruction-cache model), `sim/steptrace.c` (the first tracer, by
