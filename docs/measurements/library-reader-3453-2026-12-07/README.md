@@ -85,7 +85,18 @@ and the count of runs.
 | f4 | `f4.patch` | f3 with each turn loading the next batch before it hashes the one before, two batches' state on the stack, the hash half out of line |
 | f5 | `f5.patch` | f4 with the halves inlined |
 | f6 | `f6.patch` | f3 with the names two batches ahead prefetched, and the references' and hidden exports' columns skipped by a batch that has none |
-| f7 | `f7.patch` | f6 with each turn loading the next batch before it hashes the one in hand, the batch in registers. **The merged form** (`final.patch` is it with its documentation) |
+| f7 | `f7.patch` | f6 with each turn loading the next batch before it hashes the one in hand, the batch in registers. **The merged form's loops** |
+| f8 | `f7.patch`, `f8fix.patch` | f7 with the Clang Static Analyzer's eight findings on it answered: a checked table's bytes are the file's at its offset (`import_table_bytes`, no NOBITS case), and a version definition starts as zeroes. No loop changes. **The merged form** (`final.patch` is it with its documentation) |
+
+f8 against f7, two rounds of each in turn (`f8chain.sh`, `lr-f8/`), cycles a read: the median, the range and the
+count of runs.
+
+| Variant | `libicudata.so.78.3` | `libunwind-setjmp.so.0.0.0` | `plugin_jbd2.so` | `libgcc_s.so.1` | `libc.so.6` | `libstdc++.so.6` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| f8 | 412 (410–415, 4) | 415 (410–418, 4) | 412 (411–413, 4) | 4,554 (4,528–4,585, 4) | 59,329 (59,207–59,813, 4) | 180,160 (179,755–181,403, 4) |
+| f7 | 411 (411–442, 4) | 418 (414–450, 4) | 424 (414–442, 4) | 4,595 (4,589–4,712, 4) | 59,718 (59,434–60,117, 4) | 185,762 (185,560–186,677, 4) |
+
+The gate over the 1,019 libraries above ran f7; f8 changes no loop and reports the same exports and references for these six.
 
 ### What bounded the names' pass
 
