@@ -1,0 +1,323 @@
+diff --git a/src/buster/compiler/foreign_link.c b/src/buster/compiler/foreign_link.c
+index 02774374..26d90daa 100644
+--- a/src/buster/compiler/foreign_link.c
++++ b/src/buster/compiler/foreign_link.c
+@@ -701,6 +701,8 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
+     // What the vector pass says of what it refuses, which the exact path says again.
+     ImportResult refusal = { 0 };
+     const __m512i kinds = import_kind_table();
++    // The vector pass's state, from one section to the next.
++    ImportFixupPass pass = import_fixup_pass_begin(link, &input->elf, &input->symbols, object);
+     for (uint32_t i = 0; result.error == IMPORT_ERROR_NONE && i < input->relocation_count; i += 1)
+     {
+         const uint32_t section = input->relocations[i];
+@@ -714,18 +716,30 @@ static ImportResult foreign_link_relocations(ForeignLink* output, const Foreign*
+         const String8 entries = foreign_link_relocation_bytes(output, input, id, &header);
+         result = atom != 0 ? foreign_link_unwind_references(output, foreign, id, section, entries) : (ImportResult){ 0 };
+         Scratch scratch = scratch_begin(arena);
+-        if (result.error == IMPORT_ERROR_NONE && foreign_link_unwind(output, id, header.sh_info) != 0)
++        // An unwind section's entries are the copy the unwind pass rewrote; any other section's are the file's.
++        const bool unwind = result.error == IMPORT_ERROR_NONE && foreign_link_unwind(output, id, header.sh_info) != 0;
++        const bool plain = result.error == IMPORT_ERROR_NONE && !unwind;
++        bool taken = false;
++        if (unwind && path != FOREIGN_PATH_EXACT)
+         {
+-            if (path == FOREIGN_PATH_EXACT || !import_vector_relocation_entries(link, &input->symbols, object, atom, entries, 0, false, kinds, scratch.arena, &refusal))
+-            {
+-                result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
+-                result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
+-            }
++            taken = import_fixup_pass_entries(&pass, link, &input->symbols, object, atom, entries, kinds, scratch.arena, &refusal);
++        }
++        else if (plain && path != FOREIGN_PATH_EXACT)
++        {
++            taken = import_fixup_pass_relocations(&pass, link, &input->elf, &input->symbols, section, object, kinds, scratch.arena, &refusal);
++        }
++        // The link's table has the pass's counts before the exact path adds to them, and the pass has the table's after.
++        import_fixup_pass_end(&pass);
++        if (unwind && !taken)
++        {
++            result = import_relocation_entries(link, &input->symbols, object, atom, entries, 0, scratch.arena);
++            result.section = result.error != IMPORT_ERROR_NONE ? section : 0;
+         }
+-        else if (result.error == IMPORT_ERROR_NONE && (path == FOREIGN_PATH_EXACT || !import_vector_relocations(link, &input->elf, &input->symbols, section, object, false, kinds, scratch.arena, &refusal)))
++        else if (plain && !taken)
+         {
+             result = import_relocations(link, &input->elf, &input->symbols, section, object, scratch.arena);
+         }
++        import_fixup_pass_resume(&pass);
+         scratch_end(scratch);
+     }
+     return result;
+diff --git a/src/buster/compiler/import.c b/src/buster/compiler/import.c
+index c9b3d140..0438a123 100644
+--- a/src/buster/compiler/import.c
++++ b/src/buster/compiler/import.c
+@@ -2842,96 +2842,185 @@ static __attribute__((noinline)) bool import_vector_relocations(Link* link, cons
+     return result;
+ }
+ 
+-// The relocation pass: each of the object's .rela sections, `sections`, in section order, until one is refused, which
+-// `refusal` then says. A section's entries become its atom's fixups in the table's columns, past its count
+-// (import_vector_fixups), when the section is as a compiler writes it: a table of Elf64_Rela entries of the object's
+-// symbol table, for a section whose atom has bytes and no fixups yet, with room in the tables for a fixup and a wide
+-// addend of every entry. Any other section, and one whose pass has an entry it can't take or a field out of order,
+-// is import_vector_relocations', which reads it again. Out of line, with what the object's sections share in locals:
+-// the passes before it don't share its registers, and no store between two sections makes it load them again.
++// What the relocation pass keeps of an object from one of its sections to the next, in its caller's locals: the
++// object's section headers and maps, the fixups' columns and their room, the tables a fixup is checked against, and
++// the fixups' counts, which the link's table has again after import_fixup_pass_end. No store between two sections makes
++// the pass load any of them again.
++typedef struct ImportFixupPass ImportFixupPass;
++struct ImportFixupPass
++{
++    LinkFixups* fixups;
++    const char* file;
++    const char* headers;
++    const AtomId* section_atoms;
++    const SymbolId* imported;
++    uint32_t* offsets;
++    SymbolId* targets;
++    int32_t* addends;
++    uint8_t* kinds;
++    int64_t* wide_addends;
++    const uint64_t* atom_sizes;
++    uint8_t* const* atom_bytes;
++    FixupId* fixup_begins;
++    uint32_t* fixup_counts;
++    uint32_t capacity;
++    uint32_t wide_capacity;
++    uint32_t section_count;
++    uint32_t symbol_section;
++    uint32_t symbol_count;
++    FixupId next;
++    uint32_t wide_next;
++};
++
++// The relocation pass of `object`'s sections, the file `elf`'s, whose symbol table is `symbols`, into the link's tables.
++static inline __attribute__((always_inline)) ImportFixupPass import_fixup_pass_begin(Link* link, const ImportElf* elf, const ImportSymbols* symbols, const ImportObject* object)
++{
++    LinkFixups* fixups = &link->fixups;
++    const ImportFixupPass result = {
++        .fixups = fixups,
++        .file = elf->bytes.pointer,
++        .headers = elf->bytes.pointer + elf->section_offset,
++        .section_atoms = object->section_atoms,
++        .imported = object->symbols,
++        .offsets = fixups->offset,
++        .targets = fixups->target,
++        .addends = fixups->addend,
++        .kinds = fixups->kind,
++        .wide_addends = fixups->wide_addends,
++        .atom_sizes = link->atoms.size,
++        .atom_bytes = link->atoms.bytes,
++        .fixup_begins = link->atoms.fixup_begin,
++        .fixup_counts = link->atoms.fixup_count,
++        .capacity = fixups->capacity,
++        .wide_capacity = fixups->wide_capacity,
++        .section_count = elf->section_count,
++        .symbol_section = symbols->section,
++        .symbol_count = symbols->count,
++        .next = fixups->count,
++        .wide_next = fixups->wide_count,
++    };
++    return result;
++}
++
++// Gives the link's table the pass's counts: before anything else reads them, and when the pass is over.
++static inline __attribute__((always_inline)) void import_fixup_pass_end(const ImportFixupPass* pass)
++{
++    pass->fixups->count = pass->next;
++    pass->fixups->wide_count = pass->wide_next;
++}
++
++// Takes the table's counts again, after something else added to them.
++static inline __attribute__((always_inline)) void import_fixup_pass_resume(ImportFixupPass* pass)
++{
++    pass->next = pass->fixups->count;
++    pass->wide_next = pass->fixups->wide_count;
++}
++
++// A section's `count` entries at `entries`, of a table the caller checked, as the fixups of its atom, straight into the
++// table's columns past the pass's count (import_vector_fixups), when the section is as a compiler writes it: its atom
++// has bytes and no fixups yet, the tables have room for a fixup and a wide addend of every entry, every entry is a
++// fixup or R_X86_64_NONE, and the fields are in offset order. Returns whether it took them; of a section it didn't,
++// which adds nothing, `unordered` says whether the fields being out of order is all that kept it.
++static inline __attribute__((always_inline)) bool import_fixup_pass_section(ImportFixupPass* pass, AtomId atom, const char* entries, uint64_t count, __m512i kinds, bool* unordered)
++{
++    bool taken = false;
++    *unordered = false;
++    if (count <= pass->capacity - pass->next && count <= pass->wide_capacity - pass->wide_next && pass->fixup_counts[atom] == 0 && pass->atom_bytes[atom] != 0)
++    {
++        const ImportFixupColumns columns = {
++            .offset = pass->offsets + pass->next,
++            .target = pass->targets + pass->next,
++            .addend = pass->addends + pass->next,
++            .kind = pass->kinds + pass->next,
++            .wide_addends = pass->wide_addends + pass->wide_next,
++            .wide_base = pass->wide_next,
++        };
++        const ImportVectorFixups stored = import_vector_fixups(&columns, entries, count, pass->atom_sizes[atom], pass->atom_bytes[atom], pass->imported, pass->symbol_count, 0, kinds);
++        taken = (stored.failed | stored.unordered | stored.missing) == 0;
++        *unordered = stored.failed == 0 && stored.unordered != 0;
++        if (taken && stored.added != 0)
++        {
++            pass->fixup_begins[atom] = pass->next;
++            pass->fixup_counts[atom] = stored.added;
++        }
++        pass->next += taken ? stored.added : 0;
++        pass->wide_next += taken ? stored.wide : 0;
++    }
++    return taken;
++}
++
++// One SHT_RELA section of the pass's object, `index`, as its atom's fixups: by import_fixup_pass_section when the section
++// is a table of Elf64_Rela entries of the object's symbol table and as a compiler writes it. Any other section, and one
++// whose pass has an entry it can't take or a field out of order, is import_vector_relocations', which reads it again
++// and says in `refusal` what it refuses. Returns whether the section was taken.
++static inline __attribute__((always_inline)) bool import_fixup_pass_relocations(ImportFixupPass* pass, Link* link, const ImportElf* elf, const ImportSymbols* symbols, uint32_t index,
++                                                                                const ImportObject* object, __m512i kinds, Arena* scratch, ImportResult* refusal)
++{
++    const char* header = pass->headers + (uint64_t)index * sizeof(Elf64_Shdr);
++    uint64_t entries_offset;
++    uint64_t entries_size;
++    uint64_t entry_size;
++    uint32_t linked;
++    uint32_t applied;
++    memcpy(&entries_offset, header + offsetof(Elf64_Shdr, sh_offset), sizeof(entries_offset));
++    memcpy(&entries_size, header + offsetof(Elf64_Shdr, sh_size), sizeof(entries_size));
++    memcpy(&entry_size, header + offsetof(Elf64_Shdr, sh_entsize), sizeof(entry_size));
++    memcpy(&linked, header + offsetof(Elf64_Shdr, sh_link), sizeof(linked));
++    memcpy(&applied, header + offsetof(Elf64_Shdr, sh_info), sizeof(applied));
++    const uint64_t count = entries_size / sizeof(Elf64_Rela);
++    // A table of the object's symbol table's, for one of its sections. The file holds its entries, as the object's
++    // checks found (import_elf): it is an SHT_RELA section, the only ones a caller lists.
++    const bool table = (entry_size == sizeof(Elf64_Rela) || entry_size == 0) && count * sizeof(Elf64_Rela) == entries_size && pass->symbol_section != 0 &&
++                       linked == pass->symbol_section && applied != SHN_UNDEF && applied < pass->section_count;
++    const AtomId atom = table ? pass->section_atoms[applied] : 0;
++    // A section without an atom, or without entries, has no fixups.
++    const bool empty = table && (atom == 0 || count == 0);
++    bool unordered = false;
++    bool result = empty || (table && import_fixup_pass_section(pass, atom, pass->file + entries_offset, count, kinds, &unordered));
++    if (!result)
++    {
++        import_fixup_pass_end(pass);
++        result = import_vector_relocations(link, elf, symbols, index, object, unordered, kinds, scratch, refusal);
++        import_fixup_pass_resume(pass);
++    }
++    return result;
++}
++
++// A relocation section's `entries`, which needn't be the file's, as the fixups of `atom`: by import_fixup_pass_section
++// when they are whole Elf64_Rela entries as a compiler writes them, and otherwise by
++// import_vector_relocation_entries, which reads them again and says in `refusal` what it refuses. Returns whether
++// they were taken.
++static inline __attribute__((always_inline)) bool import_fixup_pass_entries(ImportFixupPass* pass, Link* link, const ImportSymbols* symbols, const ImportObject* object, AtomId atom,
++                                                                            String8 entries, __m512i kinds, Arena* scratch, ImportResult* refusal)
++{
++    const uint64_t count = entries.length / sizeof(Elf64_Rela);
++    const bool table = count * sizeof(Elf64_Rela) == entries.length && entries.pointer != 0;
++    const bool empty = table && (atom == 0 || count == 0);
++    bool unordered = false;
++    bool result = empty || (table && import_fixup_pass_section(pass, atom, entries.pointer, count, kinds, &unordered));
++    if (!result)
++    {
++        import_fixup_pass_end(pass);
++        result = import_vector_relocation_entries(link, symbols, object, atom, entries, 0, unordered, kinds, scratch, refusal);
++        import_fixup_pass_resume(pass);
++    }
++    return result;
++}
++
++// The relocation pass: each of the object's .rela sections, `sections`, in section order
++// (import_fixup_pass_relocations), until one is refused, which `refusal` then says. Out of line: the passes before it
++// don't share its registers.
+ static __attribute__((noinline)) bool import_vector_relocation_sections(Link* link, const ImportElf* elf, const ImportSymbols* symbols, const uint32_t* sections, uint32_t section_count,
+                                                                         const ImportObject* object, Arena* scratch, ImportResult* refusal)
+ {
+-    LinkFixups* fixups = &link->fixups;
+     const __m512i kinds = import_kind_table();
+-    const char* file = elf->bytes.pointer;
+-    const char* headers = file + elf->section_offset;
+-    const uint32_t symbol_section = symbols->section;
+-    const uint32_t elf_sections = elf->section_count;
+-    const uint32_t symbol_count = symbols->count;
+-    const AtomId* section_atoms = object->section_atoms;
+-    const SymbolId* imported = object->symbols;
+-    uint32_t* const offsets = fixups->offset;
+-    SymbolId* const targets = fixups->target;
+-    int32_t* const addends = fixups->addend;
+-    uint8_t* const kind_column = fixups->kind;
+-    int64_t* const wide_addends = fixups->wide_addends;
+-    const uint32_t capacity = fixups->capacity;
+-    const uint32_t wide_capacity = fixups->wide_capacity;
+-    const uint64_t* atom_sizes = link->atoms.size;
+-    uint8_t* const* atom_bytes = link->atoms.bytes;
+-    FixupId* fixup_begins = link->atoms.fixup_begin;
+-    uint32_t* fixup_counts = link->atoms.fixup_count;
+-    // The table's counts, in locals between the sections that are out of the ordinary.
+-    FixupId next = fixups->count;
+-    uint32_t wide_next = fixups->wide_count;
++    ImportFixupPass pass = import_fixup_pass_begin(link, elf, symbols, object);
+     bool result = true;
+     for (uint32_t i = 0; result && i < section_count; i += 1)
+     {
+-        const uint32_t index = sections[i];
+-        const char* header = headers + (uint64_t)index * sizeof(Elf64_Shdr);
+-        uint64_t entries_offset;
+-        uint64_t entries_size;
+-        uint64_t entry_size;
+-        uint32_t linked;
+-        uint32_t applied;
+-        memcpy(&entries_offset, header + offsetof(Elf64_Shdr, sh_offset), sizeof(entries_offset));
+-        memcpy(&entries_size, header + offsetof(Elf64_Shdr, sh_size), sizeof(entries_size));
+-        memcpy(&entry_size, header + offsetof(Elf64_Shdr, sh_entsize), sizeof(entry_size));
+-        memcpy(&linked, header + offsetof(Elf64_Shdr, sh_link), sizeof(linked));
+-        memcpy(&applied, header + offsetof(Elf64_Shdr, sh_info), sizeof(applied));
+-        const uint64_t count = entries_size / sizeof(Elf64_Rela);
+-        // A table of the object's symbol table's, for one of its sections: the file holds its entries, as the section
+-        // pass checked, and it is no NOBITS section, which the pass lists none of.
+-        const bool table = (entry_size == sizeof(Elf64_Rela) || entry_size == 0) && count * sizeof(Elf64_Rela) == entries_size && symbol_section != 0 && linked == symbol_section &&
+-                           applied != SHN_UNDEF && applied < elf_sections;
+-        const AtomId atom = table ? section_atoms[applied] : 0;
+-        // A section without an atom, or without entries, has no fixups.
+-        const bool empty = table && (atom == 0 || count == 0);
+-        bool taken = false;
+-        bool unordered = false;
+-        if (table && !empty && count <= capacity - next && count <= wide_capacity - wide_next && fixup_counts[atom] == 0 && atom_bytes[atom] != 0)
+-        {
+-            const ImportFixupColumns columns = {
+-                .offset = offsets + next,
+-                .target = targets + next,
+-                .addend = addends + next,
+-                .kind = kind_column + next,
+-                .wide_addends = wide_addends + wide_next,
+-                .wide_base = wide_next,
+-            };
+-            const ImportVectorFixups pass = import_vector_fixups(&columns, file + entries_offset, count, atom_sizes[atom], atom_bytes[atom], imported, symbol_count, 0, kinds);
+-            taken = (pass.failed | pass.unordered | pass.missing) == 0;
+-            unordered = pass.failed == 0 && pass.unordered != 0;
+-            if (taken && pass.added != 0)
+-            {
+-                fixup_begins[atom] = next;
+-                fixup_counts[atom] = pass.added;
+-            }
+-            next += taken ? pass.added : 0;
+-            wide_next += taken ? pass.wide : 0;
+-        }
+-        if (!taken && !empty)
+-        {
+-            fixups->count = next;
+-            fixups->wide_count = wide_next;
+-            result = import_vector_relocations(link, elf, symbols, index, object, unordered, kinds, scratch, refusal);
+-            next = fixups->count;
+-            wide_next = fixups->wide_count;
+-        }
++        result = import_fixup_pass_relocations(&pass, link, elf, symbols, sections[i], object, kinds, scratch, refusal);
+     }
+-    fixups->count = next;
+-    fixups->wide_count = wide_next;
++    import_fixup_pass_end(&pass);
+     return result;
+ }
+ 

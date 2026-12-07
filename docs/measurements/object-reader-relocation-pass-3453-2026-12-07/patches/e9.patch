@@ -1,0 +1,81 @@
+diff --git a/src/buster/compiler/import.c b/src/buster/compiler/import.c
+index 56709303..af13eb6d 100644
+--- a/src/buster/compiler/import.c
++++ b/src/buster/compiler/import.c
+@@ -2380,24 +2380,6 @@ struct ImportVectorFixups
+     uint32_t missing;
+ };
+ 
+-// A batch's fixups of a GOT kind, the lanes `got` of the entries at `records`, of which the lanes `present` are
+-// fixups, the batch's first being fixup `added` of the pass: each one's kind by its instruction (import_got_kind), read
+-// from the atom's bytes, with its offset and addend from its entry rather than from the columns the batch has just
+-// stored, a load of which would wait for the store ("The object reader" in docs/commands/import.md). A compiler's
+-// object has a few in a hundred fixups. Every field is within the atom: the caller's batch failed nothing.
+-static void import_vector_got_kinds(uint8_t* kinds_column, const char* records, uint32_t got, uint32_t present, uint32_t added, const uint8_t* atom_bytes)
+-{
+-    for (uint32_t lanes = got; lanes != 0; lanes &= lanes - 1)
+-    {
+-        const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+-        Elf64_Rela relocation;
+-        memcpy(&relocation, records + lane * sizeof(Elf64_Rela), sizeof(relocation));
+-        const uint8_t kind = ELF64_R_TYPE(relocation.r_info) == object_relocation_types[BUSTER_LINK_FIXUP_CALL_GOT] ? BUSTER_LINK_FIXUP_CALL_GOT : BUSTER_LINK_FIXUP_LOAD_GOT;
+-        const uint8_t wide = relocation.r_addend == (int32_t)relocation.r_addend ? 0 : BUSTER_LINK_FIXUP_WIDE;
+-        kinds_column[added + (uint32_t)__builtin_popcount(present & ((1u << lane) - 1))] = (uint8_t)(import_got_kind(kind, atom_bytes, relocation.r_offset, relocation.r_addend) | wide);
+-    }
+-}
+-
+ // The batches of the relocation pass over `count` entries at `records`, the section's or their sorted copy: each entry
+ // but R_X86_64_NONE's stored as a fixup in `columns`, with its symbol's record in `imported` as its target and a GOT
+ // kind's instruction checked in the atom's bytes (`atom_bytes`, or 0), until a batch has an entry that can't be one or
+@@ -2448,11 +2430,28 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
+         // Each target, its symbol's record: one gather a batch, by the index in its entry.
+         const __m256i target = _mm512_mask_i64gather_epi32(_mm256_setzero_si256(), named, symbol, imported, sizeof(SymbolId));
+         result.missing |= _mm256_mask_testn_epi32_mask(named, target, target);
++        // A GOT kind's fixup is one only where its instruction is one a linker may rewrite (import_got_kind), which the
++        // atom's bytes before its field say: a load or two a fixup, at the offset in its entry. The others read the
++        // slot as GOTPCREL does.
++        const uint32_t got = _mm512_mask_test_epi64_mask(kept, entry, _mm512_set1_epi64(BUSTER_IMPORT_KIND_GOT));
++        uint32_t plain = 0;
++        if (result.failed == 0)
++        {
++            for (uint32_t lanes = got; lanes != 0; lanes &= lanes - 1)
++            {
++                const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
++                Elf64_Rela relocation;
++                memcpy(&relocation, batch + lane * sizeof(Elf64_Rela), sizeof(relocation));
++                const uint8_t named_kind = ELF64_R_TYPE(relocation.r_info) == object_relocation_types[BUSTER_LINK_FIXUP_CALL_GOT] ? BUSTER_LINK_FIXUP_CALL_GOT : BUSTER_LINK_FIXUP_LOAD_GOT;
++                plain |= (uint32_t)(import_got_kind(named_kind, atom_bytes, relocation.r_offset, relocation.r_addend) == BUSTER_LINK_FIXUP_GOTPCREL) << lane;
++            }
++        }
++        const __m512i fixup_kind = _mm512_mask_blend_epi64((__mmask8)plain, kind, _mm512_set1_epi64(BUSTER_LINK_FIXUP_GOTPCREL));
+         // Most batches have neither R_X86_64_NONE entries, which the compression drops, nor wide addends.
+         __m512i fields = offset;
+         __m512i ends = end;
+         __m512i addends = words[2];
+-        __m512i kept_kinds = kind;
++        __m512i kept_kinds = fixup_kind;
+         __m256i kept_targets = target;
+         __m512i batch_end = end;
+         if (fixup_count != n)
+@@ -2460,7 +2459,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
+             fields = _mm512_maskz_compress_epi64(kept, offset);
+             ends = _mm512_maskz_compress_epi64(kept, end);
+             addends = _mm512_maskz_compress_epi64(kept, words[2]);
+-            kept_kinds = _mm512_maskz_compress_epi64(kept, kind);
++            kept_kinds = _mm512_maskz_compress_epi64(kept, fixup_kind);
+             kept_targets = _mm256_maskz_compress_epi32(kept, target);
+             // The last fixup's end, in the last lane: the last batch's still, of a batch without a fixup.
+             batch_end = _mm512_mask_permutexvar_epi64(last_end, fixup_count != 0 ? 0xff : 0, _mm512_set1_epi64((long long)fixup_count - 1), ends);
+@@ -2488,12 +2487,6 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
+         _mm256_mask_storeu_epi32(targets + result.added, stored, kept_targets);
+         _mm256_mask_storeu_epi32(addend_column + result.added, stored, _mm512_cvtepi64_epi32(field_addends));
+         _mm_mask_storeu_epi8(kinds_column + result.added, stored, _mm512_cvtepi64_epi8(kind_bytes));
+-        // The GOT kinds' instructions, where the batch has one and every field is within the atom.
+-        const uint32_t got = _mm512_mask_test_epi64_mask(kept, entry, _mm512_set1_epi64(BUSTER_IMPORT_KIND_GOT));
+-        if (got != 0 && result.failed == 0)
+-        {
+-            import_vector_got_kinds(kinds_column, batch, got, present, result.added, atom_bytes);
+-        }
+         result.added += fixup_count;
+     }
+     return result;
