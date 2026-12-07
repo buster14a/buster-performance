@@ -146,6 +146,33 @@ the exports' index) run no code the change touches and are within 1.1%, but for 
 at its print's resolution (0.10 once), and `table: build` (1.07 to 1.12), which is the benchmark's own
 open-addressing table, the index's comparison, with the same 17.13 instructions an export on both sides.
 
+## The gate of the pull request's head against current main (`gates/g4.txt`, `gates/g5.txt`)
+
+The pull request ([buster14a/buster#4462](https://github.com/buster14a/buster/pull/4462)) is the reader rebased onto
+main `a6babab2`, head `3af5630b`. Main did not change `import.c` between `6cf2b93f` and `a6babab2`. `m1` is main
+`a6babab2` with `patches/ob2.patch`, `h1` the head; three rounds, five placements (`gates/g4.txt`: times, cycles,
+instructions; the compilers' hashes and every log in `logs-g4-g5.tar.xz`).
+
+| Row | time | cycles | instructions |
+|---|---|---|---|
+| program, 64 objects | 0.956-0.967 | 0.957-0.967 | 0.862 |
+| function sections | 0.874-0.882 | 0.874-0.884 | 0.839 |
+| many sections | 0.788-0.795 | 0.788-0.794 | 0.784 |
+| runtime objects, 307 | 0.959-0.973 | 0.959-0.973 | 0.960 |
+| static runtime objects, 2,627 | 0.980-0.993 | 0.979-0.991 | 0.973 |
+| `runtime_import`, end to end | 0.999-1.006 | 0.989-1.006 | 0.989 |
+| `runtime_import_static`, end to end | 0.989-1.008 | 0.997-1.017 | 0.994 |
+| `runtime_import_static_pie`, end to end | 0.998-1.009 | 0.994-1.011 | 0.994 |
+
+The reader's rows agree with `g3`. One row that runs none of the changed code moved in this build: `import_library`
+of `libc.so.6`, 11.29 to 11.40 µs against 11.00 to 11.08 (1.024 to 1.034), with the same 82.22 instructions a name on
+both sides. The same row was 1.000 to 1.005 in `g3`, 1.009 to 1.021 in `g2` and 1.005 to 1.019 in `g1`, three other
+builds with the library reader's code unchanged: where the build places that code decides it. The five placements
+don't vary it, since they move the benchmark's unit by multiples of 64 bytes. `gates/g5.txt` has the row for `h1`
+with the unit's code 16, 32 and 48 bytes later (two rounds, `m1` as built beside each): 11.19, 11.32 to 11.35 and
+11.24 to 11.29 µs against `m1`'s 10.88 to 11.20, so the alignment within a line moves it by up to 1.8% and the rest is
+elsewhere in the placement. It is 0.3 µs of a link that imports `libc.so.6`.
+
 ## The foreign linker's relocation phase (`link/`)
 
 `foreign_link_relocations` reads its objects' relocation sections with the reader's pass, so the reader's change is
@@ -168,6 +195,8 @@ state in `ImportFixupPass` the foreign linker's loop over an object's sections k
 13% faster than main's.
 
 ## Files
+
+- `gates/g4.txt`, `gates/g5.txt`, `logs-g4-g5.tar.xz`: the pull request's head against main `a6babab2`.
 
 - `gates/`: `scripts/gatesum.py`'s tables of every gate, and the compilers' SHA-256. `link/`: `linksum.py`'s.
 - `logs.tar.xz`: the gates' and the link checks' logs as `benchpress` wrote them (`gate-NAME/COMPILER-ROUND.log`,
