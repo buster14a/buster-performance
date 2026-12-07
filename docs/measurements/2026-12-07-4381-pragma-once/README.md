@@ -2,8 +2,8 @@
 
 Issue: buster14a/buster#4381. Build: `./build.sh --config Release` on the 9700X (`benchpress`), base = `origin/main`
 (`ed4b2de1c`), fix = this change's branch. Measure: `perf stat -x, -e cycles:u` on `build/compiler -c -w unit.c -o unit.o`
-(`--no-tape` for the last row), median of 3 runs, user cycles. Units: `measure.sh` (the run) and `unit generator` as
-described in the issue (`po/p<i>.h`: `#pragma once` + one `extern`; guarded: the same with `#ifndef`), 1,000 / 4,000 /
+(`--no-tape` for the last row), median of 3 runs, user cycles. Units: `gen.py` (the generator), `measure.sh` (the run). The base was the worktree commit `ed4b2de1c` (main at the time);
+headers: `po/p<i>.h` with `#pragma once` + one `extern`, or guarded with `#ifndef`; 1,000 / 4,000 /
 16,000 headers each included once; the "few" unit has 4 `#pragma once` headers, 2,000 guarded headers, and the 4 again.
 
 Object files of base and fix are byte-identical for every unit (`measure-run.log`, "same object" lines).
