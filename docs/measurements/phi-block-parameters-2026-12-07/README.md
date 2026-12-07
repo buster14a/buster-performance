@@ -1,7 +1,9 @@
 # Phis or block parameters: the joins of three corpora, and how the compiler reads them (2026-12-07)
 
 Evidence for the evaluation the owner asked for on 2026-12-07 ("evaluate using block parameters instead of phis, or
-using the best of both worlds in each context"); the design issue in buster links here and has the conclusions.
+using the best of both worlds in each context"). The conclusions are in
+[buster#4409](https://github.com/buster14a/buster/issues/4409); the conversion section 2 times is
+[buster#4408](https://github.com/buster14a/buster/issues/4408)'s subject.
 
 **Nothing in this record is a 9700X measurement.** The censuses are counts of the compiler's IR. The one set of times
 (`scale/`) is wall time in a cloud container, kept for its growth with N and for the function its samples name, not
