@@ -27,7 +27,7 @@ round, rounds `old new old new`, every case running `true`, in one hold of the 9
 
 About 4.06 s saved per case, about 317 s of a 78-case campaign. Raw: `results/hashbench.txt`.
 
-## 2. c077's count (in progress)
+## 2. c077's count: +1.22% over 6 December's merges, then -5.92%
 
 c077 holds the median user instructions of three `-c` compiles of the frozen `sqlite3.c` to
 `tools/ci/compile-instructions.txt` (174,222,426, band 0.5%). On 7 December it read 176,404,946 (+1.253%).
@@ -35,9 +35,31 @@ c077 holds the median user instructions of three `-c` compiles of the frozen `sq
 The compilers were built in a cloud session (4 vCPUs) with `tools/ci/zen5-bundle.sh`'s settings
 (`BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0 BUSTER_PGO=0 BUSTER_RELEASE_PARTS=0`,
 CI's pinned LLVM 23.1.4; `scripts/buildall.sh`), copied to benchpress (`scripts/shipbins.sh`, SHA-256 checked) and
-counted there by c077's own command, all in one hold (`scripts/count.sh`). The first round (`results/counts-round1.txt`,
-an earlier `count.sh` whose `tail -6` dropped `3694fe9b`'s count line) shows that these builds reproduce the nightly:
-`8abd0cf9` read 176,342,100 (+1.217%), 0.04% from the nightly's 176,404,946.
+counted there by c077's own command, every binary present in one hold a round (`scripts/count.sh`). `results/counts.txt`
+has the three rounds, each after the lock's waiting line and the host's load. The first round's `count.sh` kept only
+its last six lines a binary and lost `3694fe9b`'s count; the second and third count every binary.
+
+| Main merge | Merges in the span | Round 1 | Round 2 | Round 3 | Move |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `3694fe9b` | #4315 | | 174,215,706 | 174,215,716 | |
+| `11c69266` | #4241 | | 174,216,306 | 174,216,279 | 0.000% |
+| `d050ae36` | #4274, #4318, #4320, #4322 | | 174,216,482 | 174,216,494 | 0.000% |
+| `e2084eab` | #4269 | | 174,216,502 | 174,216,527 | 0.000% |
+| `9d6a8145` | #4284 | | 174,216,570 | 174,216,588 | 0.000% |
+| `b0b2a669` | #4323 (IR inlining), #4286 (`__builtin_constant_p`) | | 174,257,901 | 174,257,936 | +0.024% |
+| `61a04307` | #4324 | | 174,257,906 | 174,257,914 | 0.000% |
+| `16319d60` | #4319 (six preprocessor, tape and linker fixes) | | 175,544,135 | 175,544,162 | +0.738% |
+| `8ad62582` | #4321 (documents), #4326 (`debug_benchmark.c`), #4261 (the cleanup attribute and four builtin families on the tape path) | | 175,733,007 | 175,733,064 | +0.108% |
+| `910df520` | #4309 (tape: leave for #4109's warnings) | | | 176,340,872 | +0.346% |
+| `8abd0cf9` | #4335, #4341; the nightly's main | 176,342,100 | 176,340,875 | 176,340,873 | 0.000% |
+| `9af35bd99` | twenty merges, #4354 (#3743's single-core redesign of the tape path) among them | | | 165,906,367 | -5.917% |
+
+Rounds agree within 0.001%, and these builds read 0.04% under the nightly's own 176,404,946 at `8abd0cf9`. #4321
+changes only documents and #4326 only the debug benchmark, so `8ad62582`'s move is #4261's; #4323 changes IR inlining,
+which no `-c` compile of c077's runs, but it was not built apart from #4286. The moves are correctness fixes and coverage
+on the tape path; none of their pull requests' runs reaches the 9700X, so none stated a count. `scripts/` has no step
+that wrote the new count: buster's PR that states 165,906,367 (or main's count when it merges) says so with these moves
+attributed, as c3a219632 did on 6 December.
 
 ## 3. Why compiler and frontend ran slow
 
@@ -59,9 +81,25 @@ it page cache; swap full (8 of 8 GB); five free 2 MB blocks and no 4 MB ones in 
 compaction before it falls back to base pages. The lock was held by no session during the compiler block (each job's
 log has its hook's lines); the governor of CPU 2 is `performance` from boot (`bq-h1-cpu2-quiet`).
 
-`scripts/memcheck.sh` reruns c061's sqlite3.c row with `perf stat`'s user and kernel cycles and the kernel's counters
-around each run (no change to the host). Its first round (`results/memcheck-round1-no-time.txt`) printed nothing: the
-script ran `/usr/bin/time`, which benchpress doesn't have. The second round is pending.
+`scripts/memcheck.sh` reruns c061's sqlite3.c row (`8abd0cf9`'s compiler, `--only direct`, nine passes) five times
+on CPU 2 with `perf stat`'s user and kernel cycles and the kernel's compaction counters and `/proc/buddyinfo` around each
+run (no change to the host). Its first round (the top of `results/memcheck.txt`) printed nothing: the script ran
+`/usr/bin/time`, which benchpress doesn't have. The second round:
+
+| Run | Free 2 MB / 4 MB blocks before | `compact_stall` during | Task clock (ms) | Kernel cycles | Row's median (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | 1 / 0 | 1,024 | 3,016 | 4.58 G | 68.08 |
+| 2 | 97 / 7 | 602 | 3,046 | 4.57 G | 68.87 |
+| 3 | 205 / 17 | 2 | 2,583 | 2.10 G | 68.58 |
+| 4 | 214 / 17 | 1 | 2,589 | 2.09 G | 68.58 |
+| 5 | 217 / 16 | 1 | 2,582 | 2.10 G | 68.55 |
+
+Every run did the same user work (12.1 to 12.3 G user cycles, 26.85 to 27.32 G user instructions). The two runs that
+found fragmented memory stalled in compaction 1,624 times between them and spent 2.5 G more kernel cycles each, 17% more
+task clock; the compaction they forced left the next runs enough free 2 MB blocks. Their stalls fell outside the row's
+timed passes, so the row read about 68.5 ms in all five, against 340 ms that night: this reproduces the mechanism, not
+the night's size, which depends on how memory stood at 02:00. That the night's lost time is the kernel's rather than the
+code's is what `results/c061-clock.txt` shows.
 
 ## Sources
 
