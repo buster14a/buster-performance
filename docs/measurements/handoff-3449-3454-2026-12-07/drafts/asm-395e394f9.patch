@@ -1,0 +1,354 @@
+diff --git a/docs/ir-value-numbering.md b/docs/ir-value-numbering.md
+index dbbd02c31..49e9e33ba 100644
+--- a/docs/ir-value-numbering.md
++++ b/docs/ir-value-numbering.md
+@@ -25,8 +25,8 @@ dependences are numbered once each in dependency order ("Acyclic numbering"
+ below). The values that reach a cycle start from opcode, type, flags and
+ metadata classes and are repeatedly partitioned by the classes of their
+ operands. An old class is part of the next key, so refinement only splits.
+-Refinement ends when no class splits. After `sweep_limit` rounds (64 by default), comparison sorting completes the same fixed point; a limit never authorizes an unfinished
+-optimistic substitution. `IrGvnOptions.complete` refines every instruction in
++Refinement ends when no class splits, however many rounds that takes: no limit
++authorizes an unfinished optimistic substitution. `IrGvnOptions.complete` refines every instruction in
+ those rounds instead, as the pass did before the acyclic numbering: it is that
+ numbering's exact oracle.
+ 
+@@ -118,7 +118,12 @@ would be needed, it abandons the partial grouping and runs the original stable
+ comparison sort on the same keys. The sort initializes its own index order and
+ overwrites every tentative class. This bounds hostile collisions by a linear
+ probe prefix plus the original `O(n log n)` key-comparison bound. The budget is
+-a worst-case work guard, not a measured performance crossover. After the sweep limit, the solver hashes the keys in SIMD batches and groups by sorting.
++a worst-case work guard, not a measured performance crossover, and it is the
++sort's one caller. Until #3449 a round past the 64th (`sweep_limit`) was
++grouped by the sort too, whatever its keys. No function of sqlite3.c, Lua or
++musl reaches such a round; on fixtures that do, the table groups them in
++SWEEP_RATIO of the sort's time at every size on the 9700X
++([record](SWEEP_RECORD)), so every round takes the table.
+ 
+ Neither grouping path changes the old class column before the new partition
+ is complete. Numbering classes in first-occurrence order instead of sorted-key
+@@ -133,9 +138,8 @@ Complete refinement checks the class count and partition.
+ `rounds` the refinement rounds of the rest, their static round included (zero
+ when nothing reaches a cycle). `partition_probes` counts the bounded lookup
+ comparisons of both. `partition_sort_fallbacks` counts collision-budget
+-completions, separately from the existing sweep-limit `fallback` flag. A forced
+-sorted round is not a collision fallback. These counters describe work, not
+-elapsed time or generated program performance.
++completions. These counters describe work, not elapsed time or generated
++program performance.
+ 
+ The partition solver visits blocks in dominator preorder. Each dense class stores
+ its representative and the preorder position at which that representative's
+diff --git a/src/buster/compiler/ir_optimize_gvn.c b/src/buster/compiler/ir_optimize_gvn.c
+index 934c3e07f..f53341fa8 100644
+--- a/src/buster/compiler/ir_optimize_gvn.c
++++ b/src/buster/compiler/ir_optimize_gvn.c
+@@ -17,7 +17,6 @@
+ typedef struct IrGvnOptions IrGvnOptions;
+ struct IrGvnOptions
+ {
+-    uint32_t sweep_limit;
+     // Key comparisons a grouping may make per instruction before it completes another way. Tests lower it.
+     uint32_t probes;
+     // Refine every instruction in synchronous rounds instead of numbering the acyclic ones first: the exact oracle
+@@ -69,7 +68,6 @@ struct IrGvnResult
+     uint64_t partition_probes;
+     uint64_t partition_sort_fallbacks;
+     uint64_t scratch_bytes;
+-    bool fallback;
+ };
+ 
+ typedef struct IrGvnPayload IrGvnPayload;
+@@ -132,7 +130,6 @@ struct IrGvnWork
+ static __attribute__((unused)) IrGvnOptions ir_gvn_options(void)
+ {
+     const IrGvnOptions options = {
+-        .sweep_limit = 64,
+         .probes = BUSTER_IR_GVN_PROBES_PER_INSTRUCTION,
+     };
+     return options;
+@@ -566,13 +563,16 @@ static uint32_t ir_gvn_partition_sorted(IrGvnWork* work, uint32_t count, bool in
+ // They run from base + 1, so they never collide with the classes the acyclic numbering already published.
+ //
+ // Stop after a linear probe budget and restart the unchanged comparison sort on the already materialized keys.
+-// This bounds a hostile all-collision round by O(n log n) key comparisons instead of quadratic probing. The table
+-// probes use scalar indexed loads, not gathers; the preceding eight-lane SIMD key hashing stays unchanged.
+-static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool initial, bool sorted, uint32_t base)
++// This bounds a hostile all-collision round by O(n log n) key comparisons instead of quadratic probing, and it is the
++// sort's one caller: a round past the 64th went to it too until #3449 measured the table at 0.2 to 0.9 of the sort's
++// time on such rounds at every size. The table probes use scalar indexed loads, not gathers; the preceding eight-lane
++// SIMD key hashing stays unchanged.
++static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool initial, uint32_t base)
+ {
+     const uint32_t* members = work->members;
+     uint32_t classes = 0;
+-    if (!sorted && count != 0)
++    bool sorted = false;
++    if (count != 0)
+     {
+         uint32_t buckets = 1;
+         while (buckets <= count / 2)
+@@ -619,7 +619,7 @@ static uint32_t ir_gvn_partition_group(IrGvnWork* work, uint32_t count, bool ini
+     return classes;
+ }
+ 
+-static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial, bool sorted, uint32_t base)
++static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial, uint32_t base)
+ {
+     if (work->relative_keys)
+     {
+@@ -629,7 +629,7 @@ static uint32_t ir_gvn_partition(IrGvnWork* work, uint32_t count, bool initial,
+     {
+         ir_gvn_keys(work, count, initial);
+     }
+-    const uint32_t classes = ir_gvn_partition_group(work, count, initial, sorted, base);
++    const uint32_t classes = ir_gvn_partition_group(work, count, initial, base);
+     for (uint32_t position = 0; position < count; position += 1)
+     {
+         work->classes[work->members[position]] = work->next_classes[position];
+@@ -677,13 +677,14 @@ static uint32_t ir_gvn_freeze_singletons(IrGvnWork* work, uint32_t* count, uint3
+ }
+ 
+ // Refine the first count members from their static keys to the coarsest partition stable under operand classes. An
+-// operand outside the members keeps its published class throughout. After sweep_limit rounds, comparison sorting completes the same fixed point.
+-static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, uint32_t sweep_limit, bool compact)
++// operand outside the members keeps its published class throughout. The rounds are as many as the longest chain of
++// members the keys can't tell apart, and every one groups by the table.
++static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, bool compact)
+ {
+     const uint32_t first_base = base;
+     // Every pending member still has class zero. A numbered operand has a permanent nonzero class, so
+     // it can distinguish the initial groups immediately, including phi inputs in predecessor order.
+-    uint32_t classes = ir_gvn_partition(work, count, base == 0, false, base);
++    uint32_t classes = ir_gvn_partition(work, count, base == 0, base);
+     bool changed = base == 0 || classes < count;
+     work->relative_keys = compact;
+     while (changed)
+@@ -694,11 +695,9 @@ static uint32_t ir_gvn_refine(IrGvnWork* work, uint32_t count, uint32_t base, ui
+             base += frozen;
+             classes -= frozen;
+         }
+-        const bool fallback = work->statistics.rounds > sweep_limit;
+-        const uint32_t refined = ir_gvn_partition(work, count, false, fallback, base);
++        const uint32_t refined = ir_gvn_partition(work, count, false, base);
+         changed = refined != classes && (first_base == 0 || refined < count);
+         classes = refined;
+-        work->statistics.fallback = work->statistics.fallback || fallback;
+     }
+     work->relative_keys = false;
+     return (base - first_base) + classes;
+@@ -1338,7 +1337,7 @@ static IrError ir_gvn_solve(IrGvnWork* work, IrGvnOptions options)
+     {
+         work->statistics.acyclic = 0;
+     }
+-    work->statistics.classes = numbered + (count != 0 ? ir_gvn_refine(work, count, numbered, options.sweep_limit, !options.complete) : 0);
++    work->statistics.classes = numbered + (count != 0 ? ir_gvn_refine(work, count, numbered, !options.complete) : 0);
+     return IR_OK;
+ }
+ 
+diff --git a/src/buster/compiler/ir_optimize_gvn_test.c b/src/buster/compiler/ir_optimize_gvn_test.c
+index 846a91b0e..e6fc8af52 100644
+--- a/src/buster/compiler/ir_optimize_gvn_test.c
++++ b/src/buster/compiler/ir_optimize_gvn_test.c
+@@ -236,10 +236,11 @@ static void ir_gvn_test_compare(IrOptimizeTest* test, const IrFunction* f, Arena
+         const IrCheck cc = ir_optimize_gvn(f, reference, scratch, options, &complete);
+         ir_optimize_test_expect(test, cc.error == IR_OK && complete.acyclic == 0 && complete.classes == a.classes && complete.scratch_bytes == a.scratch_bytes && ir_optimize_test_equal(&a.function, &complete.function), "GVN acyclic numbering matches complete refinement");
+         arena_pop_to(reference, sm);
+-        options.sweep_limit = 0;
++        // Complete refinement with no probe budget: every round that meets an occupied bucket is grouped by the sort.
++        options.probes = 0;
+         IrGvnResult fallback = { 0 };
+         const IrCheck fc = ir_optimize_gvn(f, reference, scratch, options, &fallback);
+-        ir_optimize_test_expect(test, fc.error == IR_OK && fallback.fallback && fallback.classes == complete.classes && fallback.rounds == complete.rounds && fallback.scratch_bytes == complete.scratch_bytes && ir_optimize_test_equal(&complete.function, &fallback.function), "GVN forced sorted refinement completion is exact");
++        ir_optimize_test_expect(test, fc.error == IR_OK && fallback.partition_probes == 0 && fallback.classes == complete.classes && fallback.rounds == complete.rounds && fallback.scratch_bytes == complete.scratch_bytes && ir_optimize_test_equal(&complete.function, &fallback.function), "GVN sorted refinement completion is exact");
+         // With no probe budget the acyclic numbering gives up at its first occupied bucket and every grouping at its
+         // first comparison; complete refinement with sorted grouping still reaches the same partition.
+         arena_pop_to(reference, sm);
+@@ -388,7 +389,7 @@ static void ir_gvn_test_partitions(IrOptimizeTest* test)
+                     }
+                     work.hashes[i] = kind >= 2 ? 0 : ir_gvn_mix(BUSTER_IR_GVN_HASH_BASIS, key);
+                 }
+-                const uint32_t classes = ir_gvn_partition_group(&work, n, initial != 0, false, base);
++                const uint32_t classes = ir_gvn_partition_group(&work, n, initial != 0, base);
+                 if (n != 0)
+                 {
+                     memcpy(grouped, work.next_classes, (uint64_t)n * sizeof(uint32_t));
+@@ -396,7 +397,7 @@ static void ir_gvn_test_partitions(IrOptimizeTest* test)
+                 ir_optimize_test_expect(test, work.statistics.partition_probes <= (uint64_t)n * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION, "GVN partition probing obeys its linear budget");
+                 const bool crowded = kind == 2 && n > 2 * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION + 1;
+                 ir_optimize_test_expect(test, work.statistics.partition_sort_fallbacks == crowded, "GVN distinct full-hash collisions take bounded sort completion; duplicate classes do not");
+-                const uint32_t sorted = ir_gvn_partition_group(&work, n, initial != 0, true, base);
++                const uint32_t sorted = ir_gvn_partition_sorted(&work, n, initial != 0, base);
+                 ir_optimize_test_expect(test, classes == sorted, "GVN grouped and sorted partition counts agree");
+                 for (uint32_t i = 0; i < n; i += 1)
+                 {
+@@ -434,7 +435,7 @@ static void ir_gvn_test_large_partition(IrOptimizeTest* test, Arena* input, Aren
+         ir_gvn_test_compare(test, &f, vector, reference, scratch, 1024, false, false);
+         IrGvnResult result = { 0 };
+         const IrCheck check = ir_optimize_gvn(&f, vector, scratch, ir_gvn_options(), &result);
+-        ir_optimize_test_expect(test, check.error == IR_OK && result.partition_sort_fallbacks == 0 && !result.fallback, "GVN ordinary large DAG needs no comparison-sort completion");
++        ir_optimize_test_expect(test, check.error == IR_OK && result.partition_sort_fallbacks == 0, "GVN ordinary large DAG needs no comparison-sort completion");
+         ir_optimize_test_expect(test, check.error == IR_OK && result.acyclic == f.instruction_count && result.rounds == 0 && result.partition_probes <= (uint64_t)f.instruction_count * BUSTER_IR_GVN_PROBES_PER_INSTRUCTION, "GVN numbers a large DAG once, within one linear probe budget");
+         IrGvnOptions options = ir_gvn_options();
+         options.complete = true;
+@@ -1092,8 +1093,160 @@ static void ir_gvn_test_widths(IrOptimizeTest* test)
+     arena_release(&scratch);
+ }
+ 
++// Throwaway gate for #3449: refinement rounds grouped by hashing against the comparison sort the sweep limit selects.
++static bool ir_gvn_gate_chains(Arena* arena, IrFunction* f, uint32_t length, uint32_t width)
++{
++    const IrSizes sizes = { .instruction_count = length * width + 4, .block_count = 1, .constant_count = 1, .parameter_count = 1 };
++    const bool created = ir_create(arena, &sizes, f) == IR_OK;
++    if (created)
++    {
++        f->result_type = IR_I64;
++        f->parameter_types[0] = IR_I64;
++        f->block_offsets[1] = f->instruction_count;
++        f->constants[0].low = 3;
++        ir_optimize_test_instruction(f, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, 1, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        for (uint32_t link = 0; link < length; link += 1)
++        {
++            for (uint32_t chain = 0; chain < width; chain += 1)
++            {
++                const uint32_t i = 2 + link * width + chain;
++                ir_optimize_test_instruction(f, i, IR_ADD, IR_I64, link == 0 ? 0 : i - width, 1, BUSTER_IR_NONE);
++            }
++        }
++        const uint32_t last = 2 + (length - 1) * width;
++        ir_optimize_test_instruction(f, length * width + 2, IR_SUB, IR_I64, last, last + 1, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, length * width + 3, IR_RET, IR_VOID, length * width + 2, BUSTER_IR_NONE, BUSTER_IR_NONE);
++    }
++    return created;
++}
++
++// A loop of `width` equal recurrences, each a phi and a chain of `length` additions: every value reaches the cycle, so
++// the production pass refines them, one link a round.
++static bool ir_gvn_gate_loop(Arena* arena, IrFunction* f, uint32_t length, uint32_t width)
++{
++    const uint32_t body = 6 + width;
++    const uint32_t exit = body + length * width + 1;
++    const IrSizes sizes = { .instruction_count = exit + 2, .block_count = 4, .constant_count = 2, .parameter_count = 1, .extra_count = width * 4 };
++    const bool created = ir_create(arena, &sizes, f) == IR_OK;
++    if (created)
++    {
++        f->result_type = IR_I64;
++        f->parameter_types[0] = IR_I64;
++        f->block_offsets[1] = 4;
++        f->block_offsets[2] = body;
++        f->block_offsets[3] = exit;
++        f->block_offsets[4] = exit + 2;
++        f->constants[0].low = 0;
++        f->constants[1].low = 3;
++        ir_optimize_test_instruction(f, 0, IR_PARAM, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, 1, IR_CONST, IR_I64, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, 2, IR_CONST, IR_I64, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, 3, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        for (uint32_t chain = 0; chain < width; chain += 1)
++        {
++            ir_optimize_test_instruction(f, 4 + chain, IR_PHI, IR_I64, chain * 4, 2, BUSTER_IR_NONE);
++            f->extra[chain * 4] = 0;
++            f->extra[chain * 4 + 1] = 1;
++            f->extra[chain * 4 + 2] = 2;
++            f->extra[chain * 4 + 3] = body + (length - 1) * width + chain;
++        }
++        ir_optimize_test_instruction(f, 4 + width, IR_ICMP, IR_I1, 4, 0, IR_ULT);
++        ir_optimize_test_instruction(f, 5 + width, IR_CBR, IR_VOID, 4 + width, 2, 3);
++        for (uint32_t link = 0; link < length; link += 1)
++        {
++            for (uint32_t chain = 0; chain < width; chain += 1)
++            {
++                const uint32_t i = body + link * width + chain;
++                ir_optimize_test_instruction(f, i, IR_ADD, IR_I64, link == 0 ? 4 + chain : i - width, 2, BUSTER_IR_NONE);
++            }
++        }
++        ir_optimize_test_instruction(f, exit - 1, IR_BR, IR_VOID, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, exit, IR_SUB, IR_I64, 4, 5, BUSTER_IR_NONE);
++        ir_optimize_test_instruction(f, exit + 1, IR_RET, IR_VOID, exit, BUSTER_IR_NONE, BUSTER_IR_NONE);
++    }
++    return created;
++}
++
++static int ir_gvn_gate_compare(const void* a, const void* b)
++{
++    const uint64_t left = *(const uint64_t*)a;
++    const uint64_t right = *(const uint64_t*)b;
++    return left < right ? -1 : left != right;
++}
++
++static int ir_gvn_gate_rounds(void)
++{
++    Arena input = arena_reserve(64ull << 20);
++    Arena output = arena_reserve(256ull << 20);
++    Arena scratch = arena_reserve(512ull << 20);
++    
++    static uint64_t samples[3][64];
++    int result = input.base != 0 && output.base != 0 && scratch.base != 0 ? 0 : 1;
++    printf("fixture width length instructions rounds sort_rounds classes removed ticks_sorted ticks_limit64 ticks_hashed\n");
++    for (uint32_t fixture = 0; result == 0 && fixture < 2; fixture += 1)
++    {
++        for (uint32_t width = 2; result == 0 && width <= 8; width *= 4)
++        {
++            for (uint32_t length = 1; result == 0 && length <= 2048; length *= 2)
++            {
++                IrFunction f = { 0 };
++                const bool created = fixture == 0 ? ir_gvn_gate_chains(&input, &f, length, width) : ir_gvn_gate_loop(&input, &f, length, width);
++                const uint32_t repeats = length >= 1024 ? 5 : length >= 256 ? 9 : 31;
++                uint64_t rounds[3] = { 0 };
++                uint64_t sorts[3] = { 0 };
++                uint32_t classes[3] = { 0 };
++                uint32_t removed[3] = { 0 };
++                result = created ? 0 : 1;
++                for (uint32_t repeat = 0; result == 0 && repeat < repeats + 2; repeat += 1)
++                {
++                    for (uint32_t turn = 0; result == 0 && turn < 3; turn += 1)
++                    {
++                        const uint32_t mode = (turn + repeat) % 3;
++                        IrGvnOptions options = ir_gvn_options();
++
++                        options.complete = fixture == 0;
++                        options.apply_only = fixture != 0;
++                        IrGvnResult run = { 0 };
++                        const uint64_t start = __rdtsc();
++                        const IrCheck check = ir_optimize_gvn(&f, &output, &scratch, options, &run);
++                        const uint64_t ticks = __rdtsc() - start;
++                        result = check.error == IR_OK ? 0 : 1;
++                        if (repeat >= 2)
++                        {
++                            samples[mode][repeat - 2] = ticks;
++                        }
++                        rounds[mode] = run.rounds;
++                        sorts[mode] = run.partition_sort_fallbacks != 0;
++                        classes[mode] = run.classes;
++                        removed[mode] = run.removed;
++                        arena_pop_to(&output, 0);
++                    }
++                }
++                if (result == 0)
++                {
++                    result = classes[0] == classes[2] && classes[1] == classes[2] && removed[0] == removed[2] && removed[1] == removed[2] && rounds[0] == rounds[2] ? 0 : 1;
++                    for (uint32_t mode = 0; mode < 3; mode += 1)
++                    {
++                        qsort(samples[mode], repeats, sizeof(uint64_t), ir_gvn_gate_compare);
++                    }
++                    printf("%s %u %u %u %" PRIu64 " %" PRIu64 "%" PRIu64 "%" PRIu64 " %u %u %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", fixture == 0 ? "chains-complete" : "loop-production", width, length,
++                           f.instruction_count, rounds[2], sorts[0], sorts[1], sorts[2], classes[2], removed[2], samples[0][repeats / 2], samples[1][repeats / 2], samples[2][repeats / 2]);
++                    fflush(stdout);
++                }
++                arena_pop_to(&input, 0);
++            }
++        }
++    }
++    return result;
++}
++
+ static __attribute__((unused)) int run_ir_gvn_tests(int argc, char** argv)
+ {
++    if (argc == 2 && strcmp(argv[1], "--gate-rounds") == 0)
++    {
++        return ir_gvn_gate_rounds();
++    }
+     IrOptimizeTest test = { .random = 139, .gvn_digest = BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS };
+     bool valid = true;
+     for (int i = 1; i < argc; i += 1)
