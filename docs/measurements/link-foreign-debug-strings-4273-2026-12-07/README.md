@@ -185,7 +185,7 @@ are the ones to read; `scripts/mklists.py --own` writes lists with a path a conf
   bytes' compare stopped at 64, and sections merged in spite of their relocations, alignment, character width or
   flags. `patches/f4.patch` added the fixtures and the 80,000 strings that fail them. That run's
   `hash-of-first-64` (a string's first 64 bytes hashed alone) is slower and no more, and isn't in the later list:
-  on those 80,000 strings it would only be slow. Four of its mutants didn't build as first written.
+  on those 80,000 strings it would only be slow. Five of its mutants didn't build as first written.
 
 ## Files
 
