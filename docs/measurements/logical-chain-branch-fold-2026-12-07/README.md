@@ -1,7 +1,8 @@
 # A chain of `||` or `&&` comparisons with constants in the full pipeline's branch fold (2026-12-07)
 
 What the checker's common warnings spend on one long left-associative chain such as `a == 0 || a == 1 || ...`, by its
-length and its operands' shape. Found beside the phi evaluation (`phi-block-parameters-2026-12-07`).
+length and its operands' shape. The evidence for buster#4414; found beside the phi evaluation
+(`phi-block-parameters-2026-12-07`).
 
 **Not 9700X measurements.** buster main `c479787d`, `./build.sh --config Release` (compiler SHA-256
 `9cf15d80f9540d93bb1dbb92b7da760399898c83822a08b1e43b20c365a2c972`), in a cloud container (4 CPUs, a Xeon at 2.1 GHz),
@@ -20,7 +21,7 @@ clang 23.1.6.
   `a == b + K`, `(a >> K)`, a call and the right-nested chain pay 14 to 19 ms. `-Wall -c` pays what `--no-tape -c`
   does. The `right` row is one run.
 - `results/calls.tsv`: how often `check_cfg_branches`, `check_cfg_leaf` and `check_cfg_try` are entered for one chain
-  (`gdb -batch -x scripts/count.gdb --args compiler -fsyntax-only --lanes 1 FILE`), and for `sqlite3.c` (3.50.4's
+  (`gdb -batch -x scripts/count.gdb --args compiler -fsyntax-only --lanes 1 FILE`), and for `sqlite3.c` (3.53.2's
   amalgamation, the frozen CI corpus). Leaf folds are a third of the chain's length cubed up to 64 operands (87,296 at
   64) and about 7,800 for each operand past that; `sqlite3.c` has 4,225 in all.
 - `results/stacks-32000.txt`: 14 gdb stacks of the 32,000-operand compile, a quarter of a second apart. All 14 are in
