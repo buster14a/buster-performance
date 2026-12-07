@@ -169,6 +169,50 @@ Lexing the file and interning its names alone is the whole of a 3 GB/s compile.
 - **The units the path leaves** are compiled twice. With musl's own lines 291 leave, 236 of them for one warning
   (`-Wshift-op-parentheses` in musl's `include/endian.h`), and the library takes 0.999 s for 0.686 s with `-w`.
 
+## Later the same day: what a process and its headers cost, by what removes them
+
+The owner asked whether a solution exists that leaves a traditional compiler as it is: one process a unit, the
+same command, nothing kept between runs. Two ceilings bear on that (`scripts/q6.sh` to `q8.sh`, `shadow.py`;
+same build, same CPU, tmpfs).
+
+**A process that does nothing.** A static `int main(void) { return 0; }` through the same runner, 100 of them:
+54.7 us each, 58 K user and 196 K kernel cycles, 29 page faults. An empty unit by the compiler: 172 us, 194 K and
+634 K, 89 page faults. The compiler's own start and end are 574 K cycles a process more than a process costs.
+
+**Headers without their declarations.** `shadow.py` takes each unit's prelude (above; `sqlite3.c`'s is the headers it
+includes itself, RAD's is `<tmmintrin.h>` and `<immintrin.h>` with the bundle's options), finds every header it
+enters from `-MD`'s rule, and makes two trees of them: a copy, and a copy in which every line that is not a
+directive's is empty. The preludes are compiled against each. The difference is what the headers' declarations
+cost; what is left of the second is the process, the files and the directives.
+
+| cycles a unit, user + kernel | the whole unit | its prelude, the headers as they are | its prelude, directives alone | an empty unit |
+| --- | ---: | ---: | ---: | ---: |
+| Lua (25 units with a prelude; the whole over 34) | 6.38 M | 3.36 M + 1.44 M | 1.94 M + 1.20 M | 0.19 M + 0.63 M |
+| musl `-w` (1,338 units) | 2.54 M | 0.90 M + 1.07 M | 0.59 M + 1.09 M | |
+| `sqlite3.c` | 80.1 M | 5.5 M + 2.3 M | 2.9 M + 1.9 M | |
+| a RAD unit (the five's mean; the two intrinsic headers alone) | 136.5 M | 14.6 M + 4.4 M | 3.0 M + 2.1 M | |
+
+So, of a whole unit:
+
+| | the process's start and end | the headers' files and directives | the headers' declarations | the rest: the unit's own code, a second compile |
+| --- | ---: | ---: | ---: | ---: |
+| Lua | 13% | 36% | 26% | 25% |
+| musl `-w` | 33% | 33% | 11% | 22% |
+| `sqlite3.c` | 1% | 5% | 4% | 90% |
+| RAD (the two headers alone) | 1% | 3% | 10% | |
+
+`profiles/lua-shadow.cycles.txt` and `muslw-shadow.cycles.txt`: with nothing but directives in the headers, the
+front's directive functions (`front_segment`, which holds `front_directive`, `front_condition`, `front_lex_line`,
+`front_skip`, `front_define_from`, `front_evaluate`, `front_include_find`) are 85% of Lua's user cycles, 1.75 M a
+unit; the headers Lua and `sqlite3.c` enter hold 9,005 directive lines in 171 files, 4,180 of them `#define`.
+
+Sharing a prelude between units would find little to share: Lua's 25 preludes are 25 different ones, and musl's
+1,343 units have 522 different sets of includes (the ten commonest cover 458 units).
+
+(The copies are on tmpfs and the originals on btrfs, so the kernel's columns of the copy and of the earlier
+prelude rows differ by the file system; Lua's prelude read 24.49 ms from the originals and 23.02 ms from the copy.
+`sqlite3.c`'s prelude leaves out headers that give no token of their own to the file.)
+
 ## What a reader should not take from this
 
 - One build, one placement of its code, one hold a row: differences under about 2% between rows mean nothing.
