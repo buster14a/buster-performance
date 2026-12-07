@@ -1,0 +1,284 @@
+diff --git a/src/buster/compiler/lane.c b/src/buster/compiler/lane.c
+index ba5bb5f8..f7ba6bfb 100644
+--- a/src/buster/compiler/lane.c
++++ b/src/buster/compiler/lane.c
+@@ -4458,6 +4458,16 @@ static __attribute__((unused)) long lane_exit_syscall(long number, long first, l
+ // outright (EINVAL: one it makes no huge page of) is passed over, and the code's ranges, the probe's last, are still
+ // asked for: otherwise every process would look. A process with transparent huge pages off or on a kernel before 6.7
+ // (arena_executable_huge_pages) neither probes nor looks, nor does one started with BUSTER_EXECUTABLE_HUGE_PAGES=0.
++//
++// - A refusal for want of memory holds the looks after it off (#4388): MADV_COLLAPSE takes its huge page as a fault
++//   in a region that asked for one does (GFP_TRANSHUGE: direct reclaim and compaction, whatever the host's defrag
++//   setting says), and where memory is in pieces the kernel does that work and still has no huge page to give
++//   (ENOMEM). Then every process's look paid a compaction that made nothing, on the caller's CPU (the helper has its
++//   affinity), beside the next process. So such a refusal is noted in a file of the user's on /dev/shm, a boot's alone
++//   (lane_exit_refusal_note), and a look within BUSTER_LANE_EXIT_REFUSAL_SECONDS of the file's last change asks for
++//   nothing (lane_exit_refusal_recent); the first look after that asks again. A refusal of another kind (a file just
++//   written, which the kernel collapses once written back; a page another process held) is the executable's or the
++//   moment's, cheap, and noted nowhere.
+ 
+ // MADV_COLLAPSE and PAGEMAP_SCAN, which the C library's headers may not name: the ioctl of /proc/PID/pagemap, its
+ // argument (struct pm_scan_arg) and its answer's regions (struct page_region), and the categories asked of it: a page
+@@ -4509,6 +4519,12 @@ struct LaneExitSegment
+ #define BUSTER_LANE_EXIT_REGIONS 64
+ #define BUSTER_LANE_EXIT_HOT_PAGES 64
+ #define BUSTER_LANE_EXIT_SAMPLE_BITS 6
++// The file whose last change says when the kernel last refused a look of this user's for want of memory (on a tmpfs,
++// so a boot's alone; the user's number follows), the bytes of its name at most, and how long a refusal holds the looks
++// after it off.
++#define BUSTER_LANE_EXIT_REFUSALS "/dev/shm/buster-huge-pages-refused."
++#define BUSTER_LANE_EXIT_REFUSALS_BYTES 64
++#define BUSTER_LANE_EXIT_REFUSAL_SECONDS 60
+ // A window of the kernel's fault-around (fault_around_bytes, 64 KB), the most a fault on a file's page maps: the size of
+ // each of the probe's two, which cmake/BusterStartOrder.cmake leaves empty.
+ #define BUSTER_LANE_EXIT_WINDOW_BYTES UINT64_C(0x10000)
+@@ -4760,16 +4776,69 @@ static __attribute__((unused)) long lane_exit_collapse_segment(long file, LaneEx
+     return result;
+ }
+ 
+-// The helper's look at the executable (lane_exit_executable), raw system calls alone: the placed code first, where the
+-// caller's probe asked for it (lane_exit_collapse_placed), then each segment in the file's order
+-// (lane_exit_collapse_segment), which has the code's last and the probe's range last of it. A refusal ends it, but one
+-// outright (EINVAL) of a segment the probe isn't in, which is passed over. Out of line: a helper that doesn't look runs
+-// none of it, on the stack it had before.
+-static __attribute__((noinline, unused)) void lane_exit_look(void)
++// The refusals' file of user `user` (BUSTER_LANE_EXIT_REFUSALS and the user's number), written to `path`, which holds
++// BUSTER_LANE_EXIT_REFUSALS_BYTES.
++static __attribute__((unused)) void lane_exit_refusal_path(char* path, uint32_t user)
++{
++    static const char prefix[] = BUSTER_LANE_EXIT_REFUSALS;
++    _Static_assert(sizeof(prefix) + 10 <= BUSTER_LANE_EXIT_REFUSALS_BYTES, "the refusals' file's name fits with any user's number");
++    // The number's digits, last first.
++    char digits[10];
++    uint32_t count = 0;
++    for (uint32_t value = user; count == 0 || value != 0; value /= 10)
++    {
++        digits[count] = (char)('0' + value % 10);
++        count += 1;
++    }
++    for (uint32_t i = 0; i < sizeof(prefix) - 1; i += 1)
++    {
++        path[i] = prefix[i];
++    }
++    for (uint32_t i = 0; i < count; i += 1)
++    {
++        path[sizeof(prefix) - 1 + i] = digits[count - 1 - i];
++    }
++    path[sizeof(prefix) - 1 + count] = 0;
++}
++
++// Whether the kernel refused a look for want of memory less than BUSTER_LANE_EXIT_REFUSAL_SECONDS before `now`
++// (CLOCK_REALTIME's seconds): by when `path`, the refusals' file, last changed. A change after `now` (a clock set back)
++// counts as none.
++static __attribute__((unused)) bool lane_exit_refusal_recent(const char* path, int64_t now)
++{
++    // Zeroed, so that a sanitizer, which doesn't see the kernel fill it, takes what is read of it for written.
++    struct stat status = { 0 };
++    const long found = lane_exit_syscall(SYS_newfstatat, AT_FDCWD, (long)path, (long)&status, AT_SYMLINK_NOFOLLOW);
++    const int64_t changed = (int64_t)status.st_mtim.tv_sec;
++    return found == 0 && changed <= now && now - changed < BUSTER_LANE_EXIT_REFUSAL_SECONDS;
++}
++
++// Notes a refusal for want of memory: `path`, the refusals' file, made where there is none (the user's alone, and
++// never through a link), and its times set to the kernel's now.
++static __attribute__((unused)) void lane_exit_refusal_note(const char* path)
++{
++    const long file = lane_exit_syscall(SYS_open, (long)path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600, 0);
++    if (file >= 0)
++    {
++        // utimensat of the descriptor itself (no path) and no times: both now, as futimens(file, 0).
++        lane_exit_syscall(SYS_utimensat, file, 0, 0, 0);
++        lane_exit_syscall(SYS_close, file, 0, 0, 0);
++    }
++}
++
++// A look at `executable` (lane_exit_look's), raw system calls alone, with `refusals` the refusals' file and `now`
++// CLOCK_REALTIME's seconds: nothing where the kernel refused one for want of memory lately (lane_exit_refusal_recent).
++// Otherwise the placed code first, where the caller's probe asked for it (lane_exit_collapse_placed), then each segment
++// in the file's order (lane_exit_collapse_segment), which has the code's last and the probe's range last of it. A
++// refusal ends it, but one outright (EINVAL) of a segment the probe isn't in, which is passed over; one for want of
++// memory (ENOMEM) is noted (lane_exit_refusal_note).
++static __attribute__((unused)) void lane_exit_look_at(const LaneExitExecutable* executable, const char* refusals, int64_t now)
+ {
+     static const char path[] = "/proc/self/pagemap";
+-    const LaneExitExecutable* executable = &lane_exit_executable;
+-    const long file = lane_exit_collapse_placed(executable) == 0 ? lane_exit_syscall(SYS_open, (long)path, O_RDONLY | O_CLOEXEC, 0, 0) : -1;
++    const bool held = lane_exit_refusal_recent(refusals, now);
++    const long placed = held ? 0 : lane_exit_collapse_placed(executable);
++    const long file = !held && placed == 0 ? lane_exit_syscall(SYS_open, (long)path, O_RDONLY | O_CLOEXEC, 0, 0) : -1;
++    long last = placed;
+     bool asking = file >= 0;
+     for (uint32_t s = 0; asking && s < executable->count; s += 1)
+     {
+@@ -4777,11 +4846,27 @@ static __attribute__((noinline, unused)) void lane_exit_look(void)
+         const bool coded = executable->probe >= segment.begin && executable->probe < segment.end;
+         const long refused = lane_exit_collapse_segment(file, segment, executable->probe);
+         asking = refused == 0 || (refused == -EINVAL && !coded);
++        last = refused != 0 ? refused : last;
+     }
+     if (file >= 0)
+     {
+         lane_exit_syscall(SYS_close, file, 0, 0, 0);
+     }
++    if (last == -ENOMEM)
++    {
++        lane_exit_refusal_note(refusals);
++    }
++}
++
++// The helper's look at the executable (lane_exit_executable, lane_exit_look_at), with this user's refusals' file. Out of
++// line: a helper that doesn't look runs none of it, on the stack it had before.
++static __attribute__((noinline, unused)) void lane_exit_look(void)
++{
++    char refusals[BUSTER_LANE_EXIT_REFUSALS_BYTES];
++    lane_exit_refusal_path(refusals, (uint32_t)lane_exit_syscall(SYS_getuid, 0, 0, 0, 0));
++    struct timespec now = { 0 };
++    lane_exit_syscall(SYS_clock_gettime, CLOCK_REALTIME, (long)&now, 0, 0);
++    lane_exit_look_at(&lane_exit_executable, refusals, (int64_t)now.tv_sec);
+ }
+ 
+ // The helper: every signal blocked, it ends with its caller, by the SIGKILL PR_SET_PDEATHSIG sends as the caller exits,
+diff --git a/src/buster/compiler/lane_test.c b/src/buster/compiler/lane_test.c
+index 4b309619..cb87a996 100644
+--- a/src/buster/compiler/lane_test.c
++++ b/src/buster/compiler/lane_test.c
+@@ -61,7 +61,8 @@
+ //     from program headers, the pages it counts of a scan's regions by 2 MB range, the placed code past a probe's range,
+ //     the processes that look whatever their probe says, and the look on a mapped file of the test's, whose hot range
+ //     the kernel collapses or refuses, with the probe's read and query of a page no read touched
+-//     (lane_test_exit_executable).
++//     (lane_test_exit_executable); and a look within a refusal's hold (#4388), which asks for nothing, the refusals'
++//     file's name and the note and hold of a refusal (lane_test_exit_refusals).
+ //   - Thread counts, which the teams and sessions checks compare: a thread is counted from /proc/self/task unless its
+ //     stat's flags say it has begun to exit, as a thread just joined may still be listed (lane_test_task_exiting). The
+ //     flags read from stat texts of a command with spaces and parentheses, and none from texts that stop short of them;
+@@ -3911,6 +3912,44 @@ static uint64_t lane_test_exit_executable(void)
+             .probe = segment.begin,
+             .placed_end = segment.end,
+         };
++        // A whole look at the file as placed code past a probe in its first range, within a refusal's hold (#4388,
++        // lane_exit_look_at): it asks for nothing, so two scans around it find the same.
++        char refusals[PATH_MAX];
++        snprintf(refusals, sizeof(refusals), "%s.refusals", path);
++        lane_exit_refusal_note(refusals);
++        uint16_t held_pages[2][BUSTER_LANE_EXIT_RANGES] = { 0 };
++        uint64_t held_huge[2] = { 0, 0 };
++        long held_scanned[2] = { -1, -1 };
++        for (uint32_t pass = 0; pass < 2; pass += 1)
++        {
++            LaneExitScan scan = {
++                .size = sizeof(scan),
++                .start = segment.begin,
++                .end = segment.end,
++                .vector = (uint64_t)(uintptr_t)found_regions,
++                .vector_length = BUSTER_LANE_EXIT_REGIONS,
++                .category_mask = BUSTER_LANE_EXIT_PAGE_PRESENT,
++                .return_mask = BUSTER_LANE_EXIT_PAGE_PRESENT | BUSTER_LANE_EXIT_PAGE_HUGE,
++            };
++            held_scanned[pass] = syscall(SYS_ioctl, pagemap, BUSTER_LANE_EXIT_PAGEMAP_SCAN, &scan);
++            if (held_scanned[pass] >= 0)
++            {
++                lane_exit_count(found_regions, (uint64_t)held_scanned[pass], segment, held_pages[pass], &held_huge[pass]);
++            }
++            if (pass == 0)
++            {
++                lane_exit_look_at(&placing, refusals, (int64_t)time(0));
++            }
++        }
++        unlink(refusals);
++        const bool untouched_by_held = held_scanned[0] < 0 || held_scanned[1] < 0 ||
++                                       (held_huge[0] == held_huge[1] && held_pages[0][0] == held_pages[1][0] && held_pages[0][1] == held_pages[1][1]);
++        if (!untouched_by_held)
++        {
++            failures += 1;
++            printf("  exit helper: a look within a refusal's hold changed the file's mapping: %u and %u pages of 4 KB, then %u and %u (by huge pages: %llx, then %llx)\n",
++                   held_pages[0][0], held_pages[0][1], held_pages[1][0], held_pages[1][1], (unsigned long long)held_huge[0], (unsigned long long)held_huge[1]);
++        }
+         for (uint32_t pass = 0; pass < 3; pass += 1)
+         {
+             LaneExitScan scan = {
+@@ -4006,6 +4045,76 @@ static uint64_t lane_test_exit_executable(void)
+     return failures;
+ }
+ 
++// The seconds of `path`'s last change, or -1 where it can't be read.
++static int64_t lane_test_changed(const char* path)
++{
++    struct stat status;
++    return lstat(path, &status) == 0 ? (int64_t)status.st_mtim.tv_sec : -1;
++}
++
++// The exit helper's memory of a refusal for want of memory (#4388): the refusals' file's name for the least, a middle
++// and the greatest user number (lane_exit_refusal_path); a file that doesn't exist, which holds no look off; one noted
++// (lane_exit_refusal_note), which holds the looks off from its change to BUSTER_LANE_EXIT_REFUSAL_SECONDS later and
++// not after, nor before it (a clock set back); a note of a file changed long ago, which it changes to now; and a note
++// through a link, which changes nothing (lane_exit_refusal_recent).
++static uint64_t lane_test_exit_refusals(void)
++{
++    uint64_t failures = 0;
++    char named[3][BUSTER_LANE_EXIT_REFUSALS_BYTES];
++    lane_exit_refusal_path(named[0], 0);
++    lane_exit_refusal_path(named[1], 1000);
++    lane_exit_refusal_path(named[2], UINT32_MAX);
++    if (strcmp(named[0], BUSTER_LANE_EXIT_REFUSALS "0") != 0 || strcmp(named[1], BUSTER_LANE_EXIT_REFUSALS "1000") != 0 ||
++        strcmp(named[2], BUSTER_LANE_EXIT_REFUSALS "4294967295") != 0)
++    {
++        failures += 1;
++        printf("  exit helper: the refusals' files were named %s, %s and %s\n", named[0], named[1], named[2]);
++    }
++    char path[PATH_MAX];
++    char target[PATH_MAX];
++    char link[PATH_MAX];
++    snprintf(path, sizeof(path), "%s/buster-test-lanes-refusals-%d", oracle_temporary_directory(), (int)getpid());
++    snprintf(target, sizeof(target), "%s.target", path);
++    snprintf(link, sizeof(link), "%s.link", path);
++    unlink(path);
++    unlink(target);
++    unlink(link);
++    const int64_t now = (int64_t)time(0);
++    const bool none = !lane_exit_refusal_recent(path, now) && lane_test_changed(path) == -1;
++    lane_exit_refusal_note(path);
++    const int64_t noted = lane_test_changed(path);
++    const bool held = noted >= now && lane_exit_refusal_recent(path, noted) && lane_exit_refusal_recent(path, noted + BUSTER_LANE_EXIT_REFUSAL_SECONDS - 1);
++    const bool ended = !lane_exit_refusal_recent(path, noted + BUSTER_LANE_EXIT_REFUSAL_SECONDS) && !lane_exit_refusal_recent(path, noted - 1);
++    // A file changed an hour ago holds nothing off, and a note changes it to now.
++    const struct timespec old[2] = {
++        { .tv_sec = now - 3600 },
++        { .tv_sec = now - 3600 },
++    };
++    const bool aged = utimensat(AT_FDCWD, path, old, 0) == 0 && !lane_exit_refusal_recent(path, now);
++    lane_exit_refusal_note(path);
++    const bool renewed = aged && lane_test_changed(path) >= now && lane_exit_refusal_recent(path, lane_test_changed(path));
++    // A link in the file's place: the note neither follows it nor replaces it.
++    const int made = open(target, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
++    if (made >= 0)
++    {
++        close(made);
++    }
++    const bool linked = made >= 0 && utimensat(AT_FDCWD, target, old, 0) == 0 && symlink(target, link) == 0;
++    lane_exit_refusal_note(link);
++    struct stat status;
++    const bool unfollowed = linked && lane_test_changed(target) == now - 3600 && lstat(link, &status) == 0 && S_ISLNK(status.st_mode);
++    if (!none || !held || !ended || !renewed || !unfollowed)
++    {
++        failures += 1;
++        printf("  exit helper: a refusal's note in %s held the looks off wrongly (none %d, held %d, ended %d, renewed %d, through a link %d)\n", oracle_temporary_directory(), none,
++               held, ended, renewed, unfollowed);
++    }
++    unlink(path);
++    unlink(target);
++    unlink(link);
++    return failures;
++}
++
+ // Thread counts (lane_test_thread_count): stat texts' flags, read past commands with spaces and parentheses, and refused
+ // where a text stops short of them; this thread, read as live; and BUSTER_LANE_TEST_JOINS threads started and joined,
+ // each followed by a count that must be the one before them all. On a 4-CPU cloud VM, a count that listed every thread
+@@ -5631,6 +5740,7 @@ static int run_lane_tests(int argc, char** argv)
+         bool passed = lane_test_watchdog();
+         passed = lane_test_arenas() && passed;
+         passed = lane_test_exit_executable() == 0 && passed;
++        passed = lane_test_exit_refusals() == 0 && passed;
+         passed = lane_test_thread_counts() == 0 && passed;
+         passed = lane_test_teams() == 0 && passed;
+         passed = lane_test_cpuinfo_controls() == 0 && passed;
