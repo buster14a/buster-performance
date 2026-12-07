@@ -110,8 +110,9 @@ Instructions an entry, which do not vary between rounds:
 | `libc.a` | 134.96 | 138.10 | 135.45 | 138.12 | 136.20 |
 
 head2 read `libgcc.a` and `libc.a` 0.5 to 1.3% slower than main, a little outside the control's 0.999 to 1.009, with 3
-instructions an entry more. They are not in the ranking: the unit the benchmark and the driver's own links read
-archives in has one caller of each function, so the compiler inlined both into `import_archive_vector`, and one read of
+instructions an entry more. They are not in the ranking: the unit `benchmark-import` reads archives in (the runtime's
+direct links, which the test and benchmark commands use) has one caller of each function, so the compiler inlined both
+into `import_archive_vector`, and one read of
 `libatomic_asneeded.a` single-stepped under gdb (`count.py`, `count2.sh`, `c1/`) spends its 682 more instructions in
 that function's own range (20,110 → 20,792), 7 to 8 a member, with every callee's count unchanged. Keeping the ranking
 out of line (head4) leaves them there and keeping the parse out of line (head5) removes more than half, so most of them
