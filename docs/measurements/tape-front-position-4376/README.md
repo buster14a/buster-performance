@@ -42,3 +42,35 @@ case "stringized arguments in a table ... (#4376)" in `c_tape_test_cases.inc` wi
 - `perf-*.txt`: raw `perf stat` output.
 - `build-*.log`: Release build logs.
 - `measure.sh`, `measure2.sh`: the scripts run on benchpress (the controls there were fixed by sed before `measure2.sh`).
+
+## Re-measured on the merged base (2026-12-07)
+
+PR #4421 was merged with `origin/main` at 305b848c0 (47 files moved since the first base), so the
+first table above no longer describes the PR's own base. The second pass builds `origin/main`
+(`main/`) and the merged PR (`after/`) and measures both the same way (`measure3.sh`,
+`results3.tsv`, `p3-*.txt`):
+
+| input | main | PR | PR / main |
+| --- | ---: | ---: | ---: |
+| names, 20,000 uses | 16,801,275 | 13,663,216 | 0.81 |
+| names, 80,000 uses | 179,513,568 | 52,632,398 | 0.29 |
+| names, 320,000 uses | 2,738,970,336 | 211,429,476 | 0.077 |
+| control, 20,000 uses | 6,951,132 | 6,989,116 | 1.01 |
+| control, 80,000 uses | 25,597,421 | 25,216,545 | 0.99 |
+| control, 320,000 uses | 104,186,732 | 105,080,896 | 1.01 |
+
+Objects from main and from the PR are identical for all six inputs (`cmp`, `results3.tsv`).
+
+The merged PR's `front_record_of` is the version with a single assignment per bound (after the
+analyzer's DeadStores report on the first version). The first table's "after" numbers are from the
+earlier version, on the earlier base.
+
+## Static analysis
+
+`analyze2.sh` runs the CI analyzer command on `c_tape_front.c` with CI's environment variables
+(`BUSTER_TOOLCHAIN=path BUSTER_HOST_ARCH=vector BUSTER_DEBUG_INFO=0 LC_ALL=C`) on the 9700X's
+clang. `analyze-main.log` (origin/main) and `analyze-after.log` (PR) show the same five
+`core.NullDereference`/`core.NullPointerArithm` reports in code this PR does not touch, so the
+analyzer result here is the environment's, not the PR's. The PR's CI analyzer (on the hosted
+runner) reported only the DeadStores report that the merged version fixes. main's own runs of
+the Clang Static Analyzer job pass (for example #4425).
