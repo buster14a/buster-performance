@@ -27,7 +27,7 @@ round, rounds `old new old new`, every case running `true`, in one hold of the 9
 
 About 4.06 s saved per case, about 317 s of a 78-case campaign. Raw: `results/hashbench.txt`.
 
-## 2. c077's count: +1.22% over 6 December's merges, then -5.92%
+## 2. c077's count: +1.22% over 6 December's merges, then -5.92% (#4354)
 
 c077 holds the median user instructions of three `-c` compiles of the frozen `sqlite3.c` to
 `tools/ci/compile-instructions.txt` (174,222,426, band 0.5%). On 7 December it read 176,404,946 (+1.253%).
@@ -36,7 +36,7 @@ The compilers were built in a cloud session (4 vCPUs) with `tools/ci/zen5-bundle
 (`BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0 BUSTER_PGO=0 BUSTER_RELEASE_PARTS=0`,
 CI's pinned LLVM 23.1.4; `scripts/buildall.sh`), copied to benchpress (`scripts/shipbins.sh`, SHA-256 checked) and
 counted there by c077's own command, every binary present in one hold a round (`scripts/count.sh`). `results/counts.txt`
-has the three rounds, each after the lock's waiting line and the host's load. The first round's `count.sh` kept only
+has the four rounds, each after the lock's waiting line and the host's load. The first round's `count.sh` kept only
 its last six lines a binary and lost `3694fe9b`'s count; the second and third count every binary.
 
 | Main merge | Merges in the span | Round 1 | Round 2 | Round 3 | Move |
@@ -54,12 +54,27 @@ its last six lines a binary and lost `3694fe9b`'s count; the second and third co
 | `8abd0cf9` | #4335, #4341; the nightly's main | 176,342,100 | 176,340,875 | 176,340,873 | 0.000% |
 | `9af35bd99` | twenty merges, #4354 (#3743's single-core redesign of the tape path) among them | | | 165,906,367 | -5.917% |
 
+The fourth round places the fall, every build in one hold, against `8abd0cf9` read again in it:
+
+| Main merge | Merges in the span | Round 4 | Move |
+| --- | --- | ---: | ---: |
+| `8abd0cf9` | | 176,340,848 | |
+| `84beb216b` | #4327 (tape: the homes' census reads a window scan) | 176,003,219 | -0.191% |
+| `d9bdfa03d` | #4328 | 176,003,304 | 0.000% |
+| `cebc05cae` | #4263 (tape: initializer overrides resolved at the walk's end) | 176,053,041 | +0.028% |
+| `86ddcaf3b` | #4348, #4355, #4357, #4358, #4360, #4362, #4364, #4367 | 176,053,129 | 0.000% |
+| `8fa2e0839` | #4354 (tape: Zen 5 AVX-512 single-core redesign, #3743) | 165,906,383 | -5.763% |
+| `595e66384` | #4390 | 165,906,524 | 0.000% |
+| `9af35bd99` | #4391, #4394, #4396, #4395, #4397, #4399, #4402 | 165,906,381 | 0.000% |
+| `29b3e077d` | #4404 (a volatile local initializer's zeros) | 165,911,517 | +0.003% |
+| `4f365a0cf` | #4405 (tier 1 instruments) | 165,911,043 | 0.000% |
+
 Rounds agree within 0.001%, and these builds read 0.04% under the nightly's own 176,404,946 at `8abd0cf9`. #4321
 changes only documents and #4326 only the debug benchmark, so `8ad62582`'s move is #4261's; #4323 changes IR inlining,
 which no `-c` compile of c077's runs, but it was not built apart from #4286. The moves are correctness fixes and coverage
 on the tape path; none of their pull requests' runs reaches the 9700X, so none stated a count. `scripts/` has no step
-that wrote the new count: buster's PR that states 165,906,367 (or main's count when it merges) says so with these moves
-attributed, as c3a219632 did on 6 December.
+that wrote the new count: buster#4412's second commit states main `4f365a0cf`'s 165,911,043 with these moves attributed, as
+c3a219632 did on 6 December.
 
 ## 3. Why compiler and frontend ran slow
 
