@@ -1,0 +1,230 @@
+diff --git a/src/buster/compiler/assembler.c b/src/buster/compiler/assembler.c
+index 56afb23f7..9796b4805 100644
+--- a/src/buster/compiler/assembler.c
++++ b/src/buster/compiler/assembler.c
+@@ -3894,6 +3894,8 @@ static void asm_simple_words_vector(const uint64_t* keys, const uint64_t* length
+ // Common Intel statements are classified in batches rather than calling the scalar operand grammar for every
+ // register and integer. The first uncommon row is retried by asm_instruction; no source is consumed speculatively.
+ // State-changing directives and labels delimit batches. A batch gives the requests and fragments asm_instruction would.
++static uint64_t asm_census_batch_rows;
++static uint64_t asm_census_grammar_calls;
+ static bool asm_parse_vector_batch(AsmParser* parser)
+ {
+     uint32_t row_begin[16];
+@@ -4017,12 +4019,208 @@ static bool asm_parse_vector_batch(AsmParser* parser)
+         parser->at = row_end[row];
+         parser->at += parser->at < parser->token_count;
+         done += 1;
++        asm_census_batch_rows += 1;
+     }
+     return done != 0;
+ }
+ 
++
++// CENSUS (not for merging): each statement's kind and each instruction's operand shapes, by token kinds alone.
++#include <stdio.h>
++#include <stdlib.h>
++typedef struct { char text[40]; uint64_t count; } AsmCensusRow;
++static AsmCensusRow asm_census_shapes[512];
++static AsmCensusRow asm_census_directives[256];
++static uint64_t asm_census_counts[8];
++static uint64_t asm_census_batch_rows;
++static uint64_t asm_census_grammar_calls;
++static void asm_census_add(AsmCensusRow* rows, uint32_t capacity, const char* text)
++{
++    uint32_t i = 0;
++    while (i + 1 < capacity && rows[i].count != 0 && strcmp(rows[i].text, text) != 0)
++    {
++        i += 1;
++    }
++    if (rows[i].count == 0)
++    {
++        snprintf(rows[i].text, sizeof(rows[i].text), "%s", i + 1 < capacity ? text : "(other)");
++    }
++    rows[i].count += 1;
++}
++static int asm_census_compare(const void* a, const void* b)
++{
++    const uint64_t x = ((const AsmCensusRow*)a)->count;
++    const uint64_t y = ((const AsmCensusRow*)b)->count;
++    return x < y ? 1 : x > y ? -1 : 0;
++}
++static bool asm_census_decimal(String8 text)
++{
++    bool decimal = text.length != 0 && text.length <= 8 && !(text.length > 1 && text.pointer[0] == '0');
++    for (uint64_t i = 0; i < text.length; i += 1)
++    {
++        decimal &= text.pointer[i] >= '0' && text.pointer[i] <= '9';
++    }
++    return decimal;
++}
++static void asm_census(AsmParser* parser)
++{
++    uint32_t at = 0;
++    while (at < parser->token_count)
++    {
++        uint32_t end = at;
++        while (end < parser->token_count && parser->tokens[end].kind != '\n')
++        {
++            end += 1;
++        }
++        while (at + 1 < end && asm_name_token(parser, at) && parser->tokens[at + 1].kind == ':')
++        {
++            asm_census_counts[1] += 1;
++            at += 2;
++        }
++        if (at == end)
++        {
++            asm_census_counts[0] += 1;
++        }
++        else if (parser->tokens[at].kind == BUSTER_ASM_WORD && asm_token_text(parser, at).pointer[0] == '.')
++        {
++            asm_census_counts[2] += 1;
++            char name[40];
++            const String8 text = asm_token_text(parser, at);
++            snprintf(name, sizeof(name), "%.*s", (int)(text.length < 30 ? text.length : 30), text.pointer);
++            asm_census_add(asm_census_directives, 256, name);
++        }
++        else if (parser->tokens[at].kind != BUSTER_ASM_WORD)
++        {
++            asm_census_counts[4] += 1;
++        }
++        else
++        {
++            asm_census_counts[3] += 1;
++            char shape[40];
++            uint32_t length = 0;
++            uint32_t first = at + 1;
++            uint32_t depth = 0;
++            for (uint32_t i = first; i <= end; i += 1)
++            {
++                const uint16_t kind = i < end ? parser->tokens[i].kind : 0;
++                if (i == end || (kind == ',' && depth == 0))
++                {
++                    if (i > first && length + 6 < sizeof(shape))
++                    {
++                        // One operand: tokens first..i.
++                        uint32_t a = first;
++                        const char* code = "X";
++                        const uint16_t k0 = parser->tokens[a].kind;
++                        const uint32_t count = i - a;
++                        bool braces = false;
++                        uint32_t last = i;
++                        for (uint32_t j = a; j < i; j += 1)
++                        {
++                            if (parser->tokens[j].kind == '{' && !braces)
++                            {
++                                braces = true;
++                                last = j;
++                            }
++                        }
++                        const uint32_t plain = last - a;
++                        if (!parser->options.intel)
++                        {
++                            if (k0 == '%' && plain == 2) { code = "R"; }
++                            else if (k0 == '%' && plain == 5 && parser->tokens[a + 2].kind == '(') { code = "Rst"; }
++                            else if (k0 == '$' && plain == 2 && asm_census_decimal(asm_token_text(parser, a + 1))) { code = "I"; }
++                            else if (k0 == '$' && plain == 3 && parser->tokens[a + 1].kind == '-' && asm_census_decimal(asm_token_text(parser, a + 2))) { code = "I"; }
++                            else if (k0 == '$' && plain == 2 && parser->tokens[a + 1].kind == BUSTER_ASM_WORD && asm_token_text(parser, a + 1).pointer[0] >= '0' && asm_token_text(parser, a + 1).pointer[0] <= '9') { code = "In"; }
++                            else if (k0 == '$' && plain == 3 && parser->tokens[a + 1].kind == '-') { code = "In"; }
++                            else if (k0 == '$') { code = "Is"; }
++                            else if (k0 == '*') { code = "*"; }
++                            else if (parser->tokens[last - 1].kind == ')')
++                            {
++                                // disp(base,index,scale): the displacement's kind, then the tuple's token count.
++                                uint32_t open = a;
++                                while (open < last && parser->tokens[open].kind != '(')
++                                {
++                                    open += 1;
++                                }
++                                const uint32_t disp = open - a;
++                                const bool rip = open + 2 < last && parser->tokens[open + 1].kind == '%' && asm_is_case(parser, open + 2, "rip");
++                                const bool fs = disp >= 3 && k0 == '%' && parser->tokens[a + 2].kind == ':';
++                                const uint32_t tuple = last - open;
++                                const bool decimal = (disp == 1 && asm_census_decimal(asm_token_text(parser, a))) || (disp == 2 && k0 == '-' && asm_census_decimal(asm_token_text(parser, a + 1)));
++                                const bool number = (disp == 1 || (disp == 2 && k0 == '-')) && asm_token_text(parser, open - 1).pointer[0] >= '0' && asm_token_text(parser, open - 1).pointer[0] <= '9';
++                                code = fs ? "Mseg" : rip ? (disp == 1 ? "Mrip" : "Mrip+") : disp == 0 ? (tuple == 4 ? "Mb" : tuple == 7 ? "Mbi" : tuple == 9 ? "Mbis" : "Mo") : decimal ? (tuple == 4 ? "Mdb" : tuple == 7 ? "Mdbi" : tuple == 9 ? "Mdbis" : "Mdo") : number ? "Mnb" : "Msym";
++                            }
++                            else if (plain == 1 && k0 == BUSTER_ASM_WORD) { code = "S"; }
++                            else if (plain == 1 && k0 == BUSTER_ASM_STRING) { code = "Sq"; }
++                            else if (k0 == '%' && plain >= 3 && parser->tokens[a + 2].kind == ':') { code = "Mseg"; }
++                            else { code = "E"; }
++                        }
++                        else
++                        {
++                            const bool sign = k0 == '-';
++                            a += sign;
++                            const String8 text = asm_token_text(parser, a);
++                            const uint64_t descriptor = parser->tokens[a].kind == BUSTER_ASM_WORD ? parser->tokens[a].reserved & ~BUSTER_ASM_REGISTER_CACHED : 0;
++                            if (plain == 1u + sign && parser->tokens[a].kind == BUSTER_ASM_WORD && asm_census_decimal(text)) { code = "I"; }
++                            else if (plain == 1 && descriptor != 0) { code = "R"; }
++                            else if (plain == 1u + sign && parser->tokens[a].kind == BUSTER_ASM_WORD && text.pointer[0] >= '0' && text.pointer[0] <= '9') { code = "In"; }
++                            else if (plain == 1 && parser->tokens[a].kind == BUSTER_ASM_WORD) { code = "W"; }
++                            else if (parser->tokens[last - 1].kind == ']')
++                            {
++                                uint32_t open = a;
++                                while (open < last && parser->tokens[open].kind != '[')
++                                {
++                                    open += 1;
++                                }
++                                const uint32_t inner = last - open;
++                                const uint32_t before = open - a;
++                                bool rip = false;
++                                for (uint32_t j = open; j < last; j += 1)
++                                {
++                                    rip |= parser->tokens[j].kind == BUSTER_ASM_WORD && asm_is_case(parser, j, "rip");
++                                }
++                                code = rip ? (before == 2 ? "Pm.rip" : before == 0 ? "M.rip" : "?M.rip") : before == 2 ? (inner == 3 ? "PMb" : inner == 5 ? "PMb+x" : inner == 7 ? "PMb+x*y|b+x+d" : "PMo") : before == 0 ? (inner == 3 ? "Mb" : inner == 5 ? "Mb+x" : "Mo") : "?M";
++                            }
++                            else if (asm_is_case(parser, a, "offset")) { code = "Off"; }
++                            else { code = "E"; }
++                        }
++                        (void)count;
++                        length += (uint32_t)snprintf(shape + length, sizeof(shape) - length, "%s%s%s", length != 0 ? "," : "", code, braces ? "{}" : "");
++                    }
++                    first = i + 1;
++                }
++                depth += kind == '[' || kind == '(' || kind == '{';
++                depth -= (kind == ']' || kind == ')' || kind == '}') && depth != 0;
++            }
++            shape[length] = 0;
++            asm_census_add(asm_census_shapes, 512, length != 0 ? shape : "(none)");
++        }
++        at = end + 1;
++    }
++}
++static void asm_census_report(void)
++{
++    fprintf(stderr, "census: empty=%llu labels=%llu directives=%llu instructions=%llu other=%llu batch-rows=%llu grammar-calls=%llu\n", (unsigned long long)asm_census_counts[0], (unsigned long long)asm_census_counts[1], (unsigned long long)asm_census_counts[2], (unsigned long long)asm_census_counts[3], (unsigned long long)asm_census_counts[4], (unsigned long long)asm_census_batch_rows, (unsigned long long)asm_census_grammar_calls);
++    qsort(asm_census_shapes, 512, sizeof(AsmCensusRow), asm_census_compare);
++    qsort(asm_census_directives, 256, sizeof(AsmCensusRow), asm_census_compare);
++    for (uint32_t i = 0; i < 40 && asm_census_shapes[i].count != 0; i += 1)
++    {
++        fprintf(stderr, "shape %-28s %llu\n", asm_census_shapes[i].text, (unsigned long long)asm_census_shapes[i].count);
++    }
++    for (uint32_t i = 0; i < 24 && asm_census_directives[i].count != 0; i += 1)
++    {
++        fprintf(stderr, "directive %-28s %llu\n", asm_census_directives[i].text, (unsigned long long)asm_census_directives[i].count);
++    }
++}
++
+ static void asm_parse(AsmParser* parser)
+ {
++    static bool asm_census_done;
++    if (getenv("BUSTER_ASM_CENSUS") != 0 && !asm_census_done)
++    {
++        asm_census_done = true;
++        asm_census(parser);
++        atexit(asm_census_report);
++    }
+     while (parser->at < parser->token_count && parser->result.error == 0)
+     {
+         if (parser->options.intel && !parser->prefix && asm_parse_vector_batch(parser))
+@@ -4130,6 +4328,7 @@ static void asm_parse(AsmParser* parser)
+                 }
+                 if (parser->at < end && parser->result.error == 0)
+                 {
++                    asm_census_grammar_calls += 1;
+                     asm_instruction(parser, end, encoding);
+                 }
+             }
