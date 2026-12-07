@@ -69,6 +69,10 @@ The fourth round places the fall, every build in one hold, against `8abd0cf9` re
 | `29b3e077d` | #4404 (a volatile local initializer's zeros) | 165,911,517 | +0.003% |
 | `4f365a0cf` | #4405 (tier 1 instruments) | 165,911,043 | 0.000% |
 
+A fifth round, at 21:21 UTC on 7 December, counted the 8 December cycle's pin, main `d33112448` (#4412, #4415, #4424,
+#4425 and #4411 after `4f365a0cf`), built the same way, against `4f365a0cf` in the same hold: 165,910,877 and 165,911,016,
+0.000% from the 165,911,043 that buster#4412 states. Its raw lines end `results/counts.txt`.
+
 Rounds agree within 0.001%, and these builds read 0.04% under the nightly's own 176,404,946 at `8abd0cf9`. #4321
 changes only documents and #4326 only the debug benchmark, so `8ad62582`'s move is #4261's; #4323 changes IR inlining,
 which no `-c` compile of c077's runs, but it was not built apart from #4286. The moves are correctness fixes and coverage
