@@ -93,23 +93,28 @@ fair base; profile again if 1 or 2 atoms still lose.
 `import_object` reads an object with its vector passes only; the exact reader is gone. Gates (`scripts/gate3.sh`,
 `scripts/gatesum.py`), head/base, five placements of `import_benchmark.c`, three rounds:
 
-| Row | g7 (o7) | g8 (o8) | g9 (o9 = o8 + noinline pass) |
-|---|---|---|---|
-| program, 64 objects | 1.032-1.040 | 1.019-1.028 | 1.009-1.026 |
-| function sections | 1.017-1.029 | 1.030-1.033 | 1.021-1.035 |
-| many sections | 1.042-1.135 | 1.028-1.049 | 1.021-1.055 |
-| runtime objects | 0.947-0.964 | 0.946-0.955 | 0.946-0.971 |
-| static runtime objects | 0.964-0.979 | 0.957-0.976 | 0.962-0.980 |
-| runtime_import_static, end to end | 1.022-1.036 | 1.003-1.015 | |
+| Row | g7 (o7) | g8 (o8) | g9 (o9 = o8 + noinline pass) | g10 (o8 against ob2) |
+|---|---|---|---|---|
+| program, 64 objects | 1.032-1.040 | 1.019-1.028 | 1.009-1.026 | 0.984-1.012 |
+| function sections | 1.017-1.029 | 1.030-1.033 | 1.021-1.035 | 1.021-1.032 |
+| many sections | 1.042-1.135 | 1.028-1.049 | 1.021-1.055 | 1.021-1.038 |
+| runtime objects | 0.947-0.964 | 0.946-0.955 | 0.946-0.971 | 0.990-1.008 |
+| static runtime objects | 0.964-0.979 | 0.957-0.976 | 0.962-0.980 | 1.002-1.019 |
+| runtime_import_static, end to end | 1.022-1.036 | 1.003-1.015 | | 0.998-1.022 |
 
 `ob` is main `ed4b2de1c`. Its benchmark times the vector path and the exact path in alternate runs, while the head's
 benchmark (`ea4dbff1c` changes `import_benchmark.c`) times `import_object` alone. In the profiled runs
 (`obj/ev4-*.out`; samples per case and function in `obj/ev4-*.segs`) o8's cycles a record were 0.99 of main's on the
 program row, 1.01 on function sections and 1.04 on many sections, and in the gate logs o8's instructions a record
 are 0.99, 1.018 and 1.024 of main's. So part of g8's loss on the first two rows may be the benchmark loop rather
-than the reader; many sections loses either way. Gate g10 (o8 against `ob2` = main with `patches/ob2.patch`, which times the vector path alone) was running at
-handoff, at `~/buster-fast-bench/3453-index-claude-fable/obj/gate-g10/` on benchpress; read it with
-`cd ~/buster-fast-bench/3453-index-claude-fable/obj && python3 gatesum.py gate-g10 ob2 o8`.
+than the reader; many sections loses either way.
+
+Gate g10 (`obj/gate-g10.txt`; o8 against `ob2` = main with `patches/ob2.patch`, which times the vector path alone, so
+both sides time the same loop) answers that. The program row is at parity (0.984-1.012) and the small-object rows
+lose their apparent win (runtime objects 0.990-1.008, static runtime objects 1.002-1.019): g8's gains there were main's
+alternating loop. Function sections (1.021-1.032) and many sections (1.021-1.038) still lose at every placement, as
+does the static end-to-end row at most (up to 1.022; static PIE 1.005-1.016). So o8 is not yet at parity: the loss is
+the reader's, on objects with many sections and relocations, not the benchmark's.
 
 What o8 changed (`patches/o8.patch`, over `ea4dbff1c`; `patches/o7.patch` is the previous try): o7's profile (`obj/ev3-o7-cycles.lines`,
 `--units 2048`) had the targets' translation (`imported[columns.target[f]]`, loading indices a batch had just
@@ -118,10 +123,9 @@ with one OR of the batch's table entries, and drops `room`. o9 (`patches/o9-noin
 `import_vector_relocation_entries` out of line, to avoid ~9 spills a batch from inlining into `import_object`; it did
 not help.
 
-Next steps: read g10. If o8 is at parity there, the gate should compare like with like (the head's benchmark against
-main's with one path timed); if it still loses on the program, function-section and many-section rows, the next cuts
-are a full-batch main loop split from the tail, a pointer-bumped record cursor, and GOT lanes handled by a cold call
-inside the batch. ASan passed for o8 (the eight linker tests); MSan, `BUSTER_HOST_ARCH=vector` Release and
+Next steps: g10 still loses on the function-section and many-section rows, so the next cuts are a full-batch main loop
+split from the tail, a pointer-bumped record cursor, and GOT lanes handled by a cold call inside the batch; gate each
+against `ob2` (`gate3.sh`, `gatesum.py DIR ob2 HEAD`), not against main's alternating benchmark. ASan passed for o8 (the eight linker tests); MSan, `BUSTER_HOST_ARCH=vector` Release and
 `check-call-graph` are still to run before a pull request.
 
 ## Scripts (`scripts/`)

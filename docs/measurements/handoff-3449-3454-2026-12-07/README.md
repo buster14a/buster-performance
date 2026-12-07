@@ -19,13 +19,13 @@ open; it starts from main `ed4b2de1c`):
 | Commit | What | State |
 |---|---|---|
 | `ea4dbff1c` | Import: an object has one reader (`import_object_scalar` gone) | finished, but loses 2-5% on 3 benchmark rows |
-| `7116f37f5` | WIP import: fixup targets translated in the batch (o8) | passes the linker tests and ASan; gate pending |
+| `7116f37f5` | WIP import: fixup targets translated in the batch (o8) | passes the linker tests and ASan; g10 still loses 2-4% on 2 rows |
 | `b3c51ead8` | WIP bind: a member's records joined as blocks (v5) | passes the linker tests; v5 not gated; meant as its own PR |
 
 Their measurements, patches, profiles and scripts, and what to do next:
-[`store-forwarding-3453-2026-12-07`](../store-forwarding-3453-2026-12-07/README.md). A gate of o8 against main timing
-its vector reader alone (g10) was running on benchpress at handoff
-(`~/buster-fast-bench/3453-index-claude-fable/obj/gate-g10/`).
+[`store-forwarding-3453-2026-12-07`](../store-forwarding-3453-2026-12-07/README.md). The gate of o8 against main timing
+its vector reader alone (g10, finished after the handoff) puts the program row at parity but still has function
+sections at 1.021-1.032 and many sections at 1.021-1.038 of main, so o8 is not yet at parity there.
 
 Main has moved since `ed4b2de1c` (at handoff `4f365a0cf`); rebase before gating again, and gate against the new
 main.
