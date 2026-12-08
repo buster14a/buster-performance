@@ -11,7 +11,7 @@ Each tree built with `./build.sh --config Release` (the host's staged Clang 23.1
 of the three compilers in turn, `perf stat -e cycles:u,cycles:k,instructions:u` pinned to CPU 2 (`taskset -c 2`), one
 hold of the lock a unit (`scripts/inner.sh`, `scripts/measure.sh`, `scripts/run2.sh`). Medians, in millions. Every
 unit's objects are the same bytes from all three, and every unit was written by the tape path (`run2/objects.log`).
-Synthetic units are the issue's shapes (`scripts/measure.sh` makes them); the RAD Debugger's five units are the snapshot
+Synthetic units are the issue's shapes (`scripts/measure-run1.sh` makes them; `run2.sh` edits `measure.sh` to that run's form); the RAD Debugger's five units are the snapshot
 in `3743-claude-rad/raddebugger-tape-5b0d5f6` with its `options.sh`; `sqlite3.c` is `-c -w`.
 
 | unit | user M before | after | fix | kernel M before | after | fix | user+kernel M before | after | fix | instructions, fix |
