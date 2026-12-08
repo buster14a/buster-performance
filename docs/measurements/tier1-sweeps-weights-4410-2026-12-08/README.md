@@ -9,7 +9,7 @@ in a loop that calls, defines a value into the register its phi has, and keeps r
 can also take the 16-byte vectors of large aggregates' copies, **on request alone**, for the reason section 4 gives.
 
 - buster `04bc11a7cfb16f03556965f9bfe87e4e25068303` (the branch `opencode/4410-tier1-sweeps-slice` before it was
-  squashed for its pull request: the same tree), `./build.sh --config Release`; the executable's SHA-256 and the
+  rebased and squashed for its pull request: the same change), `./build.sh --config Release`; the executable's SHA-256 and the
   inputs' are in [host.txt](host.txt). clang 23.1.1 is the programs' reference compiler.
 - Host: `benchpress`, Ryzen 7 9700X, Linux 6.18.50. Every measurement was its own hold of the lock
   ([run.sh](run.sh)), pinned with `taskset -c 2`, one lane. One hold listed another process as it began
