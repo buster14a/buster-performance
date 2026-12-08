@@ -39,6 +39,21 @@ The 86,123 rows between the two columns are parameters among a function's first 
 returned by value, and 3,476 rows of the uncommon rules (hinted branches, indirect branches, fences, the stack rule,
 atomic and segment accesses, intrinsics) or with columns the batch refused. #4317 keeps those.
 
+The 3,476 by opcode (`census/o12/opcodes.txt`, by a build of the committed code with a counter per opcode,
+`scripts/census2_patch.py`; `opcodes-by-input.txt` has each compile's):
+
+| opcode | rows | columns proved | columns refused | where |
+|---|---:|---:|---:|---|
+| `cbr` with a flag (a hint) | 1,277 | 0 | 1,277 | Lua 1,150, musl 127 |
+| `br_indirect` | 1,045 | 1,045 | 0 | all four |
+| `load` with a flag beyond volatile and copy-piece | 388 | 0 | 388 | sqlite3.c |
+| `store` with such a flag | 351 | 0 | 351 | sqlite3.c |
+| `intrinsic` | 327 | 323 | 4 | sqlite3.c 313, musl 12, Lua 2 |
+| `alloca` | 26 | 26 | 0 | musl |
+| `fence` | 22 | 22 | 0 | musl |
+| `vconst` | 20 | 20 | 0 | Lua 14, musl 4, sqlite3.c 2 |
+| `stack_restore` | 20 | 20 | 0 | musl |
+
 ## The change
 
 `patches/commit.patch` is the pull request's commit against main `3a7ab4d4` (`git diff`, byte for byte);
@@ -154,7 +169,8 @@ and a 1,542-row function of calls; 273 and 23 broken variants must each give the
 ## Files
 
 - `gates/`: `gN.md` (every round), `gN-raw.tar.xz`, `summary.txt`.
-- `census/o6`, `census/o10`: the counters' files, their sums, the objects' comparison and hashes.
+- `census/o6`, `census/o10`: the counters' files, their sums, the objects' comparison and hashes; `census/o12`: the
+  committed code's, with the exact check's rows by opcode (`compiler-ocommit`).
 - `builds/`: each compiler's SHA-256 (`compiler-tNAME` is the build with the timing patch, `compiler-cNAME` with the
   counters), the build and chain statuses, `commit-identical.txt`, `base.commit` (the clone's last base, `3a7ab4d4`).
 - `patches/`: the variants; `skip`, `s0` to `s5` and `c1` apply to main `1c68f218`, the others to `3a7ab4d4`.
