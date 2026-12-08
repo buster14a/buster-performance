@@ -1,0 +1,873 @@
+diff --git a/docs/commands/executable.md b/docs/commands/executable.md
+index 6f581413..e97eca68 100644
+--- a/docs/commands/executable.md
++++ b/docs/commands/executable.md
+@@ -210,11 +210,13 @@ says to leave it:
+   with an `ABS32` there, trailing bytes and one CIE past the walk's eight
+   (refused); a terminator at the end or before an FDE, a second CIE, eight
+   CIEs, a fixup among the instructions and a wide addend; and initial
+-  locations at int32's limits from the header and one past each. The walk
+-  must count the FDEs the test knows of, or refuse the atom; the vector path
+-  must count the same or leave the atom to the walk, and take every atom of
+-  one CIE and its FDEs; and with table entries, both must give a reference's,
+-  or refuse an entry outside int32;
++  locations at int32's limits from the header and one past each. The count
++  must be the FDEs the test knows of, or refuse the atom: the vector path's
++  for every atom of one CIE and its FDEs, which must write no marks, and the
++  walk's for the others, whose marks must be 1 for the FDEs' fixups and 0 for
++  the atom's others, no byte past them written. The table entries, from every
++  fixup of the first and from the marked fixups of the others, must be a
++  reference's, or refuse an entry outside int32;
+ - the sort: tables sorted with equal neighbors, sorted but for one pair,
+   reversed, random, all equal, and from `INT32_MIN` to `INT32_MAX`, of every
+   count to 200 and some to 5,000: the check must say whether they are sorted,
+@@ -549,8 +551,14 @@ reports medians of:
+   the loads and calls through the GOT from the code generator's instructions
+   (put back before each run, outside the time), relaxing them over the forms
+   the relaxation wrote, and without relaxing them; and the unwind tables'
+-  passes: the FDEs counted by the vector path and by the walk, their table
+-  entries both ways, and the table's sorted check and sort;
++  passes: the FDEs counted, their table entries, and the table's sorted check
++  and sort. `--only unwind` runs the count, and the count and then the
++  entries, as the link does, over `.eh_frame` atoms made by hand in six shapes
++  that linked objects have, of 1 to 1,024 FDEs each: a C object's CIE and its
++  FDEs, which the vector path counts; and the walk's, a C++ object's two CIEs
++  with half or a sixteenth of the FDEs with an LSDA, a library member's CIE
++  with a personality, every FDE or two in three with an LSDA's fixup, and an
++  assembly member's two CIEs;
+ - the same sizes as programs that call libc, bound against the system's
+   runtime and written as dynamic PIEs the same way, with their dynamic
+   symbols, relocations, RELR words and stubs (`--only dynamic` runs these
+diff --git a/docs/object-writer-and-linker.md b/docs/object-writer-and-linker.md
+index ad6123e1..aa4a0419 100644
+--- a/docs/object-writer-and-linker.md
++++ b/docs/object-writer-and-linker.md
+@@ -3478,15 +3478,24 @@ Three passes (each had an exact twin until #2924 deleted them):
+   fixups must all be `PC32`s of an addend in the column, and the last must end
+   at the atom's end or its terminator's start. An atom laid out otherwise
+   (other CIEs or fixups among its records, a CIE with a personality) goes to
+-  the walk, record by record.
++  the walk, record by record, which also leaves which of the atom's fixups
++  are its FDEs' `pc_begin`s: a byte a fixup, zeroed 64 at a time before the
++  walk and set by a store an FDE.
+ - **The table, once every symbol's reference is known**, in the dynamic
+   phase (a static executable now has one too): each lane writes its share's
+-  entries, in `.eh_frame`'s order, from the lanes' counts before it. For an
+-  atom the vector path read, they come from its fixups' columns alone, 16 at
+-  a time: each initial location its target's reference plus its addend, each
+-  FDE its field's address less 8, both from the header, the first checked in
+-  64 bits against int32's range and the two interleaved by `vpermt2d`. An
+-  atom the walk read is walked again.
++  entries, in `.eh_frame`'s order, from the lanes' counts before it. Every
++  atom's come from its fixups' columns alone, 16 fixups at a time: each
++  initial location its target's reference plus its addend, each FDE its
++  field's address less 8, both from the header, the first checked in 64 bits
++  against int32's range and the two interleaved by `vpermt2d`. An atom the
++  vector path read has no other fixup; one the walk read has its
++  personality's and its LSDAs' among them, so each group's offsets, targets
++  and addends are first compressed by a mask of the walk's 16 bytes
++  (`vptestmb`, `vpcompressd`), and a wide addend among them gathered. The
++  targets' references are loaded one by one into a register's lanes
++  (`vpinsrd`), four at a time, as many fours as the group has: stored to the
++  stack a lane at a time and loaded together, the 64-byte load waited for
++  its stores to commit.
+ - **The sort**, on lane 0 before it opens the output: a check that the
+   entries are sorted, 16 at a time (the initial locations are the even words
+   of two vectors, a `vpermt2d` away, compared with themselves shifted by one,
+diff --git a/src/buster/compiler/executable_benchmark.c b/src/buster/compiler/executable_benchmark.c
+index 1d70da03..bf9fd3ab 100644
+--- a/src/buster/compiler/executable_benchmark.c
++++ b/src/buster/compiler/executable_benchmark.c
+@@ -484,28 +484,45 @@ static void executable_benchmark_program_kernel(Link* link, uint64_t got)
+ }
+ 
+ // The unwind tables' passes over a generated program's .eh_frame atoms, as executable_write runs them on one lane, the
+-// program written once so that its references are filled: the FDEs counted by the vector path and by the walk, its
+-// fallback for an atom it can't read, then their table entries both ways; and the sorted check of the table.
++// program written once so that its references are filled: the FDEs counted, each walked atom's marks of the fixups
++// that are its FDEs' kept as the count leaves them, then their table entries from the fixups; and the sorted check of
++// the table.
+ static void executable_benchmark_unwind(Link* link, Arena* arena)
+ {
++    const uint64_t mark = arena->length;
+     uint64_t fdes = 0;
+     uint64_t frame_atoms = 0;
++    uint64_t words = 0;
+     for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+     {
+         const bool frames = link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME;
+-        bool walked = false;
+-        const uint32_t count = frames ? executable_eh_frame(link, atom, &walked) : 0;
+-        fdes += count != UINT32_MAX ? count : 0;
+         frame_atoms += frames ? 1 : 0;
++        words += frames ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
+     }
+-    const uint64_t mark = arena->length;
+-    uint8_t* bytes = arena_push(arena, BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes, 8);
++    // Each atom's FDEs, with BUSTER_EXECUTABLE_FRAMES_WALKED for one with marks, as executable_count_frames keeps them.
++    uint32_t* counts = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, frame_atoms + 1);
++    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, words + 1);
++    bool room = counts != 0 && marks != 0;
++    uint64_t frame = 0;
++    uint64_t used = 0;
++    for (AtomId atom = 1; room && atom < link->atoms.count; atom += 1)
++    {
++        if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
++        {
++            bool plain = false;
++            const uint32_t count = executable_eh_frame(link, atom, marks + used, &plain);
++            counts[frame] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
++            used += plain ? 0 : (uint64_t)link->atoms.fixup_count[atom] + 1;
++            fdes += count != UINT32_MAX ? count : 0;
++            frame += 1;
++        }
++    }
++    uint8_t* bytes = room ? arena_push(arena, BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES + 8 * fdes, 8) : 0;
+     int32_t* table = bytes != 0 ? (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES) : 0;
+-    static const char* const names[] = { "count, vector", "count, walk", "entries, vector", "entries, walk" };
++    static const char* const names[] = { "count", "entries" };
+     for (uint32_t way = 0; table != 0 && way < BUSTER_ARRAY_LENGTH(names); way += 1)
+     {
+-        const bool walk = way % 2 == 1;
+-        const bool entries = way >= 2;
++        const bool entries = way == 1;
+         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
+         uint64_t found = 0;
+         // Each run passes over the atoms enough times for about 4,096 FDEs, so that a small program's few take longer than
+@@ -517,18 +534,28 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
+             for (uint64_t repeat = 0; repeat < repeats; repeat += 1)
+             {
+                 found = 0;
++                frame = 0;
++                used = 0;
+                 for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
+                 {
+                     if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+                     {
+-                        // The count either way; then the entries, from the fixups of an atom the vector path reads (all of a
+-                        // generated program's), or by the walk.
+-                        const uint64_t address = link->atoms.address[atom];
+-                        bool walked = false;
+-                        const uint32_t count = !entries ? (!walk ? executable_eh_frame(link, atom, &walked) : executable_eh_frame_walk(link, atom, 0, 0, 0))
+-                                               : !walk ? (executable_eh_frame_entries(link, atom, table + 2 * found, 0, address) ? link->atoms.fixup_count[atom] : 0)
+-                                                       : executable_eh_frame_walk(link, atom, table + 2 * found, 0, address);
++                        // The count, the marks written again; or the entries from the fixups, by the marks of an atom that
++                        // has them (none of a generated program's has).
++                        const bool walked = (counts[frame] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
++                        uint32_t count = counts[frame] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
++                        bool plain = false;
++                        if (!entries)
++                        {
++                            count = executable_eh_frame(link, atom, marks + used, &plain);
++                        }
++                        else if (!executable_eh_frame_entries(link, atom, count, walked ? marks + used : 0, table + 2 * found, 0, link->atoms.address[atom]))
++                        {
++                            count = 0;
++                        }
++                        used += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
+                         found += count != UINT32_MAX ? count : 0;
++                        frame += 1;
+                     }
+                 }
+             }
+@@ -555,6 +582,178 @@ static void executable_benchmark_unwind(Link* link, Arena* arena)
+     arena_pop_to(arena, mark);
+ }
+ 
++// The unwind tables' passes over .eh_frame atoms made by hand in the shapes linked objects have, which a generated
++// program's (one CIE and its FDEs, no LSDA) don't show: `fdes` FDEs an atom, about 4,096 a row.
++typedef enum ExecutableBenchmarkFrameShape
++{
++    // A CIE and its FDEs, as a C compiler's object has.
++    EXECUTABLE_BENCHMARK_FRAMES_PLAIN,
++    // A C++ object's at -O2: a CIE and half the FDEs, then a CIE with a personality and the others, each with an LSDA.
++    EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA,
++    // A C++ object's at -O0: one FDE in 16 with an LSDA.
++    EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA,
++    // A CIE with a personality and its FDEs, each with an LSDA, as libstdc++'s and libgcc's members have.
++    EXECUTABLE_BENCHMARK_FRAMES_ALL_LSDA,
++    // The same, two FDEs in three with an LSDA's fixup (a null LSDA has none).
++    EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA,
++    // Two CIEs, each with half the FDEs, no LSDA: an assembly member's.
++    EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES,
++    EXECUTABLE_BENCHMARK_FRAMES_SHAPES,
++} ExecutableBenchmarkFrameShape;
++
++static const char* const executable_benchmark_frame_shapes[EXECUTABLE_BENCHMARK_FRAMES_SHAPES] = {
++    [EXECUTABLE_BENCHMARK_FRAMES_PLAIN] = "a CIE and its FDEs",
++    [EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA] = "two CIEs, half the FDEs with an LSDA",
++    [EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA] = "two CIEs, an FDE in 16 with an LSDA",
++    [EXECUTABLE_BENCHMARK_FRAMES_ALL_LSDA] = "a CIE with a personality, every FDE with an LSDA",
++    [EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA] = "a CIE with a personality, two FDEs in three with an LSDA",
++    [EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES] = "two CIEs, no LSDA",
++};
++
++// Appends a CIE to the atom's bytes at *size: "zR", or with `personality` "zPLR" and its fixup.
++static bool executable_benchmark_frame_cie(Link* link, AtomId atom, uint8_t* bytes, uint32_t* size, SymbolId personality)
++{
++    static const uint8_t plain[24] = { 0x14, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'R', 0, 1, 0x78, 0x10, 1, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0 };
++    static const uint8_t handled[32] = { 0x1c, 0, 0, 0, 0, 0, 0, 0, 1, 'z', 'P', 'L', 'R', 0, 1, 0x78, 0x10, 7, 0x9b, 0, 0, 0, 0, 0x1b, 0x1b, 0x0c, 7, 8, 0x90, 1, 0, 0 };
++    const uint32_t start = *size;
++    const uint32_t length = personality != 0 ? sizeof(handled) : sizeof(plain);
++    memcpy(bytes + start, personality != 0 ? handled : plain, length);
++    *size = start + length;
++    return personality == 0 || link_add_fixup(link, atom, start + 19, BUSTER_LINK_FIXUP_PC32, personality, 0) != 0;
++}
++
++// Appends an FDE of the CIE at `cie` for `function`: 24, 32 or 40 bytes by `index`, with an LSDA's field if `handled`
++// and its fixup if `lsda`.
++static bool executable_benchmark_frame_fde(Link* link, AtomId atom, uint8_t* bytes, uint32_t* size, uint32_t cie, uint32_t index, SymbolId function, bool handled, SymbolId lsda)
++{
++    const uint32_t start = *size;
++    const uint32_t total = 24 + 8 * (index % 3) + (handled ? 8 : 0);
++    const uint32_t length = total - 4;
++    const uint32_t pointer = start + 4 - cie;
++    const uint32_t range = 16 + 16 * (index % 61);
++    memset(bytes + start, 0, total);
++    memcpy(bytes + start, &length, 4);
++    memcpy(bytes + start + 4, &pointer, 4);
++    memcpy(bytes + start + 12, &range, 4);
++    bytes[start + 16] = handled ? 4 : 0;
++    // DW_CFA_advance_loc 1, DW_CFA_def_cfa_offset 16; the rest DW_CFA_nop.
++    bytes[start + (handled ? 21 : 17)] = 0x41;
++    bytes[start + (handled ? 22 : 18)] = 0x0e;
++    bytes[start + (handled ? 23 : 19)] = 0x10;
++    *size = start + total;
++    return link_add_fixup(link, atom, start + 8, BUSTER_LINK_FIXUP_PC32, function, 0) != 0 && (lsda == 0 || link_add_fixup(link, atom, start + 17, BUSTER_LINK_FIXUP_PC32, lsda, 0) != 0);
++}
++
++// One shape's atoms of `fdes` FDEs each: the count, then the count and the entries, as executable_write's passes take the atoms.
++static bool executable_benchmark_frames(ExecutableBenchmarkFrameShape shape, uint32_t fdes)
++{
++    const uint32_t atom_count = fdes < 4096 ? 4096 / fdes : 1;
++    const uint32_t total = atom_count * fdes;
++    const LinkCapacity capacity = {
++        .names = 4,
++        .atoms = atom_count + 4,
++        .symbols = total + 8,
++        .fixups = 2 * total + atom_count + 8,
++        .wide_addends = 4,
++    };
++    Arena tables = arena_reserve(link_capacity_bytes(capacity));
++    Arena names = arena_reserve(BUSTER_EXECUTABLE_PAGE_BYTES);
++    // An atom's bytes: its CIEs and FDEs of at most 48 bytes.
++    const uint64_t atom_bytes = 64 + 48 * (uint64_t)fdes;
++    Arena bytes = arena_reserve(atom_count * atom_bytes + BUSTER_EXECUTABLE_PAGE_BYTES);
++    Scratch scratch = scratch_begin(0);
++    int32_t* table = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, int32_t, 2 * (uint64_t)total + 32);
++    // Each atom's FDEs as the count's pass leaves them, with BUSTER_EXECUTABLE_FRAMES_WALKED for one the walk read, and
++    // its marks: a byte for each of its fixups, two an FDE at most and a CIE's, and one more.
++    const uint64_t atom_marks = 2 * (uint64_t)fdes + 3;
++    uint32_t* counts = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, (uint64_t)atom_count + 1);
++    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, atom_count * atom_marks);
++    Link link;
++    bool built = tables.base != 0 && names.base != 0 && bytes.base != 0 && table != 0 && counts != 0 && marks != 0 && link_initialize(&link, &tables, &names, capacity);
++    const SymbolId personality = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM) : 0;
++    const SymbolId lsda = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_PROGRAM) : 0;
++    built = built && personality != 0 && lsda != 0;
++    const bool two = shape == EXECUTABLE_BENCHMARK_FRAMES_HALF_LSDA || shape == EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA || shape == EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES;
++    const bool personal = shape != EXECUTABLE_BENCHMARK_FRAMES_PLAIN && shape != EXECUTABLE_BENCHMARK_FRAMES_TWO_CIES;
++    // The FDEs of an atom's second CIE: the half, or one in 16, at least one where the atom has two FDEs.
++    const uint32_t second = !two || fdes < 2                                    ? 0
++                            : shape == EXECUTABLE_BENCHMARK_FRAMES_FEW_LSDA ? (fdes + 15) / 16
++                                                                            : fdes / 2;
++    uint32_t function = 0;
++    uint64_t address = 0x400000;
++    for (uint32_t a = 0; built && a < atom_count; a += 1)
++    {
++        uint8_t* atom_base = arena_push(&bytes, atom_bytes, 8);
++        const AtomId atom = atom_base != 0 ? link_add_atom(&link, BUSTER_LINK_CLASS_EH_FRAME, 3, atom_bytes, atom_base, 0) : 0;
++        built = atom != 0;
++        uint32_t size = 0;
++        uint32_t cie = 0;
++        // A lone CIE has the personality where the shape has one; of two, the second has.
++        built = built && executable_benchmark_frame_cie(&link, atom, atom_base, &size, personal && !two ? personality : 0);
++        for (uint32_t f = 0; built && f < fdes; f += 1)
++        {
++            if (two && second != 0 && f == fdes - second)
++            {
++                cie = size;
++                built = executable_benchmark_frame_cie(&link, atom, atom_base, &size, personal ? personality : 0);
++            }
++            const bool handled = personal && (!two || (second != 0 && f >= fdes - second));
++            const bool with = handled && (shape != EXECUTABLE_BENCHMARK_FRAMES_SOME_LSDA || f % 3 != 2);
++            const SymbolId target = built ? link_add_symbol(&link, 0, 0, 0, 0, BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION, BUSTER_LINK_SOURCE_PROGRAM) : 0;
++            built = target != 0 && executable_benchmark_frame_fde(&link, atom, atom_base, &size, cie, function, target, handled, with ? lsda : 0);
++            if (built)
++            {
++                link.symbols.reference[target] = 0x100000 + 64 * function;
++            }
++            function += 1;
++        }
++        if (built)
++        {
++            link.atoms.size[atom] = size;
++            link.atoms.address[atom] = address;
++            address += size;
++        }
++    }
++    static const char* const passes[] = { "count", "entries" };
++    for (uint32_t pass = 0; built && pass < BUSTER_ARRAY_LENGTH(passes); pass += 1)
++    {
++        uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
++        uint64_t found = 0;
++        bool fit = true;
++        for (uint32_t run = 0; run < BUSTER_EXECUTABLE_BENCHMARK_RUNS; run += 1)
++        {
++            const uint64_t begin = executable_now();
++            found = 0;
++            for (AtomId atom = 1; atom < link.atoms.count; atom += 1)
++            {
++                bool plain = false;
++                const uint32_t count = executable_eh_frame(&link, atom, marks + (atom - 1) * atom_marks, &plain);
++                counts[atom - 1] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
++                found += count != UINT32_MAX ? count : 0;
++            }
++            // The table's pass after the count's, as a link runs them: every atom's entries once every atom is counted.
++            uint64_t written = 0;
++            for (AtomId atom = 1; pass == 1 && atom < link.atoms.count; atom += 1)
++            {
++                const uint32_t count = counts[atom - 1] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
++                const bool walked = (counts[atom - 1] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
++                fit = executable_eh_frame_entries(&link, atom, count, walked ? marks + (atom - 1) * atom_marks : 0, table + 2 * written, 0x1000, link.atoms.address[atom]) && fit;
++                written += count;
++            }
++            times[run] = executable_now() - begin;
++        }
++        built = found == total && fit;
++        // The entries' pass counts every atom first: its time less the count's is the entries'.
++        printf("  unwind shapes, %-56s %5u FDEs an atom, %-7s %8.3f ns per FDE%s\n", executable_benchmark_frame_shapes[shape], fdes, passes[pass],
++               executable_benchmark_median(times, BUSTER_EXECUTABLE_BENCHMARK_RUNS) / (double)total, built ? "" : "  A DIFFERENT COUNT");
++    }
++    scratch_end(scratch);
++    arena_release(&tables);
++    arena_release(&names);
++    arena_release(&bytes);
++    return built;
++}
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Hash
+ 
+@@ -1276,7 +1475,7 @@ int run_executable_benchmark(int argc, char** argv)
+         {
+             only = argv[i + 1];
+             valid = valid && (strcmp(only, "kernels") == 0 || strcmp(only, "hash") == 0 || strcmp(only, "links") == 0 || strcmp(only, "dynamic") == 0 ||
+-                              strcmp(only, "static") == 0 || strcmp(only, "static-pie") == 0 || strcmp(only, "shared") == 0);
++                              strcmp(only, "static") == 0 || strcmp(only, "static-pie") == 0 || strcmp(only, "shared") == 0 || strcmp(only, "unwind") == 0);
+             i += 1;
+         }
+         else if (strcmp(argv[i], "--tls") == 0 && i + 1 < argc)
+@@ -1299,14 +1498,14 @@ int run_executable_benchmark(int argc, char** argv)
+     // another value than the probe checks), and the control is the dynamic PIEs' rows' alone.
+     const bool shared_tls = tls != 0 && (strcmp(tls, "general") == 0 || strcmp(tls, "local") == 0);
+     valid = valid && (tls == 0 || (only != 0 && (strcmp(only, "dynamic") == 0 || (strcmp(only, "shared") == 0 && shared_tls))));
+-    const bool writes = only == 0 || (strcmp(only, "kernels") != 0 && strcmp(only, "hash") != 0);
++    const bool writes = only == 0 || (strcmp(only, "kernels") != 0 && strcmp(only, "hash") != 0 && strcmp(only, "unwind") != 0);
+     LaneTeam team = { 0 };
+     const bool started = valid && writes && lane_team_start(&team, (uint32_t)lanes, 0);
+     int result = 1;
+     if (!valid)
+     {
+         fprintf(stderr, "usage: benchmark-executable [--directory PATH] [--functions LIST] [--lanes N] [--seed N] [--only "
+-                        "kernels|hash|links|dynamic|static|static-pie|shared] [--tls control|general|local|imported (with --only dynamic, or general|local "
++                        "kernels|hash|unwind|links|dynamic|static|static-pie|shared] [--tls control|general|local|imported (with --only dynamic, or general|local "
+                         "with --only shared)] [--after-scalar MS]\n");
+     }
+     else if (writes && !started)
+@@ -1337,6 +1536,18 @@ int run_executable_benchmark(int argc, char** argv)
+             printf("Chunk hash:\n");
+             executable_benchmark_hash(&state);
+         }
++        if (only == 0 || strcmp(only, "unwind") == 0)
++        {
++            static const uint32_t sizes[] = { 1, 2, 3, 4, 8, 16, 17, 32, 64, 256, 1024 };
++            printf("Unwind tables:\n");
++            for (uint32_t shape = 0; shape < EXECUTABLE_BENCHMARK_FRAMES_SHAPES; shape += 1)
++            {
++                for (uint32_t size = 0; size < BUSTER_ARRAY_LENGTH(sizes); size += 1)
++                {
++                    passed = executable_benchmark_frames((ExecutableBenchmarkFrameShape)shape, sizes[size]) && passed;
++                }
++            }
++        }
+         for (uint32_t i = 0; (only == 0 || strcmp(only, "links") == 0) && i < program_count; i += 1)
+         {
+             passed = executable_benchmark_link(directory, functions[i], (uint32_t)lanes, seed, 0, 0, after_scalar) && passed;
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 11f3987f..8a6a6911 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -2262,19 +2262,23 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
+ //     field, whose length and CIE pointer are loaded for all 16 before any is compared, since no candidate's place
+ //     depends on another's as a walk's next record does on its last (executable_eh_frame_fdes). An atom the candidates
+ //     don't describe (its records laid out otherwise, or other fixups among them) goes to the exact walk, record by
+-//     record (executable_eh_frame_walk).
++//     record, which leaves which of the atom's fixups are its FDEs', a byte each (executable_eh_frame_walk): it stays
++//     for the count of such atoms, measured against five vector forms of it (#3454).
+ //   - The table, once every symbol's reference is known: each lane the entries of its share's FDEs, in .eh_frame's
+-//     order, an atom the vector path read from its fixups' columns alone (executable_eh_frame_entries), one the walk
+-//     read by the walk, and an atom with an entry outside int32 failing (executable_eh_frame_table); then lane 0 checks
+-//     that they are sorted by initial location, 16 at a time, as they are when the functions' addresses go in the order
+-//     of their FDEs, as in a link of a compiler's objects without cold parts (a static executable's libc has them, each
+-//     function's two FDEs together); only if they aren't does it sort them (executable_eh_frame_sort).
++//     order, every atom's from its fixups' columns alone, 16 fixups at a time, an atom the walk read by the marks it
++//     left (executable_eh_frame_entries), and an atom with an entry outside int32 failing (executable_eh_frame_table);
++//     then lane 0 checks that they are sorted by initial location, 16 at a time, as they are when the functions'
++//     addresses go in the order of their FDEs, as in a link of a compiler's objects without cold parts (a static
++//     executable's libc has them, each function's two FDEs together); only if they aren't does it sort them
++//     (executable_eh_frame_sort).
+ 
+ // Walks the records of an .eh_frame atom by their lengths and keeps the preceding CIE offsets in one vector. Returns
+-// how many FDEs the header can index, or UINT32_MAX for a refused record. With `entries`, it also writes each FDE's
+-// entry for the header at image offset `header` and the atom at `address`, refusing an entry that doesn't fit. The
+-// header's output space is separate from the input atom and the link's tables.
+-static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t* restrict entries, uint64_t header, uint64_t address)
++// how many FDEs the header can index, or UINT32_MAX for a refused record. `marks`, if given, takes which of the atom's
++// fixups are its FDEs' pc_begins', a byte a fixup, 1 for those and 0 for the others, for executable_eh_frame_entries,
++// and writes one byte past them (a failed FDE's mark may go there).
++// Out of line: an atom of one CIE and its FDEs, as most are, doesn't pass here, and its count would otherwise pay
++// for this loop's registers.
++static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks)
+ {
+     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
+     const uint8_t* bytes = link->atoms.bytes[atom];
+@@ -2282,8 +2286,19 @@ static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t*
+     const LinkFixups* fixups = &link->fixups;
+     const uint32_t* fixup_offsets = fixups->offset;
+     const uint8_t* fixup_kinds = fixups->kind;
+-    FixupId fixup = link->atoms.fixup_begin[atom];
+-    const FixupId fixups_end = fixup + link->atoms.fixup_count[atom];
++    const FixupId fixups_begin = link->atoms.fixup_begin[atom];
++    const uint32_t fixup_count = link->atoms.fixup_count[atom];
++    FixupId fixup = fixups_begin;
++    const FixupId fixups_end = fixup + fixup_count;
++    // Without `marks` every mark goes to one place.
++    uint8_t unused = 0;
++    uint8_t* mark_of = marks != 0 ? marks : &unused;
++    const uint32_t marked = marks != 0 ? UINT32_MAX : 0;
++    for (uint32_t i = 0; i < (fixup_count & marked); i += 64)
++    {
++        const uint32_t left = fixup_count - i < 64 ? fixup_count - i : 64;
++        _mm512_mask_storeu_epi8(mark_of + i, _bzhi_u64(~0ull, left), _mm512_setzero_si512());
++    }
+     __m512i cies = _mm512_setzero_si512();
+     uint32_t next_cie = 1;
+     uint64_t offset = 0;
+@@ -2323,15 +2338,9 @@ static uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, int32_t*
+                     fixup += 1;
+                 }
+                 valid = known && length >= 12 && fixup < fixups_end && fixup_offsets[fixup] == field && (fixup_kinds[fixup] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_PC32;
+-                if (valid && entries != 0)
+-                {
+-                    const int64_t reference = link->symbols.reference[fixups->target[fixup]];
+-                    int64_t initial = 0;
+-                    valid = !__builtin_add_overflow(reference - (int64_t)header, link_fixup_addend(link, fixup), &initial) && initial >= INT32_MIN && initial <= INT32_MAX;
+-                    const uint64_t entry = ((uint64_t)(uint32_t)(address + offset - header) << 32) | (uint32_t)initial;
+-                    memcpy(entries, &entry, sizeof(entry));
+-                    entries += 2;
+-                }
++                // An FDE that failed marks a fixup that isn't its own, or the byte after the atom's, which nothing
++                // then reads.
++                mark_of[(fixup - fixups_begin) & marked] = 1;
+                 // If this FDE failed, neither cursor is used again. The next valid field is after the one just used.
+                 count += 1;
+                 fixup += 1;
+@@ -2403,61 +2412,117 @@ static uint32_t executable_eh_frame_fdes(const Link* link, AtomId atom)
+     return valid ? count : UINT32_MAX;
+ }
+ 
+-// The table entries of an atom that executable_eh_frame_fdes read, whose fixups are its FDEs' pc_begins, each 8 bytes
+-// past its FDE's start: from the fixups' columns alone, 16 at a time, each its target's reference plus its addend, and
+-// its FDE's address, from the header at image offset `header` for the atom at `address`. False if one doesn't fit,
+-// which is checked in 64 bits: the reference less the header, offset by 2^31, plus the addend must be below 2^32.
+-static bool executable_eh_frame_entries(const Link* link, AtomId atom, int32_t* entries, uint64_t header, uint64_t address)
++// Four of a column's values, those at `index`, in a register's lanes.
++static inline __attribute__((always_inline)) __m128i executable_eh_frame_four(const uint32_t* column, const uint32_t* index)
+ {
+-    const LinkFixups* fixups = &link->fixups;
+-    const FixupId first = link->atoms.fixup_begin[atom];
+-    const uint32_t count = link->atoms.fixup_count[atom];
++    __m128i four = _mm_cvtsi32_si128((int32_t)column[index[0]]);
++    four = _mm_insert_epi32(four, (int32_t)column[index[1]], 1);
++    four = _mm_insert_epi32(four, (int32_t)column[index[2]], 2);
++    return _mm_insert_epi32(four, (int32_t)column[index[3]], 3);
++}
++
++// The table entries of up to 16 FDEs from their pc_begins' fixups: each its target's reference plus its addend, and its
++// own address, 8 bytes before its field's, from the header at image offset `header` for the atom at `address`; `wide`
++// are those whose addend is a wide one's index. False if one doesn't fit, which is checked in 64 bits: the reference
++// less the header, offset by 2^31, plus the addend must be below 2^32.
++static inline __attribute__((always_inline)) bool executable_eh_frame_group_entries(const Link* link, __m512i offsets, __m512i targets, __m512i addends, __mmask16 wide, uint32_t n,
++                                                                                    int32_t* place, uint64_t header, uint64_t address)
++{
++    const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
+     const __m512i bias = _mm512_set1_epi64(0x80000000ll - (int64_t)header);
+     const __m512i limit = _mm512_set1_epi64(1ll << 32);
+     const __m512i from_header = _mm512_set1_epi32((int32_t)(address - 8 - header));
+     const __m512i low_order = _mm512_set_epi32(23, 7, 22, 6, 21, 5, 20, 4, 19, 3, 18, 2, 17, 1, 16, 0);
+     const __m512i high_order = _mm512_set_epi32(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8);
++    // The targets' references, each a load put into its lane in a register: stored a lane at a time and loaded
++    // together, the load would wait for the stores to commit, a group at a time. The targets are stored together, on
++    // a cache line's boundary, which forwards each to its load. They go four at a time, as many fours as the group
++    // has: a lane past `n` in the last has target 0, the null symbol's.
++    _Alignas(64) uint32_t target_of[16];
++    _mm512_store_si512(target_of, targets);
++    __m256i references_low = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of));
++    __m256i references_high = _mm256_setzero_si256();
++    if (n > 4)
++    {
++        references_low = _mm256_inserti128_si256(references_low, executable_eh_frame_four(link->symbols.reference, target_of + 4), 1);
++    }
++    if (n > 8)
++    {
++        references_high = _mm256_zextsi128_si256(executable_eh_frame_four(link->symbols.reference, target_of + 8));
++    }
++    if (n > 12)
++    {
++        references_high = _mm256_inserti128_si256(references_high, executable_eh_frame_four(link->symbols.reference, target_of + 12), 1);
++    }
++    const __m512i references = _mm512_inserti64x4(_mm512_castsi256_si512(references_low), references_high, 1);
++    __m512i addends_low = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends));
++    __m512i addends_high = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1));
++    if (wide != 0)
++    {
++        // A wide addend, which no compiler's unwind table has: gathered by its index, and its low half the entry's.
++        addends_low = _mm512_mask_i32gather_epi64(addends_low, (__mmask8)wide, _mm512_castsi512_si256(addends), link->fixups.wide_addends, sizeof(int64_t));
++        addends_high = _mm512_mask_i32gather_epi64(addends_high, (__mmask8)(wide >> 8), _mm512_extracti64x4_epi64(addends, 1), link->fixups.wide_addends, sizeof(int64_t));
++        addends = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(addends_low)), _mm512_cvtepi64_epi32(addends_high), 1);
++    }
++    const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), addends_low), bias);
++    const __m512i wide_high = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), addends_high), bias);
++    const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
++    const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
++    const __m512i fde = _mm512_add_epi32(offsets, from_header);
++    const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
++    const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
++    const uint32_t words = 2 * n;
++    _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
++    _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
++    return (outside & lanes) == 0;
++}
++
++// An .eh_frame atom's FDEs the header can index: their count, or UINT32_MAX for an atom with a record it can't. By the
++// vector path, which reads an atom of a CIE and its FDEs from its fixups (*plain); or, if the atom isn't that, by the
++// walk, which leaves the FDEs' fixups in `marks`, a byte for each of the atom's fixups and one more.
++static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain)
++{
++    const uint32_t vector = executable_eh_frame_fdes(link, atom);
++    *plain = vector != UINT32_MAX;
++    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, marks);
++}
++
++// The table entries of an atom's `count` FDEs, as executable_eh_frame counted them, from its fixups' columns alone, 16
++// fixups at a time: the FDEs' fixups are every one of a plain atom's, and otherwise the ones with `marks`, which
++// executable_eh_frame left, compressed together, a wide addend among them noted. False if an entry doesn't fit.
++static bool executable_eh_frame_entries(const Link* link, AtomId atom, uint32_t count, const uint8_t* marks, int32_t* entries, uint64_t header, uint64_t address)
++{
++    const LinkFixups* fixups = &link->fixups;
++    const FixupId first = link->atoms.fixup_begin[atom];
++    const uint32_t fixup_count = link->atoms.fixup_count[atom];
++    uint32_t written = 0;
+     bool fits = true;
+-    for (uint32_t i = 0; fits && i < count; i += 16)
++    for (uint32_t i = 0; fits && written < count; i += 16)
+     {
+-        const uint32_t n = count - i < 16 ? count - i : 16;
++        const uint32_t n = fixup_count - i < 16 ? fixup_count - i : 16;
+         const __mmask16 lanes = (__mmask16)_bzhi_u32(0xffff, n);
+-        const __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
+-        const __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
+-        const __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
+-        uint32_t target_of[16];
+-        uint32_t reference_of[16] = { 0 };
+-        _mm512_storeu_si512(target_of, targets);
+-        for (uint32_t j = 0; j < n; j += 1)
+-        {
+-            reference_of[j] = link->symbols.reference[target_of[j]];
+-        }
+-        const __m512i references = _mm512_loadu_si512(reference_of);
+-        const __m512i wide_low = _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(references)), _mm512_cvtepi32_epi64(_mm512_castsi512_si256(addends))), bias);
+-        const __m512i wide_high =
+-            _mm512_add_epi64(_mm512_add_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(references, 1)), _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(addends, 1))), bias);
+-        const __mmask16 outside = (__mmask16)(_mm512_cmpge_epu64_mask(wide_low, limit) | (uint32_t)_mm512_cmpge_epu64_mask(wide_high, limit) << 8);
+-        fits = (outside & lanes) == 0;
+-        const __m512i initial = _mm512_sub_epi32(_mm512_add_epi32(references, addends), _mm512_set1_epi32((int32_t)header));
+-        const __m512i fde = _mm512_add_epi32(offsets, from_header);
+-        const __m512i low = _mm512_permutex2var_epi32(initial, low_order, fde);
+-        const __m512i high = _mm512_permutex2var_epi32(initial, high_order, fde);
+-        const uint32_t words = 2 * n;
+-        int32_t* place = entries + 2 * (uint64_t)i;
+-        _mm512_mask_storeu_epi32(place, (__mmask16)_bzhi_u32(0xffff, words), low);
+-        _mm512_mask_storeu_epi32(place + 16, (__mmask16)_bzhi_u32(0xffff, words > 16 ? words - 16 : 0), high);
++        __m512i offsets = _mm512_maskz_loadu_epi32(lanes, fixups->offset + first + i);
++        __m512i targets = _mm512_maskz_loadu_epi32(lanes, fixups->target + first + i);
++        __m512i addends = _mm512_maskz_loadu_epi32(lanes, fixups->addend + first + i);
++        uint32_t fdes = n;
++        __mmask16 wide = 0;
++        if (marks != 0)
++        {
++            const __m128i marked = _mm_maskz_loadu_epi8(lanes, marks + i);
++            const __mmask16 accepted = _mm_test_epi8_mask(marked, marked);
++            const __m512i kinds = _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(lanes, fixups->kind + first + i));
++            wide = (__mmask16)_pext_u32(_mm512_test_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_LINK_FIXUP_WIDE)), accepted);
++            offsets = _mm512_maskz_compress_epi32(accepted, offsets);
++            targets = _mm512_maskz_compress_epi32(accepted, targets);
++            addends = _mm512_maskz_compress_epi32(accepted, addends);
++            fdes = (uint32_t)__builtin_popcount(accepted);
++        }
++        fits = executable_eh_frame_group_entries(link, offsets, targets, addends, wide, fdes, entries + 2 * (uint64_t)written, header, address);
++        written += fdes;
+     }
+     return fits;
+ }
+ 
+-// An .eh_frame atom's FDEs: by the vector path, or if it can't read the atom, by the walk, which *walked then says.
+-static uint32_t executable_eh_frame(const Link* link, AtomId atom, bool* walked)
+-{
+-    const uint32_t vector = executable_eh_frame_fdes(link, atom);
+-    *walked = vector == UINT32_MAX;
+-    return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, 0, 0, 0);
+-}
+-
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Writing
+ 
+@@ -3881,7 +3946,8 @@ static void executable_mark_relaxable(const Link* link, ExecutableShared* shared
+ }
+ 
+ // A lane's share of the .eh_frame atoms (executable_count_frames): in id order, each atom and its FDEs' count, with
+-// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose table entries it then writes too.
++// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
++// each of the atom's fixups and one more, the walked atoms' bytes one after another.
+ #define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
+ 
+ typedef struct ExecutableFrames ExecutableFrames;
+@@ -3889,6 +3955,7 @@ struct ExecutableFrames
+ {
+     AtomId* atoms;
+     uint32_t* fdes;
++    uint8_t* marks;
+     uint32_t count;
+ };
+ 
+@@ -3923,14 +3990,17 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared,
+     *frames = (ExecutableFrames){
+         .atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, atom_count),
+         .fdes = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atom_count),
++        // A byte for each fixup of each atom and one more: the total.
++        .marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, total + 1),
+     };
+-    const bool room = frames->atoms != 0 && frames->fdes != 0;
++    const bool room = frames->atoms != 0 && frames->fdes != 0 && frames->marks != 0;
+     if (!room)
+     {
+         executable_lane_fail(error, EXECUTABLE_ERROR_MEMORY, 0, 0, 0);
+     }
+     uint64_t before = 0;
+     uint64_t fdes = 0;
++    uint64_t marks = 0;
+     for (AtomId group = 1; room && group < atoms->count; group += 64)
+     {
+         for (uint64_t found = executable_frame_atoms(atoms, group); found != 0; found &= found - 1)
+@@ -3942,8 +4012,9 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared,
+             before += cost;
+             if (owner == lane)
+             {
+-                bool walked = false;
+-                const uint32_t count = executable_eh_frame(link, atom, &walked);
++                bool plain = false;
++                const uint32_t count = executable_eh_frame(link, atom, frames->marks + marks, &plain);
++                marks += plain ? 0 : (uint64_t)atoms->fixup_count[atom] + 1;
+                 if (count == UINT32_MAX)
+                 {
+                     const uint64_t size = link->atoms.size[atom];
+@@ -3953,7 +4024,7 @@ static void executable_count_frames(const Link* link, ExecutableShared* shared,
+                                                 BUSTER_EXECUTABLE_MAX_ATOM_BYTES, atom, 0, 0);
+                 }
+                 frames->atoms[frames->count] = atom;
+-                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (walked ? BUSTER_EXECUTABLE_FRAMES_WALKED : 0);
++                frames->fdes[frames->count] = (count != UINT32_MAX ? count : 0) | (plain ? 0 : BUSTER_EXECUTABLE_FRAMES_WALKED);
+                 frames->count += 1;
+                 fdes += count != UINT32_MAX ? count : 0;
+             }
+@@ -7118,8 +7189,8 @@ static void executable_chunks(Link* link, ExecutableShared* shared, const Execut
+ }
+ 
+ // This lane's part of .eh_frame_hdr's table (see "Unwind tables"): the entries of its share of the .eh_frame atoms'
+-// FDEs, which executable_count_frames counted, from the lanes' before it: an atom the vector path read by its fixups
+-// (executable_eh_frame_entries), one the walk read by the walk; an atom with an entry that doesn't fit fails the link.
++// FDEs, which executable_count_frames counted, from the lanes' before it, each atom's from its fixups
++// (executable_eh_frame_entries), by its marks if the walk read it; an atom with an entry that doesn't fit fails the link.
+ // And lane 0 the header's first 12 bytes.
+ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared, const ExecutableLayout* layout, const ExecutableFrames* frames, uint32_t lane,
+                                       uint32_t lanes, ExecutableLaneError* error)
+@@ -7129,6 +7200,7 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
+     int32_t* table = (int32_t*)(bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES);
+     uint64_t index = 0;
+     uint64_t fdes = 0;
++    uint64_t marks = 0;
+     for (uint32_t other = 0; other < lanes; other += 1)
+     {
+         index += other < lane ? shared->counts[other].fdes : 0;
+@@ -7139,8 +7211,9 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
+         const AtomId atom = frames->atoms[f];
+         const uint32_t count = frames->fdes[f] & ~BUSTER_EXECUTABLE_FRAMES_WALKED;
+         const uint64_t address = link->atoms.address[atom];
+-        const bool fits = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0 ? executable_eh_frame_walk(link, atom, table + 2 * index, header->address, address) == count
+-                                                                                    : executable_eh_frame_entries(link, atom, table + 2 * index, header->address, address);
++        const bool walked = (frames->fdes[f] & BUSTER_EXECUTABLE_FRAMES_WALKED) != 0;
++        const bool fits = executable_eh_frame_entries(link, atom, count, walked ? frames->marks + marks : 0, table + 2 * index, header->address, address);
++        marks += walked ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
+         if (!fits)
+         {
+             executable_lane_fail_detail(error, EXECUTABLE_ERROR_UNWIND, EXECUTABLE_CAUSE_UNWIND_RANGE, header->address, INT32_MAX, atom, 0, 0);
+diff --git a/src/buster/compiler/executable_test.c b/src/buster/compiler/executable_test.c
+index d15cbf7d..2b4b6196 100644
+--- a/src/buster/compiler/executable_test.c
++++ b/src/buster/compiler/executable_test.c
+@@ -3430,10 +3430,11 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
+     {
+         bytes = guarded + page - size;
+         memset(bytes, 0, size);
+-        const uint32_t count_with_zero = executable_eh_frame_walk(&link, 0, 0, 0, 0);
++        bool plain = false;
++        const uint32_t count_with_zero = executable_eh_frame(&link, 0, 0, &plain);
+         executable_test_expect(tally, count_with_zero == (size >= 4 ? 0 : UINT32_MAX), "a short unwind tail ends only with a full terminator", size);
+         bytes[0] = 4;
+-        executable_test_expect(tally, executable_eh_frame_walk(&link, 0, 0, 0, 0) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
++        executable_test_expect(tally, executable_eh_frame(&link, 0, 0, &plain) == UINT32_MAX, "a short unwind tail cannot contain a record", size);
+     }
+     if (guarded != MAP_FAILED)
+     {
+@@ -3510,14 +3511,27 @@ static bool executable_test_frames(uint64_t seed)
+                 {
+                     const uint64_t header = BUSTER_EXECUTABLE_TEST_FRAMES_HEADER;
+                     const uint64_t address = BUSTER_EXECUTABLE_TEST_FRAMES_ADDRESS;
+-                    const uint32_t walk = executable_eh_frame_walk(&link, atom, 0, 0, 0);
+-                    const uint32_t fast = executable_eh_frame_fdes(&link, atom);
+-                    executable_test_expect(&tally, walk == walked, "the walk's count", round);
+-                    executable_test_expect(&tally, vector ? fast == walked : fast == UINT32_MAX, vector ? "the vector path's count" : "the vector path leaves it to the walk",
+-                                           round);
+-                    bool walked_vector = false;
+-                    const bool counted = executable_eh_frame(&link, atom, &walked_vector) == walked;
+-                    executable_test_expect(&tally, counted && walked_vector == !vector, "the count, and which read it", round);
++                    bool plain = false;
++                    // The marks, dirtied first: the walk writes a byte for each of the atom's fixups and at most the one
++                    // after them, the vector path none.
++                    uint8_t marks[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
++                    uint8_t marked[BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS + 2];
++                    memset(marks, 0xa5, sizeof(marks));
++                    memset(marked, 0xa5, sizeof(marked));
++                    const uint32_t read = executable_eh_frame(&link, atom, marks, &plain);
++                    executable_test_expect(&tally, executable_eh_frame(&link, atom, 0, &(bool){ false }) == walked, "the count without marks", round);
++                    executable_test_expect(&tally, read == walked, "the count", round);
++                    executable_test_expect(&tally, plain == vector, vector ? "the vector path takes an atom of one CIE and its FDEs" : "the vector path leaves it to the walk", round);
++                    // The walk's marks: the FDEs' fixups and no other, and no byte past the atom's.
++                    if (walked != UINT32_MAX && !vector)
++                    {
++                        memset(marked, 0, frames->fixup_count);
++                    }
++                    for (uint32_t j = 0; walked != UINT32_MAX && !vector && j < walked; j += 1)
++                    {
++                        marked[frames->fde_fixups[j]] = 1;
++                    }
++                    executable_test_expect(&tally, walked == UINT32_MAX || memcmp(marks, marked, sizeof(marks)) == 0, vector ? "the vector path writes no marks" : "the walk's marks", round);
+                     // With entries: the reference's, from the FDEs before any terminator, or refused.
+                     for (uint32_t j = 0; walked != UINT32_MAX && j < walked; j += 1)
+                     {
+@@ -3527,14 +3541,16 @@ static bool executable_test_frames(uint64_t seed)
+                     }
+                     memset(walk_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
+                     memset(vector_entries, 0x5a, 2 * BUSTER_EXECUTABLE_TEST_FRAMES_FIXUPS * sizeof(int32_t));
+-                    const uint32_t walk_with = executable_eh_frame_walk(&link, atom, walk_entries, header, address);
+-                    const uint32_t entries = walked != UINT32_MAX && !refused ? walked : UINT32_MAX;
+-                    executable_test_expect(&tally, walk_with == entries && (entries == UINT32_MAX || memcmp(walk_entries, expected, 8 * (uint64_t)entries) == 0),
+-                                           refused ? "the walk refuses an entry outside int32" : "the walk's entries", round);
+-                    // The vector path's entries, from the fixups of an atom it read.
+-                    const bool fits = vector && executable_eh_frame_entries(&link, atom, vector_entries, header, address);
+-                    executable_test_expect(&tally, !vector || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
+-                                           refused ? "the vector path refuses an entry outside int32" : "the vector path's entries", round);
++                    // A walked atom's entries, from the fixups its marks have.
++                    const bool counted = walked != UINT32_MAX && read == walked && !plain;
++                    const bool given = counted && executable_eh_frame_entries(&link, atom, walked, marks, walk_entries, header, address);
++                    executable_test_expect(&tally, !counted || (given == !refused && (refused || memcmp(walk_entries, expected, 8 * (uint64_t)walked) == 0)),
++                                           refused ? "the marks' entries refuse one outside int32" : "the marks' entries", round);
++                    // The vector path's atom's entries, from every fixup.
++                    const bool taken = walked != UINT32_MAX && plain;
++                    const bool fits = taken && executable_eh_frame_entries(&link, atom, walked, 0, vector_entries, header, address);
++                    executable_test_expect(&tally, !taken || (fits == !refused && (refused || memcmp(vector_entries, expected, 8 * (uint64_t)walked) == 0)),
++                                           refused ? "the fixups' entries refuse one outside int32" : "the fixups' entries", round);
+                     vector_taken += vector ? 1 : 0;
+                     walk_taken += !vector && walked != UINT32_MAX ? 1 : 0;
+                 }
+diff --git a/src/buster/compiler/foreign_bounds_test.c b/src/buster/compiler/foreign_bounds_test.c
+index a64f05c9..8516396e 100644
+--- a/src/buster/compiler/foreign_bounds_test.c
++++ b/src/buster/compiler/foreign_bounds_test.c
+@@ -376,7 +376,7 @@ static void foreign_bounds_test_gc(ForeignTestTally* tally, const char* director
+             uint32_t frames = 0;
+             for (AtomId atom = 1; linked && atom < output.link.atoms.count; atom += 1)
+             {
+-                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
++                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0) : 0;
+             }
+             foreign_test_expect(tally, frames == 3, "the FDE of a function in a merged code section survives GC, as _start's and fb_gc_run's do", detail);
+             ForeignTestPath executable;
+diff --git a/src/buster/compiler/foreign_gc_link_test.c b/src/buster/compiler/foreign_gc_link_test.c
+index 58519f4d..b10265ad 100644
+--- a/src/buster/compiler/foreign_gc_link_test.c
++++ b/src/buster/compiler/foreign_gc_link_test.c
+@@ -241,7 +241,7 @@ static void foreign_gc_link_test_structure(ForeignTestTally* tally, const Foreig
+             if (output->link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+             {
+                 after += output->link.atoms.size[atom];
+-                frames += executable_eh_frame_walk(&output->link, atom, 0, 0, 0);
++                frames += executable_eh_frame_walk(&output->link, atom, 0);
+             }
+         }
+         foreign_test_expect(tally, frames == 2 && after != 0 && after < before, "dead zR/zPLR records disappear and two live FDEs remain", 0);
+@@ -351,7 +351,7 @@ static void foreign_gc_link_test_whole_unwind(ForeignTestTally* tally, const For
+             uint32_t frames = 0;
+             for (AtomId atom = 1; atom < output.link.atoms.count; atom += 1)
+             {
+-                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
++                frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0) : 0;
+             }
+             foreign_test_expect(tally, frames == 4 && foreign_gc_link_test_atom(foreign, &output, "fgc_dead") != 0 &&
+                                       foreign_gc_link_test_atom(foreign, &output, "fgc_dead_lsda") != 0 &&
+@@ -700,7 +700,7 @@ static void foreign_gc_link_test_undefined(ForeignTestTally* tally, const char*
+                                 uint32_t frames = 0;
+                                 for (AtomId atom = 1; atom < output.link.atoms.count; atom += 1)
+                                 {
+-                                    frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0, 0, 0) : 0;
++                                    frames += output.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME ? executable_eh_frame_walk(&output.link, atom, 0) : 0;
+                                 }
+                                 foreign_test_expect(tally, frames == 0, "dead undefined function does not survive through its FDE", descriptions[mode]);
+                                 ForeignTestPath executable;
+diff --git a/src/buster/compiler/foreign_link_test.c b/src/buster/compiler/foreign_link_test.c
+index d7dae78d..74222b13 100644
+--- a/src/buster/compiler/foreign_link_test.c
++++ b/src/buster/compiler/foreign_link_test.c
+@@ -303,7 +303,7 @@ static void foreign_link_test_structure(ForeignTestTally* tally, const Foreign*
+             }
+             if (atom != 0 && link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+             {
+-                frames += executable_eh_frame_walk(link, atom, 0, 0, 0);
++                frames += executable_eh_frame_walk(link, atom, 0);
+                 const ForeignLinkUnwind* frame = foreign_link_unwind(converted, id, section);
+                 if (frame != 0 && frame->plan.bytes.length < frame->plan.old_length)
+                 {
+diff --git a/src/buster/compiler/foreign_unwind_dedup_test.c b/src/buster/compiler/foreign_unwind_dedup_test.c
+index f0b3dfd1..6e771195 100644
+--- a/src/buster/compiler/foreign_unwind_dedup_test.c
++++ b/src/buster/compiler/foreign_unwind_dedup_test.c
+@@ -213,7 +213,7 @@ static void foreign_unwind_dedup_test_cases(ForeignTestTally* tally, Arena* aren
+                     {
+                         if (copied.converted.link.atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME)
+                         {
+-                            fdes += executable_eh_frame_walk(&copied.converted.link, atom, 0, 0, 0);
++                            fdes += executable_eh_frame_walk(&copied.converted.link, atom, 0);
+                         }
+                     }
+                     foreign_test_expect(tally, fdes == (variant == 6 ? 7 : 3), "writer finds every FDE after backlink rewrite", detail);
