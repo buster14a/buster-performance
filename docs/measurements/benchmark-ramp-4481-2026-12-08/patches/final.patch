@@ -1,0 +1,216 @@
+diff --git a/cmake/BusterSettings.cmake b/cmake/BusterSettings.cmake
+index c2243371..104fbe99 100644
+--- a/cmake/BusterSettings.cmake
++++ b/cmake/BusterSettings.cmake
+@@ -611,9 +611,11 @@ set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=fal
+ # The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
+ # by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
+ # runs, which BusterDevelopAbsent.cmake's stand-ins replace in Develop. test-preprocessor's location option runs
+-# benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's refusal:
+-# the unit was Develop's longest compile (7.4 s on the 9700X, #2624). Develop builds the others: floors_benchmark.c also
+-# holds test-floors-input's tests, and tier1_model_measure.c and the two test units serve the correctness inventory.
++# benchmark-preprocessor (c_preprocessor_benchmark.c), and takes Develop's stand-in as it takes a scalar build's
++# refusal: the unit was Develop's longest compile (7.4 s on the 9700X, #2624). test-executable runs benchmark-executable
++# --only references (executable_benchmark.c) and takes its stand-in likewise (#4481). Develop builds the others:
++# floors_benchmark.c also holds test-floors-input's tests, and tier1_model_measure.c and the two test units serve the
++# correctness inventory.
+ set(BUSTER_DEVELOP_ON_DEMAND
+     c_lexer_benchmark.c x86_64_encoder_benchmark.c lane_benchmark.c dataflow_benchmark.c dominators_benchmark.c
+     tier1_allocate_benchmark.c object_writer_benchmark.c executable_benchmark.c import_benchmark.c
+diff --git a/docs/commands/executable.md b/docs/commands/executable.md
+index 1dfbf387..10127ed1 100644
+--- a/docs/commands/executable.md
++++ b/docs/commands/executable.md
+@@ -123,7 +123,7 @@ Setting `BUSTER_TEST_PROFILE_DIR` to an existing writable absolute directory
+ also enables retention for `test-executable`, including when the correctness
+ suite invokes it.
+ 
+-`./build/compiler test-executable` (about 0.2 s on the 9700X) checks
++`./build/compiler test-executable` (about 0.5 s on the 9700X) checks
+ the shared interface and private implementation in a directory of its own under
+ `--directory` (`TMPDIR` or `/tmp` by default), which it removes unless `--keep`
+ says to leave it:
+@@ -265,7 +265,10 @@ says to leave it:
+   as it does) matched to none;
+ - the patch kernel: the fast path against the checked one, on random fixups
+   of every kind with wide addends, at every count from 0 to 199 from four
+-  starts, with the kind column ending at a `PROT_NONE` page.
++  starts, with the kind column ending at a `PROT_NONE` page;
++- `benchmark-executable --only references`, run as a process: it exits with 0
++  and its first line, before the rows, is the core's ramp (#4481); Develop's
++  and a sanitizer build's stand-in for the benchmark's unit passes.
+ 
+ `--seed N` changes the programs and the random inputs, and `--functions N`
+ the workers of the set named after it (2,000 by default).
+@@ -611,6 +614,16 @@ reports medians of:
+   `--tls general|local` a general- or local-dynamic probe per worker, which a
+   library keeps and `dlopen` runs).
+ 
++Before its first row the benchmark keeps the core busy for 10 ms, by slices of
++20,000 dependent multiplies, and its first line gives a slice's time at the
++start and at the end: 21.1 and 14.4 us on the 9700X (#4481). There a core that
++was idle runs a process's first 0.1 to over 0.8 ms at its 3.8 GHz base clock,
++then at up to 5.58 GHz. Without the ramp, `--only references`' first row (11
++runs of about 70 us) read 16.7 ns a block instead of 11.4 in the processes
++whose clock stepped up after the row's sixth run: 18 of 44 on main, 0 of 44
++with the ramp, whose other 72 rows' medians are 0.988 to 1.013 of main's over
++four placements of the unit.
++
+ Executable writes after a case's first reuse the last one's file, whose loads
+ and calls through the GOT the writer relaxed already. Shared-library writes
+ replace their file each time. Run it under the 9700X's lock
+diff --git a/src/buster/compiler/executable_benchmark.c b/src/buster/compiler/executable_benchmark.c
+index ad0c4a5b..af900656 100644
+--- a/src/buster/compiler/executable_benchmark.c
++++ b/src/buster/compiler/executable_benchmark.c
+@@ -34,9 +34,10 @@
+ //     as static PIEs (--only static-pie); and generated as shared libraries (LinkProgramOptions.shared), bound against
+ //     the shared library's runtime (runtime_import_shared) and written as shared libraries (--only shared). Every
+ //     kind's GOT relaxation takes the forms it writes, so that a write over them again writes the same file.
+-// The lane group's startup and shutdown are outside the write timings. --only kernels and --only hash need no group.
+-// The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's bytes differ, the runtime
+-// doesn't import, or a link fails.
++// Before its first row it keeps the core busy for 10 ms (executable_benchmark_ramp), so that every row runs at the
++// clock the core reaches. The lane group's startup and shutdown are outside the write timings. --only kernels and
++// --only hash need no group. The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's
++// bytes differ, the runtime doesn't import, or a link fails.
+ 
+ #include "buster/compiler/test_paths.h"
+ #include "host_isa.h"
+@@ -92,6 +93,14 @@ struct String8
+ #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_RUNS 11
+ #define BUSTER_EXECUTABLE_BENCHMARK_LARGE_BYTES (4ull << 20)
+ #define BUSTER_EXECUTABLE_BENCHMARK_MAX_RUNS 41
++// The core's clock (#4481): on the 9700X a core that was idle runs the process's first work at its base clock, 3.8 GHz,
++// for 0.1 ms to past 0.8 ms, and then at up to 5.58 GHz. --only references' first row, 11 runs of about 70 us, read
++// 16.7 ns a block instead of 11.4 in the processes whose step came after its sixth run: 18 of 44, and 3 to 8 of 15 in
++// #3454's gates. With the core kept busy for 2 or 5 ms first, 24 processes of 24 read 11.3 to 11.5, and with this ramp
++// 44 of 44. The benchmark keeps it busy for 10 ms before its first row, by slices of a chain of dependent multiplies,
++// scalar on purpose: their time follows the clock alone (21.1 us a slice at the start, 14.4 at the end).
++#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS 10000000ull
++#define BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES 20000
+ // Workers: a program the size of hello world's output, the test defaults', tcc's (440 KB) and synth's (46 MB).
+ static const uint32_t executable_benchmark_functions[] = { 1, 64, 2000, 180000 };
+ 
+@@ -1602,6 +1611,38 @@ static bool executable_benchmark_parse_u64(const char* text, uint64_t* value)
+     return result;
+ }
+ 
++// A slice of the ramp: BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES multiplies, each waiting for the one before.
++static uint64_t executable_benchmark_ramp_slice(uint64_t x)
++{
++    for (uint32_t i = 0; i < BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES; i += 1)
++    {
++        x = x * 0x9E3779B97F4A7C15ull + 1;
++        __asm__ volatile("" : "+r"(x));
++    }
++    return x;
++}
++
++// Keeps the core busy for BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS, so that the first row runs at the clock the later ones
++// do, and says how long a slice took at first and at the end: their ratio is the clock's step.
++static void executable_benchmark_ramp(void)
++{
++    const uint64_t begin = executable_now();
++    uint64_t now = begin;
++    uint64_t first = 0;
++    uint64_t last = 0;
++    uint64_t x = 1;
++    while (now - begin < BUSTER_EXECUTABLE_BENCHMARK_RAMP_NS)
++    {
++        const uint64_t start = now;
++        x = executable_benchmark_ramp_slice(x);
++        now = executable_now();
++        last = now - start;
++        first = first == 0 ? last : first;
++    }
++    printf("Before the rows, the core ran for %.1f ms: %u dependent multiplies took %.1f us at first and %.1f us at the end.\n", (double)(now - begin) / 1e6,
++           BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES, (double)first / 1e3, (double)last / 1e3);
++}
++
+ int run_executable_benchmark(int argc, char** argv);
+ 
+ int run_executable_benchmark(int argc, char** argv)
+@@ -1694,6 +1735,7 @@ int run_executable_benchmark(int argc, char** argv)
+     else
+     {
+         bool passed = true;
++        executable_benchmark_ramp();
+         if (after_scalar != 0)
+         {
+             printf("Each complete writer sample after %llu ms of scalar fixup classification.\n", (unsigned long long)after_scalar);
+diff --git a/src/buster/compiler/executable_test.c b/src/buster/compiler/executable_test.c
+index 6ce22ef3..f59c9759 100644
+--- a/src/buster/compiler/executable_test.c
++++ b/src/buster/compiler/executable_test.c
+@@ -152,7 +152,8 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
+ #endif
+ #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_ASSEMBLER || BUSTER_UNIT == BUSTER_UNIT_LINK || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_BACKEND
+ // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
+-// standard output, and how it ended.
++// standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
++// that it ends as it would have, not by SIGPIPE.
+ static bool executable_test_run_arguments(char** arguments, char** environment, uint8_t* output, uint64_t* output_length, int* status)
+ {
+     int ends[2];
+@@ -175,11 +176,13 @@ static bool executable_test_run_arguments(char** arguments, char** environment,
+         }
+         close(ends[1]);
+         result = child > 0;
++        uint8_t dropped[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES];
+         ssize_t got = 1;
+-        while (result && got > 0 && *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES)
++        while (result && got > 0)
+         {
+-            got = read(ends[0], output + *output_length, BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length);
+-            *output_length += got > 0 ? (uint64_t)got : 0;
++            const bool room = *output_length < BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES;
++            got = read(ends[0], room ? output + *output_length : dropped, room ? BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES - *output_length : sizeof(dropped));
++            *output_length += room && got > 0 ? (uint64_t)got : 0;
+         }
+         close(ends[0]);
+         result = result && waitpid(child, status, 0) == child;
+@@ -4926,6 +4929,35 @@ static bool executable_test_bound_priorities(void)
+     return executable_test_report(&tally);
+ }
+ 
++// benchmark-executable keeps the core busy before its first row (#4481: on the 9700X a core runs a process's first
++// 0.1 to 0.8 ms at its base clock, and --only references' first row read 16.7 ns a block in 5 processes of 12, 11.4 in
++// the others). Runs `--only references` and checks that it exits with 0 and says so before its rows. Develop's and a
++// sanitizer build's executables leave executable_benchmark.c out (docs/commands/build.md, "Develop"): their stand-in
++// exits with 1 having written nothing to standard output (its refusal goes to standard error), which passes, as
++// test-preprocessor takes benchmark-preprocessor's.
++static bool executable_test_benchmark_ramp(void)
++{
++    static const char ramp[] = "Before the rows, the core ran for ";
++    static const char rows[] = " us at the end.\nSymbols' references:\n";
++    char* arguments[] = { "/proc/self/exe", "benchmark-executable", "--only", "references", 0 };
++    char* environment[] = { "BUSTER=1", 0 };
++    uint8_t output[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES + 1];
++    uint64_t length = 0;
++    int status = -1;
++    const bool ran = executable_test_run_arguments(arguments, environment, output, &length, &status);
++    output[length] = 0;
++    const char* text = (const char*)output;
++    const char* end = strstr(text, rows);
++    ExecutableTestTally tally = {
++        .check = "benchmark-executable's ramp before its first row",
++    };
++    const bool absent = ran && WIFEXITED(status) && WEXITSTATUS(status) == 1 && length == 0;
++    executable_test_expect(&tally, absent || (ran && WIFEXITED(status) && WEXITSTATUS(status) == 0), "benchmark-executable --only references exits with 0", (uint64_t)status);
++    executable_test_expect(&tally, absent || (strncmp(text, ramp, sizeof(ramp) - 1) == 0 && end != 0 && memchr(text, '\n', (uint64_t)(end - text)) == 0),
++                           "its first line, the ramp's, then its rows", length);
++    return executable_test_report(&tally);
++}
++
+ static int run_executable_tests(int argc, char** argv)
+ {
+     uint64_t seed = 1;
+@@ -5006,6 +5038,7 @@ static int run_executable_tests(int argc, char** argv)
+         passed = executable_test_blocks(&directory, seed) && passed;
+         passed = executable_test_kernel(seed) && passed;
+         passed = executable_test_symbols(&directory) && passed;
++        passed = executable_test_benchmark_ramp() && passed;
+         result = passed ? 0 : 1;
+         if (keep)
+         {
