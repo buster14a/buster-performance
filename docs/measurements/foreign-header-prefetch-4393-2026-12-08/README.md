@@ -47,9 +47,40 @@ turn a hold of the lock. The median over each placement's 55 links, then the med
 - The issue's gate (header phase and link at or below main on each input) is met on `small` and not on `many` or
   `hello`.
 
+## Second round: the within-object prefetch dropped (`6cac7b5d2`)
+
+The PR's revision keeps the across-objects prefetch alone. Its build at the same eight placements (`chain2.sh`;
+`compilers2.sha256`) against main's builds above, the same five gates (`g2-*`), and hello again with 15 turns
+(`g3-hello-1`, 165 links a compiler and path); `gates2.txt`, `spread2.txt`, `raw2.tar.xz`:
+
+| input, lanes | path | headers main | headers head | ratio | above | link ratio | above |
+|---|---|---|---|---|---|---|---|
+| small, 1 | vector | 476 | 378 | 0.794 | 0 | 0.994 | 2 |
+| small, 1 | exact | 326 | 235 | 0.722 | 0 | 0.995 | 2 |
+| small, 8 | vector | 607 | 602 | 0.991 | 0 | 0.985 | 4 |
+| small, 8 | exact | 54 | 49 | 0.899 | 0 | 0.968 | 3 |
+| many, 1 | vector | 616 | 638 | 1.035 (mean 1.000) | 4 | 0.994 | 3 |
+| many, 1 | exact | 368 | 362 | 0.985 | 2 | 1.001 | 5 |
+| many, 8 | vector | 252 | 250 | 0.996 | 1 | 0.974 | 3 |
+| many, 8 | exact | 71 | 72 | 1.007 | 3 | 1.014 | 4 |
+| hello, 1 (5 turns) | vector | 126 | 133 | 1.060 | 7 | 1.021 | 7 |
+| hello, 1 (5 turns) | exact | 140 | 140 | 0.996 | 4 | 1.019 | 6 |
+| hello, 1 (15 turns) | vector | 131 | 132 | 1.004 (mean 1.020) | 6 | 0.999 (mean 1.007) | 6 |
+| hello, 1 (15 turns) | exact | 141 | 141 | 1.000 | 3 | 0.994 | 2 |
+
+- small keeps its gain (header phase 0.79 vector, 0.72 exact on one lane, at every placement).
+- many's vector header phase is now at main's: median 1.035 but mean 1.000 over the placements, above main at 4 of
+  8, where the first round's was above at 6 of 8; the link is 0.994 on one lane and 0.974 on eight.
+- hello's five turns put the vector path 6% above main in the header phase, the longer run 0.4% (mean 2%), with the
+  link at 0.999 (mean 1.007): a few microseconds in 130, above main at 6 of 8 placements, within its spread (lower
+  quartiles 109 and 110 µs) but leaning the same way. hello's objects are six command-line ones and the C library's
+  members, whose bytes the lookahead doesn't know until they load, so it asks for little there.
+- On eight lanes the small input's header phase is 600 µs in this round for both builds, where the first round's was
+  about 80: its `open` and `arguments` steps grew alike, which the two builds share; the comparison is within the round.
+
 ## Files
 
-`raw.tar.xz`: every link's `--time` output (`g-*/…-vector.txt`, `…-scalar.txt`), the lock logs, the inputs' arguments
+`raw.tar.xz` (first round) and `raw2.tar.xz` (second): every link's `--time` output (`g-*/…-vector.txt`, `…-scalar.txt`), the lock logs, the inputs' arguments
 and the build logs. The only other busy processes the lock saw were this record's own `sha256sum` (0 s) and a `git`
 (4 s), as the lock was taken for a build.
 
