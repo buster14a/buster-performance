@@ -78,7 +78,8 @@ from one run to the next by either build, about 11.7 and about 17 ns a block (`g
 `scripts/modes.py`): base, 10 runs under 14 ns with a median of 11.706 and 5 above with 17.198; head, 11 with 11.332
 and 4 with 16.682. A pair of runs in different modes reads about 0.66 or 1.43 whatever the code is. Within each mode the
 head is faster (0.968 and 0.970). The gates `grh12` to `grh17` all show the two modes, with the head's median under
-the base's in each; what puts a run in one mode or the other is not found (a follow-up issue has it).
+the base's in each; what puts a run in one mode or the other is not found
+([buster#4481](https://github.com/buster14a/buster/issues/4481)).
 
 The links, `links/lrh17-rh16.table.txt` (the runs: `lrh17/` in `links/raw.tar.xz`, five rounds): the symbols' phase is between 0.469 and 1.000
 of the base's in all 32, none above it.
@@ -136,9 +137,9 @@ What the rows say:
 - **The names.** With `strlen` and `memcmp` a name against 20 names, the names' rows followed the code's layout by
   3 to 5% either way while the lookup was the same code on both sides (`gr5` to `gr10`). The base's profile of the
   row of one name a block (`profiles/pr2`): `executable_linker_value` 31.3% of the samples, `__strlen_evex512` 19.2%,
-  `__memcmp_evex_movbe` 4.1%. `executable_linker_index` took the rows to 0.50 to 0.80 (`gr11` and after). What is
-  left of a name's 27 ns is `executable_linker_values`, which computes all 20 values for each name (a follow-up
-  issue has it).
+  `__memcmp_evex_movbe` 4.1%. `executable_linker_index` took the rows to 0.50 to 0.80 (`gr11` and after). Each further
+  name in a block costs about 18 ns (16 names: 306.7 ns a block), and `executable_linker_value` computes all 20
+  values for each name ([buster#4482](https://github.com/buster14a/buster/issues/4482)).
 - **Where the loop is.** With the mixed block inlined and the loop in `executable_resolve`'s body (`rh11`), a shared
   library of 180,000 workers read 1.077 to 1.097; with the loop a function of its own, 1.058 to 1.068 (`rh12`); with
   the plain block's branch expected as well, 0.990 to 0.995 (`rh13`, twice) and 0.981 (`rh16`). The counters of that
@@ -150,7 +151,7 @@ What the rows say:
   for it. Writing the stubs first took the shared libraries' phase to 0.90 to 0.91, 5.1 to 4.6 us and 604.5 to 552.1.
   But the same build's links of plain blocks without stubs read 1.02 to 1.04 of `rh13`'s (`links/lrh15-13v15.table.txt`),
   and with the stubs' loop out of the way in an unexpected branch (`rh17`) the gain was gone (612.6 us). Not in the
-  PR; a follow-up issue has it.
+  PR; [buster#4480](https://github.com/buster14a/buster/issues/4480) has it.
 
 ## What was thought and wasn't so
 
