@@ -3,13 +3,16 @@
 Receipts for buster14a/buster PR #4486, which emits `.rela.debug_info` in offset order from
 `object_fill_debug`.
 
-Commands (repository root of the PR checkout; base = `ed4b2de1c`, after = `740304890`):
+Commands (base = `ed4b2de1c`, after = `740304890`):
 
 - `build-both.sh`: Release builds of the base and after trees, each under `cores -n 2`.
 - `check-order.sh`: `lapi.c -c -g` compiled by both compilers under `cores -n 1`, then `readelf -rW`, then `check-order.py`.
 - `run-tests.sh`: `test-object-writer --cross-check`, `test-debug`, `test-foreign --cross-check`, each under `cores -n 1`.
+- `census-remeasure.sh`: the census builds (`census-3453.patch` applied to each tree, plus one counter line in
+  `foreign_debug.c` for the section-level fallback, counter 40 = fallback, 41 = common), then the Lua and sqlite3
+  static `-g` links under `cores -n 1` with `BUSTER_IMPORT_CENSUS` set. `section-fallback.py` reads the counters.
 
-Results:
+Order check and tests:
 
 | check | base | after |
 |---|---|---|
@@ -18,11 +21,20 @@ Results:
 | `test-debug` | - | pass |
 | `test-foreign --cross-check` | - | 6506 checks, 0 failures |
 
-Files: `lapi-order.txt` (order check), `lapi-base.readelf` and `lapi-after.readelf` (readelf output),
-`*-build.log`, `lapi-*.log`, `*.log` for the three test suites.
+Census (static `-g` links; `*.bin` are the 512-byte counter files):
 
-Not included: the census counts (Lua base 23/95 fallback sections, after 0; sqlite3 base 2/6, after 0) from the
-earlier census run. Their raw logs were in a scratch folder that was cleared, so they were not re-measured.
+| link | base: sections on the fallback | after: sections on the fallback |
+|---|---:|---:|
+| Lua 5.4.8 | 23 of 95 | 0 of 95 |
+| sqlite3 shell | 2 of 6 | 0 of 6 |
+
+Debug-relocation batches by vector: 1,031 (7,966 relocations) for Lua and 3,410 (27,249) for sqlite3, the same on both
+trees; one at a time: 0 on both. The census patch applied in part to these commits (its debug-batch and fallback
+counters applied; its archive and library counters did not, and are not reported).
+
+Files: `lapi-order.txt` and `check-order.py` (order check), `lapi-base.readelf` and `lapi-after.readelf` (readelf
+output), `*-build.log`, `lapi-*.log`, `*.log` for the test suites, `census-*` logs and `*.bin` counters.
+
 Timing was not measured.
 
 Agent session: 04d7c688-62fd-4505-a621-fc2dc7d17322 (Claude Code session ID; no share URL is exposed).
