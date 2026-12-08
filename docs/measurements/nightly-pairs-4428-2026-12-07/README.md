@@ -76,6 +76,60 @@ snapshot as a pair covering only itself, and would put the legacy boundary at th
 That leaves the same states legacy, since the pin is complete either way. Old backlog runs are never read as probes:
 a probe needs its state's `nightly.c` to declare `BUSTER_NIGHTLY_WORKER_PROBES`, which only #4450 states do.
 
+## 8 December: the snapshot failed
+
+The projection above assumed tonight's snapshot completes. It didn't: the 8 December snapshot of `d33112448`
+([run 47959482162](https://github.com/buster14a/buster/actions/runs/47959482162)) completed 9 of its 10 blocks, but
+the `programs` block's c073 failed where a `--tape` link of Lua outgrew the lean arenas
+([#4473](https://github.com/buster14a/buster/issues/4473)). The compiler block's job also went red after its seal:
+the runner couldn't write its own diagnostic log on a full disk. So the latest comprehensively measured state stayed
+`ecfef4b6a` (1 December), and the 9 December cycle is the first coordinator to run #4450's planner without a recent
+base.
+
+`2026-12-08/` plans that cycle from a local coordinator dry run at 03:40 UTC on 8 December (`nightly.sh coordinate
+--phase prepare --mode dry-run` on main's head `4c15876a2`, with `GITHUB_*` set as a pull request's run has them).
+`results/dry-run-report.md` and `results/dry-run-plan.tsv` are its own output. `scripts/project.sh` then plans the
+window at 02:05 Madrid on 9 December, with main's head as the pin and its hosted preparation done, by main's tool and
+by [buster#4475](https://github.com/buster14a/buster/pull/4475)'s:
+
+| | Main's planner (`4c15876a2`) | #4475's (`1db17f38d`) |
+| --- | --- | --- |
+| The snapshot's base | `ecfef4b6a` (1 December) | none, so the worker pairs it with its first parent `ff2b52faa` |
+| States between them | 406 first-parent states | none |
+| States in that span whose worker measures no probes | 400 (before #4450's merge `43a3b9b25`) | none |
+| Build recipes (`build-benchmarks.sh config-id`) | `b53084c6...` against `15bb13de...` | the same, `15bb13de...` |
+
+Under main's planner, c050 and c078 would refuse that pair: both exit 1 on compilers built by different recipes, so
+the snapshot fails again and never becomes the next pair's base. Even with those cases fixed, a move across those
+400 states could never be bisected, because none of their workers records a probe
+([#4476](https://github.com/buster14a/buster/issues/4476)). #4475 records a pair across recipes as incomparable and
+pairs a snapshot only across states a probe can bisect. The newest full state is the base only when every code state
+between it and the snapshot is full or has a probe-capable worker; otherwise the dispatch names no base.
+
+The pair under #4475's rule (`results/report-pair-rule.md`; run 99000000003 is the projection's row, completing with
+no moves):
+
+| | Window (09 Dec, 01:05 UTC) | Pair (09 Dec, 07:30 UTC) |
+| --- | ---: | ---: |
+| complete | 536 | 537 |
+| ready | 402 | 0 |
+| awaiting-pair | 398 | 0 |
+| blocked or failed | 768 | 0 |
+| legacy | 0 | 1,567 |
+| Outstanding | 1,568 | none |
+
+The legacy boundary is `ff2b52faa`, the pin's parent; the 7 December projection put it at 8 December's pin,
+`d33112448`, so 1,567 states are legacy against its 1,556. The coordinator plans with main's code when it runs, but the
+snapshot's worker runs the pinned state's workflow. #4475 therefore needs to merge before 20:50 UTC on 8 December,
+when the 9 December cycle pins main's head, or that snapshot's c050 and c078 still refuse a pair across recipes.
+
+```sh
+cd 2026-12-08
+xz -dk inputs/*.xz
+# nightly-main from buster's tools/ci/nightly.c at 4c15876a2, nightly-rule at 1db17f38d, each built as below
+scripts/project.sh ./nightly-main ./nightly-rule inputs results
+```
+
 ## Reproduce
 
 ```sh
