@@ -51,3 +51,44 @@ in `3743-claude-rad/raddebugger-tape-5b0d5f6` with its `options.sh`; `sqlite3.c`
 `run1/` is the first run, of before and after alone. `run*/perf-*.txt` are `perf record -e cycles:u` of `enum320000`.
 `run*/system.log` has the load and busiest processes before and after each unit; `run1/busy.log` the lock's wait.
 `receipts.txt` has the binaries' and inputs' SHA-256 and the trees' commits.
+
+## Follow-up: what is left at 80,000 to 160,000 names
+
+**A probe of the home pair before the first branch** (`run3/`; tree "pair", `d69671c47`: the fix with `cd852ee39`
+picked on it, as the copy took a pair's second slot without a branch): it halves the growth's mispredictions again but
+adds a dependent load to every name, and is slower than the fix everywhere from 80,000 names: user cycles +5 to +11%
+against it at 80,000 to 640,000 enumerators. Not kept (its branch, `claude/ident-grow-pair-4371`, is unmerged).
+
+**By symbol** (`run3/prof4.txt`, `perf record -c 20000` over 20 compiles): at 160,000 enumerators the fix's
+`tape_idents_grow` takes 5% fewer cycles than the copy (3,395 samples for 3,562) for 48% more instructions; at 80,000,
+where the tables fit in the L3, 8% more (1,402 for 1,301). Much of the rest of the gap in single builds was in
+functions the change doesn't touch (`tape_cc_enum_definition` +20 to 28% in the fix's build, back to the copy's in the
+pair's): placement.
+
+**Over eight placements** (`run4/`): `build.sh shifts` of `c_tape.c` at 0 to 112 bytes in both trees, every
+placement of both in turn, 3 rounds; the mean over placements of each placement's median, in millions of cycles; the
+ranges are the placements' medians. Every object the same bytes.
+
+| unit | user, before | fix | placements, before | fix | user + kernel, before | fix | kernel |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `enum20000` | 4.7 | 4.8 (+0.8%) | 3.8 to 6.1 | 3.7 to 6.6 | 8.0 | 7.9 (-1.8%) | -5.6% |
+| `enum80000` | 17.3 | 18.0 (+4.1%) | 17.1 to 17.9 | 17.9 to 18.1 | 21.9 | 21.9 (+0.3%) | -12.6% |
+| `enum160000` | 39.8 | 41.2 (+3.4%) | 38.7 to 41.9 | 40.9 to 41.8 | 48.8 | 49.2 (+0.7%) | -10.1% |
+| `enum320000` | 90.3 | 88.5 (-2.0%) | 88.2 to 92.5 | 87.7 to 89.8 | 110.7 | 104.4 (-5.7%) | -20.2% |
+| `enum640000` | 237.9 | 226.4 (-4.9%) | 231.5 to 242.5 | 223.3 to 228.9 | 309.7 | 279.4 (-9.8%) | -26.1% |
+| `int80000` | 30.3 | 29.3 (-3.4%) | 29.1 to 31.4 | 29.0 to 29.9 | 41.0 | 39.4 (-3.8%) | -8.1% |
+| `int320000` | 168.7 | 163.0 (-3.4%) | 164.0 to 171.9 | 162.2 to 164.5 | 214.7 | 204.8 (-4.6%) | -8.2% |
+| `static80000` | 43.2 | 42.8 (-1.1%) | 41.9 to 44.0 | 41.9 to 44.6 | 54.6 | 53.2 (-2.6%) | -8.9% |
+| `long200000` | 116.1 | 112.1 (-3.4%) | 112.4 to 122.4 | 109.6 to 114.4 | 172.2 | 166.5 (-3.3%) | -4.1% |
+| `sqlite3` | 72.0 | 71.9 (-0.1%) | 71.4 to 72.4 | 71.5 to 72.3 | 80.5 | 80.3 (-0.3%) | -2.1% |
+| `metagen_main` | 47.3 | 47.4 (+0.3%) | 46.9 to 47.7 | 47.1 to 47.8 | 57.1 | 57.2 (+0.2%) | +0.4% |
+| `raddbg_server_main` | 54.2 | 54.4 (+0.3%) | 53.9 to 55.0 | 53.7 to 55.1 | 65.3 | 65.7 (+0.6%) | +2.2% |
+| `radbin_main` | 85.4 | 85.1 (-0.3%) | 84.6 to 87.0 | 84.6 to 86.2 | 100.6 | 100.0 (-0.6%) | -2.1% |
+| `lnk` | 105.2 | 105.5 (+0.3%) | 104.1 to 105.9 | 104.7 to 106.4 | 122.1 | 122.5 (+0.3%) | +0.3% |
+| `raddbg_main` | 273.1 | 273.6 (+0.2%) | 271.8 to 273.8 | 272.3 to 275.1 | 315.3 | 314.8 (-0.2%) | -1.8% |
+
+What is left is the growth's own instructions where the tables are in the caches: at 80,000 enumerators the fix's
+user cycles are over the copy's at every placement (17.9 to 18.1 M for 17.1 to 17.9 M), 4.1% on the mean, and the
+kernel's 12.6% fewer cycles leave the total +0.3%; at 160,000, +3.4% and +0.7%. From 320,000 names and in the other
+shapes the growth is past the caches and the fix is 2.6 to 9.8% faster in all; the real units are within ±0.6%,
+inside their placements' ranges.
