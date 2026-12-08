@@ -47,3 +47,32 @@ plain `-c`'s. Every command exited 0 on both sides, and both sides printed the s
 **G2**, the plain `-c sqlite3.c`, head against base: 174,513,919 against 174,513,629 instructions:u in the first run
 (+290, +0.0002%), 174,512,395 against 174,512,104 in the second (+291); cycles:u 74.0 M against 74.7 M and 73.7 M
 against 74.8 M.
+
+## The refused options and the frame pointer (PR buster#4555, head `180892fe`)
+
+`refused/`, `run.sh` with `-fno-omit-frame-pointer`: the only command that changes path in this slice (the refused
+options' commands are refused before the gate on both sides). The census (`refused/results/census/summary.tsv`): the
+tape path wrote `sqlite3.c`, 32 of Lua's 33 units (`ldump.c` leaves for `-Wsizeof-array-decay`, as from a plain `-c`)
+and 1,264 of musl's 1,355; base wrote none by the path. Both sides printed the same bytes for every corpus.
+
+**G1, the compile:**
+
+| `-fno-omit-frame-pointer -c` | full (base) | tape (head) | change |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c` | 129.36 ms | 15.79 ms | **-87.8%** |
+| Lua's 33 units | 125.90 ms | 43.79 ms | **-65.2%** |
+| musl's 1,355 units | 1,719.69 ms | 840.50 ms | **-51.1%** |
+| 500 empty units | 188.59 ms | 69.13 ms | **-63.3%** |
+
+**G1, the code: it holds.** Every output was the same (`refused/results/quality/`): speedtest1's verification hash,
+each Lua script's output and the musl workload's checksum. With the option Tier 0's functions keep their frames too,
+which the tape path's always have:
+
+| program | full (base) | tape (head) | change |
+| --- | ---: | ---: | ---: |
+| speedtest1 | 240.65 ms | 219.82 ms | **-8.7%** |
+| the musl workload | 425.96 ms | 414.62 ms | **-2.7%** |
+| Lua arithmetic / calls / closures | 60.89 / 34.27 / 94.17 ms | 51.12 / 29.91 / 82.05 ms | -16.0% / -12.7% / -12.9% |
+| Lua strings / tables | 63.78 / 70.22 ms | 56.53 / 59.92 ms | -11.4% / -14.7% |
+
+**G2:** 174,510,118 against 174,510,164 instructions:u (-46), cycles:u 73.9 M against 74.4 M.
