@@ -139,7 +139,8 @@ Ratios are `ir_check_rows`' ticks, variant / base, medians over all inputs by bi
 (`scripts/prof32b.sh`): 75% of them are in `ir_cfg_validated`, which writes a block batch's edges with four masked
 compress-stores to arrays that are null for a function with no edges. `patches/c1.patch` skips the loop for such a
 function: 9.218 to 2.762 ns per instruction at 32 instructions, the other sizes and the compiles' rows unchanged
-(0.999 to 1.021 by bin, the code being elsewhere). It is not part of this change; an issue in buster has it.
+(0.999 to 1.021 by bin, the code being elsewhere). It is not part of this change:
+[buster14a/buster#4492](https://github.com/buster14a/buster/issues/4492).
 
 ## Tests
 
