@@ -184,9 +184,11 @@ in both builds) moved by as much as the difference.
 
 ## The follow-up: #4585's attributes off the common paths (`g2v21.sh`, `g2v23.sh`, `variants22/`)
 
-#4585 merged as `fe4176ef` above, +177,332 over its main. A follow-up pull request, one commit on main `67317246`
-(branch `claude/intelligent-volta-zcj4y4`), takes most of it back: measured at `9e49a6b2`, pushed as `286bb8db`,
-which adds only the tape guide's text.
+#4585 merged as `fe4176ef` above, +177,332 over its main. A follow-up pull request,
+[buster#4665](https://github.com/buster14a/buster/pull/4665), one commit on main `67317246` (branch
+`claude/intelligent-volta-zcj4y4`), takes most of it back. It was measured at `9e49a6b2` and opened at `fbeb60f5`,
+which adds the tape guide's text and two tests (`befea5ce`: a unit past the record table's bound leaves;
+`fbeb60f5`: `tape_test_rare_lane`, a lane of `placed.c` and `rare-records.c`).
 
 ### Final reading (`g2v23.sh`, `g2v23.log`)
 
@@ -200,8 +202,34 @@ The follow-up's head against the main it is based on, both built fresh with the 
 Head is **−141,954 instructions (−0.083%)**. Both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `939264a0…ae971d8`).
 
+The pull request's head, read in two more holds (`g2v23b.log`, `g2v24.log`), with the same object and no bail:
+
+| build | commit | hold | forward | reverse |
+|---|---|---|---:|---:|
+| main | main `67317246` | `g2v23b` | 171,272,111 | 171,272,098 |
+| head | branch `9e49a6b2` | `g2v23b` | 171,130,156 | 171,130,165 |
+| head | branch `befea5ce` | `g2v23b` | 171,130,197 | 171,130,196 |
+| main | main `67317246` | `g2v24` | 171,272,104 | 171,272,112 |
+| head | branch `befea5ce` | `g2v24` | 171,130,176 | 171,130,225 |
+| head | branch `fbeb60f5`, the pull request's | `g2v24` | 171,130,245 | 171,130,254 |
+
+`fbeb60f5` is **−141,858 (−0.083%)** against main in the same hold. Its tests compile into `c_tape.c`'s unit and
+moved the count by 50 at most.
+
+`same.sh` compiled sqlite3.c, musl's 1,524 `src/` units, `tests/`' 5,887 C files and the bootstrap's 47 units with
+main's and `9e49a6b2`'s Develop compilers and compared each unit's object, exit status, diagnostics and tape bail
+reasons (`same23.log`). All
+are the same but `tests/checker/function-name-objects/0018.c`, whose tape bail reason (which neither compiler prints)
+is now `nonnull`'s and not -Wgcc-compat's.
+
 `faults22.py` planted 11 faults, one at a time, in the follow-up's new code (over `6c1f88af` with
 `variants22/vH-final.patch`, the follow-up's source change to the line), and `test-tape` caught each (`faults22.log`).
+`faults23.py` planted 5 in the attributes record over `befea5ce` (`faults23.log`): its index from 1 (R1), its bound
+(R2) and two declarations sharing an index (R5) were caught; the per-unit reset (R3) and a new record's zeroing
+(R4) survived. A lane of `placed.c` and a unit of 4,090 records, `fbeb60f5`'s `tape_test_rare_lane`, then caught R3
+(`faults23b.log`, the same script over `fbeb60f5`): with `placed.c` first, the second unit leaves on the bound. R4 is
+equivalent: a table is always zeroed memory, a new span or a lane's spans zeroed at a unit's end, and a unit uses
+each index once.
 
 ### How (`g2v21.log`, `g2v21b.log`, `g2v21c.log`, `g2v22.log`)
 
@@ -251,7 +279,7 @@ refused there), on a cold path:
 | vI | vH with the chain's test a range over the enum's old order | 171,097,514 | +49,011 |
 
 vH keeps main's code for the definition's test (clang merges the two bools into one `test` and `je`, which a wider
-byte breaks); its 14,453 over vNAH is the four instructions a declarator ending in attributes runs. vNAH's +31,943
+byte breaks); its 14,453 over vNAH is mostly the four instructions a declarator ending in attributes runs. vNAH's +31,943
 is spread over #4585's other changes (`tape_cc_compile` 4.2 KB larger, `tape_cc_finish_unit` 3.4 KB,
 `tape_cc_call_general` 1.3 KB, `tape_cc_declaration` 0.7 KB, 43 new functions) and no variant here attributes it.
 
