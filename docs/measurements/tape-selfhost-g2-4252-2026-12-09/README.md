@@ -165,10 +165,14 @@ applies to `1ad5913e`'s; measurement builds only, not for the branch):
 | vscope | `tape_cc_scope_close`'s new loop outlined, cold | 171,225,868 | +177,361 |
 | voverlay | `TapeAttributes`' four new fields (section, constructor, destructor, no_builtin) overlaid on rare ones in unions: 48 bytes again, `TapeSpec` 64 | 171,176,172 | +127,665 |
 | vhalf | voverlay, and the hot half of `c_tape_types.c`'s other hunks as main has them (the attribute chain's two new arms, the declarator's held attribute tokens, `tape_cc_argument_refused`, `tape_cc_simple_object_type`'s `TAPE_VALUE_IND_SLOT`, the specifiers' `BUSTER_TAPE_ATTR_PLACED` masks) | 171,078,370 | +29,863 |
+| vac | voverlay, and only the attribute chain's two new arms (constructor/destructor, no_builtin, before `VISIBILITY`) and the declarator's held attribute tokens as main has them | 171,080,414 | +31,907 |
+| vbde | voverlay, and only the other three hunks (`tape_cc_argument_refused`, `TAPE_VALUE_IND_SLOT`, the `BUSTER_TAPE_ATTR_PLACED` masks) as main has them | 171,174,084 | +125,577 |
 | mainpad | **main** with 16 bytes added to `TapeAttributes` (48 → 64; `TapeSpec` 64 → 80) | 171,098,220 | +49,713 |
 
 What pays: the four fields' 16 bytes, which take `TapeSpec` past 64 bytes (+49,713 on main alone, and voverlay
-recovers 49,667 on the head), and the hot half of `c_tape_types.c`'s hunks (98,000 more on top of voverlay). The
+recovers 49,667 on the head), and two of `c_tape_types.c`'s hunks (98,000 more on top of voverlay): vac, which
+takes back only the attribute chain's two new arms and the declarator's held tokens, reads within 2,100 of vhalf,
+and vbde, which takes back the other three, within 2,100 of voverlay (the last run in `g2v20.log`). The
 single-hunk variants are not additive: vbitcast, vmainexpr and vcc remove unrelated code and land within 2,300 of
 each other (one code-generation change, not three costs), and vcctypes keeps the bit_cast re-entry yet reads below
 main. vhalf's +29,863 is under the 60,000 that placement moves.
