@@ -1,0 +1,254 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 1abe9f04b..87e0fcf1a 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -7389,11 +7389,11 @@ static __attribute__((noinline, cold)) void tape_cc_check_main(TapeCC* cc, uint3
+ 
+ // The GNU attributes between a function definition's declarator and its body (#4252): one GCC knows (a GCC spelling
+ // in clang's Attr.td) is clang's -Wgcc-compat there, since GCC doesn't take an attribute in that place; clang's own
+-// (no_builtin, no_sanitize, ...) and the names it doesn't know say nothing. The declaration's tokens are held from
+-// `first` (tape_cc_file_declaration): the attributes are the groups before the body's brace, each a parenthesized
++// (no_builtin, no_sanitize, ...) and the names it doesn't know say nothing. The declaration's tokens up to the body are
++// the ones tape_cc_header_take kept (cc->header_kinds): the attributes are the groups at their end, each a parenthesized
+ // operand of __attribute__, an asm label's asm or _Alignas, walked back from it. An attribute's name is a token right
+-// inside its `((` or after a comma there; an asm label's string never is.
+-static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC* cc, uint32_t first)
++// inside its `((` or after a comma there; an asm label's string never is. A header the path doesn't keep leaves (wider).
++static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC* cc)
+ {
+     static const char* const clang_own[] = {
+         "align_value",
+@@ -7407,36 +7407,39 @@ static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC
+         "access",
+         "optimize",
+     };
+-    uint32_t start = cc->pos;
+-    bool more = start > first && cc->kinds[start - 1u] == TAPE_RPAREN;
++    const uint8_t* const kinds = cc->header_kinds;
++    const uint32_t* const data = cc->header_data;
++    const uint32_t end = cc->header_missing == NULL ? cc->header_count : 0u;
++    uint32_t start = end;
++    bool more = start != 0 && kinds[start - 1u] == TAPE_RPAREN;
+     while (more)
+     {
+         // (The group's close, then its open where the depth returns to 0.)
+         uint32_t at = start - 1u;
+         uint32_t open = 1;
+-        while (open != 0 && at > first)
++        while (open != 0 && at != 0)
+         {
+             at -= 1u;
+-            open += (uint32_t)(cc->kinds[at] == TAPE_RPAREN) - (uint32_t)(cc->kinds[at] == TAPE_LPAREN);
++            open += (uint32_t)(kinds[at] == TAPE_RPAREN) - (uint32_t)(kinds[at] == TAPE_LPAREN);
+         }
+-        const uint32_t keyword = open == 0 && at > first ? cc->kinds[at - 1u] : TAPE_EOF;
++        const uint32_t keyword = open == 0 && at != 0 ? kinds[at - 1u] : TAPE_EOF;
+         more = keyword == TAPE_KW_ATTRIBUTE || keyword == TAPE_KW_ASM || keyword == TAPE_KW_ALIGNAS;
+         start = more ? at - 1u : start;
+-        more = more && start > first && cc->kinds[start - 1u] == TAPE_RPAREN;
++        more = more && start != 0 && kinds[start - 1u] == TAPE_RPAREN;
+     }
+     bool gcc = false;
+     uint32_t depth = 0;
+     uint32_t previous = TAPE_EOF;
+-    for (uint32_t at = start; at < cc->pos && !gcc; at += 1u)
++    for (uint32_t at = start; at < end && !gcc; at += 1u)
+     {
+-        const uint32_t kind = cc->kinds[at];
++        const uint32_t kind = kinds[at];
+         if (depth == 2u && (previous == TAPE_LPAREN || previous == TAPE_COMMA) && kind != TAPE_RPAREN && kind != TAPE_COMMA)
+         {
+             gcc = true;
+             if (kind == TAPE_IDENT)
+             {
+-                const char* name = tape_ident_text(cc->tape->names, cc->data[at]);
+-                uint32_t length = tape_ident_length(cc->tape->names, cc->data[at]);
++                const char* name = tape_ident_text(cc->tape->names, data[at]);
++                uint32_t length = tape_ident_length(cc->tape->names, data[at]);
+                 if (length > 4u && name[0] == '_' && name[1] == '_' && name[length - 2u] == '_' && name[length - 1u] == '_')
+                 {
+                     name += 2u;
+@@ -7451,12 +7454,33 @@ static __attribute__((noinline, cold)) void tape_cc_definition_attributes(TapeCC
+         depth += (uint32_t)(kind == TAPE_LPAREN) - (uint32_t)(kind == TAPE_RPAREN);
+         previous = kind;
+     }
+-    if (gcc)
++    if (cc->header_missing != NULL)
++    {
++        tape_cc_bail(cc, "attributes after a function definition's declarator whose tokens the path doesn't keep");
++    }
++    else if (gcc)
+     {
+         tape_cc_bail_warning(cc, "an attribute GCC knows after a function definition's declarator (-Wgcc-compat)");
+     }
+ }
+ 
++// A function definition's declarator the path refuses, a block's or one through a typedef (TapeDeclarator's
++// function_params without its own suffix's 1); else attributes ended a declarator after that suffix (its 2), the
++// declarator's own perhaps (tape_cc_definition_attributes). Whether it was refused.
++static __attribute__((noinline, cold)) bool tape_cc_definition_refused(TapeCC* cc, bool local, uint32_t function_params)
++{
++    const bool refused = local || (function_params & 1u) == 0;
++    if (refused)
++    {
++        tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
++    }
++    else
++    {
++        tape_cc_definition_attributes(cc);
++    }
++    return refused;
++}
++
+ // A file-scope declaration's first declarator read. Where a body follows, the tokens from the declaration's first,
+ // held since tape_cc_compile began it (cc->hold), are the definition's for __PRETTY_FUNCTION__ (c_tape_pretty.c);
+ // either way the window lets them go here, before an initializer or the next declarator, as a definition's body is
+@@ -7471,12 +7495,6 @@ static void tape_cc_header_take(TapeCC* cc, uint32_t name)
+         // (Read after the peek, which may have moved the window.)
+         const uint32_t first = cc->hold;
+         const uint32_t count = cc->pos - first;
+-        // (A declarator's parameters end in a name, a type's keyword, `...`, `]` or `)`; a group of attributes in
+-        // `))`, an asm label in a string and its `)`.)
+-        if (__builtin_expect(count >= 2u && cc->kinds[cc->pos - 1u] == TAPE_RPAREN && (cc->kinds[cc->pos - 2u] == TAPE_RPAREN || cc->kinds[cc->pos - 2u] == TAPE_STRING), 0))
+-        {
+-            tape_cc_definition_attributes(cc, first);
+-        }
+         cc->header_declared = (uint8_t)(cc->bindings[name].kind != TAPE_VALUE_NONE);
+         if (count > BUSTER_TAPE_PRETTY_HEADER)
+         {
+@@ -7849,9 +7867,9 @@ static bool tape_cc_declaration(TapeCC* cc)
+                     {
+                         tape_cc_nonnull_definition(cc, sym, type);
+                     }
+-                    if (local || !declarator.function_params)
++                    if ((local || declarator.function_params != 1u) && tape_cc_definition_refused(cc, local, declarator.function_params))
+                     {
+-                        tape_cc_bail(cc, "a function defined inside a function, or through a typedef");
++                        // A block's definition, or one through a typedef.
+                     }
+                     else if (cc->star_arrays != star_arrays)
+                     {
+diff --git a/src/buster/compiler/c_tape_types.c b/src/buster/compiler/c_tape_types.c
+index d34c1c760..c6066eb38 100644
+--- a/src/buster/compiler/c_tape_types.c
++++ b/src/buster/compiler/c_tape_types.c
+@@ -1538,12 +1538,14 @@ typedef enum TapeAttributeAction
+     TAPE_ATTRIBUTE_SENTINEL,
+     TAPE_ATTRIBUTE_NO_SANITIZE,
+     TAPE_ATTRIBUTE_UNAVAILABLE,
++    TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
++    TAPE_ATTRIBUTE_UNKNOWN,    // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
++    // (The last four, one test in tape_cc_attributes' chain: tape_cc_attribute_last, #4252.)
+     TAPE_ATTRIBUTE_CONSTRUCTOR, // constructor and destructor: a function's alone, with a priority (#4252)
+     TAPE_ATTRIBUTE_DESTRUCTOR,
+     TAPE_ATTRIBUTE_NO_BUILTIN, // clang's no_builtin: a function definition's, naming library functions (#4252)
+     TAPE_ATTRIBUTE_WEAKREF,    // weakref: TapeAttributes.alias's BUSTER_TAPE_ALIAS_WEAKREF (tape_cc_weakref, #4245)
+-    TAPE_ATTRIBUTE_MUSTTAIL,   // a return statement's alone (tape_cc_musttail, #4245): a declaration's leaves
+-    TAPE_ATTRIBUTE_UNKNOWN     // GCC's, which clang doesn't know: -Wunknown-attributes (access, optimize)
++    TAPE_ATTRIBUTE_COUNT
+ } TapeAttributeAction;
+ 
+ typedef struct TapeAttributeName TapeAttributeName;
+@@ -2369,12 +2371,18 @@ static __attribute__((noinline, cold)) bool tape_cc_target_arch(const TapeCC* cc
+     return memmem(text, string->length, "arch=", 5) != NULL;
+ }
+ 
+-// constructor, destructor and no_builtin (#4252): adjacent actions, one test in tape_cc_attributes' chain.
+-_Static_assert(TAPE_ATTRIBUTE_DESTRUCTOR == TAPE_ATTRIBUTE_CONSTRUCTOR + 1 && TAPE_ATTRIBUTE_NO_BUILTIN == TAPE_ATTRIBUTE_CONSTRUCTOR + 2,
+-               "constructor, destructor and no_builtin are adjacent actions");
+-static __attribute__((noinline, cold)) void tape_cc_attribute_function_placed(TapeCC* cc, TapeAttributes* attributes, bool arguments, uint32_t action)
++// constructor, destructor, no_builtin and weakref, the last actions (#4252): one test in tape_cc_attributes' chain, in
++// weakref's place there, as an action from constructor on.
++_Static_assert(TAPE_ATTRIBUTE_DESTRUCTOR == TAPE_ATTRIBUTE_CONSTRUCTOR + 1 && TAPE_ATTRIBUTE_NO_BUILTIN == TAPE_ATTRIBUTE_CONSTRUCTOR + 2 &&
++                   TAPE_ATTRIBUTE_WEAKREF == TAPE_ATTRIBUTE_CONSTRUCTOR + 3 && TAPE_ATTRIBUTE_COUNT == TAPE_ATTRIBUTE_CONSTRUCTOR + 4,
++               "constructor, destructor, no_builtin and weakref are the last actions");
++static __attribute__((noinline, cold)) void tape_cc_attribute_last(TapeCC* cc, TapeAttributes* attributes, bool arguments, uint32_t action)
+ {
+-    if (action == TAPE_ATTRIBUTE_NO_BUILTIN)
++    if (action == TAPE_ATTRIBUTE_WEAKREF)
++    {
++        tape_cc_attribute_weakref(cc, attributes, arguments);
++    }
++    else if (action == TAPE_ATTRIBUTE_NO_BUILTIN)
+     {
+         tape_cc_attribute_no_builtin(cc, attributes, arguments);
+     }
+@@ -2576,10 +2584,6 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
+                         {
+                             tape_cc_attribute_section(cc, attributes, arguments);
+                         }
+-                        else if (action - (uint32_t)TAPE_ATTRIBUTE_CONSTRUCTOR <= (uint32_t)TAPE_ATTRIBUTE_NO_BUILTIN - (uint32_t)TAPE_ATTRIBUTE_CONSTRUCTOR)
+-                        {
+-                            tape_cc_attribute_function_placed(cc, attributes, arguments, action);
+-                        }
+                         else if (action == TAPE_ATTRIBUTE_VISIBILITY)
+                         {
+                             cc->pos += arguments;
+@@ -2631,9 +2635,9 @@ static __attribute__((noinline)) void tape_cc_attributes(TapeCC* cc, TapeAttribu
+                                 tape_cc_expect(cc, TAPE_RPAREN, "expected ) after an alias's name");
+                             }
+                         }
+-                        else if (action == TAPE_ATTRIBUTE_WEAKREF)
++                        else if (action >= (uint32_t)TAPE_ATTRIBUTE_CONSTRUCTOR)
+                         {
+-                            tape_cc_attribute_weakref(cc, attributes, arguments);
++                            tape_cc_attribute_last(cc, attributes, arguments, action);
+                         }
+                         else if (action == TAPE_ATTRIBUTE_TARGET && arguments && tape_cc_peek(cc, 1) == TAPE_STRING && tape_cc_string_is(cc, cc->pos + 1u, "default"))
+                         {
+@@ -4637,7 +4641,8 @@ struct TapeDeclarator
+ {
+     uint32_t type;
+     uint32_t name;             // 0 for an abstract declarator
+-    bool function_params;      // the declarator's own function suffix was read: cc->param_names has its names
++    uint8_t function_params;   // 1: the declarator's own function suffix was read, cc->param_names has its names; and
++                               // 2: a declarator's attributes ended it after that (a definition's -Wgcc-compat, #4252)
+     uint8_t own_const;         // the declared object is a pointer const itself, `int *const p` (#3820)
+     TapeAttributes attributes;
+ #if BUSTER_TAPE_DWARF
+@@ -4917,7 +4922,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
+                     {
+                         memcpy(cc->param_names, staged_names + f->param_base, (uint64_t)count * 4u);
+                         cc->param_name_count = count;
+-                        out->function_params = true;
++                        out->function_params = 1u;
+ #if BUSTER_TAPE_DWARF
+                         memcpy(dw->param_places, staged_places + f->param_base, (uint64_t)(count < BUSTER_TAPE_DWARF_PARAM_PLACES ? count : BUSTER_TAPE_DWARF_PARAM_PLACES) * 8u);
+ #endif
+@@ -5193,7 +5198,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
+                     if (own && depth == 0)
+                     {
+                         cc->param_name_count = 0;
+-                        out->function_params = true;
++                        out->function_params = 1u;
+                     }
+                 }
+             }
+@@ -5212,7 +5217,7 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
+                     if (own && depth == 0)
+                     {
+                         cc->param_name_count = 0;
+-                        out->function_params = true;
++                        out->function_params = 1u;
+                     }
+                 }
+             }
+@@ -5245,6 +5250,9 @@ static __attribute__((noinline)) void tape_cc_declarator_complex(TapeCC* cc, uin
+             if (kind == TAPE_KW_ATTRIBUTE || kind == TAPE_KW_ASM)
+             {
+                 tape_cc_attributes(cc, &f->attributes);
++                // (After the own suffix, a parameter's or the declarator's: a definition's are read where its body
++                // begins, tape_cc_definition_refused.)
++                out->function_params |= 2u;
+             }
+             if (f->level != 0)
+             {
+@@ -5652,7 +5660,7 @@ static bool tape_cc_fast_fn_declarator(TapeCC* cc, uint32_t base, TapeDeclarator
+ #endif
+                 }
+                 cc->param_name_count = pcount;
+-                out->function_params = true;
++                out->function_params = 1u;
+                 const uint32_t ftype = tape_cc_type_new(cc, (TapeType){ .kind = TAPE_TYPE_FUNCTION, .flags = (uint8_t)(fn_flags | BUSTER_TAPE_TYPE_COMPLETE), .abi = BUSTER_TAPE_ABI_MEMORY, .size = 1, .align = 1,
+                                                                         .inner = ret_type, .count = pcount, .first = fn_flags == 0 ? first : 0u }, TAPE_CLASS_FUNCTION);
+                 out->type = ftype;

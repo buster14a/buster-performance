@@ -182,6 +182,79 @@ not attribute it: the kernel's 63,300-samples-a-second cap throttled it (1,643 t
 recording), and functions the branch doesn't change (the `front_*` lexer, whose sizes in `c_tape.c.o` are identical
 in both builds) moved by as much as the difference.
 
+## The follow-up: #4585's attributes off the common paths (`g2v21.sh`, `g2v23.sh`, `variants22/`)
+
+#4585 merged as `fe4176ef` above, +177,332 over its main. A follow-up pull request, one commit on main `67317246`
+(branch `claude/intelligent-volta-zcj4y4`), takes most of it back: measured at `9e49a6b2`, pushed as `286bb8db`,
+which adds only the tape guide's text.
+
+### Final reading (`g2v23.sh`, `g2v23.log`)
+
+The follow-up's head against the main it is based on, both built fresh with the zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `67317246` | 171,272,106 | 171,272,106 |
+| head | branch `9e49a6b2` | 171,130,145 | 171,130,159 |
+
+Head is **−141,954 instructions (−0.083%)**. Both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `939264a0…ae971d8`).
+
+`faults22.py` planted 11 faults, one at a time, in the follow-up's new code (over `6c1f88af` with
+`variants22/vH-final.patch`, the follow-up's source change to the line), and `test-tape` caught each (`faults22.log`).
+
+### How (`g2v21.log`, `g2v21b.log`, `g2v21c.log`, `g2v22.log`)
+
+Each row is the mean of every reading of that binary in the four logs (2 to 8 readings, forward and reverse; each
+binary's spread is under 70 instructions), against main `1ad5913e` (171,048,503, 8 readings), the main
+`fe4176ef` merged. Every plain `-c` object is byte-identical (`939264a0…ae971d8`) and no build bailed.
+
+The trial branch's commits on `fe4176ef` (`variants21.sh`; the follow-up squashes them, with vH's form below):
+
+| build | commit | change | instructions | against main |
+|---|---|---|---:|---:|
+| head | `fe4176ef` | #4585 as merged | 171,225,841 | +177,338 |
+| vS | `d1f2f7cb` | `TapeAttributes` at 48 bytes again: section, constructor, destructor, no_builtin and the string parameters move to a per-unit record (`TapeRareAttributes`) an attributes' index names, made on first use | 171,176,131 | +127,628 |
+| vSH | `d5f178a5` | the declarator's held attribute tokens gone: a definition's trailing attributes are read back from the header tokens `tape_cc_header_take` keeps | 171,163,983 | +115,480 |
+| vSHC | `61be53a2` | the attribute chain's constructor, destructor and no_builtin arms as one range test | 171,161,398 | +112,895 |
+
+Measurement variants of vSHC (`variants21b.sh`, `variants21c.sh`; they drop checks, so they are not shippable):
+
+| build | change | instructions | against main |
+|---|---|---:|---:|
+| vNA | without the chain's new arm | 171,135,211 | +86,708 |
+| vNAk | vNA with the arm's function kept (`used`) but never called | 171,135,244 | +86,741 |
+| vNH | without `tape_cc_header_take`'s -Wgcc-compat test | 171,106,596 | +58,093 |
+| vNHk | vNH with the test's function kept (`used`) but never called | 171,106,591 | +58,088 |
+| vNAH | without both | 171,080,446 | +31,943 |
+
+So the chain's arm cost 26,187 and the header's test 54,802, and both are the call sites' instructions, not where
+the code landed: a build that keeps the function but never calls it reads within 33 of the one without it. The
+header's test is a dozen instructions on the path through `tape_cc_header_take` (`decldiff.sh`'s diff of
+`tape_cc_declaration`, which inlines it: the count, the `)` before the body and the body's opening token). **This corrects run 2's statement below** that a difference
+under about 60,000 between builds of different code is placement: before calling one placement, build the variant
+that keeps the code but doesn't run it.
+
+Redesigns of both (`variants22.sh`, `variants22/*.patch`, each applied to `6c1f88af`, vSHC with fixtures). The chain's
+last four actions (constructor, destructor, no_builtin, weakref) move to the end of the enum and share the test main
+already makes for weakref (`action >= CONSTRUCTOR`, one cold dispatcher), and the -Wgcc-compat check moves behind
+the test a definition already makes, `local || !declarator.function_params` (a block's or a typedef's definition is
+refused there), on a cold path:
+
+| build | how a declarator records attributes after its own suffix | instructions | against main |
+|---|---|---:|---:|
+| vD | `function_params` a `uint8_t` with a second bit, tested `!= 1u` | 171,095,628 | +47,125 |
+| vE | vD, the test against a per-declaration expected value: not measured, its `tape_cc_declaration` had 4 more instructions on every declaration | | |
+| vF | vD tested `& 1u`: not measured, clang branched on `local` first and masked the byte | | |
+| vG | vD tested `((uint32_t)!local & function_params) == 0` | 171,098,291 | +49,788 |
+| vH | `function_params` a `bool` again, cleared where attributes end a declarator after its own suffix, and a separate `attributes_after` byte only the refused path reads: **the follow-up** | 171,094,899 | +46,396 |
+| vI | vH with the chain's test a range over the enum's old order | 171,097,514 | +49,011 |
+
+vH keeps main's code for the definition's test (clang merges the two bools into one `test` and `je`, which a wider
+byte breaks); its 14,453 over vNAH is the four instructions a declarator ending in attributes runs. vNAH's +31,943
+is spread over #4585's other changes (`tape_cc_compile` 4.2 KB larger, `tape_cc_finish_unit` 3.4 KB,
+`tape_cc_call_general` 1.3 KB, `tape_cc_declaration` 0.7 KB, 43 new functions) and no variant here attributes it.
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
@@ -217,7 +290,8 @@ and `s2` are two shapes of bit_cast's opening over `v1` (`s1.patch`: through the
 The branch keeps `v1` and `s2` (`514e3bd4`). `fix` reads 62,600 below `head` though it only adds code, so a
 difference under about 60,000 between two builds of different code is placement, not the hunk: run 1's deletions
 other than v6 are single readings within that, and only v6's 342,000 (and s2's 174,000 recovered from it) stand
-above it.
+above it. (The follow-up's kept-but-uncalled builds above showed 55,000 and 26,000 that were a call site's
+instructions, not placement: this rule of thumb is not a test.)
 
 G1 (the bootstrap's compile by tape against the full pipeline) has no reading yet: the stage-2 build by tape waits
 on [buster#4247](https://github.com/buster14a/buster/issues/4247)'s inline assembly.
