@@ -1,8 +1,7 @@
 # Tape path bug hunt, 9 December 2026
 
 A differential hunt for new bugs, wrong accepts and inconsistencies on the compiler's tape path
-(`src/buster/compiler/c_tape*.c`) at buster `5edd8062` (main of 9 December 2026). Nothing here is fixed and no issue
-is filed; this record is the list, the reproductions and the tools.
+(`src/buster/compiler/c_tape*.c`) at buster `5edd8062` (main of 9 December 2026). Nothing here is fixed; the issues filed for the findings are listed under "Issues" below.
 
 - Compiler: `BUSTER_TOOLCHAIN=path ./build.sh --config Release` in a cloud container (clang 23.1.8), copied once and
   used for every probe; an AddressSanitizer + UBSan build of the same revision for the crash sweeps. No timings.
@@ -194,6 +193,85 @@ With `-Werror` each of these is a unit the path writes and the full pipeline ref
 - Several files a command with mutated preambles (206 seeds, also under `-Wall`, `-fPIC`, `--tape-pipe`): the lane
   findings of section 2 and nothing else; `llvm-dwarfdump --verify` on 500 kept `-g` units is clean.
 - Inline assembly (7 kept shapes), `setjmp` with home registers, `_Generic` typing (about 60 cases).
+
+## Issues
+
+Filed on 9 December 2026 in buster14a/buster, grouped by root cause, after every reproduction was run again with a
+Release build of main `67317246` (42 merges after the hunt's `5edd8062`). Two entries had changed there: decl E11
+(an attribute between a definition's declarator and its body) is fixed and was not filed, and expr 20 (a conditional
+format) now leaves for a variable condition and is still kept for a constant one. decl D2 is #4591's consequence and
+is recorded in the string-literal issue. `harness/filing/` has the grouping (`groups.py`), the body generator and the
+recheck script (`sig.sh`).
+
+| Issue | Title | Findings |
+| --- | --- | --- |
+| [#4676](https://github.com/buster14a/buster/issues/4676) | Tape path: SIGSEGV on valid code when a signed int/long memory operand behind a register is converted to float/double | codegen 1, robust R15 |
+| [#4677](https://github.com/buster14a/buster/issues/4677) | Tape front: SIGSEGV on valid code when a wide/UTF literal's prefix (L, u, U, u8) is the last token of a front segment | robust R16 |
+| [#4678](https://github.com/buster14a/buster/issues/4678) | Tape path: SIGSEGV on invalid input (`-1 += 1`; `__builtin_constant_p(1.0/)` under FENV_ACCESS): a value that is no place reaches tape_x_rm | robust R17, robust R18 |
+| [#4679](https://github.com/buster14a/buster/issues/4679) | Tape path miscompile: a value cast to (unsigned) __int128 and spilled before its use reads 8 bytes of garbage as its high half | codegen 2 |
+| [#4681](https://github.com/buster14a/buster/issues/4681) | Tape path miscompile: a signed bit-field in an 8-byte storage unit, converted to unsigned int and widened, keeps its sign's copies in bits 32-63 | codegen 3 |
+| [#4682](https://github.com/buster14a/buster/issues/4682) | Tape path miscompile: a floating, long double or 128-bit value stored to a bit-field is converted to int first | codegen 5 |
+| [#4683](https://github.com/buster14a/buster/issues/4683) | Tape path miscompile: __typeof__ of an rvalue keeps the operand's qualifiers, so _Generic picks another association | codegen 4 |
+| [#4684](https://github.com/buster14a/buster/issues/4684) | Tape path miscompile: a frame of 2 GiB or more is kept; its size and rbp displacements wrap in 32 bits | robust R23 |
+| [#4685](https://github.com/buster14a/buster/issues/4685) | Tape path miscompile: a member declaration that is only a typedef's name (`T;`) becomes an anonymous member | decl A6 |
+| [#4686](https://github.com/buster14a/buster/issues/4686) | Tape lanes miscompile: in `-c a.c b.c` a cached header is replayed for a later unit whose macro state differs | pp 9, driver 10, pp 10, pp 11 |
+| [#4687](https://github.com/buster14a/buster/issues/4687) | Tape lanes miscompile: text the front makes (__LINE__, __COUNTER__, a paste, a stringification) is followed by an earlier unit's stale bytes | driver 11 |
+| [#4688](https://github.com/buster14a/buster/issues/4688) | Tape front: front_skip_scan misses directives and checks in skipped groups (`#/* */else`, a NUL beside `#`, a UCN far from `#`, `#elifdef` before C23) | robust R10, robust R11, robust R1, pp 13 |
+| [#4689](https://github.com/buster14a/buster/issues/4689) | Tape front miscompile: a carriage return with no line feed is white space on the path; clang, gcc and the full pipeline end the line there | pp 12, robust R9 |
+| [#4690](https://github.com/buster14a/buster/issues/4690) | Tape front: -D/-U values are pasted into the predefines text (a trailing backslash joins the next definition, a newline injects directives) | pp 8 |
+| [#4691](https://github.com/buster14a/buster/issues/4691) | Tape front: preprocessor diagnostics the path doesn't give (`#pragma GCC system_header` in the main file, builtin macros redefined, `defined(A E)`, ...) | pp 4, pp 2, pp 3, robust R22, robust R7, pp 7, pp 14 |
+| [#4692](https://github.com/buster14a/buster/issues/4692) | Tape front: a name poisoned through _Pragma("GCC poison ...") or made by ## is not refused | pp 5, pp 6 |
+| [#4693](https://github.com/buster14a/buster/issues/4693) | Tape path: a narrow string or character literal with bytes that are not UTF-8 is kept (the full pipeline refuses, clang warns) | pp 1 |
+| [#4694](https://github.com/buster14a/buster/issues/4694) | Tape path ABI: an empty struct is classified MEMORY (a hidden result pointer; a small record with an empty member passed in memory) | abi 1, abi 2 |
+| [#4695](https://github.com/buster14a/buster/issues/4695) | Tape path ABI: a struct with a flexible array member is passed in registers; clang and the full pipeline pass it in memory | abi 3 |
+| [#4696](https://github.com/buster14a/buster/issues/4696) | Tape path layout: a zero-width bit-field in a packed struct doesn't align the next member | abi 4 |
+| [#4697](https://github.com/buster14a/buster/issues/4697) | Tape path ABI: a record holding a packed inner record whose members land off their alignment goes in registers (clang, gcc, full pipeline: memory) | abi 5 |
+| [#4698](https://github.com/buster14a/buster/issues/4698) | Tape path ABI: a 16-byte record whose first eightbyte is only unnamed bit-field padding is passed in memory | abi 12 |
+| [#4699](https://github.com/buster14a/buster/issues/4699) | Tape path object: an object whose flexible array member is initialized gets sizeof(struct) as its symbol size | abi 7 |
+| [#4700](https://github.com/buster14a/buster/issues/4700) | Tape path: a call of an always_inline C99 inline definition stays an undefined reference (the link fails) | abi 8 |
+| [#4701](https://github.com/buster14a/buster/issues/4701) | -fexceptions: __attribute__((cleanup)) gets no landing pad, so the cleanup is skipped when the frame is unwound (both paths) | driver 1 |
+| [#4702](https://github.com/buster14a/buster/issues/4702) | Tape path: thread-locals use the initial-exec model under -fPIC | abi 9 |
+| [#4703](https://github.com/buster14a/buster/issues/4703) | Tape path: `int a; weak extern int a;` emits a WEAK symbol; a link clang refuses succeeds | abi 13 |
+| [#4704](https://github.com/buster14a/buster/issues/4704) | Tape front hang: a FIFO as the input file or as an include candidate blocks a plain -c forever | driver 3, robust R14 |
+| [#4705](https://github.com/buster14a/buster/issues/4705) | Tape front: front_unalias walks every macro for each #define of an aliased name (quadratic: 16 s against 0.07 s) | robust R8 |
+| [#4706](https://github.com/buster14a/buster/issues/4706) | Tape path wrong accept: a second tag specifier after a tag or typedef name (`struct S {...} struct T {...} x;`) | me 1, decl A8 |
+| [#4707](https://github.com/buster14a/buster/issues/4707) | Tape path wrong accept: parameter lists without a comma, `...` that is not last, bad `[static]` forms | decl A1, decl A2, decl A3 |
+| [#4708](https://github.com/buster14a/buster/issues/4708) | Tape path wrong accept: member declarators with no name (`int a, ;`, `int a,,b;`, `int *;`) and members with no type specifier (`const a;`) | decl A4, robust R4, decl A5, robust R6 |
+| [#4709](https://github.com/buster14a/buster/issues/4709) | Tape path wrong accept: empty or unseparated list elements (`{ 1 2 }`, `{,}`, attribute lists without commas, `_Generic(1, :0)`, `_Static_assert(1,);`) | decl A11, robust R3, decl A12, robust R5, robust R12 |
+| [#4710](https://github.com/buster14a/buster/issues/4710) | Tape path wrong accept: a function definition after a comma (`int x, f(void) { ... }`) and a declaration as a substatement (`if (x) int y = 7;`) | decl A7, decl A10 |
+| [#4711](https://github.com/buster14a/buster/issues/4711) | Tape path wrong accept: specifier sequences clang refuses (`struct _Alignas(8) S`, `_Atomic( )void *p`, a storage class in a type name, `void _Complex`) | decl A9, robust R21, decl C4, decl C6, decl E1, decl E2 |
+| [#4712](https://github.com/buster14a/buster/issues/4712) | Tape path wrong accept: asm labels on parameters and members, two on one declarator, conflicting ones on redeclarations, unknown register names | decl A13, decl B4, decl E3 |
+| [#4713](https://github.com/buster14a/buster/issues/4713) | Tape path wrong accept: block-scope redeclarations (a typedef with another type, a name as another kind, `struct S;` not hiding the outer tag) | decl B1, decl B2, decl B3 |
+| [#4714](https://github.com/buster14a/buster/issues/4714) | Tape path wrong accept: pointer-typed constants where an integer constant expression is required, and assignments inside constant expressions | decl C1, decl C2, robust R13 |
+| [#4715](https://github.com/buster14a/buster/issues/4715) | Tape path wrong accept: a wide string literal initializing a char array, and `u8"..."` read as a string before C11 | decl C3, decl D1, decl D2 |
+| [#4716](https://github.com/buster14a/buster/issues/4716) | Tape path wrong accept: C23 keywords (true, false, nullptr, constexpr, thread_local, typeof_unqual) and 20 of clang's extension keywords are taken as identifiers | decl D3, decl D4 |
+| [#4717](https://github.com/buster14a/buster/issues/4717) | Tape path: attribute diagnostics the path doesn't give (arguments on attributes that take none, mode, alias, format indices, misplaced attributes) | decl E4, decl E5, decl E6, decl E7, decl E8, decl E9, decl E10 |
+| [#4718](https://github.com/buster14a/buster/issues/4718) | Tape path wrong accept: the body of a static nodebug function nothing refers to is never checked | robust R2 |
+| [#4719](https://github.com/buster14a/buster/issues/4719) | Tape path wrong accept: results that are not lvalues are assigned and addressed (`++a = 5`, `(a = b) = 7`, `({ y; }) = 9`, `va_arg(ap, int) = 1`) | expr 1, expr 2, expr 3, expr 4, expr 5 |
+| [#4720](https://github.com/buster14a/buster/issues/4720) | Tape path wrong accept: operand type checks missing (`1 \|\| s` with a struct, values of incomplete types, casts between record types, function pointer to noreturn pointer) | expr 6, expr 7, expr 8, expr 9, decl C5 |
+| [#4721](https://github.com/buster14a/buster/issues/4721) | Tape path wrong accept: builtins redeclared or defined, and 40 `__builtin_NAME` clang doesn't have (`__builtin_exit`, `__builtin_isalpha`) compiled as calls of NAME | expr 10, expr 11, expr 12 |
+| [#4722](https://github.com/buster14a/buster/issues/4722) | Tape path: element access through a volatile vector is kept; the full pipeline refuses it ("unsupported") | abi 6 |
+| [#4723](https://github.com/buster14a/buster/issues/4723) | Tape path: `compiler x.c -shared -o lib.so` without -fPIC links (the full pipeline and clang + ld fail) | driver 5 |
+| [#4724](https://github.com/buster14a/buster/issues/4724) | Tape path: after `#include <string.h>` (and other system headers) the unit's first `&&`, `\|\|` and `(` are taken as a macro's: two default warnings lost | expr 43 |
+| [#4725](https://github.com/buster14a/buster/issues/4725) | Tape path: -Wformat gaps (`%hhd` with a short, `%lc` with _Bool, long bit-fields, a format behind a cast or a constant conditional, `%n` with a pointer to const) | expr 16, expr 17, expr 18, expr 19, expr 20, expr 21, me 7 |
+| [#4726](https://github.com/buster14a/buster/issues/4726) | Tape path: -Wimplicit-const-int-float-conversion is not checked at the usual arithmetic conversions (`d < 9223372036854775807`, `x + 16777217`) | me 4, expr 22 |
+| [#4727](https://github.com/buster14a/buster/issues/4727) | Tape path: conversion warnings lost in dead conditional arms and logical operands (-Wliteral-conversion, -Wnon-literal-null-conversion) | expr 23, expr 24, expr 25 |
+| [#4728](https://github.com/buster14a/buster/issues/4728) | Tape path: -Wunused-result / -Wunused-value lost in conditional arms, logical operands, unreachable code, `(&g)();`, tagged types and rint | expr 26, expr 27, expr 28, expr 29, expr 30 |
+| [#4729](https://github.com/buster14a/buster/issues/4729) | Tape path: -Wsizeof-array-div, -Wsizeof-pointer-memaccess, -Wsizeof-pointer-div, -Wstring-plus-char, -Wstring-plus-int and -Wstring-compare forms the path misses | expr 37, driver 18, expr 38, expr 45, expr 39, expr 42, expr 40 |
+| [#4730](https://github.com/buster14a/buster/issues/4730) | Tape path: twelve other default warnings the path misses (-Wvoid-ptr-dereference, -Wempty-body, -Wshift-count-overflow on char/short, self-comparison, -Wreturn-stack-address, ...) | expr 13, expr 14, expr 15, expr 31, expr 32, expr 33, expr 34, expr 35, expr 36, expr 41, expr 44, driver 13 |
+| [#4731](https://github.com/buster14a/buster/issues/4731) | Tape path -Wall variant: -Wuninitialized decided by text order, and -Wint-in-bool-context, -Wchar-subscripts, -Wself-assign, -Wtautological-bitwise-compare forms missed | driver 12, driver 14, driver 15, driver 16, driver 17 |
+| [#4732](https://github.com/buster14a/buster/issues/4732) | Tape path: fabs/fabsf/fabsl through <math.h> are library calls; clang -O0 and the full pipeline inline them, so the tape object needs -lm | me 2 |
+| [#4733](https://github.com/buster14a/buster/issues/4733) | Tape path coverage: under -w (and -Wno-X) the path still leaves for warnings nothing can print | me 3 |
+| [#4734](https://github.com/buster14a/buster/issues/4734) | Tape path: FDEs describe the prologue only; at each function's `ret` the CFA rule is still rbp+16 | driver 2 |
+| [#4735](https://github.com/buster14a/buster/issues/4735) | Tape path: an existing output file is rewritten in place (same inode), so its other hard links change | driver 4 |
+| [#4736](https://github.com/buster14a/buster/issues/4736) | Tape path -S: a symbol whose name begins with `$` is printed bare and the text does not assemble | driver 6 |
+| [#4738](https://github.com/buster14a/buster/issues/4738) | Tape path: small object-file and driver differences from the full pipeline (-c -v silent, readelf warnings on -g objects, no STT_FILE, const pointers in .data) | driver 7, driver 8, driver 9, abi 10, abi 11 |
+| [#4739](https://github.com/buster14a/buster/issues/4739) | Checker: SIGFPE on `-std=c89` and `void f(inline x);` (check_typo_search divides by zero) | robust R19 |
+| [#4740](https://github.com/buster14a/buster/issues/4740) | Checker: SIGSEGV in check_common_shift_unreached on a rejected unit with _Generic arms that shift | robust R20 |
+| [#4741](https://github.com/buster14a/buster/issues/4741) | tier0: the conversion to F80 indexes tier0_integer_depths[15] with 16 | me 6 |
+| [#4742](https://github.com/buster14a/buster/issues/4742) | Full pipeline: internal compiler error on `bitfield /= int128` and `bitfield %= int128` (the tape path keeps the unit) | codegen 6 |
+| [#4743](https://github.com/buster14a/buster/issues/4743) | Full pipeline: shapes where `--no-tape` differs from clang and the tape path agrees with clang (_Generic of a const array, false errors and warnings) | me 5, expr 46, expr 47, expr 48, expr 49, expr 50, decl C7 |
+| [#4744](https://github.com/buster14a/buster/issues/4744) | Both paths: accepted or quiet where clang refuses or warns (found by the tape hunt) | decl notes, pp notes, expr notes, driver notes |
 
 ## Limits
 
