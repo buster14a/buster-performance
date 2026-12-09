@@ -38,6 +38,40 @@ again (`a63d2964`: #4606's store kept for every function, a placed function's la
 Head is **+25,108 instructions (+0.014%)**; both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `c7095a6b…aa1b14e`, the same object as the first reading's).
 
+## After merging main `a29a5e5a` (`g2v13.sh`, `g2v13.log`)
+
+Main's #4599 (a lane's units through one cached tape compiler, and leaner arenas) conflicted with the branch, which
+merged main again (`1bd1ef7f`: the cache's reset, preamble snapshot and declaration replay made aware of the branch's
+state) and added test-tape's lane check (`db7ad37d`, the head measured). Both built fresh with the zen5 bundle's
+settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `a29a5e5a` | 172,060,857 | 172,060,885 |
+| head | branch `db7ad37d` | 172,127,204 | 172,127,251 |
+
+Head is **+66,357 instructions (+0.039%)**, against +25,108 over the previous main; #4599 took main down by 2.54 M.
+The extra 41K is in the range where two builds of different code differ by where clang's inlining and layout land
+(a build that only added unreached code read 62.6K fewer instructions in this record's history); no variant here
+attributes it. Both plain `-c` objects were written by the tape path (no bail)
+and are byte-identical (SHA-256 `b4fb1ea7…9feab246`; #4599's arenas changed it from the previous readings').
+
+## After merging main `42ad418c` (`g2v14.sh`, `g2v14.log`)
+
+Seven more pull requests reached main while the previous merge was checked (#4607, #4573, #4564, #4563, #4566, #4559
+and #4574); they conflicted with the branch only in test-tape's tables and the floors, and the branch merged main
+again (`8947aebe`, the head measured). Both built fresh with the zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `42ad418c` | 172,072,630 | 172,072,638 |
+| head | branch `8947aebe` | 172,159,961 | 172,159,991 |
+
+Head is **+87,331 instructions (+0.051%)**. Main moved by +11,773 from `a29a5e5a` and the branch by +32,757 from
+`db7ad37d`, whose compiler code the merge left as it was (it combined test-tape's tables, which compile into
+`c_tape.c`'s unit); no variant here attributes the difference. Both plain `-c` objects were
+written by the tape path (no bail) and are byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous reading's).
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
