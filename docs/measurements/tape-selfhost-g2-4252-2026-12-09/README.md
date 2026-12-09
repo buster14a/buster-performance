@@ -102,6 +102,20 @@ zen5 bundle's settings:
 Head is **+67,973 instructions (+0.039%)**. Both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
 
+## After merging main `0f4fd1cc` (`g2v17.sh`, `g2v17.log`)
+
+Main then gained #4567 (library builtins, the quiet comparisons, frame and return addresses and the thread pointer on
+the tape path), and the branch merged it (`062ae4b9`, the head measured). #4567's library builtins took the numbers
+the branch's x86 rows began at, which the merge moved below them. Both built fresh with the zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `0f4fd1cc` | 172,383,213 | 172,383,191 |
+| head | branch `062ae4b9` | 172,430,189 | 172,430,210 |
+
+Head is **+46,976 instructions (+0.027%)**. Both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
