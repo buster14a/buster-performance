@@ -1,0 +1,573 @@
+diff --git a/docs/commands/tape.md b/docs/commands/tape.md
+index 60d6a97df..3f72e72ad 100644
+--- a/docs/commands/tape.md
++++ b/docs/commands/tape.md
+@@ -102,6 +102,16 @@ thread-local sections, whose headers are inactive (`SHT_NULL`) in a unit without
+ note and skips them. `test-tape`'s `tape_test_cf_protection` reads each object's note, entries and table jump and runs
+ it.
+ 
++`-fpatchable-function-entry=N[,M[,SECTION]]` is the path's (#4251): each function has N bytes of nops at its entry, M of
++them before its symbol and the rest after it (after `endbr64` where there is one), and the object a section
++(`__patchable_function_entries`, or SECTION) linked to `.text` (`SHF_LINK_ORDER`) with each patch area's address, as
++one 8-byte entry a function. Clang writes a section a function, all of them linked to `.text` without
++`-ffunction-sections`; the path writes one, which a link places alike. The section follows the CET note in the
++object's fixed order, the optional ones it hasn't before it inactive. A C99 inline definition's body, which the path
++compiles under a local symbol and clang doesn't emit, has an entry too. More than 62 bytes before a function's
++`push rbp` leave (its FDE's advance). `test-tape`'s `tape_test_patchable` reads the section and the entries under
++four forms and runs each object.
++
+ A `-c` of several inputs sends each of its C source files to the path on the
+ lane that takes the unit (#3817's step 2, [the driver's
+ paths](driver.md#a-plain--cs-paths-3820)): a unit's object is its plain `-c`'s,
+diff --git a/src/buster/compiler/c_checker_driver.c b/src/buster/compiler/c_checker_driver.c
+index 3da5d1090..d440293b3 100644
+--- a/src/buster/compiler/c_checker_driver.c
++++ b/src/buster/compiler/c_checker_driver.c
+@@ -18422,7 +18422,15 @@ static CTapeRequest check_driver_tape_request(const PPOptions* options, const PP
+                                               uint32_t flt_eval_method, bool unwind_tables, bool quiet)
+ {
+     const uint32_t raw_strings = pp_raw_strings(options);
++    // -fpatchable-function-entry (#4251): the predefines read it and refused what isn't one.
++    uint32_t patchable_count = 0;
++    uint32_t patchable_offset = 0;
++    const char* patchable_section = NULL;
++    (void)predefines_patchable(&options->predefines, &patchable_count, &patchable_offset, &patchable_section);
+     const CTapeRequest request = {
++        .patchable_count = patchable_count,
++        .patchable_offset = patchable_offset,
++        .patchable_section = patchable_section,
+         .predefines_text = predefines,
+         .predefines_length = predefines_length,
+         .flt_eval_method = flt_eval_method,
+@@ -19664,7 +19672,7 @@ static int check_driver_command(int count, char** arguments, bool executable, bo
+             predefines_stack_guard(&options.predefines) == BUSTER_PREDEFINES_SSP_OFF &&
+             predefines_frame_pointer(&options.predefines) == BUSTER_PREDEFINES_FRAME_POINTER_NONE &&
+             !predefines_stack_clash(&options.predefines) &&
+-            options.predefines.patchable_function_entry == NULL && options.predefines.sanitizers == 0 &&
++            options.predefines.sanitizers == 0 &&
+             !options.predefines.sanitize_coverage && !options.predefines.openmp && !options.predefines.blocks &&
+             request.function_sections == NULL && request.data_sections == NULL &&
+             request.short_enums == NULL && request.packed_bare == NULL && request.packed_value == NULL &&
+diff --git a/src/buster/compiler/c_tape.h b/src/buster/compiler/c_tape.h
+index 9e3e43244..d26b48a03 100644
+--- a/src/buster/compiler/c_tape.h
++++ b/src/buster/compiler/c_tape.h
+@@ -120,6 +120,11 @@ struct CTapeRequest
+     bool popcnt;                     // the selected output target permits POPCNT
+     bool unwind_tables;
+     bool unsigned_char;
++    // -fpatchable-function-entry=N,M[,SECTION] (#4251): N nops at each function's entry, M of them before its symbol, and
++    // an entry of the patch area's address for each in SECTION (NULL: __patchable_function_entries). N 0: none.
++    uint32_t patchable_count;
++    uint32_t patchable_offset;
++    const char* patchable_section;
+     uint8_t cf_protection;           // -fcf-protection (#4251): predefines_cf_protection's bits, 1 branch's (endbr64 at every
+                                      // function's entry, notrack on a switch's table jump), 2 return's; with either, the
+                                      // object's .note.gnu.property says them
+diff --git a/src/buster/compiler/c_tape_assembly.c b/src/buster/compiler/c_tape_assembly.c
+index 92d34f8f3..ed1b202a0 100644
+--- a/src/buster/compiler/c_tape_assembly.c
++++ b/src/buster/compiler/c_tape_assembly.c
+@@ -1351,14 +1351,24 @@ static __attribute__((unused)) AssemblyResult tape_assembly_print(const uint8_t*
+                              tape_assembly_ident(&text, header, bytes);
+         if (ok && !comment)
+         {
++            // A section linked to another (SHF_LINK_ORDER, -fpatchable-function-entry's, #4251) names it by its section's
++            // symbol.
++            uint32_t linked = 0;
++            for (uint32_t k = 1; (header->sh_flags & SHF_LINK_ORDER) != 0 && linked == 0 && k < assembly.symbol_count; k += 1)
++            {
++                const Elf64_Sym* symbol = assembly.symbols + k;
++                linked = ELF64_ST_TYPE(symbol->st_info) == STT_SECTION && symbol->st_shndx == header->sh_link ? k : 0u;
++            }
+             const AssemblySection directive = {
+                 .name = name,
+                 .name_length = strlen(name),
+                 .flags = header->sh_flags,
+                 .entry_size = header->sh_entsize,
+                 .type = type,
++                .link = linked != 0 ? header->sh_link : 0u,
+             };
+-            ok = assembly_section_directive(&text, directive, 0, 0, &assembly.link, &assembly.names);
++            ok = (header->sh_flags & SHF_LINK_ORDER) == 0 || linked != 0;
++            ok = ok && assembly_section_directive(&text, directive, linked, 0, &assembly.link, &assembly.names);
+             assembly.reason = ok ? NULL : "a section's flags or type the -S writer doesn't print";
+         }
+         if (ok && !comment)
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 2773fbd3c..cca232482 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -145,6 +145,16 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
+     cc->pic = request != NULL && request->pic;
+     cc->cf_branch = request != NULL && (request->cf_protection & 1u) != 0;
+     compiled->cf_protection = request != NULL ? (uint8_t)(request->cf_protection & 3u) : 0u;
++    // -fpatchable-function-entry (#4251): what goes before a function's push rbp, its FDE's first advance's.
++    compiled->patchable_count = request != NULL ? request->patchable_count : 0u;
++    compiled->patchable_offset = request != NULL ? request->patchable_offset : 0u;
++    compiled->patchable_section = request != NULL ? request->patchable_section : NULL;
++    compiled->entry_bytes = (cc->cf_branch ? 4u : 0u) + compiled->patchable_count - compiled->patchable_offset;
++    if (compiled->entry_bytes > 62u || compiled->patchable_offset > compiled->patchable_count)
++    {
++        // (DW_CFA_advance_loc's six bits; the predefines refused an offset past the count.)
++        tape_cc_bail(cc, "a function's entry of more nops than the path's unwind rule holds");
++    }
+     cc->unsigned_char = request != NULL && request->unsigned_char;
+     cc->brace_base = NULL;
+     const bool compact = compact_tokens != 0 && arena->small_base != NULL;
+@@ -8758,8 +8768,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
+     const uint32_t end = pos + ((scan->closers[closer] - pos) & (0u - found));
+     // A body with no end (the unit's end, without its brace) or one too long has no census.
+     uint32_t halt = (found ^ 1u) | (uint32_t)(end - pos >= BUSTER_TAPE_CENSUS_TOKENS);
+-    // (Whether it read the body's names at all: an asm's stop, below, takes the homes away and counts on.)
+-    const uint32_t unread = halt;
+     // Its names and its marks: the scan's lists between its braces.
+     const TapeScanBlock* const last = scan->blocks + (end >> 6);
+     const uint64_t below = _bzhi_u64(~UINT64_C(0), pos & 63u);
+@@ -8923,7 +8931,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
+         census[param_list[i]] &= BUSTER_TAPE_CENSUS_SPECIAL;
+     }
+     // No homes where the body calls setjmp's family or the census stopped.
+-    cc->census_twice = (special | unread) != 0;
+     keys &= (uint32_t)((special | halt) != 0) - 1u;
+     top = _mm512_maskz_mov_epi32(BUSTER_TAPE_CENSUS_LANES(keys), top);
+     uint32_t chosen = keys;
+@@ -8984,6 +8991,19 @@ static inline void tape_cc_epilogue(TapeCC* cc)
+     cc->cp = p + restores + 2u;
+ }
+ 
++// `count` bytes of nops, at most 9 an instruction (-fpatchable-function-entry's, #4251).
++static __attribute__((noinline, cold)) void tape_cc_nops(TapeCC* cc, uint32_t count)
++{
++    uint32_t left = count;
++    while (left != 0)
++    {
++        const uint32_t step = left < 9u ? left : 9u;
++        memcpy(cc->cp, tape_home_nops[step], step);
++        cc->cp += step;
++        left -= step;
++    }
++}
++
+ // The function's end where its declarations took fewer homes than the census chose: the prologue's saves and each
+ // return's restores cut to those taken (a nop after the saves, int3s after a return's `ret`). Past
+ // BUSTER_TAPE_HOME_RETURNS returns every one chosen stays saved. The homes saved.
+@@ -9014,6 +9034,23 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_homes_trim(TapeCC* cc)
+                                          ((uint64_t)TAPE_LPAREN << 32) | ((uint64_t)TAPE_INT << 40) | ((uint64_t)TAPE_RPAREN << 48) | ((uint64_t)TAPE_RPAREN << 56))
+ _Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are read past the window's end");
+ 
++// Under -fcf-protection=branch (#4251), whether the body at the current token (its `{`, after its census) names
++// setjmp's family, which the census's words keep marked, or is one the census couldn't read (the window's end, or
++// BUSTER_TAPE_CENSUS_TOKENS tokens or more). Its own pass over the body, so that a plain unit's census keeps nothing.
++static __attribute__((noinline, cold)) bool tape_cc_cf_returns_twice(const TapeCC* cc)
++{
++    const TapeScan* const scan = cc->scan;
++    const uint32_t pos = cc->pos;
++    const uint32_t closer = BUSTER_TAPE_CENSUS_CLOSERS(scan, pos);
++    bool twice = closer >= scan->closer_count || scan->closers[closer] - pos >= BUSTER_TAPE_CENSUS_TOKENS;
++    const uint32_t end = twice ? pos : scan->closers[closer];
++    for (uint32_t at = pos; at < end && !twice; at += 1)
++    {
++        twice = cc->kinds[at] == TAPE_IDENT && (cc->census[cc->data[at]] & BUSTER_TAPE_CENSUS_SPECIAL) != 0;
++    }
++    return twice;
++}
++
+ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
+ {
+     TapeCompiled* const compiled = cc->compiled;
+@@ -9030,10 +9067,16 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
+         return;
+     }
+-    // Its place: aligned to 16, the gap filled with int3.
+-    while (((uintptr_t)(cc->cp - cc->text) & 15u) != 0)
++    // Its place: aligned to 16, the gap filled with int3 (one store of 16, which the prologue's writes past cp cover);
++    // -fpatchable-function-entry's nops before its symbol after them (#4251).
+     {
+-        *cc->cp++ = 0xcc;
++        uint8_t* const at = cc->cp;
++        memset(at, 0xcc, 16);
++        cc->cp = at + ((0u - (uint32_t)(at - cc->text)) & 15u);
++    }
++    if (__builtin_expect(compiled->patchable_offset != 0, 0))
++    {
++        tape_cc_nops(cc, compiled->patchable_offset);
+     }
+     const uint32_t start = tape_cc_here(cc);
+     compiled->syms[sym].section = TAPE_SECTION_TEXT;
+@@ -9088,15 +9131,20 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     // leaves it out of a static function whose address isn't taken, which the path doesn't know before the unit's end).
+     // A call of setjmp's family returns to a place an indirect branch reaches, where clang puts another: such a body
+     // leaves, as one the census couldn't read does.
+-    if (__builtin_expect(cc->cf_branch, 0))
++    // (Then -fpatchable-function-entry's nops after the symbol, #4251.)
++    if (__builtin_expect(compiled->entry_bytes != 0, 0))
+     {
+-        static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+-        memcpy(cc->cp, endbr64, 4);
+-        cc->cp += 4;
+-        if (cc->census_twice)
++        if (cc->cf_branch)
+         {
+-            tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
++            static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
++            memcpy(cc->cp, endbr64, 4);
++            cc->cp += 4;
++            if (tape_cc_cf_returns_twice(cc))
++            {
++                tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
++            }
+         }
++        tape_cc_nops(cc, compiled->patchable_count - compiled->patchable_offset);
+     }
+     uint8_t* const p = cc->cp;
+     p[0] = 0x55;
+diff --git a/src/buster/compiler/c_tape_elf.c b/src/buster/compiler/c_tape_elf.c
+index 06508382e..b55a3962f 100644
+--- a/src/buster/compiler/c_tape_elf.c
++++ b/src/buster/compiler/c_tape_elf.c
+@@ -194,8 +194,14 @@ struct TapeCompiled
+     const TapeIdents* identifiers; // Tape.names: the unit's identifiers (c_tape.c poisons `idents`)
+     TapeArena* arena;
+     bool unwind_tables;
+-    uint8_t cf_protection;     // CTapeRequest.cf_protection: endbr64 begins every function (its FDE's first advance is
+-                               // 4 bytes longer), and the object has .note.gnu.property
++    uint8_t cf_protection;     // CTapeRequest.cf_protection: endbr64 begins every function, and the object has
++                               // .note.gnu.property
++    uint32_t entry_bytes;      // what each function has before its push rbp: endbr64, -fpatchable-function-entry's nops
++    // CTapeRequest's patchable_count, patchable_offset and patchable_section (#4251): a function's patch area is at its
++    // start less the offset, and the section has its address.
++    uint32_t patchable_count;
++    uint32_t patchable_offset;
++    const char* patchable_section;
+     const char* bail;          // the object's own reason for giving up, or NULL
+     struct TapeElfImage* image; // the file, laid out by tape_object_finish
+     bool tls;                  // the unit names a thread-local object: its symbols are STT_TLS, and the file has
+@@ -423,10 +429,15 @@ enum
+     // -fcf-protection's note (#4251), after the thread-local sections, which an object without thread-local objects
+     // then has as inactive (SHT_NULL) headers.
+     TAPE_ELF_NOTE_PROPERTY = TAPE_ELF_SECTIONS_TLS,
+-    TAPE_ELF_SECTIONS_NOTE
++    TAPE_ELF_SECTIONS_NOTE,
++    // -fpatchable-function-entry's (#4251): each function's patch area's address, a section linked to .text, after the
++    // note (inactive where the unit has none).
++    TAPE_ELF_PATCH = TAPE_ELF_SECTIONS_NOTE,
++    TAPE_ELF_RELA_PATCH,
++    TAPE_ELF_SECTIONS_PATCH
+ };
+ 
+-static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_NOTE] = {
++static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_PATCH] = {
+     [TAPE_ELF_NULL] = { "", SHT_NULL, 0, 0, 0 },
+     [TAPE_ELF_TEXT] = { ".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, 0 },
+     [TAPE_ELF_RELA_TEXT] = { ".rela.text", SHT_RELA, SHF_INFO_LINK, 8, 24 },
+@@ -459,6 +470,8 @@ static const TapeElfSection tape_elf_sections[TAPE_ELF_SECTIONS_NOTE] = {
+     [TAPE_ELF_TDATA] = { ".tdata", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
+     [TAPE_ELF_TBSS] = { ".tbss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE | SHF_TLS, 16, 0 },
+     [TAPE_ELF_NOTE_PROPERTY] = { ".note.gnu.property", SHT_NOTE, SHF_ALLOC, 8, 0 },
++    [TAPE_ELF_PATCH] = { "__patchable_function_entries", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER, 8, 0 },
++    [TAPE_ELF_RELA_PATCH] = { ".rela__patchable_function_entries", SHT_RELA, SHF_INFO_LINK, 8, 24 },
+ };
+ 
+ // A generator section's place in the file.
+@@ -502,9 +515,9 @@ static const uint8_t tape_elf_fde_advances[6] = { 0, 0x41, 0x43, 0x45, 0x47, 0x4
+ // The vectors a file's layout may take: its header, its section headers with their padding, and a piece and its
+ // padding a section (-g's .debug_info and .debug_line are of four and of two pieces).
+ #if BUSTER_TAPE_DWARF
+-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_NOTE * 2 + 4)
++#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_PATCH * 2 + 4)
+ #else
+-#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_NOTE * 2)
++#define BUSTER_TAPE_ELF_VECTORS (2 + TAPE_ELF_SECTIONS_PATCH * 2)
+ #endif
+ 
+ // The file as tape_object_finish lays it out: its header, its section headers and the vectors that name every byte
+@@ -513,13 +526,13 @@ typedef struct TapeElfImage TapeElfImage;
+ struct TapeElfImage
+ {
+     Elf64_Ehdr header;
+-    Elf64_Shdr headers[TAPE_ELF_SECTIONS_NOTE];
++    Elf64_Shdr headers[TAPE_ELF_SECTIONS_PATCH];
+     // -fcf-protection's .note.gnu.property (#4251): one NT_GNU_PROPERTY_TYPE_0 note of GNU_PROPERTY_X86_FEATURE_1_AND.
+     uint8_t note[32];
+ #if BUSTER_TAPE_DWARF
+     char shstrtab[512];
+ #else
+-    char shstrtab[256];
++    char shstrtab[512];
+ #endif
+     struct iovec vectors[BUSTER_TAPE_ELF_VECTORS];
+     uint32_t vector_count;
+@@ -842,10 +855,6 @@ static bool tape_object_finish(TapeCompiled* compiled)
+         else
+         {
+             memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
+-            // The FDEs' instructions, their first advance past endbr64 with -fcf-protection=branch (#4251), once a unit.
+-            uint8_t fde_tail[sizeof(tape_elf_fde_tail)];
+-            memcpy(fde_tail, tape_elf_fde_tail, sizeof(fde_tail));
+-            fde_tail[1] = (uint8_t)(fde_tail[1] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
+             const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
+             uint32_t at = (uint32_t)sizeof(tape_elf_cie);
+             for (uint32_t i = 0; i < function_count; i += 1)
+@@ -860,7 +869,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                 memcpy(fde + 4, &cie_pointer, 4);
+                 memcpy(fde + 8, &pc_begin, 4);
+                 memcpy(fde + 12, &compiled->functions[i].length, 4);
+-                memcpy(fde + 16, fde_tail, sizeof(fde_tail));
++                memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
+                 fde[25] = tape_elf_fde_advances[homes];
+                 memcpy(fde + 26, tape_elf_fde_homes, 16);
+                 memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);
+@@ -870,6 +879,18 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                 at += bytes;
+             }
+             eh_frame_size = at;
++            if (__builtin_expect(compiled->entry_bytes != 0, 0))
++            {
++                // Each FDE's first advance passes what is before push rbp too, -fcf-protection=branch's endbr64 and
++                // -fpatchable-function-entry's nops (#4251): a pass of its own, which leaves the plain unit's loop as
++                // it was. entry_bytes is under 63, which DW_CFA_advance_loc's six bits hold.
++                uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
++                for (uint32_t i = 0; i < function_count; i += 1)
++                {
++                    eh_frame[fix + 17u] = (uint8_t)(0x40u | (1u + compiled->entry_bytes));
++                    fix += compiled->functions[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
++                }
++            }
+         }
+     }
+ 
+@@ -923,14 +944,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
+         static const uint8_t padding[64] = { 0 };
+         uint32_t shstrtab_used = 0;
+         Elf64_Shdr* const headers = image->headers;
+-        const uint32_t section_count = compiled->cf_protection != 0 ? (uint32_t)TAPE_ELF_SECTIONS_NOTE :
++        const bool patched = compiled->patchable_count != 0 && compiled->function_count != 0;
++        const uint32_t section_count = patched                     ? (uint32_t)TAPE_ELF_SECTIONS_PATCH :
++                                       compiled->cf_protection != 0 ? (uint32_t)TAPE_ELF_SECTIONS_NOTE :
+                                        compiled->tls               ? (uint32_t)TAPE_ELF_SECTIONS_TLS :
+                                                                      (uint32_t)TAPE_ELF_SECTIONS;
+-        // The thread-local sections' headers of a CET object without thread-local objects are inactive.
+-        const uint32_t inactive_from = compiled->tls ? UINT32_MAX : (uint32_t)TAPE_ELF_TDATA;
+-        const uint32_t inactive_to = compiled->tls ? 0u : (uint32_t)TAPE_ELF_SECTIONS_TLS;
+-        const void* contents[TAPE_ELF_SECTIONS_NOTE] = { NULL };
+-        uint64_t sizes[TAPE_ELF_SECTIONS_NOTE] = { 0 };
++        // The optional sections' headers below the last one the object has are inactive where it hasn't them: the
++        // thread-local ones, the CET note.
++        const uint64_t inactive = (compiled->tls ? 0u : (UINT64_C(1) << TAPE_ELF_TDATA) | (UINT64_C(1) << TAPE_ELF_TBSS)) |
++                                  (compiled->cf_protection != 0 ? 0u : UINT64_C(1) << TAPE_ELF_NOTE_PROPERTY);
++        const void* contents[TAPE_ELF_SECTIONS_PATCH] = { NULL };
++        uint64_t sizes[TAPE_ELF_SECTIONS_PATCH] = { 0 };
+         memset(headers, 0, sizeof(image->headers));
+         for (uint32_t s = TAPE_SECTION_TEXT; s < TAPE_SECTION_COUNT; s += 1)
+         {
+@@ -984,16 +1008,52 @@ static bool tape_object_finish(TapeCompiled* compiled)
+             contents[TAPE_ELF_NOTE_PROPERTY] = image->note;
+             sizes[TAPE_ELF_NOTE_PROPERTY] = sizeof(image->note);
+         }
++        if (patched)
++        {
++            // An 8-byte address a function: its patch area's, .text's symbol and its offset.
++            const uint32_t count = compiled->function_count;
++            uint8_t* const entries = (uint8_t*)tape_arena_bump(arena, (uint64_t)count * 8u, 64u);
++            Elf64_Rela* const entry_relas = (Elf64_Rela*)tape_arena_bump(arena, (uint64_t)count * sizeof(Elf64_Rela), 64u);
++            if (entries == NULL || entry_relas == NULL)
++            {
++                compiled->bail = "the object's tables don't fit";
++            }
++            else
++            {
++                memset(entries, 0, (size_t)count * 8u);
++                const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
++                for (uint32_t i = 0; i < count; i += 1)
++                {
++                    entry_relas[i] = (Elf64_Rela){ .r_offset = 8u * (uint64_t)i, .r_info = ELF64_R_INFO((uint64_t)text_symbol, R_X86_64_64),
++                                                   .r_addend = (int64_t)compiled->functions[i].start - (int64_t)compiled->patchable_offset };
++                }
++                contents[TAPE_ELF_PATCH] = entries;
++                sizes[TAPE_ELF_PATCH] = (uint64_t)count * 8u;
++                contents[TAPE_ELF_RELA_PATCH] = entry_relas;
++                sizes[TAPE_ELF_RELA_PATCH] = (uint64_t)count * sizeof(Elf64_Rela);
++            }
++        }
+         for (uint32_t e = 0; e < section_count; e += 1)
+         {
+-            if (e >= inactive_from && e < inactive_to)
++            if (((inactive >> e) & 1u) != 0)
+             {
+                 continue;
+             }
+-            const uint32_t length = (uint32_t)strlen(tape_elf_sections[e].name);
++            // (-fpatchable-function-entry's section by the name the option gives, and its relocations' ".rela" + it.)
++            const bool named = compiled->patchable_section != NULL && (e == TAPE_ELF_PATCH || e == TAPE_ELF_RELA_PATCH);
++            const char* const prefix = named && e == TAPE_ELF_RELA_PATCH ? ".rela" : "";
++            const char* const name = named ? compiled->patchable_section : tape_elf_sections[e].name;
++            const uint32_t prefix_length = (uint32_t)strlen(prefix);
++            const uint32_t length = (uint32_t)strlen(name);
++            if (shstrtab_used + prefix_length + length + 1u > sizeof(image->shstrtab))
++            {
++                compiled->bail = "a section's name too long for the object's tables";
++                break;
++            }
+             headers[e].sh_name = shstrtab_used;
+-            memcpy(image->shstrtab + shstrtab_used, tape_elf_sections[e].name, length + 1u);
+-            shstrtab_used += length + 1u;
++            memcpy(image->shstrtab + shstrtab_used, prefix, prefix_length);
++            memcpy(image->shstrtab + shstrtab_used + prefix_length, name, length + 1u);
++            shstrtab_used += prefix_length + length + 1u;
+         }
+         contents[TAPE_ELF_SHSTRTAB] = image->shstrtab;
+         sizes[TAPE_ELF_SHSTRTAB] = shstrtab_used;
+@@ -1017,7 +1077,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
+         uint64_t offset = sizeof(*header);
+         for (uint32_t e = 1; e < section_count; e += 1)
+         {
+-            if (e >= inactive_from && e < inactive_to)
++            if (((inactive >> e) & 1u) != 0)
+             {
+                 continue;
+             }
+@@ -1053,6 +1113,10 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                 headers[e].sh_link = TAPE_ELF_STRTAB;
+                 headers[e].sh_info = first_global;
+             }
++            else if (e == TAPE_ELF_PATCH)
++            {
++                headers[e].sh_link = TAPE_ELF_TEXT;
++            }
+ #if BUSTER_TAPE_DWARF
+             if (debug != NULL && (e == TAPE_ELF_DEBUG_INFO || e == TAPE_ELF_DEBUG_LINE))
+             {
+@@ -1084,7 +1148,8 @@ static bool tape_object_finish(TapeCompiled* compiled)
+         vectors[vector_count++] = (struct iovec){ .iov_base = headers, .iov_len = (size_t)section_count * sizeof(Elf64_Shdr) };
+         image->vector_count = vector_count;
+         image->file_size = headers_at + (uint64_t)section_count * sizeof(Elf64_Shdr);
+-        compiled->image = image;
++        // (A table that didn't fit above, -fpatchable-function-entry's, leaves the unit.)
++        compiled->image = compiled->bail == NULL ? image : NULL;
+     }
+     return compiled->image != NULL;
+ }
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index 197cfdbed..5f0fd771b 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -8071,6 +8071,97 @@ static bool tape_test_cf_protection(TapeTestPaths* paths, const char* tape_log)
+     return ok;
+ }
+ 
++// -fpatchable-function-entry=N[,M[,SECTION]] (#4251): the path takes the command. Each function has N bytes of nops at its
++// entry, M of them before its symbol (after endbr64 with -fcf-protection=branch), and SECTION (__patchable_function_entries
++// by default), allocated, writable and linked to .text, has 8 bytes a function, its patch area's address. Each object runs.
++static bool tape_test_patchable(TapeTestPaths* paths, const char* tape_log)
++{
++    static const char source[] = "static long s(long x) { return x + 1; }\nlong f(long x) { return s(x); }\nlong run(long x) { return f(x) + 1; }\n";
++    static const struct
++    {
++        const char* options[2];
++        const char* section;
++        uint32_t before;      // M
++        uint32_t after;       // N - M
++        bool endbr;
++    } cases[] = {
++        { { "-fpatchable-function-entry=2", NULL }, "__patchable_function_entries", 0, 2, false },
++        { { "-fpatchable-function-entry=3,1", NULL }, "__patchable_function_entries", 1, 2, false },
++        { { "-fpatchable-function-entry=5,5,entries", NULL }, "entries", 5, 0, false },
++        { { "-fpatchable-function-entry=4,2", "-fcf-protection" }, "__patchable_function_entries", 2, 2, true },
++    };
++    bool ok = tape_test_write(paths->source, source, sizeof(source) - 1);
++    for (uint32_t i = 0; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1)
++    {
++        char* arguments[8] = { (char*)"buster", (char*)"-c" };
++        int count = 2;
++        for (uint32_t o = 0; o < 2 && cases[i].options[o] != NULL; o += 1)
++        {
++            arguments[count++] = (char*)cases[i].options[o];
++        }
++        arguments[count++] = paths->source;
++        arguments[count++] = (char*)"-o";
++        arguments[count++] = paths->object;
++        arguments[count] = NULL;
++        (void)unlink(paths->object);
++        const int status = tape_test_driver_quiet(arguments, count, tape_log);
++        uint64_t size = 0;
++        uint8_t* const object = tape_test_read(paths->object, &size);
++        const bool by_tape = object != NULL && memmem(object, (size_t)size, "buster tape", 11) != NULL;
++        bool logged = false;
++        const uint32_t lines = tape_test_log_lines(tape_log, NULL, &logged);
++        bool passed = status == 0 && by_tape && lines == 0;
++        // The section, by its name: 24 bytes (three functions), WAL, linked to .text; and each function's entry.
++        bool section = false;
++        bool entries = passed;
++        if (passed)
++        {
++            Elf64_Ehdr header;
++            memcpy(&header, object, sizeof(header));
++            Elf64_Shdr names;
++            memcpy(&names, object + header.e_shoff + header.e_shstrndx * sizeof(Elf64_Shdr), sizeof(names));
++            for (uint32_t k = 1; k < header.e_shnum; k += 1)
++            {
++                Elf64_Shdr h;
++                memcpy(&h, object + header.e_shoff + k * sizeof(Elf64_Shdr), sizeof(h));
++                Elf64_Shdr linked;
++                memcpy(&linked, object + header.e_shoff + (h.sh_link < header.e_shnum ? h.sh_link : 0u) * sizeof(Elf64_Shdr), sizeof(linked));
++                const char* const name = (const char*)object + names.sh_offset + h.sh_name;
++                section |= strcmp(name, cases[i].section) == 0 && h.sh_size == 24u && h.sh_flags == (SHF_ALLOC | SHF_WRITE | SHF_LINK_ORDER) &&
++                           (linked.sh_flags & SHF_EXECINSTR) != 0;
++            }
++            static const char* const functions[] = { "s", "f", "run" };
++            for (uint32_t f = 0; f < 3; f += 1)
++            {
++                Elf64_Sym symbol;
++                Elf64_Shdr text;
++                memset(&text, 0, sizeof(text));
++                const bool found = tape_test_function_symbol(object, size, functions[f], &symbol) && symbol.st_shndx < header.e_shnum && symbol.st_value >= cases[i].before;
++                if (found)
++                {
++                    memcpy(&text, object + header.e_shoff + symbol.st_shndx * sizeof(Elf64_Shdr), sizeof(text));
++                }
++                const uint8_t* const code = object + text.sh_offset + symbol.st_value;
++                const uint32_t skip = cases[i].endbr ? 4u : 0u;
++                // Before the symbol nops (90, or 66 90, or 0f 1f ...), after it (past endbr64) nops, then push rbp.
++                entries = entries && found && (cases[i].before == 0 || code[-1] == 0x90 || code[-(int32_t)cases[i].before] == 0x66 || code[-(int32_t)cases[i].before] == 0x0f) &&
++                          (!cases[i].endbr || (code[0] == 0xf3 && code[1] == 0x0f && code[2] == 0x1e && code[3] == 0xfa)) &&
++                          (cases[i].after == 0 || code[skip] == 0x90 || code[skip] == 0x66 || code[skip] == 0x0f) && code[skip + cases[i].after] == 0x55;
++            }
++        }
++        passed = passed && section && entries;
++        if (!passed)
++        {
++            fprintf(stderr, "test-tape: %s: status %d, the object %s, %u lines of the tape path's reasons, the section %s, the entries %s\n", cases[i].options[0], status,
++                    object == NULL ? "is missing" : by_tape ? "is the tape path's" : "is another path's", lines, section ? "as asked" : "not as asked", entries ? "as asked" : "not as asked");
++        }
++        passed = passed && tape_test_call(object, size, cases[i].options[0], 5, 7);
++        free(object);
++        ok = ok && passed;
++    }
++    return ok;
++}
++
+ // #4196: a volatile object is accessed once, at its own width, wherever its value is taken (C17 6.7.3p7): discarded,
+ // narrowed, tested, passed, an operand of `!`, `?:`, `,`, `&&`, `||` or a statement expression, a member, a
+ // bit-field. A program's result can't tell (a narrower read gives the same one), so the test counts its accesses.
+@@ -10267,6 +10358,7 @@ static int run_c_tape_unit_tests(int argc, char** argv)
+         driver = driver && tape_test_target_features(&paths, tape_log);
+         driver = driver && tape_test_no_builtin(&paths, tape_log);
+         driver = driver && tape_test_cf_protection(&paths, tape_log);
++        driver = driver && tape_test_patchable(&paths, tape_log);
+         driver = driver && tape_test_dependency_rules(&paths, tape_log);
+         driver = driver && tape_test_array_alignment(&paths, tape_log);
+         driver = driver && tape_test_lean_outputs(&paths, tape_log);
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 7a363c006..dab1e9c88 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -876,7 +876,6 @@ struct TapeCC
+     const char* bail;
+     bool pic;
+     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+-    bool census_twice;         // the function's census saw setjmp's family's name, or couldn't read the body (tape_cc_census)
+     bool unsigned_char;
+     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
+     uint32_t pending_sym;

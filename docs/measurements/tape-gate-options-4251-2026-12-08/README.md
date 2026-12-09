@@ -306,3 +306,11 @@ declaration: `-fcf-protection`'s prologue test (~6 K) and ~6 K the variants don'
 tests at each function's start and end, each return and each declaration's branch. Each option's test is one load,
 compare and branch; to go further the options would share one test a function (a byte of the unit's per-function
 options, read once at the start and once at the end), which is a change across the slices.
+
+### The alignment gap (PR buster#4606)
+
+`-fpatchable-function-entry`'s +38.8 K over `-fcf-protection`'s head was 14.5 instructions a function, more than its
+two tests. The loop it sits after, which filled each function's alignment gap with int3 a byte at a time, was the
+larger part: `align0` (main `24439e29` with the gap written in one 16-byte store, buster#4606) is **174,209,958**,
+151,714 under the base; `patch2` (`b8712488` with the same store) is 174,242,239, +32,281 over `align0`, of which
+`-fcf-protection`'s is ~12.7 K. The store is its own pull request, so that no slice's count hides behind it.
