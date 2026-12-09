@@ -1,0 +1,73 @@
+exclusive.sh: waiting for the 9700X, held by: 2026-12-08T23:59:15+00:00 antigravity-perf: timeout -k 5 180 bash -c 
+BIN=$HOME/buster-fast-bench/antigravity-perf/bin/compiler-w12d
+CORPUS=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+RAD_DIR=$HOME/buster-fast-bench/tape-9700x-codex-YQxyEjQG/freeze
+LUA_SRC=$HOME/buster-fast-bench/3479-codex-5Wh69P0d/2818/lua-5.4.8/src
+SHM=$(mktemp -d /dev/shm/ag-prof.XXXXXX)
+trap "rm -rf $SHM" EXIT
+
+echo "=== RAD raddbg_main cycles:u ==="
+(
+  cd "$RAD_DIR/raddebugger/build"
+  source ../../options.sh
+  taskset -c 2 perf record -F 9999 -e cycles:u -o "$SHM/rad.data" -- bash -c "for i in 1 2 3 4 5; do \"$BIN\" ${rad_flags[*]} ../src/raddbg/raddbg_main.c -o \"$SHM/raddbg_main.o\"; done" >/dev/null 2>&1
+  perf report -i "$SHM/rad.data" --stdio --no-children --sort=symbol --percent-limit=0.6 2>/dev/null | head -n 42
+  echo "=== RAD front_lex_names_text annotate (top hot lines) ==="
+  perf annotate -i "$SHM/rad.data" --stdio --symbol=front_lex_names_text --no-source 2>/dev/null | awk "/^[[:space:]]*[0-9]+\\.[0-9]+[[:space:]]*:/ { if (\$1+0 >= 0.5) print } /^Percent|^[-]+|front_lex_names_text/ { print }" | head -n 60
+  echo "=== RAD front_lex_plain annotate (top hot lines) ==="
+  perf annotate -i "$SHM/rad.data" --stdio --symbol=front_lex_plain --no-source 2>/dev/null | awk "/^[[:space:]]*[0-9]+\\.[0-9]+[[:space:]]*:/ { if (\$1+0 >= 0.5) print } /^Percent|^[-]+|front_lex_plain/ { print }" | head -n 60
+)
+
+echo "=== SQLite cycles:u + tape_cc_expr / tape_cc_function annotate ==="
+SQL_FLAGS=(--predefines "$CORPUS/provenance/gnu17-pinned-predefines.txt" --clang-features --target=x86_64-linux-gnu -march=znver5 -std=gnu17 -nostdinc -isystem "$CORPUS/headers/usr/lib/clang/23/include" -isystem "$CORPUS/headers/usr/local/include" -isystem "$CORPUS/headers/usr/include" -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_ENABLE_MEMSYS5 -DSQLITE_ENABLE_RTREE "-I$CORPUS/sqlite" "$CORPUS/sqlite/sqlite3.c")
+taskset -c 2 perf record -F 9999 -e cycles:u -o "$SHM/sql.data" -- bash -c "for i in \$(seq 1 12); do \"$BIN\" -c ${SQL_FLAGS[*]} -o \"$SHM/sqlite3.o\"; done" >/dev/null 2>&1
+perf annotate -i "$SHM/sql.data" --stdio --symbol=tape_cc_expr --no-source 2>/dev/null | awk "/^[[:space:]]*[0-9]+\\.[0-9]+[[:space:]]*:/ { if (\$1+0 >= 0.4) print }" | head -n 50
+echo "--- tape_cc_function ---"
+perf annotate -i "$SHM/sql.data" --stdio --symbol=tape_cc_function --no-source 2>/dev/null | awk "/^[[:space:]]*[0-9]+\\.[0-9]+[[:space:]]*:/ { if (\$1+0 >= 0.4) print }" | head -n 50
+
+echo "=== LUA --lanes 1 cycles:u ==="
+mkdir -p "$SHM/lua" "$SHM/musl"
+LUA_FILES=()
+for f in "$LUA_SRC"/*.c; do [ "$(basename "$f")" = "luac.c" ] && continue; LUA_FILES+=("$f"); done
+(
+  cd "$SHM/lua"
+  taskset -c 2 perf record -F 9999 -e cycles:u -o "$SHM/lua.data" -- bash -c "for i in \$(seq 1 10); do \"$BIN\" --lanes 1 -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c ${LUA_FILES[*]}; done" >/dev/null 2>&1
+  perf report -i "$SHM/lua.data" --stdio --no-children --sort=symbol --percent-limit=0.8 2>/dev/null | head -n 40
+)
+
+echo "=== MUSL --lanes 1 cycles:u ==="
+MUSL="$CORPUS/libc/musl"
+MUSL_FLAGS=(-std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$MUSL/arch/x86_64" "-I$MUSL/arch/generic" "-I$CORPUS/musl-generated/obj/src/internal" "-I$MUSL/src/include" "-I$MUSL/src/internal" "-I$CORPUS/musl-generated/obj/include" "-I$MUSL/include")
+declare -A SEEN_BASE=()
+MUSL_MF_FILES=()
+for f in "$MUSL"/src/*/x86_64/*.c "$MUSL"/src/*/*.c; do
+  [ -f "$f" ] || continue
+  b=$(basename "$f")
+  if [ -z "${SEEN_BASE[$b]+x}" ]; then SEEN_BASE[$b]=1; MUSL_MF_FILES+=("$f"); fi
+done
+(
+  cd "$SHM/musl"
+  taskset -c 2 perf record -F 9999 -e cycles:u -o "$SHM/musl.data" -- bash -c "for i in 1 2; do \"$BIN\" --lanes 1 ${MUSL_FLAGS[*]} -c ${MUSL_MF_FILES[*]}; done" >/dev/null 2>&1
+  perf report -i "$SHM/musl.data" --stdio --no-children --sort=symbol --percent-limit=0.7 2>/dev/null | head -n 45
+)
+
+  title: Profile w12d RAD+SQLite+Lua+musl
+  link: antigravity-session-44b03e8f
+== before 2026-12-09T00:02:06+00:00 loadavg 1.64 2.32 3.05 1/460 4014134
+PSR %CPU     PID ELAPSED USER     COMMAND
+  7  0.2 3395229    1886 root     kworker/u64:16-kcryptd-253:0-1
+ 12  0.1 3340414    2308 root     kworker/u64:2-btrfs-endio
+  1  0.1 3911451     449 root     kworker/u64:20-btrfs-endio
+  0  0.0     123 6497275 root     kcompactd0
+ 11  0.0 3911453     449 root     kworker/u64:25-btrfs-endio-write
+ 11  0.0 3911448     449 root     kworker/u64:0-kcryptd-253:0-1
+  1  0.0    1997 6481848 root     tailscaled
+== after 2026-12-09T00:02:09+00:00 loadavg 1.67 2.32 3.04 1/463 4038268
+PSR %CPU     PID ELAPSED USER     COMMAND
+  7  0.2 3395229    1890 root     kworker/u64:16-kcryptd-253:0-1
+ 12  0.1 3340414    2311 root     kworker/u64:2-btrfs-endio
+  1  0.1 3911451     452 root     kworker/u64:20-btrfs-endio
+  0  0.0     123 6497278 root     kcompactd0
+ 11  0.0 3911453     452 root     kworker/u64:25-btrfs-endio-write
+ 11  0.0 3911448     452 root     kworker/u64:0-kcryptd-253:0-1
+  1  0.0    1997 6481851 root     tailscaled
