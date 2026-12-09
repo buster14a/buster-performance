@@ -45,3 +45,10 @@ don't depend on the host). Both lists cover the same `tests/` tree (the PR's, 5,
 `results/taken-units.txt` lists the 40 units that moved from `leaves` to `writes`: 36 the inventory counted, and the
 PR's 4 fixtures under `tests/tape/typeof/`. No unit moved the other way. c-testsuite stays at 197. The `-S` row
 (`--assembly`) goes from 724 to 764.
+
+## G2 again after main `a29a5e5a` (#4599, #4600)
+
+The same `scripts/measure.sh`, base main `a29a5e5a`, head `fa08494c` (the PR merged with it; `results/main-a29a5e5a/`):
+174.341 M became 171.662 M on main with #4599; head reads 171.696 M, **+0.034 M (+0.020%)**, the same object, every
+compile by the tape path, cycles 73.02 M and 72.95 M. Step 0's gate on the merged tree: `tests/` 766 written (main's
+own new files took the one more), 0 differ; c-testsuite 197; `-S` 765.
