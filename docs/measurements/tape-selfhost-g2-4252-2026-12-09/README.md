@@ -132,6 +132,52 @@ fresh with the zen5 bundle's settings:
 Head is **+46,361 instructions (+0.027%)**. Both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
 
+## After merging main `5edd8062` (`g2v20.sh`, `g2v20.log`, `variants20/`)
+
+Main then gained #4589 (the `-Wall` stack's second front, `c_tape_w.c`), #4645 (the Zen 5 single-thread stack: the
+expression loop's direct `operand_table` dispatch, the ELF writer's shared span and 8-wide relocation packing,
+floating `_Complex`, huge-page promotions) and #4646 (floors only), and the branch merged them (`a8555987` with
+#4589, `794ec978` with #4645, `fe4176ef` with #4646, the head measured; main `5edd8062`'s sources are #4645's
+`1ad5913e`, #4646 changing only `docs/` and `tools/ci/`). Each row is the mean of every reading of that binary in
+`g2v20.log` (2 to 18 readings, forward and reverse; each binary's spread is under 70 instructions). Every plain `-c`
+object of the same pair is byte-identical (`939264a0…ae971d8` after #4645, `b4fb1ea7…9feab246` before), and no
+build bailed.
+
+| build | what | instructions | against main |
+|---|---|---:|---:|
+| main | `1ad5913e` (= main `5edd8062`'s sources) | 171,048,507 | |
+| head | branch `fe4176ef` | 171,225,839 | **+177,332 (+0.104%)** |
+| main4e30 | main `4e30f225`, before #4645 | 172,458,483 | |
+| merge4e30 | branch `a8555987` (merged `4e30f225`), before #4645 | 172,504,740 | +46,257 against main4e30 |
+
+So the branch's cost rose from +46,257 to +177,332 with #4645: #4645 cut main by 1,409,976 and the branch by
+1,278,901. Variants of the head (`variants20/*.patch`, each applied to `fe4176ef`'s sources except `mainpad`, which
+applies to `1ad5913e`'s; measurement builds only, not for the branch):
+
+| build | change | instructions | against main |
+|---|---|---:|---:|
+| vbitcast | `__builtin_bit_cast`'s re-entry into the expression loop removed | 171,192,174 | +143,667 |
+| vmainexpr | `tape_cc_expr`'s hunk as main has it | 171,189,924 | +141,417 |
+| velfconst | the ELF writer's four section loops bounded by `TAPE_SECTION_COUNT` again | 171,235,858 | +187,351 |
+| vcall | main's `tape_cc_call_general` | 171,214,763 | +166,256 |
+| vcc | main's `c_tape_cc.c` | 171,189,883 | +141,376 |
+| vcctypes | main's `c_tape_cc.c` and `c_tape_types.c` | 171,042,445 | −6,062 |
+| vscope | `tape_cc_scope_close`'s new loop outlined, cold | 171,225,868 | +177,361 |
+| voverlay | `TapeAttributes`' four new fields (section, constructor, destructor, no_builtin) overlaid on rare ones in unions: 48 bytes again, `TapeSpec` 64 | 171,176,172 | +127,665 |
+| vhalf | voverlay, and the hot half of `c_tape_types.c`'s other hunks as main has them (the attribute chain's two new arms, the declarator's held attribute tokens, `tape_cc_argument_refused`, `tape_cc_simple_object_type`'s `TAPE_VALUE_IND_SLOT`, the specifiers' `BUSTER_TAPE_ATTR_PLACED` masks) | 171,078,370 | +29,863 |
+| mainpad | **main** with 16 bytes added to `TapeAttributes` (48 → 64; `TapeSpec` 64 → 80) | 171,098,220 | +49,713 |
+
+What pays: the four fields' 16 bytes, which take `TapeSpec` past 64 bytes (+49,713 on main alone, and voverlay
+recovers 49,667 on the head), and the hot half of `c_tape_types.c`'s hunks (98,000 more on top of voverlay). The
+single-hunk variants are not additive: vbitcast, vmainexpr and vcc remove unrelated code and land within 2,300 of
+each other (one code-generation change, not three costs), and vcctypes keeps the bit_cast re-entry yet reads below
+main. vhalf's +29,863 is under the 60,000 that placement moves.
+
+A per-symbol profile (`g2prof20.sh`, `g2prof20b.sh`: `perf record -e instructions:u` over 400 compiles each) could
+not attribute it: the kernel's 63,300-samples-a-second cap throttled it (1,643 throttle events in the head's
+recording), and functions the branch doesn't change (the `front_*` lexer, whose sizes in `c_tape.c.o` are identical
+in both builds) moved by as much as the difference.
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).

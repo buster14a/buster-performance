@@ -1,0 +1,142 @@
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index cc949ed4a..c65127931 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -2490,28 +2490,13 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+     uint32_t xmm_used = 0;
+     uint32_t stack_used = 0;
+     int32_t result_slot = 0;
+-    int32_t result_address = 0;
+-    uint32_t result_align = 0;
+-    const bool result_memory = result_class == TAPE_CLASS_RECORD && function->inner != 0 && tape_cc_result_in_memory(cc, result_type);
+-    // The strictest alignment of an argument in memory past 16 bytes (a vector's, #4252), which rsp takes for the call.
+-    uint32_t stack_align = 16;
++    const bool result_memory = result_class == TAPE_CLASS_RECORD && function->inner != 0 && cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].abi == BUSTER_TAPE_ABI_MEMORY &&
++                               cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].kind != TAPE_TYPE_VECTOR;
+     if (result_class == TAPE_CLASS_RECORD)
+     {
+         const uint32_t size = tape_cc_size(cc, result_type);
+         const uint32_t align = tape_cc_align(cc, result_type);
+-        if (__builtin_expect(result_memory && align > 16u, 0))
+-        {
+-            // A record aligned past the frame's 16 bytes that comes back in memory (one that holds vectors, #4252):
+-            // room for it at any 16-byte place, and its address, rounded up at the call, in a slot (the callee stores
+-            // to it as aligned as its type).
+-            result_slot = tape_cc_temp_slot(cc, (size + align - 16u + 15u) & ~15u, 16);
+-            result_address = tape_cc_temp_slot(cc, 8, 8);
+-            result_align = align;
+-        }
+-        else
+-        {
+-            result_slot = tape_cc_temp_slot(cc, (size + 15u) & ~15u, align < 16u ? 16u : align);
+-        }
++        result_slot = tape_cc_temp_slot(cc, (size + 15u) & ~15u, align < 16u ? 16u : align);
+         if (!tape_cc_type_complete(cc, result_type))
+         {
+             tape_cc_bail(cc, "a call that returns an incomplete record");
+@@ -2580,27 +2565,13 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+             }
+             if (__builtin_expect(record->kind == TAPE_TYPE_VECTOR || tape_cc_record_holds_vector(cc, to_type), 0))
+             {
+-                // A vector, or a record one's register takes whole, in the next vector register (c_tape_vector.c); past
+-                // the eighth, or a record of memory's class, on the stack at its own alignment (#4252).
+-                const uint32_t passed = tape_cc_vector_passed(cc, to_type);
+-                if (passed == BUSTER_TAPE_VECTOR_RECORD_OTHER || variadic || old_style)
+-                {
+-                    tape_cc_bail(cc, "a vector argument the path doesn't pass (in a record of other classes, to a variadic function)");
+-                }
+-                else if (passed != BUSTER_TAPE_VECTOR_RECORD_MEMORY && xmm_used < 8u)
++                // A vector in the next vector register, as a whole (c_tape_vector.c).
++                if (record->kind != TAPE_TYPE_VECTOR || xmm_used >= 8u || variadic || old_style)
+                 {
+-                    place->where = TAPE_ARG_VECTOR;
+-                    place->reg = (uint8_t)xmm_used++;
+-                }
+-                else
+-                {
+-                    const uint32_t align = record->align < 16u ? 16u : (record->align > 64u ? 64u : record->align);
+-                    place->where = TAPE_ARG_RECORD_STACK;
+-                    stack_used = (stack_used + align - 1u) & ~(align - 1u);
+-                    place->stack = stack_used;
+-                    stack_used += (record->size + 7u) & ~7u;
+-                    stack_align = align > stack_align ? align : stack_align;
++                    tape_cc_bail(cc, "a vector argument the path doesn't pass (past the eighth register, in a record, to a variadic function)");
+                 }
++                place->where = TAPE_ARG_VECTOR;
++                place->reg = (uint8_t)xmm_used++;
+                 continue;
+             }
+             const uint32_t first = record->abi == BUSTER_TAPE_ABI_MEMORY ? 0u : tape_abi_eightbyte(record->abi, 0);
+@@ -2760,15 +2731,6 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+         cc->out_args_max = stack_used;
+     }
+ 
+-    int32_t stack_saved = 0;
+-    if (__builtin_expect(stack_align > 16u, 0) && cc->bail == NULL)
+-    {
+-        // rsp kept in a slot and aligned down for the call: the arguments' room is the frame's still, lower by less
+-        // than the alignment (nothing of the frame is below rsp).
+-        stack_saved = tape_cc_temp_slot(cc, 8, 8);
+-        tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RSP, TAPE_RBP, stack_saved);
+-        tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_RSP, -(int32_t)stack_align, true);
+-    }
+     if (cc->bail == NULL)
+     {
+         // The stack arguments first: each a store at [rsp + its offset].
+@@ -3002,13 +2964,7 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+             }
+         }
+ 
+-        if (__builtin_expect(result_align != 0, 0))
+-        {
+-            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_RDI, TAPE_RBP, result_slot + (int32_t)result_align - 1);
+-            tape_x_alu_ri(cc, TAPE_ALU_AND, TAPE_RDI, -(int32_t)result_align, true);
+-            tape_x_rb(cc, 0x89 | BUSTER_TAPE_X_W, TAPE_RDI, TAPE_RBP, result_address);
+-        }
+-        else if (result_memory)
++        if (result_memory)
+         {
+             tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, TAPE_RDI, TAPE_RBP, result_slot);
+         }
+@@ -3118,10 +3074,6 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+             tape_cc_bail(cc, "a call of a function value the path doesn't call");
+         }
+     }
+-    if (__builtin_expect(stack_align > 16u, 0) && cc->bail == NULL)
+-    {
+-        tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RSP, TAPE_RBP, stack_saved);
+-    }
+ 
+     // Every temporary is free again; the result takes its register.
+     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
+@@ -3165,10 +3117,6 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+         callee->kind = TAPE_VALUE_LOCAL;
+         callee->reg = TAPE_RBP;
+         callee->disp = result_slot;
+-        if (__builtin_expect(result_align != 0, 0))
+-        {
+-            *callee = (TapeValue){ .type = result_type, .kind = TAPE_VALUE_IND_SLOT, .sym = (uint32_t)result_address };
+-        }
+         // (A record that is no object, #3820; a vector's value is its own.)
+         callee->flags = cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR ? 0u : BUSTER_TAPE_VALUE_TEMPORARY;
+         if (__builtin_expect(cc->types[result_type >> BUSTER_TAPE_TYPE_SHIFT].kind == TAPE_TYPE_VECTOR, 0))
+@@ -3178,17 +3126,9 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+                 tape_cc_vector_result(cc, result_type, result_slot);
+             }
+         }
+-        else if (tape_cc_record_holds_vector(cc, result_type) && tape_cc_vector_record(cc, result_type) != BUSTER_TAPE_VECTOR_RECORD_MEMORY)
++        else if (tape_cc_record_holds_vector(cc, result_type))
+         {
+-            // One a vector register returns whole (#4252), or a 16-byte one of other classes.
+-            if (tape_cc_vector_record(cc, result_type) == BUSTER_TAPE_VECTOR_RECORD_OTHER)
+-            {
+-                tape_cc_bail(cc, "a call that returns a record that holds a vector and isn't returned as one or in memory");
+-            }
+-            else if (cc->bail == NULL)
+-            {
+-                tape_cc_vector_result(cc, result_type, result_slot);
+-            }
++            tape_cc_bail(cc, "a call that returns a record holding a vector");
+         }
+         else if (!result_memory && cc->bail == NULL)
+         {
