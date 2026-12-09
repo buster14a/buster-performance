@@ -52,3 +52,10 @@ The same `scripts/measure.sh`, base main `a29a5e5a`, head `fa08494c` (the PR mer
 174.341 M became 171.662 M on main with #4599; head reads 171.696 M, **+0.034 M (+0.020%)**, the same object, every
 compile by the tape path, cycles 73.02 M and 72.95 M. Step 0's gate on the merged tree: `tests/` 766 written (main's
 own new files took the one more), 0 differ; c-testsuite 197; `-S` 765.
+
+## G2 again after main `acc51cac` (#4573's variable length arrays)
+
+Base main `acc51cac`, head `a5455feb` (the PR merged with it, which also makes a `typeof` operand of a variably
+modified type leave; `results/main-acc51cac/`): 171.674 M and 171.740 M, **+0.066 M (+0.039%)**, the same object,
+every compile by the tape path, cycles 73.06 M and 73.03 M. Step 0's gate on the merged tree: `tests/` 783 written
+(741 on main), 0 differ; c-testsuite 198; `-S` 782.
