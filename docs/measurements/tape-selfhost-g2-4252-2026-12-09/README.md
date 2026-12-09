@@ -116,6 +116,22 @@ the branch's x86 rows began at, which the merge moved below them. Both built fre
 Head is **+46,976 instructions (+0.027%)**. Both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
 
+## After merging main `f537d638` (`g2v18.sh`, `g2v18.log`)
+
+Main then gained #4583 (#4251's options on the tape path: `-fcommon`, `-fvisibility=`, `-fcf-protection`'s note,
+`-fpatchable-function-entry`'s table, the stack protector and the rest), #4621 (asm labels that join a unit's symbols)
+and #4643 (the foreign linker alone), and the branch merged them (`3b3d590f`, the head measured). #4583's optional
+fixed sections took the places the branch's named sections began at, which the merge moved past them. Both built
+fresh with the zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `f537d638` | 172,458,277 | 172,458,293 |
+| head | branch `3b3d590f` | 172,504,638 | 172,504,658 |
+
+Head is **+46,361 instructions (+0.027%)**. Both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
