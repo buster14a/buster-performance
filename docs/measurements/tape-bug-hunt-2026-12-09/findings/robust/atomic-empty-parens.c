@@ -1,0 +1,1 @@
+_Atomic( )void *p;
