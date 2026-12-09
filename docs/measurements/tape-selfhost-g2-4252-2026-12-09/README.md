@@ -24,6 +24,20 @@ The pull request's merged head against the main it merged, both built fresh:
 Head is **+29,808 instructions (+0.017%)**. Each binary's plain `-c` of the same unit was then written by the tape
 path (no bail), and the two objects are byte-identical (SHA-256 `c7095a6b…aa1b14e`).
 
+## After merging main `3d3a636b` (`g2v12.sh`, `g2v12.log`)
+
+Main's #4606 (a function's alignment gap filled by one 16-byte store) moved the base, so the pull request merged main
+again (`a63d2964`: #4606's store kept for every function, a placed function's larger alignment filled first in
+`tape_cc_function_place`) and both were built fresh:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `3d3a636b` | 174,598,904 | 174,598,916 |
+| head | branch `a63d2964` | 174,623,996 | 174,624,040 |
+
+Head is **+25,108 instructions (+0.014%)**; both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `c7095a6b…aa1b14e`, the same object as the first reading's).
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
