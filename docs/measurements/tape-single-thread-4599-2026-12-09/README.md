@@ -23,6 +23,7 @@ This record preserves **both** full 9700X measurement sets:
    - Build logs: `results/build-base-cb306f781.log`, `results/build-head-5271f78c8-shifts.log`
    - Interleaved A/B + 3-placement code-shift check (`c_tape.c` shifts `0`, `16`, `32` bytes): `results/ab-and-shifts.log`, `scripts/run_ab_and_shifts.sh`
    - `.comment = buster tape`, byte-identical `.o` parity (33/33 Lua, 1,336/1,336 musl), byte-identical musl stderr, and linked SQLite/Lua execution: `results/parity.log`, `scripts/run_parity.sh`
+   - Post-merge roofline follow-up (`musl` 1,248 tape-only vs 88 fallback split + all-core 8C/15T scaling): `results/musl-split-and-allcore.log`
 2. [`pre-rebase-504a33d77/`](pre-rebase-504a33d77/) — **Pre-rebase development build** on `504a33d77883c748026329714326f5f3c8cddf9b` (`compiler-base` vs `compiler-final`, equivalent to pre-rebase commit `b7a49e469ec7640f36e16f3882bf60720d5ca082`):
    - Standalone harness logs & musl bail inventories: `results/base-hold1.log`, `results/base-summary.txt`, `results/base-musl.bails`, `results/final-build.log`, `results/final-hold1.log`, `results/final-summary.txt`, `results/final-musl.bails`
    - Interleaved A/B + parity & linked execution: `results/final-ab-and-parity.log`, `results/final-musl-1336-parity.log`
