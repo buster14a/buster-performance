@@ -86,6 +86,22 @@ Both built fresh with the zen5 bundle's settings:
 Head is **+65,621 instructions (+0.038%)**. Both plain `-c` objects were written by the tape path (no bail) and are
 byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
 
+## After merging main `9952fd75` (`g2v16.sh`, `g2v16.log`)
+
+Main gained #4579 (`__float128`, and 128-bit integers across calls, divisions, run-time shifts and float conversions),
+#4571 (weakref and musttail) and #4568 before the branch was pushed, and the branch merged it (`50c38e90`, the head
+measured). #4579's 128-bit code replaced the branch's own for the same shapes (parameters, arguments, results,
+division, variable shifts), so run 1's `v1-wide` reshape below is no longer in the branch. Both built fresh with the
+zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `9952fd75` | 172,154,241 | 172,154,240 |
+| head | branch `50c38e90` | 172,222,214 | 172,222,246 |
+
+Head is **+67,973 instructions (+0.039%)**. Both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
+
 ## How it got there
 
 Run 1 (`g2v.sh`, `g2v.log`, 2026-12-08), base main `001d5514`, head the branch at `bfee7715` (+316,616, +0.181%).
