@@ -38,7 +38,7 @@ of 16 compiles, 73.4 M cycles a compile: nothing dropped).
 
 Cycles and instructions are user-mode, an item, by the slope, under `-c -w`, unless said.
 
-### 1. A library builtin called by its `__builtin_` name asks the driver at every call
+### 1. A library builtin called by its `__builtin_` name asks the driver at every call (buster#4667)
 
 | statement | cycles | instructions |
 | --- | ---: | ---: |
@@ -63,7 +63,7 @@ entries of each of `tape_cc_builtin_library_callee`, `check_driver_tape_feature`
 alone; `sym_calls[sym]` already holds the marks after the first call. buster's own source has 133
 `__builtin_memcpy`, 84 `__builtin_abs`, 22 `__builtin_memset` and 14 `__builtin_strlen` calls.
 
-### 2. A `#define` in the main file costs more than in the full pipeline
+### 2. A `#define` in the main file costs more than in the full pipeline (buster#4669)
 
 The front defers a `#define`'s line (`front_define_lazy`) only in an included file (`system || file_depth > 1`);
 in the main file it reads each line as it meets it, and that read is slower than the full pipeline's
@@ -106,7 +106,7 @@ Deferring the main file's lines too is not by itself the fix: `sqlite3.c` throug
 includes it (`scripts/wrap.sh`, `data/wrap.txt`; same object) takes 172.04 M instructions and 71.8 M cycles
 against 169.73 M and 70.1 M: the unit uses most of its macros.
 
-### 3. Constant shapes off the generator's fast statements
+### 3. Constant shapes off the generator's fast statements (buster#4670)
 
 `tape_cc_expr_stmt_ident_fast` (#4594) takes `x = 1;` and `p = 0;`; a sign, a cast or a parenthesis sends the
 statement through the general expression and `tape_cc_reduce`:
@@ -130,7 +130,7 @@ of the value's `kind` (a 4-byte load) after `tape_cc_assign` stored its `flags` 
 (`scripts/variant-sff.diff`, `data/ab-*.tsv`) has 8 instructions fewer and the same cycles (156.5 and 157.0
 against 156.7 and 155.5): the pile is not that store's forward, and the extra 79 cycles are not explained here.
 
-### 4. An `else if` chain of 256 arms or more leaves the path
+### 4. An `else if` chain of 256 arms or more leaves the path (buster#4672)
 
 `BUSTER_TAPE_CONTROL_STACK` is 256 and each `else if` is one deeper: a chain of 250 arms costs 235 cycles an arm,
 one of 260 leaves ("statements nested too deep for the path") and costs 3,719 an arm, the full pipeline's
@@ -147,14 +147,14 @@ one of 260 leaves ("statements nested too deep for the path") and costs 3,719 an
 
 75 POSIX headers of glibc (`scripts/posix.c`) declare 417 `nonnull` and 17 `format` functions and stay on the path.
 
-### 5. Under `-Wall` the `unused` attribute is not kept
+### 5. Under `-Wall` the `unused` attribute is not kept (buster#4673)
 
 A block's object, a block's typedef, a static function or a static object marked `__attribute__((unused))`, also
 through a macro, leaves the path for the warning the attribute turns off; clang 23.1.4 says nothing
 (`unused-wall/receipt.txt`, native build, a functional check). #4647 has the parameter's case under `-Wextra`.
 A leave costs the unit the full pipeline's time: 3.5 times the path's for Lua's units, 8 for `sqlite3.c`.
 
-### 6. A use of `assert` costs 2,056 cycles
+### 6. A use of `assert` costs 2,056 cycles (buster#4674)
 
 `assert(x != 3);` with glibc's `<assert.h>`: 2,056 cycles and 10,837 instructions a use; with a macro of musl's
 shape (`#x`, `__FILE__`, `__LINE__`, `__func__`) 1,409 and 8,136; `if (g(x) && g(x + 1)) x += 1;` 622. By
