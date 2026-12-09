@@ -60,7 +60,7 @@ and are byte-identical (SHA-256 `b4fb1ea7…9feab246`; #4599's arenas changed it
 
 Seven more pull requests reached main while the previous merge was checked (#4607, #4573, #4564, #4563, #4566, #4559
 and #4574); they conflicted with the branch only in test-tape's tables and the floors, and the branch merged main
-again (`8947aebe`, the head measured). Both built fresh with the zen5 bundle's settings:
+again (`8947aebe`, the head measured; amended to `562c9a2d` with the guide's and pins' text alone, no compiled source changed). Both built fresh with the zen5 bundle's settings:
 
 | build | commit | forward | reverse |
 |---|---|---:|---:|
@@ -71,6 +71,20 @@ Head is **+87,331 instructions (+0.051%)**. Main moved by +11,773 from `a29a5e5a
 `db7ad37d`, whose compiler code the merge left as it was (it combined test-tape's tables, which compile into
 `c_tape.c`'s unit); no variant here attributes the difference. Both plain `-c` objects were
 written by the tape path (no bail) and are byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous reading's).
+
+## After merging main `f851f72c` (`g2v15.sh`, `g2v15.log`)
+
+Main gained #4572 (inline assembly on the tape path), #4565 (`typeof` and `__auto_type`), #4558 and #4575 before the
+branch was pushed, and the branch merged it (`8cc517b0`, the head measured; the step-0 floors left as main has them).
+Both built fresh with the zen5 bundle's settings:
+
+| build | commit | forward | reverse |
+|---|---|---:|---:|
+| main | main `f851f72c` | 172,144,310 | 172,144,356 |
+| head | branch `8cc517b0` | 172,209,931 | 172,209,971 |
+
+Head is **+65,621 instructions (+0.038%)**. Both plain `-c` objects were written by the tape path (no bail) and are
+byte-identical (SHA-256 `b4fb1ea7…9feab246`, the previous readings').
 
 ## How it got there
 
