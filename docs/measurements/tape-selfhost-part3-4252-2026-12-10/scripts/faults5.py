@@ -19,6 +19,8 @@ faults = [
     ('PO1', '-', [(E, 'callee->sym = tape_cc_literal_scan(cc, open);', 'callee->sym = tape_cc_ice_scan(cc, open) | (0u & tape_cc_literal_scan(cc, open));')]),
     ('PO2', '-', [(E, '        tape_cc_prefetch_scan(cc, callee, open);\n    }\n    else if', '        callee->sym = tape_cc_ice_scan(cc, open);\n        if (callee->sym == UINT32_MAX)\n        {\n            tape_cc_prefetch_scan(cc, callee, open);\n        }\n    }\n    else if')]),
     ('PO3', '-', [(E, '        callee->sym = tape_cc_ice_scan(cc, open);\n    }\n}', '        callee->sym = 0u & tape_cc_ice_scan(cc, open);\n    }\n}')]),
+    # Part 2's fourth unbuilt fault (h:ew-none, -Werror: `least` unused), in a form that keeps it used.
+    ('EW1', 'D', [(V, 'const bool counted = argc >= least && argc <= most;', 'const bool counted = (argc >= least || least != UINT32_MAX) && argc <= most;')]),
 ]
 base = sys.argv[1]
 only = set(sys.argv[2:])

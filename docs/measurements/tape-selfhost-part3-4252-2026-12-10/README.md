@@ -138,13 +138,42 @@ Part 2's families (inline definitions after inline declarations, 128-bit conditi
 frame_address, cpu_supports, elementwise, reduce and convertvector, x86 immediates) had their planted faults rerun at
 part 2's head 402a7c6a5 (head-faults.py over head-kept.json: every earlier list's fault whose text the head still had,
 and the head's forms of rewritten ones). The run is head-faults.txt, -b and -c, and head-verdicts.md has the verdicts.
-Of 177, 161 were caught and 4 didn't build (-Werror forms). Three of those four, in forms that keep each function
-used, run on c3892e75a with two faults on its inline-mark check (scripts/faults5.py); their results will be added here. 12 survived,
-each with a verdict:
+Of 177, 161 were caught, 4 didn't build (-Werror forms; see below) and 12 survived, each with a verdict:
 
 - equivalent: clrsb's shift and or, and convertvector's prefix copies (cv-faults2-verdicts.md);
 - unreachable guards at the tape/driver boundary (cpu-vec-verdicts.md, head-verdicts.md);
 - caught once cases were added: memset's typedef (post/add-typedef-cases.py), and cpu_supports() with no argument.
+
+### Eight more faults on c3892e75a (faults/faults5/)
+
+scripts/faults5.py ran each alone on c3892e75a: Develop build, test-tape, then the tests/ differential where marked D.
+faults5-nk.out and faults5-ew.out hold the outcomes, and each fault's logs are beside them. 4 caught, 4 survived.
+
+- Part 2's four that didn't build, in forms that keep every function used:
+  - the open scan's three calls (wip-h:41-43, here PO1-PO3): caught;
+  - the elementwise argument count's lower bound (h:ew-none, here EW1): caught, as fshr of two vectors and max of
+    one, clang's errors, no longer leave.
+- IL1 and IL2 fault the PR's inline-mark check (sym_inline_low): its validity test always true, and the mark's lowest
+  symbol never recorded. Both survived, because the declaration record's own rules (tape_cc_decl_end) already refuse
+  what it guards:
+  - A declaration that takes the mark from an older symbol redeclares a name bound as a global before the record began.
+  - Pass 1 refuses any binding that existed before the record, other than a typedef's, an enumerator's or a builtin's.
+    Pass 2 refuses a new binding, or a new global, to a symbol older than the record's own.
+  - inline-probe/: an IL1 build with prints (il1-probe.diff) ran a lane of three units (inline-1.c and inline-2.c
+    define lane_inline plainly; inline-3.c inline), also with the name spelled through a macro (lane-m) and `##`
+    (lane-c). The header is recorded in the second unit and would be replayed in the third. Each time the record saw
+    inline_low 7 below sym_start 8, pass 1 refused it on lane_inline's pre-existing global binding (kind 3), and the
+    third unit left as it does alone.
+  - The check stays: it can only refuse a record.
+- PL1 and PL2 (post/post-faults.py's h:lib-kind and h:lib-decoration) fault tape_cc_library_compatible, which part 2's
+  memset check uses. That function is main's line, unchanged by the PR.
+  - PL1 drops the kind test, which both callers' function-class test already implies.
+  - PL2 drops the decoration test (pl2/: q1-q4, pl2.out, run-disassembly.txt). A qualified function type of a library
+    name then stays on the path, as in `typedef int F(int); const F abs;`, and calls the library's abs. The head leaves
+    there, with a -Wincompatible-library-redeclaration reason clang doesn't give. The full pipeline and clang expand the
+    builtin: same value, other code.
+  - clang's only warning there is -Wignored-qualifiers, #4744's known `const F f;`, which both paths miss (q5.c is that
+    shape for a name that isn't a library function's: kept by the head, silent).
 
 ## Call graph, partial stage 2 and whole inventory
 
@@ -155,4 +184,10 @@ each with a verdict:
   it takes: 20 units (stage2/units.tsv), the rest by the full pipeline, every exit 0. Without -w, c_files_benchmark.c
   and c_preprocessor_benchmark.c leave too (the census's 22 less those two). It links, and its 14 smoke commands,
   test-tape, test-tape-stream and benchmark-builtins exit 0 (stage2/status.txt).
-- The whole inventory (scripts/inventory-nk.sh): running; its result will be added here.
+- The whole inventory (scripts/inventory-nk.sh; inventory/inventory-nk.out.xz) on the head's Develop build, 4 jobs:
+  176 sections, 160 passed, 3 skipped, 13 failed (inventory/failed.txt). Ten of them are inventory/failed-on-main-build.txt's,
+  the sections main's Develop build failed in this container. The other three (the
+  frozen SQLite and preprocessor corpus checks against clang, the corpus oracle's accounting) print their command's
+  usage under the section's SOURCE_DATE_EPOCH=1792454400 after this container's restart. They fail the same alone
+  (inventory/three-alone.out), and main 10c7d0acd's zen5 build does the same. The SQLite check passes on the head
+  without SOURCE_DATE_EPOCH.
