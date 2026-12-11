@@ -168,3 +168,48 @@ What the four rises were, and the fixes in `e70030755` (variants of `30caf200c` 
   -59.9K (`kill`; both -101.4K).
 
 The head `e70030755` reads **177,485,063 against 177,409,260: +75.8K (+0.043%)**.
+
+## On main after #4846: the batch as it lands (e861b221b)
+
+#4846 merged as main `4c970941e`. The batch's 46 commits rebased onto it (one conflict, `TapeSpec`'s new
+`auto_type` byte beside `named`: header 16 bytes, `TapeSpec` 64), plus one commit, `e861b221b`, that the rebase made
+necessary.
+
+**Why it was needed.** On the rebased head the tape path wrote only 20 of the bootstrap's 50 units
+(`landing/g1/rebased-bails.txt`, `landing/rebased-leaves-positions.txt`). Main's #4584 change (`82b3fb9b8`) left
+wherever a value made from a const read narrowed, and it was wider than clang in four shapes of the compiler's own
+source:
+
+- `global_object | hidden`, whose run-time operand folds nothing;
+- a read through `const TapeSlot* const slot = front_intern_slot(...)`, a pointer a call gave;
+- `global_object | BUSTER_LINK_SYMBOL_HIDDEN`, a folded value that fits;
+- `(uint16_t)(general | 1u << 11)` as a conditional's arm.
+
+Also, an `__asm__` statement after a case label was read as a declaration (`-Wc23-extensions`). `e861b221b` holds each
+to what clang folds (its message has the rules). All 50 units are the path's again, and nine new rows of the march
+table hold the shapes against clang.
+
+**G2** (`landing/g2/`): `sqlite3.c`'s plain `-c`, the objects byte-identical (`438f4232…`):
+
+| build | instructions:u |
+| --- | ---: |
+| main `4c970941e` | 181,535,733 |
+| the rebased batch `5a9af5ecf` | 181,528,487 (-7K) |
+| `3400024d9`: the fix, with the operands' values as locals across `tape_cc_binary` | 181,717,915 (+182K) |
+| `e861b221b` (= `d8554f600`): the values kept in the TapeCC by a cold call, the fold test branch-free | **181,144,238 (-391K against main)** |
+
+**G1** (`landing/g1/`, `scripts/g1.sh`, the 50 units of the rebased tree):
+
+| round | tape path | full pipeline |
+| --- | ---: | ---: |
+| 1 | 2.238 s | 74.535 s |
+| 2 | 2.015 s | 74.880 s |
+| 3 | 2.007 s | 74.750 s |
+
+The tape path takes 0.027 of the full pipeline's time, every unit written by its path. Main's full pipeline now takes
+about 18.4 s each for `main_unit_frontend.c`, `tier1_select_benchmark.c` and `tier1_model_measure.c` (0.8 to 1.2 s
+at `6bc9ef8a5`); `4c970941e`'s own compiler takes 18.3 s on `tier1_model_measure.c` too, so that is main's, not the
+batch's. Without those three the ratio is about 0.10, as before.
+
+**The qualification on the 9700X** (`landing/qualification-9700x/`): `PASS`,
+`units=50 smoke=14 probes=5 comparisons=10 executions=10`, all 50 stage-2 objects the tape path's.
