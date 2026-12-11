@@ -1,4 +1,4 @@
-From 405a5a563714a8b80cd968d81b00d9a58564894d Mon Sep 17 00:00:00 2001
+From 82177871378e7e41d98cb048484325713767e6a1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 11 Dec 2026 07:56:54 +0000
 Subject: [PATCH 2/2] Tape: __builtin_shufflevector by unpacks and by runs of
@@ -15,8 +15,10 @@ VEX's at 32 with AVX2, EVEX's at 64 with AVX-512F (BW for bytes and
 words). Any other is copied by its runs of consecutive elements of one
 operand, 16 bytes at a time through an XMM register (SSE2, every
 function's) and less through r11, a register that holds the run's 16
-bytes reused; runs of -1 are zeroed as before, and a run of one element
-costs what an element did. #4042's four 32-bit lanes keep their path.
+bytes reused. A run of one element costs what an element did, and the -1
+lanes are zeroed run by run, or the whole result first where that takes
+fewer stores, as before, so no shuffle's code grows. #4042's four
+32-bit lanes keep their path.
 
 tests/tape/selfhost/shuffles.c (generated: every unpack shape, runs of
 several shapes, fixed random selectors, -1 selectors and the headers'
@@ -26,18 +28,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01TiDLntsqyxSSuNxHgAUWS5
 Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
 ---
- docs/commands/tape.md               |  20 ++
+ docs/commands/tape.md               |  21 ++
  src/buster/compiler/c_tape_test.c   |   6 +
- src/buster/compiler/c_tape_vector.c | 122 ++++++++--
- tests/tape/selfhost/shuffles.c      | 331 ++++++++++++++++++++++++++++
- 4 files changed, 462 insertions(+), 17 deletions(-)
+ src/buster/compiler/c_tape_vector.c | 146 ++++++++++--
+ tests/tape/selfhost/shuffles.c      | 339 ++++++++++++++++++++++++++++
+ 4 files changed, 495 insertions(+), 17 deletions(-)
  create mode 100644 tests/tape/selfhost/shuffles.c
 
 diff --git a/docs/commands/tape.md b/docs/commands/tape.md
-index 769de2924..ca592ff75 100644
+index 769de2924..8792f4b8e 100644
 --- a/docs/commands/tape.md
 +++ b/docs/commands/tape.md
-@@ -3288,6 +3288,26 @@ among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` ru
+@@ -3288,6 +3288,27 @@ among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` ru
  -v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
  ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
  
@@ -53,8 +55,9 @@ index 769de2924..ca592ff75 100644
 +  SSE2's at 16 bytes, VEX's at 32 with AVX2, EVEX's at 64 with AVX-512F (BW for bytes and words; quadwords W1).
 +- **Runs** (`tape_cc_shuffle_runs`): each maximal run of consecutive elements of one operand is copied by the widest
 +  moves that fit, 16 bytes through an XMM register (SSE2's `movdqu`, every function's; a run that reads the 16 bytes
-+  the register holds doesn't load them again) and less through r11; a run of `-1` selectors is zeroed, as their lanes
-+  were. A run of one element is a load and a store, as before, so no shuffle's code grew.
++  the register holds doesn't load them again) and less through r11. A run of one element is a load and a store, as
++  before; the `-1` selectors' lanes are zeroed run by run, or the whole result first where that takes fewer stores
++  (`tape_cc_zero_stores`: every other selector `-1`), as it was, so no shuffle's code grew.
 +
 +`_mm512_broadcast_i32x4` is 12 instructions. The vector builtins are bound only in a unit that includes the intrinsic
 +headers (`tape_cc_vector_builtins_bind`), so `tests/tape/selfhost/shuffles.c` includes them at every `-march`; it runs
@@ -65,7 +68,7 @@ index 769de2924..ca592ff75 100644
  
  Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
 diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
-index fa075e25c..fa89062b3 100644
+index fa075e25c..3f5fa2948 100644
 --- a/src/buster/compiler/c_tape_test.c
 +++ b/src/buster/compiler/c_tape_test.c
 @@ -13143,6 +13143,12 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
@@ -73,19 +76,19 @@ index fa075e25c..fa89062b3 100644
            INT64_C(-2271027177097245031), "-march=x86-64-v3" },
          { "the same without AVX: every element stored", "tests/tape/selfhost/vector-fills.c", 1, INT64_C(-2271027177097245031), "-march=x86-64-v2" },
 +        { "__builtin_shufflevector by unpacks and by runs of elements, and the headers' unpacks, casts and broadcasts (#3817)",
-+          "tests/tape/selfhost/shuffles.c", 1, INT64_C(-8865233193754963857) },
-+        { "the same of another seed", "tests/tape/selfhost/shuffles.c", -7, INT64_C(-1144322060425685663) },
-+        { "the same where AVX2 is the widest: VEX's unpacks at 32 bytes, runs at 64", "tests/tape/selfhost/shuffles.c", 1, INT64_C(2032741435762171877),
++          "tests/tape/selfhost/shuffles.c", 1, INT64_C(-612170588429557859) },
++        { "the same of another seed", "tests/tape/selfhost/shuffles.c", -7, INT64_C(1845608917215453939) },
++        { "the same where AVX2 is the widest: VEX's unpacks at 32 bytes, runs at 64", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109),
 +          "-march=x86-64-v3" },
-+        { "the same without AVX: SSE2's unpacks, runs past 16 bytes", "tests/tape/selfhost/shuffles.c", 1, INT64_C(2032741435762171877), "-march=x86-64-v2" },
++        { "the same without AVX: SSE2's unpacks, runs past 16 bytes", "tests/tape/selfhost/shuffles.c", 1, INT64_C(-5667802452027036109), "-march=x86-64-v2" },
          { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
            "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
          { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
 diff --git a/src/buster/compiler/c_tape_vector.c b/src/buster/compiler/c_tape_vector.c
-index 6e6c3314e..971e64a64 100644
+index 6e6c3314e..1038bb3c8 100644
 --- a/src/buster/compiler/c_tape_vector.c
 +++ b/src/buster/compiler/c_tape_vector.c
-@@ -1714,7 +1714,98 @@ static bool tape_cc_shuffle_selector(const TapeCC* cc, const TapeValue* index, u
+@@ -1714,7 +1714,122 @@ static bool tape_cc_shuffle_selector(const TapeCC* cc, const TapeValue* index, u
      return integer && index->imm >= least && index->imm < (int64_t)(2u * n);
  }
  
@@ -111,13 +114,34 @@ index 6e6c3314e..971e64a64 100644
 +    return low ? lows[size & 15u] : (high ? highs[size & 15u] : 0u);
 +}
 +
++// The stores tape_cc_zero makes of `size` bytes (more than 128: rep stosb's seven instructions).
++static uint32_t tape_cc_zero_stores(uint32_t size)
++{
++    return size > 128u ? 7u : size / 8u + ((size >> 2) & 1u) + ((size >> 1) & 1u) + (size & 1u);
++}
++
 +// A shuffle's result at `target` (#3817), its selectors' runs in turn: a run of `-1` selectors zeroed, and a run of
 +// consecutive elements of one operand copied by the widest moves that fit (16 bytes by an XMM register, SSE2's, every
-+// function's; then 8, 4, 2 and 1 through r11). A run of one element is a load and a store, as an element was before.
++// function's; then 8, 4, 2 and 1 through r11). A run of one element is a load and a store, as an element was before;
++// the `-1` runs are zeroed one by one, or the whole result first where that takes fewer stores (as it was), so that
++// no shuffle's code grows.
 +static void tape_cc_shuffle_runs(TapeCC* cc, const TapeValue* args, const TapeValue* target, uint32_t count, uint32_t n, uint32_t size)
 +{
 +    static const uint16_t loads[9] = { 0, 0xb6 | BUSTER_TAPE_X_0F, 0xb7 | BUSTER_TAPE_X_0F, 0, 0x8b, 0, 0, 0, 0x8b | BUSTER_TAPE_X_W };
 +    static const uint16_t stores[9] = { 0, 0x88 | BUSTER_TAPE_X_BYTE, 0x89 | BUSTER_TAPE_X_66, 0, 0x89, 0, 0, 0, 0x89 | BUSTER_TAPE_X_W };
++    uint32_t hole_stores = 0;
++    uint32_t hole = 0;
++    for (uint32_t k = 0; k <= count; k += 1)
++    {
++        const bool undefined = k < count && args[2u + k].imm < 0;
++        hole_stores += undefined || hole == 0 ? 0u : tape_cc_zero_stores(hole * size);
++        hole = undefined ? hole + 1u : 0u;
++    }
++    const bool whole = hole_stores > tape_cc_zero_stores(count * size);
++    if (whole)
++    {
++        tape_cc_zero(cc, target, count * size);
++    }
 +    uint32_t reg = UINT32_MAX;
 +    // The operand (0 or 1) and offset of the 16 bytes the register holds, kept for the next run that reads them (the
 +    // headers' _mm512_broadcast_i32x4): the stores go to the result's new slot, which no operand is.
@@ -137,7 +161,10 @@ index 6e6c3314e..971e64a64 100644
 +        to.disp += (int32_t)(k * size);
 +        if (first < 0)
 +        {
-+            tape_cc_zero(cc, &to, run * size);
++            if (!whole)
++            {
++                tape_cc_zero(cc, &to, run * size);
++            }
 +        }
 +        else
 +        {
@@ -185,7 +212,7 @@ index 6e6c3314e..971e64a64 100644
  static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t argc)
  {
      TapeValue result = { .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM };
-@@ -1786,26 +1877,23 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
+@@ -1786,26 +1901,23 @@ static TapeValue tape_cc_vector_shuffle(TapeCC* cc, TapeValue* args, uint32_t ar
      {
          return result;
      }
@@ -227,10 +254,10 @@ index 6e6c3314e..971e64a64 100644
      args[0].kind = TAPE_VALUE_VOID;
 diff --git a/tests/tape/selfhost/shuffles.c b/tests/tape/selfhost/shuffles.c
 new file mode 100644
-index 000000000..240578dcd
+index 000000000..05345381f
 --- /dev/null
 +++ b/tests/tape/selfhost/shuffles.c
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,339 @@
 +// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 +// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 +// #3817: __builtin_shufflevector with constant selectors: every unpack shape (PUNPCKL/H of bytes, words, dwords and
@@ -521,6 +548,14 @@ index 000000000..240578dcd
 +        const v4x32 s = __builtin_shufflevector(av16x32, av16x32, 2, -1, 9, -1);
 +        const int32_t defined = s[0] ^ s[2];
 +        mix(&defined, sizeof(defined), 1001);
++        // Every other selector -1: the whole result zeroed first, which takes fewer stores than each hole.
++        const v64x8 t = __builtin_shufflevector(av64x8, bv64x8, 0, -1, 2, -1, 4, -1, 6, -1, 8, -1, 10, -1, 12, -1, 14, -1, 16, -1, 18, -1, 20, -1, 22, -1, 24, -1, 26, -1, 28, -1, 30, -1, 32, -1, 34, -1, 36, -1, 38, -1, 40, -1, 42, -1, 44, -1, 46, -1, 48, -1, 50, -1, 52, -1, 54, -1, 56, -1, 58, -1, 60, -1, 62, -1);
++        int64_t even = 0;
++        for (uint32_t i = 0; i < 64; i += 2)
++        {
++            even = even * 31 + t[i];
++        }
++        mix(&even, sizeof(even), 1002);
 +    }
 +}
 +

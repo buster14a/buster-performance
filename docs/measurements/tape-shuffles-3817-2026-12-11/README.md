@@ -5,10 +5,21 @@ load and a store per element. Only #4042's four 32-bit lanes had a packed form. 
 casts and `_mm512_broadcast_i32x4` are shuffles, and they were among the hottest functions of the tape-built stage 2
 ([the claim](https://github.com/buster14a/buster/issues/3817#issuecomment-7613760499) has the profiles).
 
-The change is [`raw/shuffles-405a5a563.patch`](raw/shuffles-405a5a563.patch), `405a5a563` on the vector-literal slice
+The change is [`raw/shuffles-821778713.patch`](raw/shuffles-821778713.patch), `821778713` on the vector-literal slice
 `16921a993` ([its record](../tape-vector-fills-3817-2026-12-11/)). It opens as a pull request after #4941 and that
-slice. The 9700X numbers below were taken with `a68a069fd`, which is the same commit before a correction of one
-count in the guide's text.
+slice.
+
+The 9700X numbers below were taken with `a68a069fd`. `821778713` differs from it in two ways:
+
+- **A count in the guide's text is corrected.**
+- **A shuffle whose `-1` selectors are scattered** has its whole result zeroed first, when that takes fewer stores
+  than zeroing each hole (`tape_cc_zero_stores`), as the old code always did. `a68a069fd` zeroed every hole, which
+  grew such a shuffle: every other selector of 64 bytes was 32 byte stores where 8 quadword stores do. The fixture
+  has that case now (`scripts/gen-shuffles.py`'s current version), and its values at the three `-march`s changed with
+  the new case.
+- **The headers' wrappers are unaffected:** their `-1` tails (`_mm512_castsi128_si512`'s 48 bytes,
+  `_mm512_castsi256_si512`'s 32) still take fewer stores zeroed as one run. Their code, and so the numbers here, are
+  the same.
 
 - **Unpacks:** a shuffle whose selectors are an unpack (the low or high halves of each 128-bit lane of `a` and `b`,
   interleaved) is `punpckl`/`punpckh` of that element size: SSE2's at 16 bytes, VEX's at 32 with AVX2, EVEX's at 64
