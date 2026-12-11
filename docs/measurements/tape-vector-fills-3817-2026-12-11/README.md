@@ -107,3 +107,21 @@ the intrinsics' out-of-line calls, which #3817's other claim (inlining `always_i
 - On `16921a993`: test-tape `--cross-check` (342 programs), test-check-units (3,062 checks), and the qualification on
   the 9700X (`raw/qualification-9700x-16921a993.txt`, the bootstrap row's settings): PASS, `units=50 smoke=14 probes=5
   comparisons=10 executions=10`, all 50 units by the tape path.
+
+## Rebased on main `4ec7c5080` (2026-12-11)
+
+After #4941 merged, the slice was rebased onto main `4ec7c5080` as `e5195def9`, and the shuffles onto it as
+`cb5d2d9cd`. The rebase applied cleanly. The three PRs it brought in (#4923, #4925, #4926) change no vector code.
+
+G2 on the 9700X, by the same procedure, each a Zen 5 bundle build; sqlite3.c's object is byte-identical in each:
+
+| Build | First run (`raw/g2-rebased-4ec7c5080.txt`) | Second run (`raw/g2-rebased-4ec7c5080-second.txt`) |
+| --- | ---: | ---: |
+| main `4ec7c5080` | 181,234,200 | 181,234,229 |
+| this slice `e5195def9` | 181,234,204 (+4) | |
+| the shuffles `cb5d2d9cd` | 181,234,211 (+11) | 181,234,224 (-5) |
+
+Local checks on `cb5d2d9cd` (`raw/local-checks-cb5d2d9cd.txt`): test-tape `--cross-check` (343 programs),
+test-assembly-output (257 checks, 0 failures), CI's five tape rows by the Develop, ASan and MSan builds (all pass, 0
+sanitizer reports), `check-call-graph` (0 cycles), and `tools/ci/selfhost.c`'s qualification in the container:
+`units=50 smoke=14 probes=5 comparisons=10 executions=10`, all 50 units by the tape path.
