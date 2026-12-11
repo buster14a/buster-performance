@@ -29,6 +29,13 @@ All 49 stage-2 objects carry "buster tape" in `.comment`: the tape path wrote ev
 `PASS`, `summary.md`, `timings.tsv` and the log. The container's CPU is Intel with AVX-512 and no MWAITX, which matters
 below; its smoke timings shared four CPUs with other builds and are not a measurement.
 
+## The qualification on the 9700X: it passes (e70030755)
+
+The batch's head with the G2 fixes below, `e70030755`, qualified the same way on the 9700X (`scripts/qual-bp.sh`, the
+Release build and the qualification each in a hold of `exclusive.sh`), where `-march=native` compiles `lane.c`'s
+MWAITX wait: `PASS`, `units=49 smoke=14 probes=5 comparisons=10 executions=10`, all 49 stage-2 objects the tape
+path's (`qualification-9700x/`).
+
 ## The 9700X's `-march=native`: 34 units left at p15
 
 G1's first round on the 9700X (p15, `raw/p15-*-0.tsv`) found only 15 of 49 objects tape-written; `raw/p15-bails.txt`
@@ -91,3 +98,73 @@ The tape path's stage 2 is slower, as #4252's gate expected ("the code half, aga
 its intrinsics, and the tape path compiles each `always_inline` intrinsic of `immintrin.h` as a call of a local copy
 whose vectors pass through the frame (`_mm512_add_epi32` is a function of 13 instructions); Tier 0 inlines them.
 Homes (#3820, in the path since #4200) don't reach that: an `always_inline` callee inlined at its call does.
+
+### Tier 0 without its inlining
+
+To tell inlining from the rest, a third stage 2 by `--no-tape --tier0-no-inline` (`raw/p16-noinline-1.tsv`, its
+objects by `scripts/g1.sh noinline 1`; `raw/smoke-noinline.tsv`, by `MODES=noinline scripts/smoke.sh`), the same
+host, CPU and holds:
+
+| command | full pipeline (Tier 0) | Tier 0 without inlining | tape path |
+| --- | ---: | ---: | ---: |
+| test-baked-tables | 7.309 s | 16.623 s | 9.302 s |
+| test-lexer | 26.071 s | 53.690 s | 34.141 s |
+| test-x86-encoder | 7.166 s | 11.064 s | 9.741 s |
+| test-branch-sizing | 5.800 s | 11.277 s | 7.709 s |
+| test-dataflow | 0.417 s | 0.594 s | 0.490 s |
+| test-link | 0.304 s | 0.321 s | 0.200 s |
+| test-types | 1.720 s | 2.519 s | 1.908 s |
+| test-refinement | 7.412 s | 15.371 s | 9.596 s |
+| test-lanes | 1.367 s | 1.375 s | 1.567 s |
+| test-ir | 0.354 s | 0.696 s | 0.417 s |
+| test-calling-convention | 0.692 s | 1.158 s | 0.792 s |
+| test-diagnostics | 0.164 s | 0.350 s | 0.249 s |
+| test-bindings | 0.086 s | 0.119 s | 0.087 s |
+| test-x86-semantics | 1.819 s | 2.529 s | 2.157 s |
+| **all** | **60.680 s** | **117.685 s** | **78.358 s** |
+
+Without its inlining Tier 0's stage 2 takes 1.94 of its own time, and the tape path's, which inlines nothing, 1.29:
+the tape path's code is faster than Tier 0's call for call, and inlining is what Tier 0 has over it.
+
+## The tape path's code of monitorx and mwaitx, run
+
+`tests/tape/selfhost/mwaitx.c` by the tape path (p16's Zen 5 build), linked with clang and run on the 9700X: 1386 and
+42, its frozen values, through the wait (cpuid reports MWAITX there; the container takes the branch without it).
+The tape-built stage 2's `test-lanes` passes pinned to two CPUs and unpinned.
+
+## G2: +251K, bisected, and +76K
+
+`sqlite3.c`'s plain `-c` (the pinned corpus), instructions:u, `measure-compile --runs 3`'s median, each compiler in
+three orders (`g2/g2.sh`), every build a fresh Release build of `git archive COMMIT` with
+`BUSTER_HOST_ARCH=znver5 BUSTER_DEBUG_INFO=0 BUSTER_LINKER=lld BUSTER_BAKE=0 BUSTER_PGO=0`, every object
+byte-identical (`d4f2ee1e…`). The batch (`6bc9ef8a5..cb1b7ff9b`, 45 commits) read **+251K** (`g2/g2.out`). Its
+bisection (`g2/g2-bisect*.out`), commits numbered from the base:
+
+| commits | move | what |
+| --- | ---: | --- |
+| 1 to 5 | +0.4K | |
+| 6, 7 | +43.4K | bitreverse; `__real__` and `__imag__` |
+| 8, 9 | +16.9K | |
+| 10 to 18 | +11.8K | |
+| 19 to 21 | -7.4K | |
+| 22 | +158.7K | `__builtin_dump_struct` |
+| 23 to 25 | +5.6K | |
+| 26 | +48.2K | a static compound literal's list in the initializer's walk |
+| 27 to 36 | -64.1K | |
+| 37, 38 | +32.4K | left products unmade; a const local's call initializer |
+| 39, 40 | +19.0K | |
+| 41 to 45 | -13.9K | |
+
+What the four rises were, and the fixes in `e70030755` (variants of `30caf200c` in `g2/g2-var*.out`, patches beside):
+
+- `__builtin_dump_struct`'s typedef name took `TapeSpec` from 64 to 72 bytes; every specifier list makes and copies
+  one. Back to 64 (a rare word of `TapeAttributes` into the rare record, the header's bytes reordered, the size
+  asserted); with the next fix, `30caf200c`, -74K (`g2/g2-fix1.out`). The name's own stores cost 18.8K more
+  (`v1` to `v4`).
+- The static compound literal's walk kept its literal live across `tape_cc_initializer`: the first frame carries it.
+- `__real__` and `__imag__` were a case of a far token in `tape_cc_reduce`'s unary switch: an op kind of their own,
+  -41.5K (`part`).
+- The fusion kill rule tested a conditional's arm at every reduction past the binary ones: the conditional's own case,
+  -59.9K (`kill`; both -101.4K).
+
+The head `e70030755` reads **177,485,063 against 177,409,260: +75.8K (+0.043%)**.

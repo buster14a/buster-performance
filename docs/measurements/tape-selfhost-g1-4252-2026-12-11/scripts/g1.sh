@@ -1,10 +1,11 @@
 #!/bin/bash
 # g1.sh MODE ROUND: #4252's G1. Compiles the self-host bootstrap's units one at a time as tools/ci/selfhost.c's
 # compile() does (--lanes 1, the Release flags less -O3/-Wall/-Werror, -c, SOURCE_DATE_EPOCH, LC_ALL=C, TZ=UTC), pinned
-# to CPU 2, by the tape path (MODE tape, the default) or the full pipeline (MODE full, --no-tape). Prints a line a unit
+# to CPU 2, by the tape path (MODE tape, the default), the full pipeline (MODE full, --no-tape) or the full pipeline without
+# Tier 0's inlining (MODE noinline, --no-tape --tier0-no-inline). Prints a line a unit
 # (mode, round, unit, ns, status, writer) and the total. Outputs on /dev/shm.
 set -u
-T=$HOME/buster-fast-bench/4252-claude/p15-tree
+T=$HOME/buster-fast-bench/4252-claude/p16-tree
 G=$HOME/buster-fast-bench/4252-claude/g1
 C=$G/compiler
 mode=$1
@@ -13,6 +14,7 @@ out=/dev/shm/claude-4252-g1/$mode-$round
 rm -rf "$out" && mkdir -p "$out"
 extra=()
 [ "$mode" = full ] && extra=(--no-tape)
+[ "$mode" = noinline ] && extra=(--no-tape --tier0-no-inline)
 mapfile -d "" -t all < "$G/flags.argv"
 flags=()
 for f in "${all[@]}"; do
