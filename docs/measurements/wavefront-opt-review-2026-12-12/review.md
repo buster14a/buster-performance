@@ -23,7 +23,8 @@ The issue is not ready to track work. Four reasons, in order of weight:
 On the prompt's second half: code "orders of magnitude better than clang's" exists for a few loop shapes. The matrix
 product is the clear case: 117 times clang's code with the same bits. It does not exist as a property of a compiler.
 On the programs this repository measures, its best optimizing path is about 1.09 times clang -O2's cycles on
-speedtest1 and 2.5 to 2.9 times on the compiler itself, and the issue estimates no mechanism that would reverse that.
+speedtest1, and the issue estimates no mechanism that would reverse that. (The compiler built by itself last read 2.5
+to 2.9 times clang's cycles on 2026-11-12, before unit inlining; no current figure exists. See "Corrections".)
 
 ## 1. The base
 
@@ -41,9 +42,11 @@ speedtest1 and 2.5 to 2.9 times on the compiler itself, and the issue estimates 
    (`c_wavefront_lower.c:1171`, `:1465`, `:1622` and a dozen more) and `WfType`'s 24 bits have none
    (`c_wavefront_base.h:274-285`). Nothing at -O0 needs them. §9 lists `volatile` as preserved; with load forwarding it
    would not be.
-3. **The engine has no SIMD intrinsics**: no `__builtin_ia32_*` anywhere, as #4961 records. `is_vector` is the GNU
-   `vector_size` attribute (`c_wavefront_c17_cold.c:1330`). Premise 5 and W2 build on "`<immintrin.h>` plumbing", and
-   W5's self-host gate needs the compiler's own sources to compile. Neither issue plans that work.
+3. **The engine has about 25 SIMD intrinsics, not the set the headers use.** `wf_eval_extra_builtin_cold`
+   (`c_wavefront_c17_cold.c:2278-2736`) takes about 25 `__builtin_ia32_*` names, and `is_vector` is the GNU
+   `vector_size` attribute (`:1330`), a pseudo-struct in a stack slot. #4961 records that RAD's predefines keep
+   `<immintrin.h>` out. Premise 5 and W2 build on "`<immintrin.h>` plumbing", and W5's self-host gate needs the
+   compiler's own sources to compile. Neither issue plans that work. (Corrected: see "Corrections".)
 4. **Address-taken locals are not "already solved"** (premise 3). `amp_mask` marks `&` tokens; the local comes from the
    next one or two tokens (`wf_scan_addr_taken_cold`, `c_wavefront_lower.c:9038`). `&((x))`, and `&(M(x))` where
    `M(v)` is `(v)`, are missed: today's engine stores through `x`'s value and the program faults (README, section 4).
@@ -181,6 +184,28 @@ speedtest1 and 2.5 to 2.9 times on the compiler itself, and the issue estimates 
 8. **A portfolio from outside the session**: existing suites, under `LICENSING.md`.
 9. **The owner's decisions**: what continues on #4336 to #4340, #4961's scope, the four hooks.
 10. **Fix the address-of scan** in the engine, whatever happens here.
+
+## Corrections (2026-12-12, after publication)
+
+- **Section 1, point 3** said "no `__builtin_ia32_*` anywhere". A search for the full prefix missed them: the engine
+  matches the names after `__builtin_` (`"ia32_pshufb128"` and so on), about 25 of them. The point stands as
+  rewritten above: 25 names are not the headers' set, and no issue plans the rest.
+- **The verdict** gave "2.5 to 2.9 times on the compiler itself" as today's standing. That is
+  `docs/tier1-unit-inlining.md`'s figure of 2026-11-12, for a scalar x86-64 host build, before unit inlining. Nothing
+  newer is recorded, so the sentence now says so.
+- **The array loops.** #4336's "3.37×" (quoted by the issue, not by this review) is from a compiler without today's
+  vectorizer rules; the record of 2026-11-23 has 1.32× for the 19 loops.
+
+## Other reviews and the author's response
+
+- `astra/review.md` and `astra/checks.py`: a review by GPT 6.3 Astra, relayed by the owner as files (no session
+  identifier given), with the script that reproduces its checks. It adds the join of the #4400 census by function
+  (acyclic functions are 28.65% of inlined rows and 23.2% of back-end work), the phase-order fault, the CRC
+  counterexample and the contraction case.
+- `neon-response.md`: the first version's author's response to both reviews, as the owner relayed it.
+
+The owner then handed the design to this session
+([claim](https://github.com/buster14a/buster/issues/4964#issuecomment-7654801204)).
 
 ---
 Agent session: https://claude.ai/code/session_01TiDLnuzeJ4BKzRe1HPXDyD

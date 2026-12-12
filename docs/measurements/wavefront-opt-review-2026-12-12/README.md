@@ -126,7 +126,9 @@ has a kernel here. `review.md` checks those against the repository's records and
 ## Files
 
 - `issue-4964-as-reviewed.md`: the issue's body as reviewed.
-- `review.md`: the review.
+- `review.md`: the review, with its corrections.
+- `astra/`: GPT 6.3 Astra's review and `checks.py`, as the owner relayed them.
+- `neon-response.md`: the first version's author's response to both reviews, as relayed.
 - `ceilings/`: `naive.c`, `best.c`, `main.c`, `prefix2.c`, `guard.c`; `build.sh` and `run.sh` (the recipe, in this
   record's layout); `runs/run1.txt` to `run9.txt`; `summarize_runs.py` and its `summary.txt`; `prefix2.txt`; `guard.txt`.
 - `premises/`: `premises.c`, `premises2.c`, `victim.c`, `summarize.py` and the two summaries from the 9700X.
