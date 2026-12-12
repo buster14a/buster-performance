@@ -109,6 +109,114 @@ call: a different register, or a save present in one build only. The saved
 registers include `rbp`, `rsp`, `rcx` and `r11`, which are outside the
 expression pool (`BUSTER_WF_TREE_REG_MASK`). The cause was not traced.
 
+Traced since (buster#4961): the nested-run lowering pushed label words on the
+value stack, and the live-register scans read their low bits as registers.
+The baseline `5adbe647b` keeps those words in `sc_meta[32]`, and M0's `tile`
+gate reads identical objects at 4,096, 24,576 and 49,152 tokens.
+
+## Recounts for the reviews of buster#4961 (added 2026-12-12)
+
+Three reviews of the issue and of its amendment were checked against this
+record, the A/B record (`../wavefront-vs-tape-2026-12-12/`) and M0's
+(`../wavefront-m0-2026-12-12/`). `recount/recount.py` holds the four counts and
+`recount/*.txt` their output. Nothing here was run on the 9700X; `sqlite3.c`
+was read from it for the slash scan.
+
+### The clock, and what the cold figures above were
+
+`9700x/m1.txt`, the warm loop of 21 compiles: 1,240.9 M cycles (user and
+kernel; six readings within 0.2%, from groups that ran a quarter to a half of
+the time) in 213.7 ms of user and 10.0 ms of system time. That is
+**5.55 GHz**. The issue's ladder first converted cycles at 5.42 GHz, which is
+57.4 M user cycles over 10.59 ms of elapsed time: a ratio that folds in the
+1.88 M kernel cycles of a warm compile (39.49 M over 21), not the clock.
+
+This record's cold counters were multiplexed too. The same process in three
+records, `sqlite3.c`, `-c` to `/dev/shm`:
+
+| | here, `20e433ba` | the A/B record, `20e433ba` | M0's record, `4c2484d6b`, static driver |
+| --- | ---: | ---: | ---: |
+| counters' running share | 75% | 100% (below) | 100% (below) |
+| user cycles | 58.8 and 60.1 M | 58.9 M | 55.8 to 56.5 M |
+| kernel cycles | 9.1 M | 7.5 M | 7.1 to 7.5 M |
+| instructions | 125.5 M | 126.2 M | 113.4 M |
+| mispredicts | 923 K | 880 K | 870 to 874 K |
+| task clock | 12.14 ms | 11.97 ms | 11.35 to 11.63 ms |
+| elapsed, a fresh `taskset` inside the timer | 12.93 to 13.30 ms, with two `date` processes | 12.64 ms | 11.98 to 12.15 ms |
+| a warm compile's user cycles | 57.4 M (about 83% running) | | 55.4 M (100%) |
+
+So the 9.1 M kernel figure and the 60.1 M user figure above are over-reads.
+A cold process spends 1.5 M more user cycles than a warm compile at
+`20e433ba` (58.9 against 57.4) and 0.4 to 1.1 M more at M0, on the same
+instructions. `perf stat`'s own elapsed time here, with `perf` pinned and no
+launcher in the timed child, was 11.92 and 12.23 ms: the launcher is 0.7 to
+0.9 ms of the other elapsed figures.
+
+### The running share in the A/B and M0 receipts
+
+`bench_ab.py` takes the fifth field of `perf stat -r N -x,` as the share of
+time a counter ran. When runs repeat, perf prints its noise field before the
+running time and the share (`tools/perf/util/stat-display.c` at v6.18:
+`print_noise`, then `print_running`), so that field is the running time in
+nanoseconds and the harness's "under 99.5%" test could not fail.
+`recount/perf-receipts.txt`:
+
+- All 1,110 `run_pct` values of the A/B record are nanoseconds, and 590 of
+  the 680 in M0's four receipts; the other 90 are passes run once, where the
+  field is the share, and read 100.0.
+- In each of the 222 and 136 passes every event has the same running time.
+  Half of the passes hold `task-clock` and `page-faults`, software events that
+  always run, so the hardware counters beside them ran the whole time. The
+  cache passes hold no software event; their events' times equal one another.
+
+M0's per-stage counters do not go through this reader: `wf_driver.c` reads
+time enabled and time running from `perf_event_open` and fails under 99.5%.
+
+### Slice interiors and streams
+
+`recount/interiors-and-streams.txt`, on clang's preprocessed text. The review
+counted the engine's own stream at `5adbe647b` on other headers (in
+parentheses).
+
+| | here | (the review) |
+| --- | ---: | ---: |
+| body tokens with outer braces | 555,123 | (555,906) |
+| nonempty interiors between `;`, `{` and `}` | 60,052 | (60,045) |
+| of at most 64 tokens, and the tokens they hold | 59,948; 465,340 | (59,932; 465,427) |
+| longer, and the functions that hold them | 104 in 46 | (113 in 51) |
+| one interior a 64-token window: occupancy | 12.1% | (12.1%) |
+| consecutive interiors packed: windows, occupancy | 9,358; 77.7% | (9,364; 77.7%) |
+| two streams at a 24,576-token tile: occupancy | 89.0% | (92.6%) |
+| four streams; four with the largest function first | 68.4%; 73.2% | (71.3%; 74.9%) |
+| four win under this many two-stream rounds | 1.54 | (1.54) |
+
+M0's census on the 9700X counts 549,647 body tokens without the outer braces
+(549,907 here), so "about 531 K" in the issue's first version was wrong: it
+applied this text's body share to the engine's token total.
+
+### Operators in bodies, against M0's recorded events
+
+`recount/operators-in-bodies.txt` against `census_sqlite3.txt` in M0's record.
+M0's recording holds 61,719 events for 549,647 body tokens. Its engine emits 9
+of the recorder's 27 kinds; none is a leaf, a `?:` or a control record.
+
+| in `sqlite3.c`'s bodies | tokens here | M0's events |
+| --- | ---: | ---: |
+| calls | 13,784 | 13,595 |
+| assignment operators (initializers too) | 21,516 | 18,882 |
+| `->` and `.` (designators too) | 24,231 and 7,727 | 10,588 |
+| `[` (declarators too) | 6,941 | 384 |
+| `&&` and `\|\|` | 2,364 and 997 | 243 and 259 |
+| `?` | 630 | 0 |
+| `/ % << >> < > <= >= == != \| ^` | 13,881 | 10,575 for every binary operator |
+| `if` and `return` | 10,714 and 4,238 | 0 |
+
+### Comments and slashes in `sqlite3.c`
+
+`recount/slashes.txt`: 32,270 comment starts holding 4,211,266 bytes (44.3% of
+the file), in active and skipped text alike; 440 slashes outside comments,
+literals and directive lines, and 46 in directive lines.
+
 ## Files
 
 - `scripts/`: the build, the lock wrapper, the five measurement scripts
@@ -119,6 +227,8 @@ expression pool (`BUSTER_WF_TREE_REG_MASK`). The cause was not traced.
   retired mispredicted branches and L1I refills for `sqlite3.c`, user cycles
   for `raddbg_main.c` and the Lua batch, and kernel cycles of 15 cold compiles.
 - `census/`, `tile-size/`: the census output and the differing functions.
+- `recount/`: `recount.py` and its four outputs (interiors and streams,
+  operators in bodies, the receipts' running times, slashes).
 
 Not kept: the `perf.data` files and the binaries (in
 `~/buster-fast-bench/wf-review-claude/` on benchpress), and `sqlite3.i`
