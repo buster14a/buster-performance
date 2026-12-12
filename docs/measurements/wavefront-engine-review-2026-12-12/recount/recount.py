@@ -5,6 +5,9 @@
   recount.py operators sqlite3.i   operators in function bodies (against M0's recorded events)
   recount.py slashes  < sqlite3.c  comment starts and bare slashes in the source
   recount.py receipts FILE.json... running times of the counters in bench_ab.py receipts
+  recount.py m1 RAW_DIR            M1's whole-input estimates from its raw counter files
+  recount.py slots STAGES.txt      dispatch slots by stage from M0's --perf-stages output
+  recount.py comments < sqlite3.c  lengths of the source's comments
 
 sqlite3.i is `clang -E -P` of sqlite3.c (SHA-256 in ../census/sqlite3.i.sha256). The
 tokenizer is a regular expression, as in ../scripts/census.py, so counts are approximate.
@@ -247,6 +250,107 @@ def receipts(paths):
             path.split('/')[-1], values, over, low, high, passes, equal, with_software, with_software_equal))
 
 
+def m1(raw_dir):
+    import glob
+    import statistics
+    forms = {'C1-Q': 'c1_q', 'C1-Q-br': 'c1_q_br', 'C1-T2': 'c1_t2', 'C1-T2-br': 'c1_t2_br', 'C1-T4': 'c1_t4',
+             'C1-T4-br': 'c1_t4_br', 'C1-V-pack': 'c1_v_pack', 'C1-V-pack-br': 'c1_v_pack_br'}
+    by_corpus = {}
+    rows = 0
+    for path in sorted(glob.glob(raw_dir.rstrip('/') + '/*.json')):
+        d = json.load(open(path))
+        c = d['corpora'][0]
+        name = path.split('/')[-1].rsplit('_p', 1)[0]
+        covered, total, recs = c['covered_toks'], c['total_toks'], c['recs']
+        c1 = {k: c[v]['cyc_per_tok'] for k, v in forms.items()}
+        best_c1 = min(c1, key=c1.get)
+        c23 = 'c23' if c['c23']['cyc_per_unit'] <= c['c23_br']['cyc_per_unit'] else 'c23_br'
+        per_token = c['b3']['cyc_per_tok'] + c['b3b']['cyc_per_tok'] + c1[best_c1] + c[c23]['cyc_per_unit'] * recs / covered
+        covered_m = per_token * covered / 1e6
+        whole = 1.25 * covered_m + 49.2 * (total - covered) / 1e6
+        selected = ['b3', 'b3b', forms[best_c1], c23]
+        passes = [v for v in c.values() if isinstance(v, dict)]
+        rows += len(passes)
+        by_corpus.setdefault(name, []).append(dict(
+            pad=d['pad_bytes'], whole=whole, reported=c['est_whole_m'], covered_m=covered_m, per_token=per_token, best_c1=best_c1,
+            ops=sum(c[k]['ret_ops'] for k in selected) / 1e6, insns=sum(c[k]['insns'] for k in selected) / 1e6,
+            c1_insns=c[forms[best_c1]]['insns'] / covered, c1q_insns=c['c1_q']['insns'] / covered,
+            packed=c['pack_v_toks'], packed_reported=c['pack_v_share_pct'], covered=covered, total=total, recs=recs,
+            win=c['c1_v_win']['cycles'] / max(1, c['pack_v_toks']), recorded=c['recorded_share_pct'],
+            zero=sum(1 for v in passes if v['cycles'] == 0 or v['l1d_loads'] == 0 or v['ret_ops'] == 0),
+            min_run=min(v['min_run_pct'] for v in passes)))
+    for name, runs in by_corpus.items():
+        runs.sort(key=lambda r: r['pad'])
+        wholes = [r['whole'] for r in runs]
+        print("%s: whole-input estimate at pad 0, 1024, 2048: %s M (the files say %s); median %.3f M" % (
+            name, ', '.join('%.3f' % w for w in wholes), ', '.join('%.3f' % r['reported'] for r in runs), statistics.median(wholes)))
+        for r in runs:
+            print("   pad %-4d best C1 %-9s %.2f cycles a covered token; covered passes alone %.3f M; they retire %.2f M operations in %.2f M instructions;"
+                  " that C1 spends %.1f instructions a token (the branch-free single stream %.1f)" % (
+                      r['pad'], r['best_c1'], r['per_token'], r['covered_m'], r['ops'], r['insns'], r['c1_insns'], r['c1q_insns']))
+        r = runs[0]
+        print("   covered %d of %d body tokens; %d records, of which the recording holds %.2f%%; packed-window tokens %d:"
+              " %.2f%% of body tokens, %.2f%% of covered (the file says %.2f%%); the window pass alone %.1f cycles a packed token" % (
+                  r['covered'], r['total'], r['recs'], r['recorded'], r['packed'], 100 * r['packed'] / r['total'],
+                  100 * r['packed'] / r['covered'], r['packed_reported'], r['win']))
+    print("pass rows in all: %d; rows with zero cycles, loads or retired operations: %d; lowest running share: %.2f%%" % (
+        rows, sum(r['zero'] for runs in by_corpus.values() for r in runs), min(r['min_run'] for runs in by_corpus.values() for r in runs)))
+
+
+def slots(path):
+    tables = {}
+    header = None
+    for line in open(path):
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == 'STAGE':
+            header = parts[1:]
+            continue
+        if header and len(parts) == len(header) + 1:
+            try:
+                values = [float(x) for x in parts[1:]]
+            except ValueError:
+                continue
+            tables.setdefault(parts[0], {}).update(dict(zip(header, values)))
+    total = tables.pop('SUM_STAGES')
+    print("%-11s %9s %9s %8s %8s %8s %8s %8s %8s" % ("stage", "cycles_M", "slots_M", "retired", "fe_empty", "be_stall", "other", "ops/cyc", "bm_K"))
+    for name, t in list(tables.items()) + [('ALL', total)]:
+        slots_m = 8.0 * t['CYCLES_M']
+        if slots_m == 0:
+            continue
+        retired, fe, be = t['RETOPS_M'], t['FE_NOOP_M'], t['BE_STAL_M']
+        print("%-11s %9.3f %9.1f %7.1f%% %7.1f%% %7.1f%% %7.1f%% %8.2f %8.1f" % (
+            name, t['CYCLES_M'], slots_m, 100 * retired / slots_m, 100 * fe / slots_m, 100 * be / slots_m,
+            100 * (slots_m - retired - fe - be) / slots_m, retired / t['CYCLES_M'], t['BMISS_K']))
+    body = tables['FUNC_BODY']
+    print("FUNC_BODY holds %.1f%% of the slots the front end left empty, %.1f%% of the L1I misses and %.1f%% of the op-cache misses;"
+          " its %.2f M retired operations at eight a cycle are %.2f M cycles" % (
+              100 * body['FE_NOOP_M'] / total['FE_NOOP_M'], 100 * body['L1I_MS_K'] / total['L1I_MS_K'],
+              100 * body['OC_MISS_M'] / total['OC_MISS_M'], body['RETOPS_M'], body['RETOPS_M'] / 8.0))
+
+
+def comments():
+    data = sys.stdin.buffer.read()
+    print("input sha256", hashlib.sha256(data).hexdigest(), "bytes", len(data))
+    src = data.decode('latin-1')
+    pattern = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\x27(?:\\.|[^\x27\\\n])*\x27', re.S)
+    lens = sorted(len(m.group()) for m in pattern.finditer(src) if m.group()[0] == '/')
+    count, total = len(lens), sum(lens)
+    print("comments", count, "bytes", total, "mean %.0f" % (total / count), "median", lens[count // 2])
+    low = 0
+    for high in (16, 32, 64, 128, 256, 1 << 30):
+        sel = [l for l in lens if low < l <= high]
+        print("  %s: %d comments (%.1f%%), %d bytes (%.1f%%)" % (
+            ("over %d" % low) if high == 1 << 30 else ("%d to %d" % (low + 1, high)), len(sel), 100 * len(sel) / count,
+            sum(sel), 100 * sum(sel) / total))
+        low = high
+    long_ = [l for l in lens if l > 64]
+    print("longer than 64 bytes: %d (%.1f%%) holding %d bytes (%.1f%%)" % (len(long_), 100 * len(long_) / count, sum(long_), 100 * sum(long_) / total))
+    inside = sum(max(0, 62 - l) / 64.0 for l in lens if l <= 61)
+    print("expected to close inside the 64-byte block they start in, at a uniform start offset: %.0f (%.1f%%)" % (inside, 100 * inside / count))
+
+
 if __name__ == '__main__':
     command = sys.argv[1] if len(sys.argv) > 1 else ''
     if command == 'interiors':
@@ -257,5 +361,11 @@ if __name__ == '__main__':
         slashes()
     elif command == 'receipts':
         receipts(sys.argv[2:])
+    elif command == 'm1':
+        m1(sys.argv[2])
+    elif command == 'slots':
+        slots(sys.argv[2])
+    elif command == 'comments':
+        comments()
     else:
         sys.exit(__doc__)

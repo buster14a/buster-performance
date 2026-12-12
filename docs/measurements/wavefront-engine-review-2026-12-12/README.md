@@ -167,7 +167,8 @@ nanoseconds and the harness's "under 99.5%" test could not fail.
 - In each of the 222 and 136 passes every event has the same running time.
   Half of the passes hold `task-clock` and `page-faults`, software events that
   always run, so the hardware counters beside them ran the whole time. The
-  cache passes hold no software event; their events' times equal one another.
+  cache passes hold no software event; their events' times equal one another,
+  which does not show that they were enabled for exactly that time.
 
 M0's per-stage counters do not go through this reader: `wf_driver.c` reads
 time enabled and time running from `perf_event_open` and fails under 99.5%.
@@ -217,6 +218,94 @@ of the recorder's 27 kinds; none is a leaf, a `?:` or a control record.
 the file), in active and skipped text alike; 440 slashes outside comments,
 literals and directive lines, and 46 in directive lines.
 
+## Checks after M1 and the M2 handoff (added 2026-12-12)
+
+A fourth review, of the issue as it stood after M1's verdict and the M2
+handoff (`111f48d51`), was checked against M1's record
+(`../wavefront-m1-2026-12-12/`), M0's, and the sources at `fc0c4bf72` and
+`111f48d51`. Nothing here was run on the 9700X.
+
+### M1's estimates, recomputed
+
+`recount/m1-estimates.txt`, from the fifteen raw counter files (five corpora,
+three pad sizes). Each whole-input estimate equals the file's own. For
+`sqlite3.c`:
+
+| | value |
+| --- | ---: |
+| whole-input estimate at pad 0, 1024, 2048 | 49.585, 49.827, 48.744 M (gate 13.5 M, stop line 17 M) |
+| the covered passes alone, pad 0 | 39.344 M: 72.67 cycles a covered token |
+| operations they retire | 109.85 M (M0's whole body stage: 39.23 M) |
+| instructions a token in the best C1; in the branch-free single stream | 83.3; 187.7 (the fused loop: 81.5 for all of lowering) |
+| tokens taken by packed windows | 83,647: 15.22% of body tokens (the file's 16.43% divides by loop iterations) |
+| the window pass alone | 59.0 cycles a packed token |
+| records the M0 recording holds | 20.28% |
+
+All 300 pass rows have nonzero cycles, loads and retired operations and a
+running share of 100%. The best C1 form differs at pad 2048 (C1-Q-br, not
+C1-T4), although the code did not move (next section).
+
+### One code layout, not three
+
+`wf_kernels.c` pads with `.section .text.wfk_pad` (lines 44 to 52 at
+`fc0c4bf72`). `recount/padtest/` has that scheme on a small file
+(`pad.c`, `run.sh`, `addresses.txt`; clang 23.1.8, GNU ld 2.42 and lld): the
+pad lands after the object's functions, whose addresses are the same at 0,
+1,024 and 2,048 bytes under both linkers. A padding object linked first moves
+them by exactly 1,024 and 2,048. So M1's three placements measured one layout.
+M0's source holds no padding scheme and its binaries are not kept, so its
+placements cannot be checked.
+
+### Where M0's cycles go, by dispatch slot
+
+`recount/m0-slots.txt`, from M0's `perf_stages_sqlite3.txt` (eight slots a
+cycle; counters that ran the whole time):
+
+| stage | cycles | retired | front end supplied nothing | back end stalled | operations a cycle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `LEX` | 11.19 M | 21.1% | 42.5% | 14.8% | 1.69 |
+| `INTERN` | 5.05 M | 38.4% | 29.5% | 21.0% | 3.07 |
+| `PP` | 7.27 M | 25.9% | 42.7% | 14.4% | 2.07 |
+| `FILE_SCOPE` | 3.50 M | 31.8% | 50.8% | 7.1% | 2.55 |
+| `FUNC_BODY` | 27.06 M | 18.1% | 70.4% | 1.9% | 1.45 |
+| `ENCODE` | 1.78 M | 41.2% | 22.7% | 11.0% | 3.30 |
+| all stages | 56.37 M | 23.3% | 54.4% | 8.7% | 1.87 |
+
+`FUNC_BODY` holds 62.2% of the slots the front end left empty, 83.8% of the
+instruction-cache misses and 68.7% of the op-cache misses. Its 39.23 M retired
+operations would take 4.90 M cycles at eight a cycle. M1's passes retire 2.9
+to 4.0 operations a cycle, on 2.8 times as many operations.
+
+### The lexer's comments
+
+`recount/comment-lengths.txt`: of `sqlite3.c`'s 32,270 comments the median is
+39 bytes; 9,272 (28.7%) are longer than 64 bytes and hold 82.9% of the comment
+bytes. At a uniform start offset about 11,000 (34%) close inside the 64-byte
+block they start in. `wf_lex_tile` at `111f48d51` absorbs a comment only in
+that case (`c_wavefront_lex.c:2385-2396`: `if (close_m == 0u) break;`); the
+others leave the fast path for `wf_bc_warp`. Token lexing alone read 0.255 ms
+here on preprocessed text (1.4 M cycles); the handoff's `LEX` stage is 9.74 M.
+
+### Read in the source, not run
+
+- **`wf_bench.c` at `111f48d51`.** The timer is `posix_spawnp` to `wait4`
+  (lines 230-270): no launcher. `wfb_pin_cpu` reads `thread_siblings_list`
+  into a label and checks nothing (73-97). The first run is printed as
+  `idle0` (505-555). List mode returns before any counter is read, and both
+  modes sort the samples and print a median (505-526, 541-548). A running
+  share is rejected only when below the floor (196), so a value above 100 or a
+  NaN passes.
+- **M1's reader** (`wf_kernels.c:301-359`). A failed second or third pass
+  leaves its fields zero and the running share untouched; zero enabled time
+  reads as 100%.
+- **Short integers** are still parsed in the interner
+  (`c_wavefront_intern.c:2913`); `wf_cc.c:191` sets batch mode only for more
+  than one input.
+- **The address-of scan** (`wf_scan_addr_taken_cold`, `c_wavefront_lower.c:9654`
+  at `111f48d51`) names a local from the one or two tokens after `&`, as at
+  `4c2484d6b`: `&((x))` and `&(M(x))`, reported miscompiled in
+  `../wavefront-opt-review-2026-12-12/wavefront-address-of`, are not covered.
+
 ## Files
 
 - `scripts/`: the build, the lock wrapper, the five measurement scripts
@@ -227,8 +316,9 @@ literals and directive lines, and 46 in directive lines.
   retired mispredicted branches and L1I refills for `sqlite3.c`, user cycles
   for `raddbg_main.c` and the Lua batch, and kernel cycles of 15 cold compiles.
 - `census/`, `tile-size/`: the census output and the differing functions.
-- `recount/`: `recount.py` and its four outputs (interiors and streams,
-  operators in bodies, the receipts' running times, slashes).
+- `recount/`: `recount.py` and its outputs (interiors and streams, operators
+  in bodies, the receipts' running times, slashes, M1's estimates, M0's slots,
+  comment lengths), and `padtest/` (the padding scheme on a small file).
 
 Not kept: the `perf.data` files and the binaries (in
 `~/buster-fast-bench/wf-review-claude/` on benchpress), and `sqlite3.i`
