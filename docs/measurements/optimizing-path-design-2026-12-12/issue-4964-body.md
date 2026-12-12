@@ -14,7 +14,7 @@ The owner asked for an optimizer path at one Zen 5 thread's full throughput whos
 
 1. **A bake-off decides how the optimizer gets its input from wavefront**, on `sqlite3VdbeExec`, `yy_reduce` and `luaV_execute`, before anything is locked.
 2. **Two tracks from the start**: the programs, and loop transforms past clang.
-3. **This issue is rewritten in place.** The wavefront typed output and each loop transform are sub-issues. #4336 to #4340 keep their text and claims.
+3. **This issue is rewritten in place.** The wavefront typed output (#4966) and each loop transform (#4967 to #4971) are sub-issues. #4336 to #4340 keep their text and claims.
 
 Kept from #4961 and #4336 without change: #4961 is throughput only and gets no hook from here; #4410's milestones stand. The typed output's variant unit touches the lowering's files, which #4961's M2 also may: K2 is agreed with that track before it starts.
 
@@ -57,7 +57,7 @@ What exists of the optimizer: legacy Tier 1, and the sweeps' back half on legacy
 - **The three functions** hold 38,874 typed entries (18,143, 8,471 and 12,260) and need atomics, jump tables, aggregates by value, volatiles and address-taken labels: the hard families first. `sqlite3VdbeExec` and `luaV_execute` have 6 and 84 irregular loops.
 - **What B can save is small by construction**: replay reads callees' streams, and 94% of `sqlite3.c`'s direct calls are to the same file, so the stream is written either way. K1's first number, the reader's share, may settle K4 before K3 is built.
 - **Refuted if** K2 cannot match the lowering on these functions without a type table the engine does not have: then the typed output is a second front end in cost, and the owner chooses among building it, keeping tape's sink for optimizing compiles ("Owner's options"), and the full pipeline's front end (121.8 ms).
-- Details, the engine's gaps and the order of families: the typed-output sub-issue.
+- Details, the engine's gaps and the order of families: #4966.
 
 ## 2. Track 1: the programs
 
@@ -92,13 +92,13 @@ Ceilings: plain loop's cycles over the hand-written form's, medians ([first set]
 
 | | transform | ceiling | where it is small |
 | --- | --- | --- | --- |
-| T1 | Strict floating sums in a nest, vectorized across the outer loop with each sum's order kept | Matrix product without allocation: 43× to 120×, 73% to 98% of two fused multiply-adds a cycle, same bits; 36× to 66× with contraction off; 37× to 52× for `double`. FIR: 15× to 46× | 3.4× to 4.8× over the same product written i-k-j; 3.2× to 3.4× where the outer dimension is not contiguous (matrix times vector); nothing for a single sum |
-| T2 | Compaction: register compress and a masked store | `uint8` 280×, `uint32` 71×, `uint64` 35×, at half kept | 5.7× (`uint32`) and 3.1× (`uint64`) at 1% kept; 4.8× over a source already written without the branch |
-| T3 | Early-exit scans by aligned blocks | 61× with the hit at byte 4,095 | 1.8× at byte 7, 8.6× at byte 63 |
-| T4 | Small tables in registers | 52× (16 entries), 54× (64), 28× (256) | |
-| T5 | Table CRC by carry-less multiplication | 127× at 65,536 bytes, 70× at 1,024 | 3.0× at 16 bytes, 7.8× at 64 |
+| T1, #4967 | Strict floating sums in a nest, vectorized across the outer loop with each sum's order kept | Matrix product without allocation: 43× to 120×, 73% to 98% of two fused multiply-adds a cycle, same bits; 36× to 66× with contraction off; 37× to 52× for `double`. FIR: 15× to 46× | 3.4× to 4.8× over the same product written i-k-j; 3.2× to 3.4× where the outer dimension is not contiguous (matrix times vector); nothing for a single sum |
+| T2, #4968 | Compaction: register compress and a masked store | `uint8` 280×, `uint32` 71×, `uint64` 35×, at half kept | 5.7× (`uint32`) and 3.1× (`uint64`) at 1% kept; 4.8× over a source already written without the branch |
+| T3, #4969 | Early-exit scans by aligned blocks | 61× with the hit at byte 4,095 | 1.8× at byte 7, 8.6× at byte 63 |
+| T4, #4970 | Small tables in registers | 52× (16 entries), 54× (64), 28× (256) | |
+| T5, #4971 | Table CRC by carry-less multiplication | 127× at 65,536 bytes, 70× at 1,024 | 3.0× at 16 bytes, 7.8× at 64 |
 
-- **Census so far.** Clang's own remarks on `sqlite3.c`: 2,252 loops, 50 vectorized, no strict floating sum, 321 not countable, 635 with a value carried out. On the compiler's main unit: 3,005 loops and one strict floating sum, in a measurement tool. Those are upper bounds for T2, T3 and T5, and T1 has no instance in either. The corpora for each census: `sqlite3.c`, Lua, musl, RAD, the compiler's sources, and a numeric set chosen in the T1 issue. A transform with no instance outside the suite waits for the owner's word.
+- **Census so far.** Clang's own remarks on `sqlite3.c`: 2,252 loops, 50 vectorized, no strict floating sum, 321 not countable, 635 with a value carried out. On the compiler's main unit: 3,005 loops and one strict floating sum, in a measurement tool. Those are upper bounds for T2, T3 and T5, and T1 has no instance in either. The corpora for each census: `sqlite3.c`, Lua, musl, RAD, the compiler's sources, and a numeric set chosen in #4967. A transform with no instance outside the suite waits for the owner's word.
 - **Gate for each:** the compiler's code for the plain loop within 1.25 times the hand-written form's cycles on the stated inputs; no more than 3% slower than today's code on the losing inputs; the plain loop's bytes; guards and compile time reported.
 - **The suite** gets these loops beside #2743's, with their hand-written forms as a third build.
 
@@ -132,7 +132,7 @@ Ceilings: plain loop's cycles over the hand-written form's, medians ([first set]
 
 ## Provenance
 
-- **Sub-issues:** listed in the first comment after this rewrite.
+- **Sub-issues:** #4966 (the typed output), #4967 to #4971 (T1 to T5).
 - **Records:** [the review](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-review-2026-12-12) (first ceilings, clang's output, both reviews, the first author's response) and [this design's](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/optimizing-path-design-2026-12-12) (second ceilings, the census, a script that recomputes this body's arithmetic).
 - **First version:** OpenCode session `ses_d9596223affeN394Vup4j53w52`, Gemini 4 Neon. **Reviews:** this session's, and GPT 6.3 Astra's as the owner relayed it (no session identifier given): its census join by function, the phase-order fault, the CRC counterexample and the contraction case are used above.
 - **Rewritten on 2026-12-12** at the owner's direction ([claim](https://github.com/buster14a/buster/issues/4964#issuecomment-7654801204)).
