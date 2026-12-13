@@ -329,3 +329,16 @@ The owner asked to focus on throughput rather than on added correctness work.
   the expression code): the statement dispatch (`c_wavefront_lower.c:10627`, identifier statements; `:10869`,
   `if`/`while`) and the expression parser's identifier test (`:5558`). These are dispatch decisions with no cheap
   branch-free form.
+
+### `INTERN`: larger identifier caches (refuted, reverted)
+
+- **Where it starts.** `sqlite3.c` interns 267,420 identifiers a compile; 93.5% hit the T1 caches, so about 17,400
+  miss.
+- **Warm effect.** Doubling T1M (9 to 24 bytes) or T1S (1 to 8 bytes), or both, raises the hit rate to 94.0–94.4%
+  and cuts warm `INTERN` by 0.12–0.29 M, `LEX` by up to 0.12 M and `PP` by up to 0.10 M (`--perf-stages`).
+- **Wall time.** Neither survives:
+  - Cold `sqlite3.c` loses 0.2 to 0.6% (paired), since zeroing the larger tables costs about what the misses saved.
+  - A version that enlarges the caches only for batches of 256 or more units, timed against a build with the same
+    link line, reads 1.0021 on musl's 1,336-unit batch, with objects identical.
+  - An earlier 0.991 came from binaries built with different flags.
+- **The rest of the misses** are mostly first sightings of an identifier, which no cache size removes.
