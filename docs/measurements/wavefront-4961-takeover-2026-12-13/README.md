@@ -141,8 +141,89 @@ One placement, timed without a launcher; `wf_bench` single mode with `perf stat`
   M2.3's 2 MB table slab and M2.5's huge-page buffers added about 0.6 M kernel cycles and 320
   faults. User cycles fell by more, and elapsed time fell by 0.07 ms over the same commits.
 
+## X1a, X2, X3, X5 and the guard (added later the same day)
+
+### X1a: a comment that closes in the next block stays in the lexer's loop (kept)
+
+Commit `b8ec3d14a`.
+
+- **What changed.** `wf_lex_tile_core` absorbed a comment only when it closed inside its own 64-byte
+  block; any other went through the block-comment warp. A comment that closes in the next block is
+  now masked in place, and the loop resumes after it.
+- **Counters** (`counters/`, a local copy with event counters, on `sqlite3.c`):
+  - 63,113 loop iterations, 28,849 of them with a special byte.
+  - Comments: 7,666 absorbed in their block, 7,445 now absorbed across into the next, and 6,332
+    still through the warp (1.9 MB, 301 bytes on average).
+- **Stages** (`9700x/x4/stages-x1a.txt`). `LEX` falls from 9.697 to 9.562 M cycles and from 21.65
+  to 21.50 M instructions.
+- **Timing** (`9700x/x4/pair-x1a.raw`, three placements each, 31 rounds, objects identical): the
+  head reads 10.642, 10.663 and 10.608 ms, X1a 10.656, 10.624 and 10.537 ms. That is inside the
+  placement spread, so the counters decide: kept.
+- **What it says about the rest of `LEX`.** Each comment moved off the warp saved about 18 cycles,
+  so warp trips are not where the lexer's time goes. On the raw file an iteration costs about 73
+  cycles against about 28 on preprocessed text. The 28,849 iterations with a special byte carry
+  about 98 cycles each beyond a plain one, about 2.8 M in all. That special path, the skip loop
+  (about 2.0 M) and directive handling with `#if` evaluation (about 2.5 M) are what is left of the
+  8.5 M of events.
+
+### X2: names in the lexer (refuted as written)
+
+From the symbol profile of cold compiles:
+
+- **The short-name path is at its kernel.** The batch path for names of at most eight bytes,
+  `wf_intern_batch_t1s_4w`, is about 1.44 M cycles in place, against its standalone 1.6 M.
+- **The rest of `INTERN`** (4.6 M) lies elsewhere:
+  - the 9-to-24-byte table (`wf_intern_batch_t1_2w`, about 0.85 M);
+  - the miss paths (`wf_intern_resolve_t1_misses_cold` and `wf_intern_resolve_t1s_misses_cold`,
+    about 0.95 M; `wf_t1_intern_24_entry_cold`, about 0.54 M);
+  - the block scan (`wf_intern_block`, about 0.53 M).
+- **Verdict.** Moving the short names into the lexer would act on the part already at its kernel. A
+  re-scoped X2 would target the misses and the longer names.
+
+### X3: macros (profiled, not built)
+
+- **The cost.** `PP` is 6.77 M cycles over 27,209 stops, 249 a stop. By function:
+  - `wf_pp_expand_tile_phase2_cold`, about 1.77 M (65 cycles a stop over all stops);
+  - `wf_pp_phase2_slow_stop_cold`, about 0.88 M;
+  - the general path `wf_pp_expand_stream_cold`, about 0.82 M (about 200 slow stops, some 4,000
+    cycles each);
+  - macro bodies through `wf_pp_lex_buffer_cold`, about 0.71 M;
+  - `wf_pp_intern_baked` and `wf_pp_try_flatten_func_cold`, about 0.48 M each.
+- **By plan kind** (M0's census): 13,463 stops are single-token or empty plans, 5,407
+  `func_d1b`, 3,774 two-argument plans, 1,994 object-like plans, 193 `slow_prosser` and 9 dynamic.
+- **Verdict.** More work on the general path can take at most about 0.8 M of the 4.3 M that the
+  2.5 M gate needs. The targets are phase 2's cost a stop and the slow-stop path.
+
+### X5: spans in the encoder (refuted as written)
+
+- **The encoder already works in spans.** It encodes the buffered micro-ops in 290 flushes of about
+  1,100 each on `sqlite3.c`, with 0.7% of slots padded.
+- **Its cost is per micro-op.** `ENCODE` is 1.78 M cycles, 16.8 instructions a micro-op at IPC 3.0.
+  Reaching 2.5 cycles a slot needs fewer than 7.5 instructions a micro-op, a rewrite of the per-lane
+  field assembly.
+- **Bound.** At most about 1 M cycles, under 2% of the compile.
+
+### The guard on generated code (`9700x/guard/guard-x1a.txt`, `scripts/guard.sh`)
+
+X1a against `20e433ba`, objects of `sqlite3.c`, `shell.c` and Lua's 33 units:
+
+- **Size.** `.text` totals 2,424,896 against 2,428,296 bytes, with 11 of 35 objects identical.
+- **Run time**, medians of 11 runs. Every output is identical, and all are within the issue's 3%:
+
+  | program | X1a | `20e433ba` | change |
+  | --- | ---: | ---: | ---: |
+  | SQLite on the gates' `bench.sql` | 77.65 ms | 76.92 ms | +0.9% |
+  | Lua `arithmetic` | 61.19 ms | 60.45 ms | +1.2% |
+  | Lua `calls` | 36.96 ms | 36.98 ms | 0.0% |
+  | Lua `closures` | 105.75 ms | 107.64 ms | −1.8% |
+  | Lua `strings` | 69.12 ms | 67.29 ms | +2.7% |
+  | Lua `tables` | 81.50 ms | 81.18 ms | +0.4% |
+
+- **Gates.** `wf_gates` passes 9/9 at `b8ec3d14a`.
+
 ## Files
 
+- `counters/`: the event counters' diffs and their counts on `sqlite3.c`.
 - `scripts/`: the builds, the lock wrapper, the paired timer, the object comparison, the profile
   probe and its training set, the symbol profile.
 - `9700x/`: the raw paired samples, the stage counters, the symbol and line profiles
