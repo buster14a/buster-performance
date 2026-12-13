@@ -1,8 +1,9 @@
 # Graft: recompiling only the functions that changed, over the wavefront engine (buster#4991)
 
 Measured 2026-12-13 on the Ryzen 7 9700X (`benchpress`), every run under the host lock, one project per hold.
-Sources: [buster `64b39af2`](https://github.com/buster14a/buster/commit/64b39af2) (branch
-`claude/festive-pasteur-ymnrmw`, on top of #4982's head `7215790f`). Design and limits:
+Sources: [buster `64b39af2`](https://github.com/buster14a/buster/commit/64b39af2) for one process per build and
+[`7464a409`](https://github.com/buster14a/buster/commit/7464a409) for the server (branch `claude/festive-pasteur-ymnrmw`, on top of #4982's head
+`7215790f`). Design and limits:
 [buster#4991](https://github.com/buster14a/buster/issues/4991) and `docs/commands/graft.md` there.
 
 ## What was asked, and what is measured
@@ -17,7 +18,28 @@ gives, and is checked to be (below).
 So the factors below are for **rebuilds**. A first build is a little slower than wavefront, and so are the two
 cases where graft compiles everything again and records as it goes. They are in the tables, not left out.
 
-## Results
+## Results in short
+
+Two ways of running it were measured, both one thread: one process per build (`buster-wf-graft`), and a client that
+hands the build to a server which keeps the engine (`buster-wf-graft-client`, added later the same day). Factors
+are wavefront's time from scratch over the case's.
+
+| build | SQLite | RAD | Lua | musl |
+|---|---|---|---|---|
+| nothing changed, stat trusted, server | **71x** | **151x** | **69x** | **44x** |
+| nothing changed, every input read, server | **12.7x** | **11.3x** | **27x** | **18x** |
+| one function edited, stat trusted, server | 7.2x | **13.0x** | **16.0x** | **25.6x** |
+| one function edited, every input read, server | 6.0x | 7.0x | 7.0x | **14.0x** |
+| first build, server | 0.89x | 0.95x | 0.88x | 0.90x |
+| edit outside every function (single unit) or in a shared header (batch), server | 0.88x | 0.89x | 0.89x | 0.88x |
+
+An order of magnitude is reached where nothing has to be compiled, and for an edit in one function in three of the
+four projects when stat is trusted. It is not reached for `sqlite3.c` (7.2x), where the 9.5 MB file is read and
+hashed whole to find the edit and the 2.2 MB object is written whole, nor with every input read except for musl.
+Whatever compiles everything (a first build, a header every unit reads, text outside every function) costs
+wavefront's time plus graft's bookkeeping: 5% to 14% more.
+
+## Results, one process per build
 
 `wf_graft_bench` (in the buster tree): every timed run is a fresh process pinned to CPU 2, started with vfork;
 the cases of a round are interleaved; after every graft build the objects are compared with the reference
@@ -64,7 +86,52 @@ The baselines for edits are generous to wavefront in one way and to graft in ano
 mode, so for Lua and musl the comparison is with compiling all units in one command, as #4961 measures them. A
 build system that ran wavefront on one changed file would pay about one unit's compile plus a process.
 
-## Where a patch's time goes
+After these runs a batch learned to patch its one changed unit in its own process instead of a child's
+(`764f4e01`, `raw/bench-lua-764f4e01.txt`): Lua's edit went from 1.91 to 1.84 ms with inputs read and from 1.24 to
+1.16 ms trusting stat (10.3x).
+
+## Results, with the server
+
+`buster-wf-graft-client` (commit [`7464a409`](https://github.com/buster14a/buster/commit/7464a409)): the same
+command line goes to a server in the cache directory that keeps one engine and takes one build at a time; client,
+server and every process the server starts are pinned to CPU 2 like everything else. The server itself only
+checks inputs and compiles reduced units; any other compile is the one-process driver, started by the server.
+Recording is put off until a build has been answered, so the first edit of a single unit is a patch. The bench
+waits for that put-off work (`--graft-sync`) outside the builds' times and reports it in rows of its own.
+`raw/bench-*-server-7464a409.txt`.
+
+| | SQLite `sqlite3.c` | RAD `raddbg_main.c` | Lua, 33 units | musl, 1,336 units |
+|---|---|---|---|---|
+| rounds | 15 | 11 | 15 | 11 |
+| **wavefront from scratch** | **11.14** | **54.27** | **12.01** | **49.72** |
+| a process that does nothing | 0.162 | 0.209 | 0.150 | 0.253 |
+| graft, first build | 12.53 (0.89x) | 56.85 (0.95x) | 13.61 (0.88x) | 55.01 (0.90x) |
+| *server, after that answer: the unit's index is recorded* | *26.07* | *103.78* | *none (0.2 to set its engine up)* | *none (0.2)* |
+| graft, nothing changed, inputs read | 0.880 (**12.7x**) | 4.80 (**11.3x**) | 0.441 (**27.3x**) | 2.74 (**18.2x**) |
+| graft, nothing changed, stat trusted | 0.156 (**71x**) | 0.360 (**151x**) | 0.175 (**69x**) | 1.13 (**44x**) |
+| graft, first edit of a unit | 2.22 (5.0x), a patch | 7.61 (7.1x), a patch | 6.09 (1.97x), the unit is recorded | 5.07 (9.8x), the unit is recorded |
+| graft, edit in a function, inputs read | 1.86 (6.0x) | 7.77 (7.0x) | 1.71 (7.0x) | 3.56 (**14.0x**) |
+| graft, edit in a function, stat trusted | 1.54 (7.2x) | 4.17 (**13.0x**) | 0.748 (**16.0x**) | 1.94 (**25.6x**) |
+| graft, edit in the largest function, inputs read | 4.59 (2.4x) | 15.51 (3.5x) | | |
+| graft, edit in the largest function, stat trusted | 4.41 (2.5x) | 12.33 (4.4x) | | |
+| graft, edit that moves lines, first | 9.07 (1.23x) | 14.45 (3.8x) | | |
+| graft, edit that moves lines, next, inputs read | 1.85 (6.0x) | 7.88 (6.9x) | | |
+| graft, edit that moves lines, next, stat trusted | 1.51 (7.4x) | 4.62 (**11.8x**) | | |
+| graft, edit outside any function (single unit) | 12.66 (0.88x) | 60.6 (0.89x) | | |
+| *server, after that answer: the index is recorded again* | *25.63* | *102.05* | | |
+| graft, edit in a header every unit reads (batch) | | | 13.4 (0.89x) | 56.4 (0.88x) |
+
+- What the server puts off is real work on the same thread: 26 ms for `sqlite3.c` and 104 ms for RAD after a
+  first build and after every edit outside a function. A build that arrives in that time waits for it. In a batch
+  nothing is put off: a unit is recorded by the build that first finds its own file changed (the "first edit" row).
+- The "cpu" column of the raw output is the client's alone for these runs; the wall time is the build's.
+- `sqlite3.c` stays under an order of magnitude. Of the 1.5 ms its edit takes with stat trusted, the client is
+  0.2 ms, finding the edit in the 9.5 MB file 0.45 to 0.6 ms, writing the 2.2 MB object 0.4 ms, and the compile of
+  the reduced unit 0.03 ms. The first two are close to what reading and starting cost at all.
+- With every input read, an edit cannot be faster than "nothing changed" with every input read: 0.9 ms of
+  `sqlite3.c`'s 1.9, 4.8 of RAD's 7.8.
+
+## Where a patch's time goes (one process per build)
 
 `raw/phases-sqlite-64b39af2.txt`: the driver's own clock, sqlite3.c, an edit in `sqlite3Strlen30` that keeps the
 code's size (the bench's edit above adds a statement, and every later address moves).
@@ -109,7 +176,33 @@ compared with a compile from scratch by the reference driver:
 In the cloud container the same gates ran over about 42,000 edits of this session's builds, with one object that
 differed (the defect below); on the build with that fixed: 7,160 edits, 4,527 patched, 0 differ.
 
-### What the gates found in graft this session
+### The same gates through the server
+
+`raw/gates-server-601-7464a409.log`, seed 601, every graft build through `buster-wf-graft-client`: 4,120
+single-unit edits (2,627 patched by function; the RAD and one fixture's builds alternate between the two forms of
+the command) and 363 batch builds, with 0 objects that differ and 0 builds set apart as below. In the cloud
+container: 7,160 edits and 312 batch builds on the final build, 0 differ; and, on the first server build, 1,500
+edits in a row of `sqlite3.c` with the cache never cleared (643 patched in the server, the object compared every
+100 edits), 0 differ.
+
+**Builds the batch gate cannot judge.** The gate's edits also break sources, and the engine compiles some broken
+sources without failing and to bytes that depend on the units before them in the batch: with a line deleted
+inside a call in Lua's `lua.c`, `buster-wf-cc` itself gives three different `lua.o` for the unit alone, with one
+other unit, and in the full batch. The gate now compiles such a unit alone with the reference driver and, when
+that object is not the reference's own object in the batch, counts the build as `reference-unstable` instead of
+charging it to graft. It met two such builds in 251 on one seed in the container and none on the 9700X.
+
+**A defect in the server, found by a timing.** The engine keeps pointers to its `-I` directories and `-D` values
+and reads them at every compile. In the first server build they pointed into a request that was freed once its
+unit had been recorded. RAD's second patch in a row of its largest function then found `BUILD_GIT_HASH`
+undefined, refused the patch because the body's use of it looked undeclared, and had a one-process driver redo
+the work: 30.7 ms in a row that had read 15.5 ms. The refusal kept the object right; a body that only tests such
+a macro with `#ifdef` would have had nothing to refuse it. The engine now owns copies, a request's bytes are
+overwritten before they are freed, a refusal in the server is printed with its reason, and the gate has a mode
+that alternates two forms of the command over a source whose bodies depend on `-D` macros (which, on the
+container, does not reproduce the defect: it needs the freed bytes to be reused in a particular way).
+
+### What the gates found in graft earlier this session
 
 One edit in 6,880 of sqlite3.c gave a different object (`powerOfTen`'s tables twice as long). The cause was
 older than the session's changes: the recorder took its list of files from the engine's reusable copies, and the
@@ -143,7 +236,9 @@ at the end of every recording that the logged directives agree with the engine's
   The census: sqlite3.c 2,605 of 2,605 bodies; RAD 7,459 of 7,493 (99.1% of body bytes).
 - The object is trusted by what `stat` says of the output path (device, inode, size, both times) and, when inputs
   are read, by its hash. Remove the output and the unit is compiled again.
-- Every build is one process and one thread. Nothing runs in the background.
+- Without the server every build is one process and one thread, and nothing runs in the background. With it, one
+  server thread does every build in turn (builds started at once wait for one another), and it records an index
+  after it has answered.
 
 ## Reproducing
 
@@ -156,6 +251,9 @@ EXCLUSIVE_OWNER=... ~/buster-fast-bench/exclusive.sh ./gates2.sh 307
 EXCLUSIVE_OWNER=... ~/buster-fast-bench/exclusive.sh ./bench2.sh sqlite 15   # rad 11, lua 15, musl 11
 EXCLUSIVE_OWNER=... ~/buster-fast-bench/exclusive.sh ./phases3.sh
 ```
+
+For the server runs: `build3.sh src-7464a409`, `gates3.sh 601`, `bench3.sh sqlite 15` (and the others), with the
+binaries in `raw/host-server.txt`.
 
 `src-64b39af2` is `git archive 64b39af2 src/buster tools/wavefront tests/graft`; `base-7215790f` the same for
 #4982's head. Builds: `clang -O3 -march=znver5 -fno-strict-aliasing -static` (clang 23.1.1), kernel 6.18.50,
