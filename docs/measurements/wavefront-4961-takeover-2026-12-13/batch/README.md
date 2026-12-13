@@ -117,3 +117,56 @@ the new build against the head build at the same placement:
   variants across the `bits/alltypes.h` states could reach: about 7.6 ms of the 9.3 ms gap.
 - The sound form is compositional replay. A parent keeps the conditional-header include as a point resolved at replay
   time, through a resumable continuation.
+
+## Misses at `cf7fdf3ed` (`batch-census5-bd3.txt.xz`, `scripts/census-head.patch` on top of `census.patch`)
+
+**Recording and replay.**
+
+- 524 variants were recorded (458 K tokens), of which 326 were never replayed (292 K tokens).
+- 2,690 replays carried 969 K tokens.
+- There were 3,969 failed matches.
+
+**What the closest candidate failed on:**
+
+| failing dependencies | misses | tokens |
+|---|---|---|
+| only `__NEED_*`/`__DEFINED_*` | 2,006 | 1.24 M |
+| those plus include guards | 326 | |
+| only guards | 77 | |
+| other macros | 1,316 | 1.58 M |
+| no variant at all | 244 | |
+
+**The "other" class's failing names, weighted by candidate tokens.**
+
+- `_GNU_SOURCE` (686 misses, 592 K tokens) and `_BSD_SOURCE` (112 K) are real feature-test differences.
+- The rest are macros a child defines, failing by whether that child was already included in the unit. That is
+  the same include-order dependence as the X-macro atoms:
+  - `__restrict` (572 K), `hidden` (456 K) and `__inline` from `features.h`;
+  - `INT_MAX`, `PAGE_SIZE` and `NAME_MAX` from `limits.h`;
+  - the socket and syscall constants.
+
+**Conditional-header work stays live in a composed replay.** 355 of the 524 variants contain a `bits/alltypes.h`
+splice: 549 events and 473 K bytes spliced.
+
+## Kernel time by caller (`musl-bd3-kernel-children.txt`, `perf record -g`)
+
+Of the batch's ~7 ms in the kernel:
+
+| caller | share | detail |
+|---|---|---|
+| `openat` | 40% | path walks and dentry opens; source files open by absolute paths about 10 components deep |
+| writing the objects | 26% | `write` 10%, `ftruncate` 6.6% |
+| reading the sources | 21% | |
+| page faults | 18% | mostly inside `memmove` |
+
+## Gate rows (`m2-bd3/`, `m2-bd0p0/`, `scripts/m2table.sh` from the takeover record)
+
+| row | `cf7fdf3ed` | `e5cdfa78c` |
+|---|---|---|
+| musl, one process | 43.88 ms | 48.33 ms |
+| Lua, one process | 11.41 ms | 11.61 ms |
+| cold `sqlite3.c` | 10.349 ms, 977 faults, kernel 4.59 M | 10.345 ms, 975 faults, kernel 4.54 M |
+
+- The tile change did not raise page faults.
+- The 4.5 M kernel-cycle row stays unmet, as before.
+- Every other row is met.
