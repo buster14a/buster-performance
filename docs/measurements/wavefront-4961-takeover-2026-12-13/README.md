@@ -508,6 +508,44 @@ parallel) as `8fd019cd0`.
   - against `wavefront-engine`: `sqlite3.c` 0.9977 (0.9947 to 1.0075). musl's batch reads 0.9758,
     but that includes the smaller preamble records, which only this branch has.
 
+## Cold kernel cycles (`9700x/cold-kernel/`)
+
+buster `37bbb96bf`, against the merge `8fd019cd0`. The gate is 4.5 M kernel cycles for a cold
+`sqlite3.c`.
+
+- **Where the kernel cycles went** (`kprof-m2/`, `scripts/kprof.sh`): page faults 31%, the source's
+  `MAP_POPULATE` 13%, the object's write 10%, populates 9%, header opens and reads 17%. An empty unit
+  costs 0.32 M, so most of it is per-unit work.
+- **Faults by table** (`tables*.txt`, `faults*.txt`). A build logged every slab table's address
+  (`scripts/slab-table-log.patch`), and its page faults were mapped to the tables, with the populate
+  on and off:
+  - `l2_idents` is used whole and read before it is written, so each of its 64 pages faulted twice;
+  - the tile's second buffers took 79 faults;
+  - `fn_sigs` touched 5 of its 36 populated pages, and seven identifier tables touched one page past
+    their populate.
+- **Changes**, each measured as a variant (`variants.txt`, `scripts/krows.sh`):
+  - those tables are populated, at sizes matching what is touched;
+  - the source is mapped plainly and touched once a 64 KB window, so a fault maps its fault-around
+    window under one page-table lock, where `MAP_POPULATE` takes the lock once a page;
+  - include directories build their bloom after 4 misses in a single compile too.
+- **Results:**
+  - kernel cycles 4.94 M to 4.49 M (`perf stat`), and 4.98–5.04 M to 4.56–4.72 M on the M2 table's
+    `wf_bench` row;
+  - page faults 585 to 467;
+  - cold `sqlite3.c` per-round ratio 0.980, 0.985 and 0.986 at three placements;
+  - objects identical (`fixcmp-m2-k12.txt`), `wf_gates` 9/9 (`k12-gates.txt`), batches and
+    per-process lists unchanged.
+- **Tried and dropped:**
+  - touching every 4 KB or 16 KB (user cycles rose);
+  - a `pp_spill` populate (its faults belonged to the tile buffers after it);
+  - a directory read for Clang's include dir (its first probe already succeeds here);
+  - 2 MB file mappings (btrfs maps no file PMDs: `FilePmdMapped` stayed 0).
+- **Not reached:** converting single write faults to populates saves user time but little kernel
+  time.
+  - `raddbg-assets.c` pays about 0.1 M for populates it barely uses (0.64 ms against its 1.04 ms row).
+  - The header arena's 2 MB huge page holds 784 KB of headers, but 4 KB pages for them would cost
+    more.
+
 ## Files
 
 - `counters/`: the event counters' diffs and their counts on `sqlite3.c` and on the header batch,
