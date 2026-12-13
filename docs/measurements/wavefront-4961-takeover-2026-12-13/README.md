@@ -411,6 +411,55 @@ Re-claimed after the closing comment and built on buster `7ca99f619`, `7fcbb1c13
     22 KB), a full copy of `arr_ht` (8 KB) and the bloom and conditional-header fields (6 KB) need
     not be copied. That is the next step for musl.
 
+## M2 qualified with the final binary (`9700x/m2-qual/`)
+
+`scripts/m2table.sh` on buster `3d04d8c2e`, with the pool on by default, at three placements, one
+hold each. Milliseconds unless marked:
+
+| row | gate | pad 0 | pad 1,040 | pad 2,096 | |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `sqlite3.c` cold | | 10.472 | 10.512 | 10.470 | 0.90–0.91 GB/s |
+| `syn_macros_heavy` | 42 | 30.31 | 31.42 | 31.16 | met |
+| `raddbg-assets.c` | 1.04 | 0.666 | 0.676 | 0.668 | met |
+| 500 empty units, a process each | 66.8 | 44.62 | 44.52 | 44.88 | met |
+| c-testsuite, a process each | 50.6 | 43.46 | 43.42 | 43.70 | met |
+| Lua, a process each | 37.4 | 33.91 | 34.06 | 34.07 | met |
+| musl's 1,336 units, a process each | 520 | 404.5 | 405.0 | 407.5 | met |
+| c-testsuite, one process | 4.36 | 3.188 | 3.184 | 3.167 | met |
+| Lua, one process | 14.9 | 11.71 | 11.75 | 11.71 | met |
+| musl, one process | 35 | 48.47 | 48.81 | 48.56 | **not met** |
+| `syn_headers_200`, one process | 3.2 | 2.232 | 2.235 | 2.210 | met (6.0 before M2.6c) |
+| `sqlite3.c` cold kernel cycles | 4.5 M | 4.82 M | 4.92 M | 4.95 M | **not met** |
+
+Stage counters on `sqlite3.c` (`stages-final.txt`, five iterations, non-multiplexed), in M cycles:
+
+| stage | now | gate | met |
+| --- | ---: | ---: | --- |
+| `LEX` | 9.61 | 4.0 | no |
+| `INTERN` | 4.66 | 2.0 | no |
+| `PP` | 6.85 | 2.5 | no |
+| `FILE_SCOPE` | 2.45 | 2.0 | no |
+| front mispredicts | 304 K | 60 K | no |
+
+`FUNC_BODY` reads 26.97 M; its row is M3's and was withdrawn with M1.
+
+**Why the unmet gates stay unmet, and how they connect:**
+
+- **musl's batch** spends about 39 ms in user code cold against 18.7 ms in a warm in-process batch
+  (`--bench-restore`).
+  - The difference is first-time header work: fresh parsing, macro definitions, recording for replay
+    and new identifiers. The profiles are in `counters/`.
+  - Its kernel time (about 9 ms) is spread over about 12.8 K opens and closes, page zeroing and tmpfs
+    truncation. Populating the replay pool ahead cut page faults from 8,164 to 1,551 and moved
+    nothing, so it was not kept.
+  - The batch therefore waits on the same front-end speed the four stage gates ask for.
+- **The stage gates** are the front end's 2× to 2.7×.
+  - X1b, X1c, X1's carried masks and X2 were refuted, and X3 was profiled without a lever large
+    enough.
+  - `FILE_SCOPE` is the nearest, at 1.23× its gate.
+  - The front end is about half front-end-bound by its own counters: `LEX` loses 32.8 M dispatch
+    slots, about 4.1 M of its 9.6 M cycles.
+
 ## Files
 
 - `counters/`: the event counters' diffs and their counts on `sqlite3.c` and on the header batch,
