@@ -1,0 +1,4 @@
+#!/bin/bash
+# lualink.sh COMPILER OUT: the static Lua link gcc's driver makes, by link-foreign
+cd "$(dirname "$0")/lua-obj"
+"$1" link-foreign --build-id -m elf_x86_64 --hash-style=gnu -static -z relro -o "$2" /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/crti.o /usr/lib/gcc/x86_64-linux-gnu/13/crtbeginT.o -L/usr/lib/gcc/x86_64-linux-gnu/13 -L/usr/lib/x86_64-linux-gnu -L/lib/x86_64-linux-gnu -L/usr/lib lapi.o lauxlib.o lbaselib.o lcode.o lcorolib.o lctype.o ldblib.o ldebug.o ldo.o ldump.o lfunc.o lgc.o linit.o liolib.o llex.o lmathlib.o lmem.o loadlib.o lobject.o lopcodes.o loslib.o lparser.o lstate.o lstring.o lstrlib.o ltable.o ltablib.o ltm.o lua.o lundump.o lutf8lib.o lvm.o lzio.o  -lm --start-group -lgcc -lgcc_eh -lc --end-group /usr/lib/gcc/x86_64-linux-gnu/13/crtend.o /usr/lib/x86_64-linux-gnu/crtn.o
