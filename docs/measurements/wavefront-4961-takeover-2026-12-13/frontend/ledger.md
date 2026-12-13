@@ -196,3 +196,54 @@ Both match all 2,644 recorded ends. On the 9700X, 200 passes, per pass:
 **Verdict.** This shape has reached its floor at about 0.29 cycles a byte alone. Reaching the 0.11 budget
 needs a different algorithm, such as one index of comment and directive positions shared with the main
 loop (lever L-cmt), not a tighter warp.
+
+### L-dir, `#if` evaluation: below its gates, not kept (`if-eval/`)
+
+Three builds, each checked for correctness before it was timed.
+
+**1. 64-byte scans in the simple evaluator** (whitespace runs, short-circuit skips, identifier ends).
+
+- Objects are identical over all 1,592 units.
+- `LEX` loses 0.29 M instructions but only about 0.05 M cycles, within noise.
+
+**2. A token-based evaluator replacing it** (`token-evaluator-pp.patch`): the line becomes tokens, macros are
+expanded (object-like and function-like, `##` between names), and the result is evaluated with
+`wf_pp_eval_apply_cold`.
+
+- An oracle build ran the general evaluator beside it on every accepted line of all 1,592 units:
+  0 mismatches over 399,872 evaluations.
+- On `sqlite3.c` only 70 lines a compile fell back, against 290.
+- It was still slower: `LEX` went up 0.1 to 0.35 M across versions.
+  - Every token pays for the tokenizer's dispatch, a copy and a parser step.
+  - A synthetic `#if !defined(A) && !defined(B) && !defined(C)` cost about 1,800 instructions more per line
+    than the old character-level evaluator.
+
+**3. A hybrid** (`hybrid.patch`): the old evaluator stays the only line evaluator, and only a macro name that is
+not a plain integer is expanded alone (with its call). The expansion is taken only when it is atomic: one number,
+or a prefix operator or parenthesized expression over the whole expansion. That keeps C's precedence. A lazily
+stored macro whose body is a plain integer uses the value it already carries (`BUSTER_WF_MAC_HAS_INT`).
+
+- **Correctness:**
+  - the oracle found 0 mismatches over 400,528 evaluations in 1,592 units;
+  - objects are identical;
+  - `shapes.c`, 66 lines, matches clang;
+  - `sqlite3.c` falls back 46 times a compile, against 290.
+- **Cost:**
+
+  | | cycles | instructions | mispredicts |
+  |---|---|---|---|
+  | `#if`, sub-stages: today | 1.31 M | 2.88 M | 23.3 K |
+  | `#if`, sub-stages: hybrid | 1.07 M | 2.40 M | 17.1 K |
+  | `LEX` (`--perf-stages`, two interleaved rounds): `k12` | 9.70 to 9.72 M | 21.72 M | 137.3 to 137.9 K |
+  | `LEX` (`--perf-stages`, two interleaved rounds): hybrid | 9.51 M | 21.31 M | 131.5 to 131.7 K |
+
+  The sub-stage rows have the stage switches taken out (switch counts are equal in both builds).
+
+**Verdict.** It is correct and cheaper, but below both gates:
+
+- `#if` costs 18% less per line, not half;
+- `LEX` is down 0.20 M, not 0.3 M.
+
+By the keep rules it is reverted; the patch and its oracle (`mkoracle.py`, `oracle-run.sh`) stay here. What
+remains of `#if` is the simple evaluator itself: about 520 cycles and 1,270 instructions a line, about half of it
+lookups of macro names.
