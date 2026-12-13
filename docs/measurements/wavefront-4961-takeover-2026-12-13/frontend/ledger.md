@@ -135,3 +135,34 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 
 **What it changes.** The ledger's L-dir row (1.6 M) was about half the user cost of directives: `#if` alone is 1.45 M,
 the defines 1.2 M, and `#ifdef`/`#endif` 0.4 M.
+
+### `LEX` split in the gate's units (`directives/substages.patch`, `stages-substages-sqlite3.txt`)
+
+- **The method.** Five temporary sub-stages in `--perf-stages`, warm, five reps:
+  - `L.DIR`, the directive handler;
+  - `L.WARP`, the warp;
+  - `L.IF_FLAT`, `wf_try_eval_if_flat`;
+  - `L.IF_COLD`, `wf_pp_eval_if_cold`;
+  - `L.INCLUDE`, `wf_pp_handle_include_cold`.
+- **Every rep sees the same work.** The calls are exact multiples of one compile's counts across 21 compiles,
+  so header replay does not hide the glibc fallbacks.
+- **The switch cost.** Each extra stage switch costs about 94 cycles and 145 instructions in user mode. That is
+  the difference against the stage table without the sub-stages: 2.16 M cycles over 22,954 extra
+  transitions. The figures below take it out, half for each side of a switch. Corrected, they add up to 9.72 M,
+  the stage table's `LEX`.
+
+| part of `LEX` | cycles | instructions | mispredicts (raw) | per visit |
+|---|---|---|---|---|
+| main loop | ~4.5 M | ~10.4 M | 67.7 K | |
+| directive handler, its own | ~2.27 M | ~4.34 M | 49.7 K | 6,522 calls: ~350 cycles, 7.6 mispredicts |
+| warp | ~1.45 M | ~3.98 M | 19.9 K | 2,644 calls |
+| `#if`, simple evaluator | ~0.69 M | ~1.33 M | 13.7 K | 1,688 evaluations: ~410 cycles, ~790 instructions |
+| `#if`, general evaluator | ~0.62 M | ~1.26 M | 9.6 K | 290 evaluations: ~2,130 cycles, ~4,350 instructions |
+| include, user part | ~0.18 M | ~0.47 M | 2.4 K | 333 |
+
+What it says:
+
+- `#if` costs 1.31 M, through instructions more than cache misses: the simple evaluator spends about 20
+  instructions per character.
+- The directive handler's own 2.27 M covers dispatch, define registration, `#ifdef` lookups and line scans. It
+  mispredicts at 7.6 a visit.
