@@ -76,3 +76,13 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 - **Why:** with events in about half of the blocks, a branch on a block's emptiness or on an event's kind
   mispredicts at nearly the 2p(1−p) maximum. The reference updates comment state with mask arithmetic and
   branches only on `#` (18%). A cheaper warp keeps that shape and cuts its instructions.
+
+### L-skip, software prefetch in the warp: refuted
+
+- **The test.** `_mm_prefetch` 512 B or 1 KB ahead, at entry and in the 128-byte loop, built with
+  `-DBUSTER_WF_WARP_PREFETCH`.
+- **The result.** `LEX` reads 9.742 and 9.743 M without it, 9.824 and 9.736 M at 512 B, and 9.690 and 9.759 M at
+  1 KB (`--perf-stages`, two interleaved rounds). That is within noise.
+- **What it means.** The warp's in-pipeline excess over the kernel alone (about 0.46 M) is not memory latency.
+  The replay repeats identical data 200 times, so the predictor learns it there: the harness's mispredict
+  counts are a lower bound, not a forecast.
