@@ -96,5 +96,52 @@ Header text has a 2 MB huge page in a large single unit: one whose source is 64 
 The second kind and length buffers stay in the slab, populated. The slab layout and the tile maximum are unchanged.
 Batches and small units take the old path.
 
-Its qualification (`scripts/qual-k24.sh`: the row, paired cold timing of `sqlite3.c`, `shell.c` and
-`raddbg-assets.c`, batches, objects, `wf_gates` and the M2 table) is running; its results follow in a later commit.
+It landed as buster `f8bbbd890` and was qualified by `scripts/qual-k24.sh` against head `3fa61c2ad`. Both were
+built by `build-cc2.sh` at placements 0, 1040 and 2096. Results are in `k24/`.
+
+**The gated row.** `wf_bench --perf-reps 5`, three rounds interleaved over both binaries at three placements:
+
+| run | k24 | head | k24 minus head, each pair |
+|---|---|---|---|
+| `row.txt` | 4.35-4.92 M | 4.50-5.18 M | -0.11 to -0.49 M |
+| `row2.txt`, the re-read | 4.42-6.60 M | 4.53-7.16 M | -0.11 to -1.37 M in 8 of 9 pairs (+0.31 M in the first) |
+
+Both runs were disturbed. When each run took the host lock, the lock's log showed a process outside it: a `cc1` on
+CPU 0 for `row.txt` and a `git` at 148% CPU for `row2.txt`. The runs are pinned to CPU 2, with SMT off. In the
+disturbed rounds head read 5.12-5.18 M (`row.txt`, round 1) and up to 7.16 M (`row2.txt`, rounds 1 and 2).
+`row.txt`'s third round read at earlier sessions' levels: there k24 read 4.35-4.39 M against head's 4.50-4.58 M. The
+M2 table's own run of k24 (`k24/m2.txt`) read 4.23 M.
+
+**Cold compiles.** Paired over 31 rounds, per-round ratios to head at the three placements:
+
+| unit | p0 | p1040 | p2096 |
+|---|---|---|---|
+| `sqlite3.c` | 0.9912 | 0.9910 | 0.9899 |
+| `shell.c` | 0.9871 | 0.9883 | 0.9861 |
+| `raddbg-assets.c` | 0.9908 | 0.9890 | 0.9883 |
+
+**Batches.** One process each, 21 rounds:
+
+| batch | ratio to head |
+|---|---|
+| musl | 1.0017 |
+| musl shuffled | 1.0008 |
+| Lua | 1.0050 |
+| c-testsuite | 0.9879 |
+
+These are within the noise of runs that change no batch code: k21 to k23 read 0.9935 to 1.0064.
+
+**Objects and gates.**
+
+- Objects are identical on 1,592 units (`fixcmp.txt`).
+- Batch equals single in given, reverse and shuffled order for musl's 1,336 and syn's 200 units (`bvs-*.txt`).
+- `wf_gates` passed 9/9, RAD included (`gates.txt`).
+
+**The M2 table** (`k24/m2.txt`, placement 0):
+
+| row | k24 | gate |
+|---|---|---|
+| `sqlite3.c` kernel cycles | 4.23 M | 4.5 M |
+| musl's one-process batch | 34.74 ms | 35 ms |
+
+The rest of the table is unchanged.
