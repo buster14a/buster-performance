@@ -170,6 +170,24 @@ Commit `b8ec3d14a`.
   (about 2.0 M) and directive handling with `#if` evaluation (about 2.5 M) are what is left of the
   8.5 M of events.
 
+### X1's special-byte path, as re-claimed (refuted as written, by estimate; `counters/x1-special-iterations.txt`)
+
+The plan was to carry a block-comment mask across blocks, so that blocks whose only specials are
+comment boundaries skip the special branch. Its gate was `LEX` mispredicts down by 20 K with
+instructions not up.
+
+- **The population.** Of the 28,849 special iterations on `sqlite3.c`, 12,724 have only comment
+  boundaries, absorbed in their block. Another 4,584 have a comment that runs on past the block, and
+  1,748 warp. The rest are strings, characters, `#` and a few divisions.
+- **The estimate.** A branch with no pattern, taken in a fraction p of N executions, mispredicts about
+  2·p·(1−p)·N times. That is 31.3 K now; with every comment-only block moved off it, p = 0.256 and the
+  count is 24.0 K.
+  - With the absorption loop's own tests, the saving is about 10 to 12 K, against 20 K.
+  - The masks cost about 1.26 M instructions over 63,113 iterations, against about 0.45 M removed, so
+    instructions would rise.
+- **Verdict.** It fails both halves of its gate, so it was not built. Like X1b and X1c, any per-block
+  work in the lexer's loop costs more than the events it saves.
+
 ### X1b: strings absorbed as one token in the vector emission (refuted, reverted)
 
 - **What was tried.** A string that closes in its block, with no backslash or newline inside and no
