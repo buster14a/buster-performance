@@ -36,8 +36,8 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 
 | lever | now | unit now | budget | unit budget | kernel alone | verdict | stop rule |
 |---|---|---|---|---|---|---|---|
-| L-skip: skipped groups (`wf_warp_inactive_if`) | ~1.5 M | 0.42 c/B over 3.6 MB | 0.4 M | 0.11 c/B | today's warp alone 0.29 c/B; event-at-a-time candidate 0.40 c/B | candidate refuted (mispredicts) | kernel alone above 0.15 c/B on `sqlite3.c`'s skipped ranges: refuted |
-| L-dir: directive visits (dispatch, `#if` evaluation, `defined`) | ~1.6 M | ~115 c a visit | 0.8 M | 60 c a visit | to build | open | kernel above 80 c a visit: refuted |
+| L-skip: skipped groups (`wf_warp_inactive_if`) | ~1.45 M (sub-stage) | 0.40 c/B over 3.6 MB | 0.4 M | 0.11 c/B | today's warp alone 0.29 c/B; event-at-a-time 0.40; lean in-shape 0.40 and 0.29 | refuted: the in-shape floor is today's warp | kernel alone above 0.15 c/B on `sqlite3.c`'s skipped ranges: refuted |
+| L-dir: directives (handler ~2.27 M, `#if` ~1.31 M, include user part ~0.18 M) | ~3.76 M (sub-stages) | handler ~350 c and 7.6 mispredicts a visit; `#if` ~776 c a line | 0.8 M | 60 c a visit | `#if` hybrid: −18% a line, `LEX` −0.20 M | `#if` hybrid below its gates, reverted; handler open | kernel above 80 c a visit: refuted |
 | L-cmt: comments and other specials in the main loop | ~2.8 M | ~97 c a special iteration | 0.6 M | ~20 c | X1 (masks carried in the loop) refuted | open: a pass that finds comment and string ranges first, then the loop jumps them | pass above 0.1 c/B, or instructions rising |
 | L-tok: plain token path | ~1.3 M | 0.45 c/B | 1.3 M | hold | none | hold | none |
 
@@ -232,19 +232,27 @@ stored macro whose body is a plain integer uses the value it already carries (`B
 
   | | cycles | instructions | mispredicts |
   |---|---|---|---|
-  | `#if`, sub-stages: today | 1.31 M | 2.88 M | 23.3 K |
-  | `#if`, sub-stages: hybrid | 1.07 M | 2.40 M | 17.1 K |
+  | `#if`, sub-stages: today | 1.31 M | 2.59 M | 23.3 K |
+  | `#if`, sub-stages: hybrid | 1.07 M | 2.15 M | 17.1 K |
   | `LEX` (`--perf-stages`, two interleaved rounds): `k12` | 9.70 to 9.72 M | 21.72 M | 137.3 to 137.9 K |
   | `LEX` (`--perf-stages`, two interleaved rounds): hybrid | 9.51 M | 21.31 M | 131.5 to 131.7 K |
 
-  The sub-stage rows have the stage switches taken out (switch counts are equal in both builds).
+  The sub-stage rows have the stage switches taken out, about 94 cycles and 145 instructions per visit. The visits
+  are each build's own: 1,688 + 290 today, 1,688 + 46 hybrid. The runs' transitions differ, 34,758 against 34,270 an
+  iteration. The mispredict column is raw.
 
 **Verdict.** It is correct and cheaper, but below both gates:
 
 - `#if` costs 18% less per line, not half;
 - `LEX` is down 0.20 M, not 0.3 M.
 
-By the keep rules it is reverted; the patch and its oracle (`mkoracle.py`, `oracle-run.sh`) stay here. What
+By the keep rules it is reverted; the patch and its oracle (`mkoracle.py`, `oracle-run.sh`) stay here.
+
+**Before a revival.** Every check above ran one process per unit, and two things were never run:
+
+- batch equals single, where header replay and the preamble pool reuse the dependency records an evaluation writes;
+- a header whose `#if` flips between the units of a batch, for each shape the hybrid takes, with a planted fault
+  (a dropped record) that proves the check fires. What
 remains of `#if` is the simple evaluator itself: about 520 cycles and 1,270 instructions a line, about half of it
 lookups of macro names.
 
@@ -255,15 +263,52 @@ lookups of macro names.
   them libc's.
 - **The fix tested.** Linking with `-Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info` and no-op
   wrappers. The compiler never unwinds, and an unwinder would still find FDEs through `.eh_frame_hdr`.
-- **The result.** It saves 183 K instructions, 30 to 50 K user cycles and about 0.03 ms of task-clock a process. An
-  empty compile goes from 0.26 to 0.23 ms; `sqlite3.c`'s object is identical.
+- **The result.** It saves 183 K instructions a process: an empty compile goes from 2.954 M to 2.772 M by `perf stat`.
+  Wall time saved is 6 to 9 µs a process: the per-process lists below give 6.0 to 7.3 µs in one order and 7.1 to 8.7 µs
+  in the other. An earlier "0.03 ms" came from task-clock rounded to two decimals and was wrong. `sqlite3.c`'s
+  object is identical.
+- **The unwinder still works.** `_Unwind_Backtrace` in a static test program (`../9700x/frame-registration/unwind-check.c`)
+  walks 6 frames with the wrap and without it: FDEs are found through `.eh_frame_hdr`.
 - **Where it matters.** About 0.1% of a `sqlite3.c` compile, but a few percent of a small unit compiled in its own
   process.
 - **Landed** as buster `fa6b6f7b5`: no-op wrappers in `wf_cc.c`, and the flags in the guide's build lines and
   `wf_gates`' build gate. Receipts are in `../9700x/frame-registration/`.
   - Objects are identical for all 1,592 units.
-  - Paired cold `sqlite3.c`, 31 rounds, gives median ratios of 0.9968, 0.9947 and 0.9951 at three placements.
-  - Compiled one process per unit, c-testsuite's 220 units go from 43.18 to 41.62 ms and 500 empty units from
-    45.38 to 41.02 ms.
-  - `perf stat` on `sqlite3.c` (15 runs, three rounds): task-clock goes from 10.32–10.43 to 10.28–10.30 ms, with 5
-    fewer page faults.
+  - **Cold `sqlite3.c`: not worse.** Paired over 31 rounds, the median ratios are 0.9968, 0.9947 and 0.9951 at three
+    placements, but every upper quartile is above 1.0. With the order reversed (`krows-wrap-first.txt`) the task-clocks
+    are equal within noise, and there are 5 fewer page faults.
+  - **Compiled one process per unit:**
+
+    | list | first order (`k12` first) | reversed (`krows-wrap-first.txt`) |
+    |---|---|---|
+    | c-testsuite's 220 units | 43.18 → 41.62 ms | 43.15 → 41.82 ms |
+    | 500 empty units | 45.38 → 41.02 ms | 44.59 → 40.93 ms |
+  - **Objects:** `fixcmp-k12-wrap.txt`; musl batches in given and reverse order are identical to `k12`'s.
+  - **For later A/Bs:** benchpress's `build.sh` and `build-cc.sh` do not pass `--wrap`, and the `k12` baselines lack
+    it. Build both arms with `build-cc2.sh`.
+
+### Where the directive handler and the warp mispredict (`directives/lbrmisp-dir-warp.txt`)
+
+Branch records (`perf record -b`, 40 compiles), by the mispredicted branch's source line:
+
+- **The handler:**
+  - the blank-line loop after each directive, `c_wavefront_lex.c:1846`, the largest single source;
+  - the dispatch `switch (d2)`, 1601;
+  - the space check after `#`, 1587;
+  - `#ifdef`/`#ifndef`'s third byte, 1746.
+- **The warp:**
+  - the `#`-block branch, 727;
+  - the directive-candidate tests, 864 and 869;
+  - the event loop, 825;
+  - the half-0 hit, 763;
+  - the plain-path test, 734.
+
+### What the shared index would have to close (arithmetic for the next phase)
+
+- **Fixed costs.** The plain token path is 1.3 M on preprocessed text. An index pass over all 9.5 MB at L-cmt's stop
+  rule of 0.1 cycles a byte costs 0.95 M.
+- **What is left.** Against the 4.0 M gate, that leaves about 1.75 M for everything else in `LEX`.
+- **What it must cover.** Directives (handler 2.27 M, `#if` 1.31 M, include 0.18 M) cost 3.76 M today, and this
+  phase took 18% off `#if` alone.
+- **The conclusion.** The index can pay only if directive handling also drops by about half, in addition to the main
+  loop's specials and the warp moving onto the index. Whether to fund that phase is the owner's call.
