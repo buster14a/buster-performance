@@ -309,23 +309,69 @@ rebuilt, pad 0, as the like-for-like reference. Milliseconds:
 | `syn_headers_200`, one process | 3.2 | 17.43 | 6.018 | 5.954 | 5.976 |
 
 Every row met its gate except musl's batch and `syn_headers_200`. Lua's per-process row was already
-under its gate at M0.
+under its gate at M0. With the preamble pool (next section), `syn_headers_200` reads 2.22 ms and
+meets its gate; musl's batch reads 48.7 to 48.9 ms.
 
-## M2.6c (X6): handed back with its numbers
+## M2.6c: the batch preamble pool, built (`9700x/m26c/`)
 
-- **Reachable.** `syn_headers_200` is 6.00 ms against a 3.2 ms gate and a floor of about 1.1 ms.
-- **Matching is not the fault.** Over one 200-unit batch (`counters/`) the three headers record 6
-  times (the first two units) and replay 198 times. The cost a unit is replay (about 3.5 µs) plus
-  re-lowering the header's declarations (about 20 µs).
-- **What a restore must cover** (`counters/census-syn_api-preamble.txt`): 803 macros, 500
-  prototypes, 40 inline bodies, 180 record bodies, 364 typedefs and 540 enumerators. That is about
-  2,600 names spread across the engine's identifier-indexed arrays, plus 1,620 fields.
-- **The gate.** 3.2 ms leaves 10.5 µs a reuse, about 58 K cycles. An estimate, not a count:
-  assuming about ten identifier-indexed arrays at about 2,600 names, overwriting them and clearing
-  them again at the next reset is about 52 K scattered writes, at the gate's edge before the macros.
-- **Stop rule.** The safe form overwrites from a snapshot instead of keeping a journal, and its
-  restore must be timed alone before any hit logic. Neither was built or timed here. M2.6c goes back
-  open with these numbers, by choice and not by a tested stop condition.
+Re-claimed after the closing comment and built on buster `7ca99f619`, `7fcbb1c13`, `bea48b8e7` and
+`81e37c844`.
+
+- **The kernel gate first** (`9700x/m26c/gate-1-syn_headers_200.txt`). A prototype snapshot of what
+  `syn_api.h`'s preamble leaves, restored by overwrite: 82 ranges, 239,706 bytes. Reset plus restore
+  took 3.19 µs on the 9700X against the gate's 10.5 µs, and all 200 objects matched.
+- **What was built.** A batch keys each unit's leading block on its `#include` list, ignoring
+  comments and spacing, plus the unit's directory when an include is quoted and the configuration.
+  It compiles the block alone on the key's second sight, stores the state as records, and restores
+  them for every later unit with that key.
+  - **Reach on musl.** 1,144 of 1,336 units have a block, with 444 keys and 574 reuses on second
+    sight (`scripts/canon.py`). Keying on the exact bytes reached 474; adding leading `#define`s
+    reached 600 with 138 more keys.
+  - **The design and its refusals** are in `docs/commands/wavefront.md`.
+- **Faults the checks found before the numbers:**
+  1. Records and signatures are numbered from 1, so the capture missed the last of each. A restored
+     `ceil.c`, in a shuffled musl batch, called `fp_force_evall(long double)` through the signature
+     an earlier unit had left in that slot.
+     - How it was found: `scripts/pairdiff.sh` saw 8 objects differ from the pool-off batch.
+       `scripts/ddmin.py` reduced the prefix to three units: `__rem_pio2.c` and `__cosdf.c` (the
+       key's first sight and capture), then `x86_64/fma.c`.
+  2. The flat expansion path evaluates `__BASE_FILE__` without the hook the other path has, so a
+     block using it was captured. Its fixture caught it.
+  3. The capture copied every identifier-indexed array, reset, and diffed twice. That cost 14.7% of
+     a cold musl batch's user cycles, and made the batch 16% slower with the pool than without
+     (`time-first/`, `counters/musl-profiles-off-first-final.txt`). It now diffs once, against the
+     reset state computed from the predefine snapshot.
+- **Correctness** (`batch-vs-single.txt`, `check-final/`):
+  - Pooled batches in given, reverse and shuffled order write each unit's single-compile object:
+    1,336 of 1,336 musl units and 200 of 200 syn units, with `2e0e9f80` and `12c79b4b` from #4992
+    applied.
+  - Without them, `erff.c`, `sinl.c` and `tanl.c` differ from their single compiles in every order,
+    with or without the pool. `2e0e9f80` (label offsets left from an earlier tile or unit) makes them
+    agree. Its message says only a branch to a label that is never placed meets that leftover, so
+    these three well-formed units branch to such a label, which is a parsing gap of its own.
+  - `wf_gates` passes 9/9. That includes the ASan+UBSan batches of musl and Lua, which now run the
+    pool.
+  - Single-unit objects are unchanged (36 of 36), and `sqlite3.c` runs 2.1 K more instructions
+    (+0.002%).
+- **Timing** (`time-final/`). Whole batches in fresh processes, at three placements: the pre-pool
+  build, the pool build with `--no-preamble-pool`, and the pool build with the pool on. Medians of 31
+  rounds, in milliseconds:
+
+  | row | gate | pre-pool | pool off | pool on |
+  | --- | ---: | --- | --- | --- |
+  | `syn_headers_200`, one process | 3.2 | 6.024 / 5.970 / 5.927 | 6.021 / 5.968 / 5.917 | 2.226 / 2.223 / 2.218 |
+  | musl, one process | 35 | 49.39 / 49.62 / 49.66 | 48.98 / 49.35 / 49.18 | 48.70 / 48.91 / 48.84 |
+
+  - **`syn_headers_200` meets its gate**: 0.37 of the pre-pool time, from one capture and 198
+    restores (the first unit only adds the system include directories).
+  - **musl gains 1.4%** in a fresh process, against 28% in a warm in-process loop (26.0 to 18.7 ms
+    in `--bench-restore`). The cold run executes 13% fewer user instructions (589.9 M against
+    680.7 M) for only 3% fewer user cycles, and 4.8 M more kernel cycles
+    (`counters/musl-perfstat-final.txt`).
+  - Restores stream about 86 KB each from L3 or memory, so `memmove` doubles in the profile. Of the
+    most used entry's 86 KB, the predefined macros the reset already puts back (most of `macros`'
+    22 KB), a full copy of `arr_ht` (8 KB) and the bloom and conditional-header fields (6 KB) need
+    not be copied. That is the next step for musl.
 
 ## Files
 
