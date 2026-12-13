@@ -166,3 +166,33 @@ What it says:
   instructions per character.
 - The directive handler's own 2.27 M covers dispatch, define registration, `#ifdef` lookups and line scans. It
   mispredicts at 7.6 a visit.
+
+### L-skip, lean warps in today's shape: refuted (`skip-kernel/cand2_warp.inc`, `cand3_warp.inc`, `skipk2.c`)
+
+Both candidates find comment boundaries with masks that look behind:
+
+- an open is marked at its `*`, and a close or `//` at its second byte;
+- the previous block's last bytes are carried in, so no scalar lookahead loads are needed;
+- an open and a close that share a byte show up as adjacent events, and take the exact path;
+- a slow block is resolved by one pass over its events in order.
+
+Both match all 2,644 recorded ends. On the 9700X, 200 passes, per pass:
+
+| warp | cycles | instructions | mispredicts |
+|---|---|---|---|
+| today's | 1.04 M | 4.14 M | 1.7 to 2.1 K |
+| `cand2`: a separate find-`*/` loop inside comments | 1.43 M | 3.95 M | 11.6 to 12.0 K |
+| `cand3`: one branch-free path, state in registers | 1.05 M | 4.46 M | 1.2 K |
+
+**Why:**
+
+- **`cand2`.** Comments in skipped groups are short: 4,506 entries average two blocks each. Both the branch
+  into the comment loop and the loop's exit flip nearly every time.
+- **`cand3`.** The plain block compiles to about 95 instructions, as today's warp does. Shifting in the carries
+  and finding the last open and close over 128 bits cost what the lookahead loads cost.
+- **What is left.** About 40% of the instructions are in blocks with a `#`: 4,750 slow blocks and 8,316
+  directive checks.
+
+**Verdict.** This shape has reached its floor at about 0.29 cycles a byte alone. Reaching the 0.11 budget
+needs a different algorithm, such as one index of comment and directive positions shared with the main
+loop (lever L-cmt), not a tighter warp.
