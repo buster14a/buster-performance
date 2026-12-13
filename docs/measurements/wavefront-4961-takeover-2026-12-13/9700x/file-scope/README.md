@@ -32,9 +32,10 @@ These come to 152,714 file-scope tokens, 21.7% of the 702,361 expanded tokens.
 
 ## Where its time goes
 
-**By function.** `fsprof.sh` builds the stages driver with frame pointers, without PIE, and gives each sample the stage
-of its innermost stage entry. At a period of 100,003 it isn't throttled. The functions are from `profile/fs-k24u/`; the by-line data, from a build
-without PIE, is in `profile/fs-k24n/`:
+**By function.** `fsprof.sh` builds the stages driver with frame pointers and gives each sample the stage of its
+innermost stage entry. At a period of 100,003 it isn't throttled. The functions are from `profile/fs-k24u/`, built
+with PIE; addr2line can't place PIE addresses, so the by-line data in `profile/fs-k24n/` comes from a build without PIE,
+which the script now always makes:
 
 | function | share of FILE_SCOPE |
 |---|---|
@@ -77,7 +78,19 @@ bodies. A header then runs about 970 instructions of evicted code.
   qualifiers among the stars, before `,` or `)`. It gives the type and `last_ty_extra` the general path gives.
   FILE_SCOPE reads 2.337-2.391 M against 2.398-2.424 M off on one binary: -0.054 M, -2.2%, with 0.176 M fewer
   instructions. That is about a third of what the timers suggested; their own cost had inflated the general path.
-  Its qualification against `f8bbbd890` follows in a later commit.
+- **Its qualification** (`ptr-param/k25/`, against `f8bbbd890` at three placements): objects identical on 1,592 units,
+  batch equal to single in three orders, RAD's five unity builds at tile targets 4096 and 49152, `wf_gates` 9/9;
+  `sqlite3.c` 1.0006, 1.0020, 0.9950 and `shell.c` 1.0004, 1.0005, 0.9995 (paired cold time, within noise). But musl's
+  one-process batch was slower at every placement: 1.0042, 1.0024, 1.0052. That version refused unnamed parameters
+  after doing its work, so every unnamed prototype parameter paid both paths, and FUNC_BODY retired 77 K more
+  instructions (prototypes are kept lazily and parsed at their first call).
+- **The landed version** (buster `931c5d5a8`) takes an unnamed parameter with id 0, as the general path does. On one
+  binary with the path behind a knob (`ptr-param/arms.txt`): FILE_SCOPE 2.342-2.358 M against 2.371-2.388 M off
+  (-0.027 M, -1.1%), 0.169 M fewer instructions, FUNC_BODY 65 K fewer; musl's batch 0.16% faster with it on
+  (off/on 1.0016, quartiles 0.9998-1.0062) and Lua's within noise (0.9976, quartiles 0.9956-1.0007). Its own checks
+  (`ptr-param/k26/`): objects identical on 1,592 units against `f8bbbd890`, batch equal to single in three orders
+  (musl, syn), RAD 10 of 10, `wf_gates` 9/9. Its cold single-unit times weren't paired again: the change from the
+  version above only skips work on unnamed parameters.
 
 ## Where this leaves the gate
 
