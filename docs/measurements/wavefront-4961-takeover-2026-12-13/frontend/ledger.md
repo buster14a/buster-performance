@@ -36,7 +36,7 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 
 | lever | now | unit now | budget | unit budget | kernel alone | verdict | stop rule |
 |---|---|---|---|---|---|---|---|
-| L-skip: skipped groups (`wf_warp_inactive_if`) | ~1.5 M | 0.42 c/B over 3.6 MB | 0.4 M | 0.11 c/B | to build | open | kernel alone above 0.15 c/B on `sqlite3.c`'s skipped ranges: refuted |
+| L-skip: skipped groups (`wf_warp_inactive_if`) | ~1.5 M | 0.42 c/B over 3.6 MB | 0.4 M | 0.11 c/B | today's warp alone 0.29 c/B; event-at-a-time candidate 0.40 c/B | candidate refuted (mispredicts) | kernel alone above 0.15 c/B on `sqlite3.c`'s skipped ranges: refuted |
 | L-dir: directive visits (dispatch, `#if` evaluation, `defined`) | ~1.6 M | ~115 c a visit | 0.8 M | 60 c a visit | to build | open | kernel above 80 c a visit: refuted |
 | L-cmt: comments and other specials in the main loop | ~2.8 M | ~97 c a special iteration | 0.6 M | ~20 c | X1 (masks carried in the loop) refuted | open: a pass that finds comment and string ranges first, then the loop jumps them | pass above 0.1 c/B, or instructions rising |
 | L-tok: plain token path | ~1.3 M | 0.45 c/B | 1.3 M | hold | none | hold | none |
@@ -57,4 +57,22 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 
 ## Verdicts
 
-None yet.
+### L-skip, the event-at-a-time warp: refuted (`skip-kernel/`)
+
+- **The replay.** A dump of every `wf_warp_inactive_if` call of a `sqlite3.c` compile (`warp-dump.patch`) holds
+  2,644 calls over 3,596,262 skipped bytes, with each call's bytes, its end and its 58 `#elif` results.
+  `skipk.c` replays it through a kernel and checks every end against the recorded one. `gen_ref.py` turns
+  today's warp into a byte-only copy for the reference.
+- **The reference alone** (200 passes, warm in cache): 1.04 M cycles a pass, 0.29 cycles a byte, 4.14 M
+  instructions (147 per 128-byte block), 1.9 K mispredicts. In the pipeline the warp costs about 1.5 M;
+  the rest is cache misses on 2,644 runs that average 1.36 KB.
+- **The blocks** of 128 bytes in skipped groups: 47.6% hold neither `#` nor `/`, 33.9% hold `/` only and
+  18.4% a `#` (9,609 at line starts).
+- **The candidate** (`cand_warp.inc`): outside comments, an OR of the `#` and `/` masks; each event handled
+  alone; block comments jumped by a search for `*/`.
+  - It matches all 2,644 ends.
+  - It retires 1.87 M instructions a pass (−55%), but takes 15.2 K mispredicts against 1.9 K and costs 1.45 M
+    cycles (+40%).
+- **Why:** with events in about half of the blocks, a branch on a block's emptiness or on an event's kind
+  mispredicts at nearly the 2p(1−p) maximum. The reference updates comment state with mask arithmetic and
+  branches only on `#` (18%). A cheaper warp keeps that shape and cuts its instructions.
