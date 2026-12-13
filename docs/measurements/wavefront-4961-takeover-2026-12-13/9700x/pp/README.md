@@ -35,8 +35,8 @@ The event counters (`patches/ppc.patch`) add:
 - PP runs in 395 rounds, the stretches between directives that change macros, 1,653 tokens each on average.
 - The in-place phase covers 7,437 tokens before an expansion grows. The double-buffered phase 2 then takes 624,037
   tokens, and phase 3 copies 503,364 back.
-- Phase 2 meets 25,108 macros. 20,306 take a fast tag (single 11,095, `d1b` 5,386, empty function 1,944, flat object
-  1,646, empty 441) and 4,802 the slow stop.
+- Phase 2 meets 25,108 macros, 20,512 of them with a fast tag: single 11,095, `d1b` 5,386, empty function 1,944,
+  flat object 1,646, empty 441. The slow stop takes 4,802: the 4,596 without a tag and 206 whose tag didn't apply.
 - First use: 758 bodies parsed (32.7 KB), 301 `classify_func_d2` calls on 240 macros, 173 flattens on 112 macros
   (158 succeed) and 223 plain classifications.
 - `__LINE__`: 216 lookups count 6.98 MB of newlines, about one pass over the source.
