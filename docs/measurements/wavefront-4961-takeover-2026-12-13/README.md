@@ -179,12 +179,17 @@ instructions not up.
 - **The population.** Of the 28,849 special iterations on `sqlite3.c`, 12,724 have only comment
   boundaries, absorbed in their block. Another 4,584 have a comment that runs on past the block, and
   1,748 warp. The rest are strings, characters, `#` and a few divisions.
-- **The estimate.** A branch with no pattern, taken in a fraction p of N executions, mispredicts about
-  2·p·(1−p)·N times. That is 31.3 K now; with every comment-only block moved off it, p = 0.256 and the
-  count is 24.0 K.
-  - With the absorption loop's own tests, the saving is about 10 to 12 K, against 20 K.
-  - The masks cost about 1.26 M instructions over 63,113 iterations, against about 0.45 M removed, so
-    instructions would rise.
+- **Instructions decide it.** The absorption the change would remove is about 0.45 M instructions,
+  about 7 an iteration over 63,113 iterations. Two compares and their mask moves, the opener and
+  closer masks and the carried state cost about 20. Instructions would rise by about 0.8 M.
+- **Mispredicts fall short too.**
+  - A branch with no pattern, taken in a fraction p of N executions, mispredicts about 2·p·(1−p)·N
+    times: 31.3 K now, and 24.0 K with every comment-only block moved off it.
+  - Calibrated against the branch records, the model reads low. The test's share of the lexer's
+    flagged records (0.17 of 0.54) times `LEX`'s 133.5 K is about 42 K, so the saving at the test
+    scales to about 9 K.
+  - With the absorption loop's tests (lines 2384 and 2395, about 17 K together, roughly half in the
+    blocks moved), it is about 17 K against 20 K.
 - **Verdict.** It fails both halves of its gate, so it was not built. Like X1b and X1c, any per-block
   work in the lexer's loop costs more than the events it saves.
 
@@ -359,6 +364,17 @@ Re-claimed after the closing comment and built on buster `7ca99f619`, `7fcbb1c13
      a cold musl batch's user cycles, and made the batch 16% slower with the pool than without
      (`time-first/`, `counters/musl-profiles-off-first-final.txt`). It now diffs once, against the
      reset state computed from the predefine snapshot.
+- **Fixtures** (`fixtures-check.txt`). `tests/wavefront/preamble/check.sh` runs in `wf_gates`' `self`
+  gate. It asserts restored, captured and refused counts (8, 3, 5), compares pooled and plain batches
+  in three orders, and compares each unit alone with the production driver's pooled batch (0 of 27
+  differ).
+  - **The first `__LINE__` fixture was captured, not refused.** The header replay defines such a
+    macro lazily, so the flag is only set when a unit's body first uses it, which both paths then do
+    alike. All its units used the macro on one line, so they could not catch a carried-over line
+    either.
+  - **The refusal now fires twice:** for a header the replay recorder gives up on, which the capture
+    therefore parses fresh, and for a header that expands its own `__LINE__` macro at file scope. The
+    line units use different lines.
 - **Correctness** (`batch-vs-single.txt`, `check-final/`):
   - Pooled batches in given, reverse and shuffled order write each unit's single-compile object:
     1,336 of 1,336 musl units and 200 of 200 syn units, with `2e0e9f80` and `12c79b4b` from #4992
@@ -379,11 +395,15 @@ Re-claimed after the closing comment and built on buster `7ca99f619`, `7fcbb1c13
   | --- | ---: | --- | --- | --- |
   | `syn_headers_200`, one process | 3.2 | 6.024 / 5.970 / 5.927 | 6.021 / 5.968 / 5.917 | 2.226 / 2.223 / 2.218 |
   | musl, one process | 35 | 49.39 / 49.62 / 49.66 | 48.98 / 49.35 / 49.18 | 48.70 / 48.91 / 48.84 |
+  | c-testsuite, one process (`time-final-ctest-lua/`) | 4.36 | 3.389 / 3.392 / 3.408 | 3.396 / 3.392 / 3.381 | 3.170 / 3.181 / 3.186 |
+  | Lua, one process (no blocks: the control) | 14.9 | 11.735 / 11.776 / 11.769 | 11.710 / 11.736 / 11.708 | 11.724 / 11.732 / 11.684 |
 
   - **`syn_headers_200` meets its gate**: 0.37 of the pre-pool time, from one capture and 198
     restores (the first unit only adds the system include directories).
-  - **musl gains 1.4%** in a fresh process, against 28% in a warm in-process loop (26.0 to 18.7 ms
-    in `--bench-restore`). The cold run executes 13% fewer user instructions (589.9 M against
+  - **c-testsuite gains 6.5%**, from 2 captures and 53 restores; 158 of its 220 units have no
+    block. Lua has no blocks and does not move.
+  - **musl gains 0.6 to 0.9%**, the same binary on against off; it is 1.4% against the pre-pool
+    build. A warm in-process loop gains 28% (26.0 to 18.7 ms in `--bench-restore`). The cold run executes 13% fewer user instructions (589.9 M against
     680.7 M) for only 3% fewer user cycles, and 4.8 M more kernel cycles
     (`counters/musl-perfstat-final.txt`).
   - Restores stream about 86 KB each from L3 or memory, so `memmove` doubles in the profile. Of the

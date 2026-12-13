@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: pair-batch.sh RAWFILE REPS SET ARM...  ARM = LABEL=BINARY or LABEL=BINARY,FLAG  (SET = syn or musl)
+# usage: pair-batch.sh RAWFILE REPS SET ARM...  ARM = LABEL=BINARY or LABEL=BINARY,FLAG  (SET = syn, musl, ctest or lua)
 # Times whole batches (one process each), interleaved, with every binary copied fresh.
 set -euo pipefail
 D=$HOME/buster-fast-bench/wf-4961-claude
@@ -8,6 +8,12 @@ raw="$1"; reps="$2"; set_="$3"; shift 3
 if [ "$set_" = musl ]; then
   FL=(-c -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 "-I$M/arch/x86_64" "-I$M/arch/generic" "-I$C/musl-generated/obj/src/internal" "-I$M/src/include" "-I$M/src/internal" "-I$C/musl-generated/obj/include" "-I$M/include")
   mapfile -t FILES < "$D/musl.files"
+elif [ "$set_" = ctest ]; then
+  FL=(-c -w)
+  mapfile -t FILES < <(ls "$HOME"/buster-fast-bench/wf-c-testsuite/tests/single-exec/*.c)
+elif [ "$set_" = lua ]; then
+  FL=(-c -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX)
+  mapfile -t FILES < <(ls "$HOME"/buster-fast-bench/wf-m1/corpora/lua-5.4.8/src/*.c | grep -v luac.c)
 else
   SY=$HOME/buster-fast-bench/wf-vs-tape-agy/synth/syn_headers_200
   FL=(-c -w "-I$SY/inc")
