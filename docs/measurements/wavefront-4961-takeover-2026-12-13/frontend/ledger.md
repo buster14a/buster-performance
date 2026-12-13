@@ -258,5 +258,12 @@ lookups of macro names.
 - **The result.** It saves 183 K instructions, 30 to 50 K user cycles and about 0.03 ms of task-clock a process. An
   empty compile goes from 0.26 to 0.23 ms; `sqlite3.c`'s object is identical.
 - **Where it matters.** About 0.1% of a `sqlite3.c` compile, but a few percent of a small unit compiled in its own
-  process. It changes the documented build line, `wf_gates`' build gate and the bench scripts, so it is left as
-  a ready item.
+  process.
+- **Landed** as buster `fa6b6f7b5`: no-op wrappers in `wf_cc.c`, and the flags in the guide's build lines and
+  `wf_gates`' build gate. Receipts are in `../9700x/frame-registration/`.
+  - Objects are identical for all 1,592 units.
+  - Paired cold `sqlite3.c`, 31 rounds, gives median ratios of 0.9968, 0.9947 and 0.9951 at three placements.
+  - Compiled one process per unit, c-testsuite's 220 units go from 43.18 to 41.62 ms and 500 empty units from
+    45.38 to 41.02 ms.
+  - `perf stat` on `sqlite3.c` (15 runs, three rounds): task-clock goes from 10.32–10.43 to 10.28–10.30 ms, with 5
+    fewer page faults.
