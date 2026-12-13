@@ -247,3 +247,16 @@ stored macro whose body is a plain integer uses the value it already carries (`B
 By the keep rules it is reverted; the patch and its oracle (`mkoracle.py`, `oracle-run.sh`) stay here. What
 remains of `#if` is the simple evaluator itself: about 520 cycles and 1,270 instructions a line, about half of it
 lookups of macro names.
+
+### Side finding: start-up frame registration (measured, not a front-end stage)
+
+- **The cost.** In every process of the static driver, crtbegin's `frame_dummy` registers `.eh_frame`, and libgcc
+  then classifies every FDE: `register_pc_range_for_object` → `classify_object_over_fdes`, about 1,600 FDEs, most of
+  them libc's.
+- **The fix tested.** Linking with `-Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info` and no-op
+  wrappers. The compiler never unwinds, and an unwinder would still find FDEs through `.eh_frame_hdr`.
+- **The result.** It saves 183 K instructions, 30 to 50 K user cycles and about 0.03 ms of task-clock a process. An
+  empty compile goes from 0.26 to 0.23 ms; `sqlite3.c`'s object is identical.
+- **Where it matters.** About 0.1% of a `sqlite3.c` compile, but a few percent of a small unit compiled in its own
+  process. It changes the documented build line, `wf_gates`' build gate and the bench scripts, so it is left as
+  a ready item.
