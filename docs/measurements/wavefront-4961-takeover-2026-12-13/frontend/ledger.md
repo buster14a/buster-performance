@@ -312,3 +312,20 @@ Branch records (`perf record -b`, 40 compiles), by the mispredicted branch's sou
   phase took 18% off `#if` alone.
 - **The conclusion.** The index can pay only if directive handling also drops by about half, in addition to the main
   loop's specials and the warp moving onto the index. Whether to fund that phase is the owner's call.
+
+### After the owner's direction: throughput first
+
+The owner asked to focus on throughput rather than on added correctness work.
+
+- **Re-landed: the `#if` hybrid** (buster `e5cdfa78c`). Objects are identical for all 1,592 units and `wf_gates` is
+  9/9. `LEX` goes from 9.75 to 9.46 M cycles, with 6 K fewer mispredicts.
+- **Refuted, reverted.**
+
+  | change | result |
+  |---|---|
+  | `PP`: prefetch the table entries of the next two macro stops in a 64-token window (27,209 stops a compile) | `PP` 6.85 → 6.98–7.00 M, +0.36 M instructions, +6.5 K mispredicts from the new branches. The stops are not bound by lookup latency. |
+  | `LEX`: the blank-line and indent runs after a directive from one 64-byte mask scan instead of byte loops | 3.6 to 4.3 K fewer mispredicts but +0.19 M instructions; `LEX` +0.02 to +0.12 M |
+- **Where `FUNC_BODY` (27 M, 475 K mispredicts) mispredicts most** (branch records, `wf_lower_function_body_fast` and
+  the expression code): the statement dispatch (`c_wavefront_lower.c:10627`, identifier statements; `:10869`,
+  `if`/`while`) and the expression parser's identifier test (`:5558`). These are dispatch decisions with no cheap
+  branch-free form.
