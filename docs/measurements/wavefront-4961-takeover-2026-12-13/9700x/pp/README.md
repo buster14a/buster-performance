@@ -80,7 +80,8 @@ An IBS run of 20 compiles (`profile/ibs-pp.txt`) sampled only 117 mispredicts in
 
 Both cuts were tried behind runtime knobs on one binary, with arms interleaved (`scripts/stgarms2.sh`):
 
-- **Looking ahead** (`patches/pla.patch`, `arms/arms-pla.txt`). While handling one stop, load the next stop's macro id
+- **Looking ahead** (`patches/pla.patch`, `arms/arms-pla.txt`). This repeated a refuted entry in
+  `../../frontend/ledger.md` (the next two stops' table entries prefetched: `PP` 6.85 → 6.98–7.00 M); I missed it. While handling one stop, load the next stop's macro id
   and prefetch its fast entry: the next stop in the same 64-token block, and in the second arm also in the next block.
   PP read 6.79–6.85 M against 6.77 M off, with 0.2 M more instructions and 3 K more mispredicts. Refuted: phase 2's
   per-stop time isn't latency a prefetch can hide.

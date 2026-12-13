@@ -342,3 +342,20 @@ The owner asked to focus on throughput rather than on added correctness work.
     link line, reads 1.0021 on musl's 1,336-unit batch, with objects identical.
   - An earlier 0.991 came from binaries built with different flags.
 - **The rest of the misses** are mostly first sightings of an identifier, which no cache size removes.
+
+### L-dir, the directive handler at `931c5d5a8`: refuted for incremental work (`directives-2/`)
+
+The owner chose the handler after the PP profile. At the head it is unchanged: 2.25 M cycles, 4.36 M instructions and
+48.8 K mispredicts over 6,522 calls, after the switch correction.
+
+- **The tail and the dispatch are at their entropy floor.** Given the directive's kind and the blank lines after
+  it, the "directive follows" and blank-line tests keep about 6.8 K misses. The dispatch keeps about 6.9 K given the
+  previous kind (2.07 bits). That is about 13.6 K of the 48.8 K.
+- **Registration is a cache miss on a new name's T1 slot.** 89% of defines are a name's first sighting. Probe
+  chains are short: 1.26 sets a call, no growth. A first integer registration costs 80 ticks against 42 when
+  repeated, so a leaner one tops out at about 0.15 M, and about 0.3 M over all defines.
+- **The tail as one mask step, again.** The same result as the earlier entry above: fewer mispredicts, but `LEX`
+  +0.05 to +0.27 M. I had missed that entry.
+- **Verdict.** The incremental levers add up to about 0.3–0.5 M, far from the 80-cycles-a-visit stop rule against 345
+  now. What is left is the shared index, which is the owner's call.
+
