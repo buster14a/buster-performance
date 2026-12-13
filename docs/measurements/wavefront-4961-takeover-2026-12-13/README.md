@@ -154,13 +154,17 @@ Commit `b8ec3d14a`.
   - 63,113 loop iterations, 28,849 of them with a special byte.
   - Comments: 7,666 absorbed in their block, 7,445 now absorbed across into the next, and 6,332
     still through the warp (1.9 MB, 301 bytes on average).
-- **Stages** (`9700x/x4/stages-x1a.txt`). `LEX` falls from 9.697 to 9.562 M cycles and from 21.65
-  to 21.50 M instructions.
+- **Stages** (`9700x/x4/stages-x1a.txt`). `LEX` reads 9.562 M cycles against 9.697 M, and 21.50 M
+  instructions against 21.65 M. Between the two runs, stages that X1a does not touch moved by as
+  much: `PP` +0.18 M and `FUNC_BODY` −0.13 M. So the cycle difference is unresolved. The evidence
+  is 0.148 M fewer instructions and 7,445 fewer warp trips.
 - **Timing** (`9700x/x4/pair-x1a.raw`, three placements each, 31 rounds, objects identical): the
   head reads 10.642, 10.663 and 10.608 ms, X1a 10.656, 10.624 and 10.537 ms. That is inside the
   placement spread, so the counters decide: kept.
-- **What it says about the rest of `LEX`.** Each comment moved off the warp saved about 18 cycles,
-  so warp trips are not where the lexer's time goes. On the raw file an iteration costs about 73
+- **What it says about the rest of `LEX`.** Moving 7,445 comments off the warp left cycles within
+  the noise of untouched stages, so warp trips are not where the lexer's time goes. `LEX` takes
+  7 K mispredicts on `sqlite3.i` and 135 K on the raw file, roughly two per iteration with a special
+  byte. On the raw file an iteration costs about 73
   cycles against about 28 on preprocessed text. The 28,849 iterations with a special byte carry
   about 98 cycles each beyond a plain one, about 2.8 M in all. That special path, the skip loop
   (about 2.0 M) and directive handling with `#if` evaluation (about 2.5 M) are what is left of the
@@ -221,9 +225,55 @@ X1a against `20e433ba`, objects of `sqlite3.c`, `shell.c` and Lua's 33 units:
 
 - **Gates.** `wf_gates` passes 9/9 at `b8ec3d14a`.
 
+## Mispredicts by source line (`9700x/x4/x1a-bm-lines.txt`, `scripts/proflines2.sh`)
+
+`branch-misses:u` over 40 compiles of `sqlite3.c` with the debug driver, in the two body functions
+and the lexer core:
+
+- **Unattributed.** The largest buckets have no source line: `wf_lower_expr_complex` 2.1%,
+  `wf_lower_function_body_fast` 1.3% and `wf_lex_tile_core` 1.1% of all mispredicts.
+- **Two dispatch chains** in `wf_lower_function_body_fast` hold about 4% together:
+  - lines 10467 to 10494: the statement's first token as an identifier, and a label's `:`;
+  - lines 10692 to 10730: `if` and `while` and their neighbours.
+- **The member cache's hit test** (`c_wavefront_lower.c:654-656`) and the expression loop's kind
+  dispatch (lines 5408 to 5414) follow, each under 1%.
+
+The body's mispredicts are spread over kind dispatch. No branch is a single target.
+
+## Final numbers (`9700x/final/pair-m0-final.raw`)
+
+M0 against the final head (`b8ec3d14a`), three placements each, plus the handoff's M0 binary, in one
+interleaved run of 31 rounds:
+
+| | pad 0 | pad 1,040 | pad 2,096 |
+| --- | ---: | ---: | ---: |
+| M0, rebuilt | 11.652 ms | 11.689 ms | 11.634 ms |
+| final head | 10.773 ms | 10.905 ms | 10.758 ms |
+| ratio, per round | 0.924 | 0.933 | 0.925 |
+
+The handoff's M0 binary reads 11.354 ms in the same run. The final head is therefore 0.92 to 0.95
+of M0: cold `sqlite3.c` at 0.88 GB/s.
+
+## M2.6c (X6): handed back with its numbers
+
+- **Reachable.** `syn_headers_200` is 6.00 ms against a 3.2 ms gate and a floor of about 1.1 ms.
+- **Matching is not the fault.** Over one 200-unit batch (`counters/`) the three headers record 6
+  times (the first two units) and replay 198 times. The cost a unit is replay (about 3.5 µs) plus
+  re-lowering the header's declarations (about 20 µs).
+- **What a restore must cover** (`counters/census-syn_api-preamble.txt`): 803 macros, 500
+  prototypes, 40 inline bodies, 180 record bodies, 364 typedefs and 540 enumerators. That is about
+  2,600 names spread across the engine's identifier-indexed arrays, plus 1,620 fields.
+- **The gate.** 3.2 ms leaves 10.5 µs a reuse, about 58 K cycles. Overwriting about ten
+  identifier-indexed arrays at about 2,600 names, then clearing them again at the next reset, is
+  about 52 K scattered writes. That is at the gate's edge before the macros.
+- **Stop rule.** The safe form overwrites from a snapshot instead of keeping a journal, and its
+  restore must be timed alone before any hit logic. Neither was built here; M2.6c goes back open
+  with these numbers.
+
 ## Files
 
-- `counters/`: the event counters' diffs and their counts on `sqlite3.c`.
+- `counters/`: the event counters' diffs and their counts on `sqlite3.c` and on the header batch,
+  and the census of `syn_api.h`'s preamble.
 - `scripts/`: the builds, the lock wrapper, the paired timer, the object comparison, the profile
   probe and its training set, the symbol profile.
 - `9700x/`: the raw paired samples, the stage counters, the symbol and line profiles
