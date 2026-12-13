@@ -460,12 +460,61 @@ Stage counters on `sqlite3.c` (`stages-final.txt`, five iterations, non-multiple
   - The front end is about half front-end-bound by its own counters: `LEX` loses 32.8 M dispatch
     slots, about 4.1 M of its 9.6 M cycles.
 
+## Literals and conditionals: four miscompiles (`9700x/fixes/`)
+
+Found while tracing why musl's `erff.c`, `sinl.c` and `tanl.c` compiled to different objects alone
+and in a batch. buster commits `478915f16` and `266cef2d1`, merged with `wavefront-engine` (which
+gained [#4995](https://github.com/buster14a/buster/pull/4995)'s fix of the same literal bug in
+parallel) as `8fd019cd0`.
+
+- **The bugs**, at `3d04d8c2e` and at `wavefront-engine`'s `111f48d5`:
+  - A signed exponent without a `.` (`1e-3f`, `0x1p-120L`, `12e-3f`) lexes as `1e` `-` `3f`, which
+    intern joins. Intern parses numbers by length bucket, so the join missed digits a shorter bucket
+    had parsed, a later parse of the absorbed digits made them a stray pp-number, and the join's
+    holes were compacted only when a `1.5`-style literal was in the tile too. In `erff.c` a
+    conditional lost its false arm, and its never-placed label read an earlier unit's offset.
+  - A lexing round could end inside a literal: the rewind of up to four trailing number pieces
+    counted the operator after `1.5e-3f`, and stopped at the word in `1.e-3`.
+  - A conditional's arms took no usual arithmetic conversions: `c ? int : long` zero-extended,
+    `c ? float : double` returned float bits. Long double arms crashed, and GNU `a ?: b` jumped to
+    a label it never placed. #4995 moved long double arms to the address path; the scalar
+    conversions and `a ?: b` are this branch's.
+- **Fixtures** (`tests/wavefront/values/`, in `wf_gates`' self gate): literals, a unit with no macro
+  and no fraction literal, 40 conditionals, and literals at every column at tile targets 16 to 80.
+  `3d04d8c2e` fails 4 of 4 units and 56 of 65 tile targets; `wavefront-engine` with #4995 fails
+  `literals.c`, `cond.c` and 57 of 65 targets; the merge passes.
+- **Gates:** 9/9 at `266cef2d1` (`fix-gates.txt`) and at `8fd019cd0` (`m2-gates.txt`).
+- **Objects against `3d04d8c2e`** (`fixcmp.txt`, one process a unit): `sqlite3.c` and `shell.c`
+  differ, 7 of 34 Lua units, 0 of 220 c-testsuite units, 53 of 1,336 musl units. A traced build
+  (`scripts/trace-paths.patch`, `scripts/trace-units.sh`) logs each new path; every changed unit hit
+  one (`fix-trace.txt`): integer arms widened to 64 bits in `sqlite3.c` (17 sites), Lua, musl's
+  stdio and regex; long double arms in 19 musl units; the literal paths in musl's math units.
+- **Objects against `wavefront-engine` with #4995** (`fixcmp-we-m2.txt`): `sqlite3.c`, `shell.c`,
+  7 Lua units and 21 musl units differ, the integer-arm units above.
+- **musl run** (`scripts/muslrun2.sh`; `musl-head-fix/`, `musl-we-merge/`): 16 math functions, each
+  in its own process on seven inputs, against clang -O0's musl objects. `3d04d8c2e` crashed in all 9
+  long double functions and got 4 float ones wrong. The fix matched in `fmaxl`, `fminl`, `fdiml`,
+  `modfl` and all 7 float ones, and still crashed in long double arithmetic (`truncl`, `atan2l`,
+  `atanl`, `asinhl`, `atanhl`), which #4995 fixed. At the merge 13 of 16 match; `atan2l`, `atanl`
+  and `asinhl` differ in 5, 5 and 1 of 7 lines, the same as with #4995 alone (`L` literals keep
+  only double precision).
+- **Batch equals alone:** musl 0 of 1,336 in given, reverse and shuffled order, at the fix without
+  [#4992](https://github.com/buster14a/buster/pull/4992)'s `2e0e9f80` and at the merge
+  (`m2-bvs.txt`); `syn_headers_200` 0 of 200.
+- **Cost** (`fix-time/`, `wf_bench --pair`):
+  - against `3d04d8c2e`: `sqlite3.c` per-round ratio 1.0018 (quartiles 0.9954 to 1.0104),
+    `instructions:u` +53K (+0.05%); musl's batch per-round medians 1.0050, 1.0017 and 1.0011 at
+    three placements, `instructions:u` +0.03%;
+  - against `wavefront-engine`: `sqlite3.c` 0.9977 (0.9947 to 1.0075). musl's batch reads 0.9758,
+    but that includes the smaller preamble records, which only this branch has.
+
 ## Files
 
 - `counters/`: the event counters' diffs and their counts on `sqlite3.c` and on the header batch,
   and the census of `syn_api.h`'s preamble.
 - `scripts/`: the builds, the lock wrapper, the paired timer, the object comparison, the profile
-  probe and its training set, the symbol profile.
+  probe and its training set, the symbol profile, and the literal and conditional checks
+  (`fixcmp.sh`, `trace-units.sh` with `trace-paths.patch`, `muslrun2.sh`).
 - `9700x/`: the raw paired samples, the stage counters, the symbol and line profiles
   (mispredicts by symbol in `x4/h4-bm-sym.txt`; the lexer by source line in
   `x4/h4-lex-lines.txt`), the M2 rows, the batch profiles, the checks, and the hot symbols'
