@@ -189,9 +189,16 @@ Commit `b8ec3d14a`.
 - **Result** (`stages3-x1a.txt` against `stages3-x1c.txt`). Objects were identical. Branches fell
   by 59 K and instructions rose by 0.27 M; mispredicts stayed at 133.5 K against 133.6 K, so that
   branch was predicted. Reverted.
-- **What is left.** Locating the lexer's mispredicts needs precise sampling (IBS op sampling) rather
-  than skid-prone event sampling. The special-byte branch is taken in 28,849 of 63,113 iterations,
-  and it is the lead candidate.
+- **What is left, from branch records** (`9700x/x4/x1a-lbr-misp.txt`, `scripts/lbrmisp.sh`). Zen 5's
+  branch records carry a mispredict flag and the branch's own address, so they have no skid.
+  - **The lexer's top source** is its special-byte test, `if (hi_mask != 0u)` at
+    `c_wavefront_lex.c:2373`. It is taken in 28,849 of 63,113 iterations.
+  - **Next in the lexer:** whether an absorbed comment closes in its block (2395), and the directive
+    chain's `#` test (1842).
+  - **In the body:** the statement dispatch at `c_wavefront_lower.c:10480` and `:10722`, and the
+    expression loop's kind test (5411).
+  - **No branch dominates.** The largest is about a ninth of the mispredicts in these three
+    functions; even removing it outright would be worth about 0.3 M cycles.
 
 ### X2: names in the lexer (refuted as written)
 
