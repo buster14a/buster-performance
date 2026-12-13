@@ -261,7 +261,34 @@ interleaved run of 31 rounds:
 | ratio, per round | 0.924 | 0.933 | 0.925 |
 
 The handoff's M0 binary reads 11.354 ms in the same run. The final head is therefore 0.92 to 0.95
-of M0: cold `sqlite3.c` at 0.88 GB/s.
+of M0.
+
+- **Absolute times depend on the run's neighbours.** Timed alone (next table) the same binary reads
+  10.43 to 10.54 ms, 0.90 to 0.91 GB/s. Next to near-identical builds it read 10.61 to 10.66 ms, and
+  next to M0 builds 10.76 to 10.91 ms.
+- **The ratios are stable:** against M0 they are 0.91 to 0.93 in either setting.
+
+## The M2 rows at the final head (`9700x/m2-final/`)
+
+`scripts/m2table.sh`, one hold per build. The final head (`b8ec3d14a`) at three placements, and M0
+rebuilt, pad 0, as the like-for-like reference. Milliseconds:
+
+| row | gate | M0 | final, pad 0 | pad 1,040 | pad 2,096 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` cold | | 11.482 | 10.536 | 10.430 | 10.431 |
+| `syn_macros_heavy` | 42 | 55.41 | 31.03 | 30.39 | 31.11 |
+| `raddbg-assets.c` | 1.04 | 1.811 | 0.678 | 0.663 | 0.666 |
+| 500 empty units, a process each | 66.8 | 78.57 | 46.39 | 46.32 | 47.01 |
+| c-testsuite, a process each | 50.6 | 56.29 | 44.43 | 44.21 | 44.78 |
+| Lua, a process each | 37.4 | 34.86 | 34.14 | 34.11 | 34.21 |
+| musl's 1,336 units, a process each | 520 | 546.6 | 413.9 | 415.2 | 418.5 |
+| c-testsuite, one process | 4.36 | 4.742 | 3.362 | 3.354 | 3.353 |
+| Lua, one process | 14.9 | 13.43 | 11.75 | 11.77 | 11.76 |
+| musl, one process | 35 | 66.27 | 48.83 | 48.85 | 48.93 |
+| `syn_headers_200`, one process | 3.2 | 17.43 | 6.018 | 5.954 | 5.976 |
+
+Every row met its gate except musl's batch and `syn_headers_200`. Lua's per-process row was already
+under its gate at M0.
 
 ## M2.6c (X6): handed back with its numbers
 
@@ -272,12 +299,12 @@ of M0: cold `sqlite3.c` at 0.88 GB/s.
 - **What a restore must cover** (`counters/census-syn_api-preamble.txt`): 803 macros, 500
   prototypes, 40 inline bodies, 180 record bodies, 364 typedefs and 540 enumerators. That is about
   2,600 names spread across the engine's identifier-indexed arrays, plus 1,620 fields.
-- **The gate.** 3.2 ms leaves 10.5 µs a reuse, about 58 K cycles. Overwriting about ten
-  identifier-indexed arrays at about 2,600 names, then clearing them again at the next reset, is
-  about 52 K scattered writes. That is at the gate's edge before the macros.
+- **The gate.** 3.2 ms leaves 10.5 µs a reuse, about 58 K cycles. An estimate, not a count:
+  assuming about ten identifier-indexed arrays at about 2,600 names, overwriting them and clearing
+  them again at the next reset is about 52 K scattered writes, at the gate's edge before the macros.
 - **Stop rule.** The safe form overwrites from a snapshot instead of keeping a journal, and its
-  restore must be timed alone before any hit logic. Neither was built here; M2.6c goes back open
-  with these numbers.
+  restore must be timed alone before any hit logic. Neither was built or timed here. M2.6c goes back
+  open with these numbers, by choice and not by a tested stop condition.
 
 ## Files
 
