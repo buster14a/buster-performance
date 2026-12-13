@@ -170,6 +170,15 @@ Commit `b8ec3d14a`.
   (about 2.0 M) and directive handling with `#if` evaluation (about 2.5 M) are what is left of the
   8.5 M of events.
 
+### X1b: strings absorbed as one token in the vector emission (refuted, reverted)
+
+- **What was tried.** A string that closes in its block, with no backslash or newline inside and no
+  prefix before it, was masked like a comment and emitted as one `WF_TOK_STR` token in the same
+  vector pass. The aim was to save the loop's restart after each string.
+- **Result** (`9700x/x4/stages2-x1a.txt` against `stages2-x1b.txt`). Objects were identical.
+  `LEX` instructions rose from 21.50 to 22.53 M and branches from 3.10 to 3.18 M, while mispredicts
+  went from 133.7 K to 132.8 K. Cycles moved within the noise of the untouched stages. Reverted.
+
 ### X2: names in the lexer (refuted as written)
 
 From the symbol profile of cold compiles:
