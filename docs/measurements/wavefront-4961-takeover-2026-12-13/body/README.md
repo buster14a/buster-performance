@@ -128,3 +128,90 @@ The identifier arm splits further:
   about 0.76 mispredicts a statement (565 samples, 56.5 K a compile). An estimate for a single indirect jump,
   predicted no better than the likeliest successor: it would mispredict about 60% of the time and save about 10 to
   15 K of those.
+
+### What the front-end split rules out
+
+- **Size flags.** The `-Os` probe (`stages/st-bd0-Os-*.txt`) leaves `FUNC_BODY` at 46.90 M instructions, against
+  46.99 M at `-O3`. Its decoder share stays at 31%: the always-inline lowering code does not shrink under the flag.
+  The profile-guided build (X4, in the takeover record) cut the stage's op-cache misses by only 2%. Neither size
+  flags nor block order fix the footprint.
+- **Resteers.** `bp_l2_btb_correct` is 213–315 K a compile and `bp_de_redirect` 17–24 K. At a few cycles each, they
+  are a small part.
+- **Placement noise.** Code placement alone moves `FUNC_BODY` by 0.3 M cycles and 10 K mispredicts at the same
+  instructions (`stages/st-bd0-O3-p*.txt`). A change worth less than that is decided on instructions and
+  mispredicts, not cycles.
+- **Interference from the other stages is real but bounded.** With clang's preprocessed `sqlite3.i` as input,
+  `LEX` and `PP` nearly vanish (`stages/st-bd0-i.txt`).
+  - `FUNC_BODY` then reads 25.73 M cycles and 446 K mispredicts at the same 47.01 M instructions.
+  - Its op-cache miss rate stays at 37.8%.
+  - So the other stages' code costs `FUNC_BODY` about 1.4 M cycles, mostly in predictor state. The op-cache
+    misses are the stage's own.
+
+## Step 2: the mispredict sites
+
+**2b, the `)` search** (`rparen-2b.patch`, `stages/st-bd1-*.txt`). This was one masked 64-byte compare of the paren
+depths, ANDed with the `)` bits, in place of the candidate loop. Objects were identical on all 1,592 units.
+
+| pad | cycles, head → 2b | mispredicts, head → 2b |
+|---|---|---|
+| 0 | 27.265 → 27.361 M | 484.4 → 468.8 K |
+| 1,040 | 27.081 → 26.978 M | 474.9 → 475.8 K |
+| 2,096 | 26.961 → 26.916 M | 478.2 → 472.9 K |
+
+Mispredicts fell 6.7 K on average and instructions rose 71 K. Cycles fell 0.017 M on average, inside the
+placement noise, so 2b was **reverted**.
+
+**2a, the statement switch: not built.** The census bounds it at 10–15 K mispredicts, about 0.2 M cycles, below
+the 0.3 M stop rule.
+
+**The stop rule is met.** 2a to 2c together are capped near 0.3–0.5 M of the stage's 27 M, because each top site
+is a split between two large arms and costs its entropy in any form.
+
+## The tile size: kept, default 24,576 → 49,152 expanded tokens
+
+Each tile runs `LEX`/`INTERN`/`PP` before the lowering stages. Fewer, larger tiles mean fewer switches, at the cost
+of a larger working set. The engine must emit identical objects at every tile target, and `wf_gates`' `tile` gate
+checks 4,096, 24,576 and 49,152.
+
+**Warm, by tile target** (`stages/st-bd0-t*.txt`, `sqlite3.c`, cycles for the whole compile):
+
+| tile target | 12,288 | 24,576 | 49,152 | 98,304 | 196,608 |
+|---|---|---|---|---|---|
+| cycles | 52.13 M | 51.72 M | 51.34 M | 51.29 M | 51.07 M |
+
+**Cold, same binary, the flag set at run time** (so code placement is the same in every arm). The ratios are
+medians of the per-round ratio to the default arm in the same run.
+
+| unit | 49,152 | later tiles 98,304, first 24,576 (measurement knob, `scripts/tilegrow.patch`) |
+|---|---|---|
+| `sqlite3.c`, pad 0 | 0.9828, 0.9843, 0.9917, 0.9921, 0.9875, 0.9943 | 0.9887, 0.9945, 0.9943 |
+| `sqlite3.c`, pad 1,040 | 0.9919, 0.9919 | 0.9875 |
+| `sqlite3.c`, pad 2,096 | 0.9881, 0.9828 | 0.9883 |
+| `shell.c` | 0.9916 | 0.9924 |
+| RAD `raddbg_main.c` | 0.9952 | 1.0030 |
+| `syn_macros_heavy.c` | 1.0015, 1.0019 | 1.0059, 1.0055 |
+| Lua, one process (33 units) | 1.0081, 1.0045, 1.0021, 1.0024, 1.0035 | 1.0000, 1.0001 |
+| musl, one process (1,336 units) | 0.9987 | unchanged by construction |
+| c-testsuite, one process | 0.9992 | unchanged by construction |
+
+**Reading the table.**
+
+- In the Lua run with duplicate arms, a second default arm read 0.9965, so batch noise is about ±0.35%.
+- The pool is not involved: its report shows `no_block=33` for Lua at both targets.
+- Growing only the later tiles, at 49,152 (`pair-grow2.raw`, `pair-pol-*.raw`), gave 1.0009, 0.9898 and 0.9980.
+
+**Verdict: 49,152.** Over the three placements it gives:
+
+- `sqlite3.c` 1.2% faster on average, `shell.c` 0.8% and `raddbg_main.c` 0.5%;
+- Lua's one-process batch 0.3 to 0.6% slower;
+- musl and c-testsuite unchanged.
+
+The grow policy spares Lua but costs RAD and the macro-heavy file.
+
+**Checks on the change** (buster `c_wavefront.c`):
+
+- objects identical on all 1,592 units (`tile/fixcmp-bd2.txt`);
+- `wf_gates` all pass (`tile/bd2-gates.txt`).
+
+**Across binaries.** The changed binary against head at three placements (`tile/pair-bd2.raw`, where the arms'
+code placement differs) reads 1.0027, 0.9953 and 0.9835, a mean of 0.994.
