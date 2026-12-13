@@ -86,3 +86,52 @@ Unit costs are in-pipeline. Budgets sum to about 3.7 M against the 4.0 M gate; n
 - **What it means.** The warp's in-pipeline excess over the kernel alone (about 0.46 M) is not memory latency.
   The replay repeats identical data 200 times, so the predictor learns it there: the harness's mispredict
   counts are a lower bound, not a forecast.
+
+## Directive cost by kind (`directives/`, measured 2026-12-13 at `37bbb96bf`)
+
+- **The method.** A timing copy of the lexer (`directive-timing.patch`) takes `rdtsc` around each directive, with
+  the warp's own time taken out. Five cold `sqlite3.c` compiles on the 9700X, pinned to core 2.
+  - One TSC tick is 1.461 core cycles: 2.000 G `cycles:u` over 1.369 G ticks on a chain of dependent adds.
+  - The counts match the census: 1,647 `if`, 3,008 `ifdef` and `ifndef`, 5,380 `define`, 333 `include`,
+    229 `undef`.
+- **The whole lexer**, in cycles per compile:
+  - the main loop's own time is 4.33 M;
+  - directives cost 6.06 M, including include system calls, with the warp taken out;
+  - the warp costs 1.56 M over 2,644 calls.
+
+| kind | visits | cycles each | total | note |
+|---|---|---|---|---|
+| `#include` | 333 | 5,730 | 1.91 M | wall time with system calls: 171 first includes take 1.70 M, 162 repeats 0.21 M |
+| `#if` | 1,647 | ~880 | 1.45 M | 1,350 simple at ~420 plus ~65 dispatch; 280 fall back to the general evaluator at ~2,600 |
+| `#define` with an integer | 2,739 | ~210 | 0.57 M | the call that registers it: 117 the first time, 61 when repeated |
+| `#define` with a body | 2,029 | ~270 | 0.55 M | |
+| `#ifdef`, `#ifndef` | 3,007 | ~97 | 0.29 M | |
+| `#endif` | 2,358 | ~46 | 0.11 M | |
+| empty `#define` | 579 | ~145 | 0.08 M | |
+| `#undef` | 229 | ~255 | 0.06 M | |
+| stop before a `#define` or `#include` | 795 | ~56 | 0.04 M | |
+| `#else`, `#elif` | 414 | ~100 | 0.04 M | |
+| outside the per-directive loop | 6,522 calls | ~136 | 0.89 M | includes the first source read after each warp |
+
+**`#if` in detail:**
+
+- **The simple evaluator** (`wf_try_eval_if_flat`) costs 422 cycles on its first run and 218 when the same
+  line is run again at once. Half of the first run is cache misses on the macro tables.
+- **The general evaluator** (`wf_pp_eval_if_cold`) runs 290 times. Its 680 K cycles split into:
+  - lexing the line: 205 K, about 70 cycles a token;
+  - rewriting `defined` and `__has_*` queries: 146 K, of which the six `__has_include` probes take 68 K;
+  - macro expansion: 200 K;
+  - the second query rewrite: 31 K;
+  - evaluation: 96 K.
+- **The shapes that fall back:**
+  - `__GLIBC_USE (X)`: 135, ~1,320 cycles each;
+  - `__GNUC_PREREQ (a, b)`, alone or with `__glibc_*`: 73;
+  - macros whose value is another name or an expression, such as `__TIMESIZE == 64`,
+    `__BYTE_ORDER == __LITTLE_ENDIAN` and `GCC_VERSION>=5004000`: 41;
+  - values with a suffix: 13;
+  - `__has_include`: 6;
+  - `?:`: 4.
+- **Repeats.** The 1,630 evaluated lines hold only 644 distinct texts; the 855 repeats cost 0.37 M.
+
+**What it changes.** The ledger's L-dir row (1.6 M) was about half the user cost of directives: `#if` alone is 1.45 M,
+the defines 1.2 M, and `#ifdef`/`#endif` 0.4 M.
