@@ -90,3 +90,30 @@ the new build against the head build at the same placement:
 - The structural fix is compositional replay. A parent would keep each nested include as a point to resolve at replay
   time, so its variant would stop depending on its children's macro state.
 - The counts suggest it would turn most of the 1,210 near misses into replays.
+
+## After the cap: what is left (`musl-bd3-*`, `strace-bd3.txt`)
+
+- **Totals at `cf7fdf3ed`.** 44.3 ms: 207.4 M user cycles and 38.7 M kernel cycles. Page faults fell from 8,166 to
+  3,806, because fewer variants grow the pool.
+- **User cycles.** Replay is 5.9%. The rest is first-time header work: lexing, directives, defines, interning,
+  declarations.
+- **Kernel.** The batch makes 12,833 syscalls: 3,407 `openat` (224 failed probes), 1,694 `read`, 1,336 `write`,
+  1,336 `ftruncate`, 3,176 `close`. Most are needed to read 1,336 sources and write 1,336 objects.
+
+## More policies, same binary (`scripts/knobs2.patch`)
+
+| policy | musl, given | musl, shuffled | Lua | c-testsuite | syn |
+|---|---|---|---|---|---|
+| a conditional-header child ends its parents' recordings, which are not recorded again | 0.9712 | **1.0429** | 0.9991 | 1.0012 | 1.0011 |
+| the same for any child with 2 or more variants | 0.9958 | 1.0514 | **1.1570** | 0.9699 | 1.0106 |
+| **unsound bound**: matching ignores `__NEED_*`/`__DEFINED_*` dependencies | 0.8245 | 0.8442 | | | |
+
+**Reading the table.**
+
+- Ending parents' recordings depends on the order: it wins on the given order and loses on the shuffled one, so
+  both forms are refuted.
+- Both policies left the objects identical.
+- The unsound bound changes 1,003 of the 1,336 objects and is not a candidate. It measures what reusing parent
+  variants across the `bits/alltypes.h` states could reach: about 7.6 ms of the 9.3 ms gap.
+- The sound form is compositional replay. A parent keeps the conditional-header include as a point resolved at replay
+  time, through a resumable continuation.
