@@ -5,7 +5,7 @@ Why `selfhost.yml`'s stage 2 (Buster built by the Clang-built Buster, default pa
 when the Clang-built stage 1 shows no such gap. Measured 2026-12-14 at buster `4e46189e` (and the merge-queue revision
 `72c4848f` for the revision check), in a cloud session's VM: **Intel family 6 model 207 (Emerald Rapids), 4 vCPUs,
 2.1 GHz, kernel 6.18**, no hardware counters (perf `cpu-clock` sampling only). Not run on the 9700X: the Zen comparison is
-CI's (`ci/stage2-smoke.tsv`). The issue that uses this record is linked from buster.
+CI's (`ci/stage2-smoke.tsv`). Filed as [buster#5118](https://github.com/buster14a/buster/issues/5118).
 
 ## Cause 1, generated code: legacy SSE while ymm/zmm0-15's upper halves are dirty
 
