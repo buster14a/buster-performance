@@ -95,7 +95,10 @@ one check, "a link on the command's threads runs from the command's exit, its
 output closed: .../fdriver_threads_5: spawn error 26 (Text file busy)". With the
 fix (`logs/foreign-fixed-*.log`, and `logs/foreign-final.log` from
 `compiler-fixed3`) every run passed, `foreign command driver: 10763 checks, 0
-failures`; so did `compiler-tsan`'s (106 s). MemorySanitizer and AddressSanitizer runs were still building when this was written.
+failures`; so did `compiler-tsan`'s (106 s). So did a MemorySanitizer build of the same tree (68 s, no report) and an
+AddressSanitizer build of the PR's later head `712198a9` (73 s, 10773 driver
+checks with main's newer ones, 0 failures; there the exit check runs
+untraced).
 
 `ci/queue-failures.txt` has the three failed jobs' lines: each was draw item
 `n3` (no sanitizer, shard 3); the link's thread count check passed and only
