@@ -1,0 +1,421 @@
+diff -ru src-h0/buster/compiler/c_tape_cc.c src-h2/buster/compiler/c_tape_cc.c
+--- src-h0/buster/compiler/c_tape_cc.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h2/buster/compiler/c_tape_cc.c	2026-11-29 20:10:06.000000000 +0000
+@@ -83,11 +83,13 @@
+     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
+     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
++    cc->load_plans = (uint16_t*)tape_arena_span(arena, BUSTER_TAPE_LOAD_PLANS * sizeof(uint16_t));
++    bool ok = cc->load_plans != NULL && cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
+               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
+     if (ok)
+     {
+         cc->tape = tape;
++        tape_cc_load_plans_init(cc);
+         tape_cc_window(cc);
+         cc->pos = 0;
+         cc->hold = UINT32_MAX;
+diff -ru src-h0/buster/compiler/c_tape_types.c src-h2/buster/compiler/c_tape_types.c
+--- src-h0/buster/compiler/c_tape_types.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h2/buster/compiler/c_tape_types.c	2026-11-29 20:07:43.000000000 +0000
+@@ -344,9 +344,35 @@
+     cc->tags[ident] = type;
+ }
+ 
++// A scope's names back to what they were, newest first. How many a scope declared is news at each `}` (none for
++// most blocks, a few for the rest), and a loop's exit on that count was guessed wrong for half the scopes: so the
++// first BUSTER_TAPE_SCOPE_STEPS records are always taken, each binding stored through a mask that is empty past the
++// scope's own (a step past them reads the log's first record, which is always there, and writes nothing). The loop
++// after them is for a scope with more.
++#define BUSTER_TAPE_SCOPE_STEPS 4u
++
+ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
+ {
+     uint32_t count = cc->undo_count;
++    const uint32_t records = count - mark;
++    for (uint32_t step = 0; step < BUSTER_TAPE_SCOPE_STEPS; step += 1)
++    {
++        const uint32_t live = step < records;
++        const TapeUndo* const undo = cc->undo + ((count - 1u - step) & (uint32_t)tape_x_mask(live));
++        const uint32_t ident = undo->ident;
++        if (__builtin_expect((ident & 0x80000000u) != 0, 0))
++        {
++            if (live != 0)
++            {
++                cc->tags[ident & 0x7fffffffu] = undo->tag;
++            }
++        }
++        else
++        {
++            _mm_mask_storeu_epi8(cc->bindings + ident, (__mmask16)(0u - live), _mm_loadu_si128((const __m128i*)&undo->value));
++        }
++    }
++    count -= records < BUSTER_TAPE_SCOPE_STEPS ? records : BUSTER_TAPE_SCOPE_STEPS;
+     while (count > mark)
+     {
+         count -= 1;
+@@ -373,8 +399,12 @@
+ 
+ #define BUSTER_TAPE_MEMBER_SLOTS_MAX (UINT32_C(1) << 22)
+ #define BUSTER_TAPE_MEMBER_SLOTS_FIRST (UINT32_C(1) << 10)
++_Static_assert(sizeof(TapeMemberSlot) == 16 && BUSTER_TAPE_MEMBER_SLOTS_FIRST % 4u == 0, "tape_cc_member_grow reads the table four slots, 64 bytes, a step");
+ 
+-// The member table doubled into its other span.
++// The member table doubled into its other span. The old table is half full, and a test of each slot for a member
++// was a coin's toss (1.7% of the compile's mispredicted branches): so its members are first moved to its front, four
++// slots a step by a compress (a slot is two 64-bit halves, and an empty one's first half is zero), in the order they
++// stood in, and then each is put in the new table.
+ static __attribute__((noinline)) bool tape_cc_member_grow(TapeCC* cc)
+ {
+     const uint32_t old_capacity = cc->member_slot_mask + 1u;
+@@ -382,23 +412,28 @@
+     if (ok)
+     {
+         const uint32_t mask = old_capacity * 2u - 1u;
+-        const TapeMemberSlot* const old_slots = cc->member_slots;
++        TapeMemberSlot* const old_slots = cc->member_slots;
+         TapeMemberSlot* const slots = cc->member_slots_other;
+         if (cc->member_slots_other_used != 0)
+         {
+             memset(slots, 0, (uint64_t)cc->member_slots_other_used * sizeof(TapeMemberSlot));
+         }
+-        for (uint32_t i = 0; i < old_capacity; i += 1)
++        uint32_t count = 0;
++        for (uint32_t i = 0; i < old_capacity; i += 4)
+         {
+-            if (old_slots[i].record != 0)
++            const __m512i four = _mm512_loadu_si512(old_slots + i);
++            const uint32_t firsts = (uint32_t)_mm512_test_epi64_mask(four, four) & 0x55u;
++            _mm512_storeu_si512(old_slots + count, _mm512_maskz_compress_epi64((__mmask8)(firsts * 3u), four));
++            count += (uint32_t)__builtin_popcount(firsts);
++        }
++        for (uint32_t i = 0; i < count; i += 1)
++        {
++            uint32_t at = (uint32_t)_mm_crc32_u32(old_slots[i].record * 0x9e3779b1u, old_slots[i].name) & mask;
++            while (slots[at].record != 0)
+             {
+-                uint32_t at = (uint32_t)_mm_crc32_u32(old_slots[i].record * 0x9e3779b1u, old_slots[i].name) & mask;
+-                while (slots[at].record != 0)
+-                {
+-                    at = (at + 1u) & mask;
+-                }
+-                slots[at] = old_slots[i];
++                at = (at + 1u) & mask;
+             }
++            slots[at] = old_slots[i];
+         }
+         cc->member_slots_other = cc->member_slots;
+         cc->member_slots_other_used = old_capacity;
+@@ -429,10 +464,10 @@
+     }
+ }
+ 
+-// A record's member by name, or NULL.
+-static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
++// A member's search past the two slots tape_cc_member_find compared: every slot from the first, to the member or to
++// an empty one.
++static __attribute__((noinline)) const TapeMemberSlot* tape_cc_member_find_far(const TapeCC* cc, uint32_t record, uint32_t name, uint32_t at)
+ {
+-    uint32_t at = tape_cc_member_hash(record, name) & cc->member_slot_mask;
+     const TapeMemberSlot* result = NULL;
+     bool searching = true;
+     while (searching)
+@@ -455,6 +490,33 @@
+     return result;
+ }
+ 
++// A record's member by name, or NULL. The slot the hash names and the one after it are both compared and one is
++// picked without a jump: with the table half full a member is in its second slot for one search in four, which a
++// loop's "found yet?" was guessed wrong for (1.9% of the compile's mispredicted branches). A member is never past
++// an empty slot, so the second slot's match stands whatever the first holds.
++static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
++{
++    const uint32_t mask = cc->member_slot_mask;
++    const TapeMemberSlot* const slots = cc->member_slots;
++    const uint32_t at = tape_cc_member_hash(record, name) & mask;
++    const TapeMemberSlot* const first = slots + at;
++    const TapeMemberSlot* const second = slots + ((at + 1u) & mask);
++    const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
++    uint64_t first_key;
++    uint64_t second_key;
++    memcpy(&first_key, first, 8);
++    memcpy(&second_key, second, 8);
++    const uint32_t in_first = first_key == key;
++    const uint32_t in_second = second_key == key;
++    const TapeMemberSlot* result = (const TapeMemberSlot*)(uintptr_t)tape_x_blend((uint64_t)(uintptr_t)second, (uint64_t)(uintptr_t)first, tape_x_mask(in_first));
++    if (__builtin_expect((in_first | in_second) == 0, 0))
++    {
++        result = tape_cc_member_find_far(cc, record, name, at);
++    }
++    return result;
++}
++_Static_assert(offsetof(TapeMemberSlot, record) == 0 && offsetof(TapeMemberSlot, name) == 4, "a member's slot starts with its key's eight bytes");
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Attributes.
+ 
+diff -ru src-h0/buster/compiler/c_tape_values.c src-h2/buster/compiler/c_tape_values.c
+--- src-h0/buster/compiler/c_tape_values.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h2/buster/compiler/c_tape_values.c	2026-11-29 20:10:06.000000000 +0000
+@@ -436,82 +436,159 @@
+     return tape_x_extend_ops[tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE)][from];
+ }
+ 
++// How tape_cc_load_into's straight line takes a value: a plan for each kind of value, width of the result and class
++// of the value, 0 where the line doesn't take it. A plan is the operation of an instruction with a memory operand
++// (the class's extending load, or lea for an address), whose base is rbp or the value's own register; or it says the
++// value is a constant to move in.
++#define BUSTER_TAPE_LOAD_OPERATION 0x1fffu
++#define BUSTER_TAPE_LOAD_OWN_BASE 0x2000u   // the base is the value's register, which the load frees
++#define BUSTER_TAPE_LOAD_CONSTANT 0x4000u   // mov reg, imm32
++#define BUSTER_TAPE_LOAD_PLAN(kind, wide, cls) (((kind) << 6) | ((wide) << 5) | (cls))
++#define BUSTER_TAPE_LOAD_PLANS (16u << 6)
++_Static_assert(TAPE_VALUE_BUILTIN < 16 && TAPE_CLASS_COUNT <= 32, "a value's kind and a class index the load plans");
++
++static void tape_cc_load_plans_init(TapeCC* cc)
++{
++    uint16_t* const plans = cc->load_plans;
++    for (uint32_t wide = 0; wide < 2; wide += 1)
++    {
++        for (uint32_t cls = 0; cls < TAPE_CLASS_COUNT; cls += 1)
++        {
++            if (tape_class_in(cls, BUSTER_TAPE_CLASSES_GP))
++            {
++                const uint16_t load = tape_x_extend_ops[wide][cls];
++                plans[BUSTER_TAPE_LOAD_PLAN(TAPE_VALUE_LOCAL, wide, cls)] = load;
++                plans[BUSTER_TAPE_LOAD_PLAN(TAPE_VALUE_IND, wide, cls)] = load | BUSTER_TAPE_LOAD_OWN_BASE;
++            }
++            plans[BUSTER_TAPE_LOAD_PLAN(TAPE_VALUE_ADDR_LOCAL, wide, cls)] = 0x8d | BUSTER_TAPE_X_W;
++            plans[BUSTER_TAPE_LOAD_PLAN(TAPE_VALUE_REG_DISP, wide, cls)] = 0x8d | BUSTER_TAPE_X_W | BUSTER_TAPE_LOAD_OWN_BASE;
++            plans[BUSTER_TAPE_LOAD_PLAN(TAPE_VALUE_IMM, wide, cls)] = BUSTER_TAPE_LOAD_CONSTANT;
++        }
++    }
++}
++
++// The kinds tape_cc_load_into's straight line doesn't take: a register, a global, a condition, a spilled pointer, and
++// the forms of the others its one instruction can't hold.
++static __attribute__((noinline)) void tape_cc_load_into_other(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t reg)
++{
++    const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
++    switch (v->kind)
++    {
++        case TAPE_VALUE_IMM:
++            tape_x_mov_ri(cc, reg, wide ? v->imm : (int64_t)(uint32_t)v->imm, true);
++            break;
++        case TAPE_VALUE_IND_SLOT:
++            // The pointer through `reg` itself.
++            tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
++            tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
++            break;
++        case TAPE_VALUE_LOCAL:
++        case TAPE_VALUE_GLOBAL:
++        case TAPE_VALUE_IND:
++            tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
++            tape_cc_release(cc, v);
++            break;
++        case TAPE_VALUE_REG:
++        {
++            const uint32_t source = v->reg;
++            if (tape_class_in(from, BUSTER_TAPE_CLASSES_NARROW) && v->flags != 0)
++            {
++                tape_cc_clean(cc, v, from);
++            }
++            if (wide && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
++            {
++                tape_x_rr(cc, 0x63 | BUSTER_TAPE_X_W, reg, source);
++            }
++            else if (wide && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
++            {
++                // An unsigned 32-bit value: the move clears the upper half whether or not it was dirty.
++                tape_x_rr(cc, 0x8b, reg, source);
++            }
++            else if (source != reg)
++            {
++                tape_x_rr(cc, 0x8b | (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE) ? BUSTER_TAPE_X_W : 0u), reg, source);
++            }
++            cc->gp_free |= 1u << source;
++            break;
++        }
++        case TAPE_VALUE_FLAGS:
++        {
++            // Materialized in a register of its own, then moved: rare (the callers materialize conditions early).
++            tape_cc_flags_to_reg(cc, v);
++            if (v->reg != reg)
++            {
++                tape_x_rr(cc, 0x8b, reg, v->reg);
++            }
++            cc->gp_free |= 1u << v->reg;
++            break;
++        }
++        case TAPE_VALUE_ADDR_LOCAL:
++            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
++            break;
++        case TAPE_VALUE_ADDR_GLOBAL:
++            tape_cc_global_address(cc, reg, v->sym, v->disp);
++            break;
++        case TAPE_VALUE_REG_DISP:
++            tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, v->reg, v->disp);
++            cc->gp_free |= 1u << v->reg;
++            break;
++        default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
++    }
++    cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
++}
++
+ // A general value loaded into `reg` as class `to`, whatever register it was in; its own registers are released.
+ // The caller owns `reg`, and no other value's register is disturbed.
++//
++// What an argument or a result is (a local, a constant, a member through a register, an address) is news each time:
++// a test of the kind here was guessed wrong for six calls in ten, 3% of the compile's mispredicted branches, at some
++// fifty cycles each. So the five commonest kinds, 85% of sqlite3.c's calls, are one straight line: the instruction
++// with a memory operand and the constant's move are both made, as a word and its head, and one is kept by a mask.
++// The one test left is for the rest.
+ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t reg)
+ {
+-    const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
+-    if (v->kind == TAPE_VALUE_LOCAL && tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
++    const uint32_t wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
++    const uint32_t plan = cc->load_plans[BUSTER_TAPE_LOAD_PLAN(v->kind & 15u, wide, from)];
++    const uint32_t own = (plan / BUSTER_TAPE_LOAD_OWN_BASE) & 1u;
++    const uint32_t moved = (plan / BUSTER_TAPE_LOAD_CONSTANT) & 1u;
++    const uint32_t base = (uint32_t)tape_x_blend(TAPE_RBP, v->reg, tape_x_mask(own));
++    const int64_t constant = wide != 0 ? v->imm : (int64_t)(uint32_t)v->imm;
++    // Left to the rest: a value without a plan, an index, a base of rsp or r12, a constant of more than 32 bits.
++    const uint32_t fits = (uint32_t)(constant == (int64_t)(uint32_t)constant) | (moved ^ 1u);
++    if (__builtin_expect(((uint32_t)(plan != 0) & (uint32_t)(v->index == 0) & (uint32_t)((base & 7u) != 4u) & fits) != 0, 1))
+     {
+-        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base; it holds no register.
+-        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, TAPE_RBP, v->disp);
++        // op reg, [base + disp], as tape_x_rb_plain builds it (these operations have no mandatory prefix and no
++        // byte register): its word, and its head (the REX byte, whether it is needed, whether 0x0f follows, the
++        // word's length).
++        const uint32_t op = plan & BUSTER_TAPE_LOAD_OPERATION;
++        const int32_t disp = v->disp;
++        const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)((base & 7u) != 5u);
++        const uint32_t small = disp == (int32_t)(int8_t)disp;
++        const uint32_t with = none - 1u;
++        const uint32_t mod = (2u - small) & with;
++        const uint32_t memory_rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
++        const uint64_t memory_word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
++        const uint32_t memory_head = memory_rex | ((uint32_t)(memory_rex != 0x40u) << 8) | ((op & 0x100u) << 1) | ((2u + ((4u - 3u * small) & with)) << 12);
++        // mov reg, imm32, as tape_x_mov_ri writes a constant of 32 bits that keeps the flags.
++        const uint64_t moved_word = ((uint64_t)(uint32_t)constant << 8) | 0xb8u | (reg & 7u);
++        const uint32_t moved_head = 0x41u | ((reg >> 3) << 8) | (5u << 12);
++        const uint64_t keep = tape_x_mask(moved);
++        const uint64_t word = tape_x_blend(memory_word, moved_word, keep);
++        const uint32_t head = (uint32_t)tape_x_blend(memory_head, moved_head, keep);
++        uint8_t* p = cc->cp;
++        p[0] = (uint8_t)head;
++        p += (head >> 8) & 1u;
++        p[0] = 0x0f;
++        p += (head >> 9) & 1u;
++        memcpy(p, &word, 8);
++        cc->cp = p + (head >> 12);
++        // A base of the value's own is free again (rbp is no temporary, and the mask keeps it out).
++        cc->gp_free = (cc->gp_free | (own << base)) & BUSTER_TAPE_GP_TEMPS;
+     }
+     else
+     {
+-        switch (v->kind)
+-        {
+-            case TAPE_VALUE_IMM:
+-                tape_x_mov_ri(cc, reg, wide ? v->imm : (int64_t)(uint32_t)v->imm, true);
+-                break;
+-            case TAPE_VALUE_IND_SLOT:
+-                // The pointer through `reg` itself.
+-                tape_x_rb(cc, 0x8b | BUSTER_TAPE_X_W, reg, TAPE_RBP, (int32_t)v->sym);
+-                tape_x_rb(cc, tape_x_extend_op(from, to), reg, reg, v->disp);
+-                break;
+-            case TAPE_VALUE_LOCAL:
+-            case TAPE_VALUE_GLOBAL:
+-            case TAPE_VALUE_IND:
+-                tape_x_rm(cc, tape_x_extend_op(from, to), reg, v, 0);
+-                tape_cc_release(cc, v);
+-                break;
+-            case TAPE_VALUE_REG:
+-            {
+-                const uint32_t source = v->reg;
+-                if (tape_class_in(from, BUSTER_TAPE_CLASSES_NARROW) && v->flags != 0)
+-                {
+-                    tape_cc_clean(cc, v, from);
+-                }
+-                if (wide && tape_class_in(from, BUSTER_TAPE_CLASSES_SIGNED) && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
+-                {
+-                    tape_x_rr(cc, 0x63 | BUSTER_TAPE_X_W, reg, source);
+-                }
+-                else if (wide && !tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE))
+-                {
+-                    // An unsigned 32-bit value: the move clears the upper half whether or not it was dirty.
+-                    tape_x_rr(cc, 0x8b, reg, source);
+-                }
+-                else if (source != reg)
+-                {
+-                    tape_x_rr(cc, 0x8b | (tape_class_in(from, BUSTER_TAPE_CLASSES_WIDE) ? BUSTER_TAPE_X_W : 0u), reg, source);
+-                }
+-                cc->gp_free |= 1u << source;
+-                break;
+-            }
+-            case TAPE_VALUE_FLAGS:
+-            {
+-                // Materialized in a register of its own, then moved: rare (the callers materialize conditions early).
+-                tape_cc_flags_to_reg(cc, v);
+-                if (v->reg != reg)
+-                {
+-                    tape_x_rr(cc, 0x8b, reg, v->reg);
+-                }
+-                cc->gp_free |= 1u << v->reg;
+-                break;
+-            }
+-            case TAPE_VALUE_ADDR_LOCAL:
+-                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, TAPE_RBP, v->disp);
+-                break;
+-            case TAPE_VALUE_ADDR_GLOBAL:
+-                tape_cc_global_address(cc, reg, v->sym, v->disp);
+-                break;
+-            case TAPE_VALUE_REG_DISP:
+-                tape_x_rb(cc, 0x8d | BUSTER_TAPE_X_W, reg, v->reg, v->disp);
+-                cc->gp_free |= 1u << v->reg;
+-                break;
+-            default: tape_cc_bail(cc, "a value the path can't put in a register"); break;
+-        }
++        tape_cc_load_into_other(cc, v, from, to, reg);
+     }
+-    cc->gp_free &= BUSTER_TAPE_GP_TEMPS;
+ }
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+diff -ru src-h0/buster/compiler/c_tape_x86.c src-h2/buster/compiler/c_tape_x86.c
+--- src-h0/buster/compiler/c_tape_x86.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h2/buster/compiler/c_tape_x86.c	2026-11-29 20:10:06.000000000 +0000
+@@ -385,6 +385,7 @@
+     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+     uint8_t* window_pairs;     // the tape's window's pairs, made at each refill
+     uint8_t* replay_pairs;     // the set-aside tokens' pairs
++    uint16_t* load_plans;      // tape_cc_load_into's instruction for a value's kind and classes (tape_cc_load_plans_init)
+ 
+     // Code.
+     uint8_t* cp;               // the next byte of code
+@@ -610,6 +611,22 @@
+     cc->cp = p + (none ? 0 : (small ? 1 : 4));
+ }
+ 
++// A mask of ones where `which` is 1 and of zeros where it is 0, put out of the compiler's sight, and one of two values
++// by it without a jump. The compiler turns a select whose arms it can sink a load or a computation into (and a group
++// of selects on one condition) back into a jump, and the jumps these replace are the ones the processor can't guess:
++// which of two kinds an operand is.
++static inline __attribute__((always_inline)) uint64_t tape_x_mask(uint32_t which)
++{
++    uint64_t mask = 0u - (uint64_t)which;
++    __asm__("" : "+r"(mask));
++    return mask;
++}
++
++static inline __attribute__((always_inline)) uint64_t tape_x_blend(uint64_t first, uint64_t second, uint64_t mask)
++{
++    return first ^ ((first ^ second) & mask);
++}
++
+ // op reg, [base + disp]. No branch but the one to the rare encodings: the instruction is built as one
+ // word of at most eight bytes (REX, escape, opcode, ModRM, displacement), each optional part shifted in.
+ // tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12: built as one word.

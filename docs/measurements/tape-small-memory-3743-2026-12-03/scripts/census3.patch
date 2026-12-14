@@ -1,0 +1,250 @@
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index 8d023866..69b3731b 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -20,6 +20,8 @@
+ #include "buster/compiler/c_tape_cc.c"
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
+ 
+ // The address space every table of a compile is carved from. Nothing of it costs anything until a page is written.
+@@ -124,6 +126,51 @@ static int c_tape_compile(const CDirectRequest* request, uint32_t window_tokens,
+         {
+             *request->out_bail_reason = bail;
+         }
++        if (getenv("BUSTER_TAPE_CENSUS") != NULL)
++        {
++            static unsigned char vec[1u << 18];
++            uint64_t total = 0;
++            for (uint32_t i = 0; i < tape_census_count; i += 1)
++            {
++                uint64_t bytes = tape_census_bytes[i];
++                if (bytes > (UINT64_C(1) << 30))
++                {
++                    bytes = UINT64_C(1) << 30;
++                }
++                uint64_t resident = 0;
++                if (mincore(arena.base + tape_census_offset[i], bytes, vec) == 0)
++                {
++                    for (uint64_t k = 0; k < bytes / 4096u; k += 1)
++                    {
++                        resident += vec[k] & 1u;
++                    }
++                }
++                total += resident;
++                fprintf(stderr, "census %3u caller=%p offset=%#llx bytes=%llu resident=%llu\n", i, tape_census_caller[i], (unsigned long long)tape_census_offset[i], (unsigned long long)tape_census_bytes[i], (unsigned long long)resident);
++            }
++            fprintf(stderr, "census total spans=%u resident=%llu\n", tape_census_count, (unsigned long long)total);
++            const TapeFront* const front = tape_front_of(&tape);
++            if (front != NULL)
++            {
++                const uint64_t base = (uint64_t)(uintptr_t)front->text;
++                const uint64_t heap = (uint64_t)(uintptr_t)front - base;
++                fprintf(stderr, "heap start=%#llx used=%llu KB regions:", (unsigned long long)heap, (unsigned long long)((front->heap_used - heap) >> 10));
++                for (uint32_t r = 0; r < 12; r += 1)
++                {
++                    uint64_t resident = 0;
++                    if (mincore((void*)(uintptr_t)((base + heap + (uint64_t)r * (UINT64_C(1) << 21)) & ~UINT64_C(4095)), UINT64_C(1) << 21, vec) == 0)
++                    {
++                        for (uint64_t k = 0; k < 512u; k += 1)
++                        {
++                            resident += vec[k] & 1u;
++                        }
++                    }
++                    fprintf(stderr, " %llu", (unsigned long long)resident);
++                }
++                fprintf(stderr, "\n");
++                fprintf(stderr, "names=%u tape_high=%u kept_high=%u tape_capacity=%u\n", tape.idents.count, tape_census_tape_high, tape_census_kept_high, tape.capacity);
++            }
++        }
+         if (request->release || status != 0)
+         {
+             tape_arena_destroy(&arena);
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index d6bf8e9c..965c5c02 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -503,8 +503,25 @@ static void tape_arena_destroy(TapeArena* arena)
+     arena->used = 0;
+ }
+ 
++#define BUSTER_TAPE_CENSUS_MAX 256
++static uint64_t tape_census_offset[BUSTER_TAPE_CENSUS_MAX];
++static uint64_t tape_census_bytes[BUSTER_TAPE_CENSUS_MAX];
++static void* tape_census_caller[BUSTER_TAPE_CENSUS_MAX];
++static uint32_t tape_census_count;
++
++static void tape_census_note(TapeArena* arena, void* result, uint64_t bytes, void* caller)
++{
++    if (result != NULL && tape_census_count < BUSTER_TAPE_CENSUS_MAX)
++    {
++        tape_census_offset[tape_census_count] = (uint64_t)((uint8_t*)result - arena->base);
++        tape_census_bytes[tape_census_count] = bytes;
++        tape_census_caller[tape_census_count] = caller;
++        tape_census_count += 1;
++    }
++}
++
+ // A span of the reservation, page aligned (so that two tables never share a page), NULL when it is spent.
+-static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
++static __attribute__((noinline)) void* tape_arena_span(TapeArena* arena, uint64_t bytes)
+ {
+     const uint64_t rounded = (bytes + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+     void* result = NULL;
+@@ -513,13 +530,14 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
+         result = arena->base + arena->used;
+         arena->used += rounded;
+     }
++    tape_census_note(arena, result, rounded, __builtin_return_address(0));
+     return result;
+ }
+ 
+ // A span for a table its owner expects to write densely for 256 KB or more in a large unit: it starts at a huge
+ // page's boundary and, where the arena says the unit is large, is advised to be of huge pages before its first byte
+ // is written (a page that already has base pages under it stays so).
+-static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
++static __attribute__((noinline)) void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
+ {
+     const uint64_t start = (uint64_t)(uintptr_t)arena->base + arena->used;
+     const uint64_t padding = (BUSTER_TAPE_HUGE_PAGE - (start & (BUSTER_TAPE_HUGE_PAGE - 1u))) & (BUSTER_TAPE_HUGE_PAGE - 1u);
+@@ -534,6 +552,7 @@ static void* tape_arena_span_huge(TapeArena* arena, uint64_t bytes)
+             result = NULL;
+         }
+     }
++    tape_census_note(arena, result, rounded, __builtin_return_address(0));
+     return result;
+ }
+ 
+@@ -567,6 +586,7 @@ struct TapeIdents
+     TapeSlot* slots;       // capacity of them, a power of two; linear probing
+     TapeSlot* other;       // the span the table grows into next, and how many of its slots an earlier table wrote
+     uint32_t other_used;
++    TapeSlot* spare;       // while the first table is the caller's block: the span the second growth takes
+     uint32_t* slot_of;     // id -> its slot's index
+     uint8_t* bytes;        // the names, each followed by a NUL (for the object's string table and libc's boundaries)
+     uint32_t capacity;
+@@ -605,7 +625,11 @@ static inline uint32_t tape_ident_hash(__m128i folded, uint32_t length)
+ 
+ #define BUSTER_TAPE_MADV_POPULATE_WRITE 23 // MADV_POPULATE_WRITE (Linux 5.14), which older headers don't name
+ 
+-static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity)
++// `first`, where the caller gives it, is the first table: a page-aligned block of `first_capacity` slots (a power of
++// two of at least 1024) that the caller has not written. The front gives a block of its heap, whose first huge page
++// its own state's first write has already taken and cleared: a span of the table's own was 64 base pages more that
++// every small unit populated, 60 K of its 1 M kernel cycles on the 9700X (#3743).
++static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t first_capacity, TapeSlot* first)
+ {
+     uint32_t capacity = 1024;
+     while (capacity < first_capacity && capacity < BUSTER_TAPE_IDENT_SLOTS_MAX)
+@@ -613,13 +637,16 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
+         capacity <<= 1;
+     }
+     memset(idents, 0, sizeof(*idents));
+-    // The spans are the largest the table may reach; only what a unit uses is ever written.
++    // The spans are the largest the table may reach; only what a unit uses is ever written. With the caller's block
++    // as the first table, they take the second and the third, and the tables after alternate between them.
+     // (Probed at hashed places: of huge pages in a large unit, one fault and one TLB entry for the megabyte in use.)
+-    idents->slots = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
++    TapeSlot* const span = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
++    idents->slots = first != NULL ? first : span;
++    idents->spare = first != NULL ? span : NULL;
+     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+     idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
+     idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
+-    const bool ok = idents->slots != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
++    const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
+     if (ok)
+     {
+         idents->capacity = capacity;
+@@ -632,14 +659,15 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
+         // page of the table costs two faults as they come (the zero page's, then the write's), and the smallest unit
+         // reaches every page: the keywords' and the predefined macros' names are some 700, at hashed places. One call
+         // for all of them is a fifth of that on the 9700X. A kernel before Linux 5.14 answers EINVAL, and the pages
+-        // come as before.
++        // come as before. (A block in a huge page that is mapped already costs the call a walk of one entry.)
+         (void)madvise(idents->slots, (uint64_t)capacity * sizeof(TapeSlot), BUSTER_TAPE_MADV_POPULATE_WRITE);
+     }
+     return ok;
+ }
+ 
+-// The table doubled, into the other of its two spans (cleared where an earlier generation used it). Ids, and every
+-// table indexed by them, are unchanged; slot addresses are not.
++// The table doubled, into the other of its two spans (cleared where an earlier generation used it; the first growth
++// from a caller's block takes the spans one after the other). Ids, and every table indexed by them, are unchanged;
++// slot addresses are not.
+ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
+ {
+     const uint32_t old_capacity = idents->capacity;
+@@ -695,8 +723,10 @@ static __attribute__((noinline, cold)) bool tape_idents_grow(TapeIdents* idents)
+                 idents->slot_of[block[k].id] = at;
+             }
+         }
+-        idents->other = idents->slots;
+-        idents->other_used = old_capacity;
++        // The next growth takes the spare span while the old table is the caller's block, which is too small for it.
++        idents->other = idents->spare != NULL ? idents->spare : idents->slots;
++        idents->other_used = idents->spare != NULL ? 0u : old_capacity;
++        idents->spare = NULL;
+         idents->slots = slots;
+         idents->capacity = capacity;
+         idents->mask = mask;
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 0c4e5efe..6a4538c1 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -9838,6 +9838,9 @@ static void front_resolve(TapeFront* F)
+ // ---------------------------------------------------------------------------------------------------------------------
+ // The entry points.
+ 
++static uint32_t tape_census_tape_high;
++static uint32_t tape_census_kept_high;
++
+ static uint32_t tape_refill(Tape* tape, uint32_t keep)
+ {
+     TapeFront* const F = tape_front_of(tape);
+@@ -9865,6 +9868,14 @@ static uint32_t tape_refill(Tape* tape, uint32_t keep)
+             front_resolve(F);
+         }
+     }
++    if (tape->count > tape_census_tape_high)
++    {
++        tape_census_tape_high = tape->count;
++    }
++    if (kept > tape_census_kept_high)
++    {
++        tape_census_kept_high = kept;
++    }
+     if ((F->unit_done || F->bailed) && (tape->count == 0 || tape->kinds[tape->count - 1u] != TAPE_EOF) && (tape->count < tape->capacity || front_tape_reserve(F, 1)))
+     {
+         tape->kinds[tape->count] = TAPE_EOF;
+@@ -9963,7 +9974,6 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest*
+     {
+         slots *= 2u;
+     }
+-    ok = ok && tape_idents_init(&tape->idents, arena, slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+     uint8_t* span = ok ? (uint8_t*)tape_arena_span(arena, BUSTER_FRONT_SPAN_BYTES + BUSTER_FRONT_HUGE) : NULL;
+     ok = ok && span != NULL;
+     TapeFront* F = NULL;
+@@ -9974,7 +9984,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest*
+         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
+         const uint64_t main_offset = BUSTER_TAPE_PAGE;
+         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
+-        ok = tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, arena->huge_way);
++        ok = getenv("BUSTER_TAPE_NO_FRONT_HUGE") != NULL || tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, arena->huge_way);
+         if (ok && main_size != 0)
+         {
+             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+@@ -9996,6 +10006,10 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CDirectRequest*
+     {
+         (void)close(main_fd);
+     }
++    // The identifier table's first slots are the heap's block after the state, in the huge page the state's first
++    // write took (tape_idents_init).
++    TapeSlot* const first_slots = ok && getenv("BUSTER_TAPE_IDENT_SPAN") == NULL ? (TapeSlot*)front_heap(F, (uint64_t)slots * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
++    ok = ok && tape_idents_init(&tape->idents, arena, slots, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
+     if (ok)
+     {
+         front_tables(F);

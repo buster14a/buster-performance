@@ -1,0 +1,184 @@
+diff --git a/src/buster/compiler/assembler.c b/src/buster/compiler/assembler.c
+index 56afb23f7..24d64abaf 100644
+--- a/src/buster/compiler/assembler.c
++++ b/src/buster/compiler/assembler.c
+@@ -1986,6 +1986,7 @@ static void asm_operand(AsmParser* parser, uint32_t end, bool branch, X86Operand
+     operand->symbolic = expression->plus != 0 || expression->minus != 0;
+ }
+ 
++// `operand` is the operand's place in the request, whose first is the destination in either syntax.
+ static void asm_decorations(AsmParser* parser, uint32_t end, X86MatchRequest* request, uint32_t operand)
+ {
+     while (parser->at < end && asm_take(parser, '{') && parser->result.error == 0)
+@@ -1995,7 +1996,7 @@ static void asm_decorations(AsmParser* parser, uint32_t end, X86MatchRequest* re
+         X86Operand mask;
+         if (asm_token_register(parser, parser->at, &mask) && mask.class == BUSTER_X86_CLASS_OPMASK && mask.reg != 0 && (request->decorations & 7) == 0)
+         {
+-            if (operand != (parser->options.intel ? 0u : request->count - 1))
++            if (operand != 0)
+             {
+                 asm_fail(parser, parser->tokens[parser->at].start, "mask must decorate the destination");
+             }
+@@ -2003,7 +2004,7 @@ static void asm_decorations(AsmParser* parser, uint32_t end, X86MatchRequest* re
+         }
+         else if (x86_match_name(text, "z") && !(request->decorations & BUSTER_X86_DECORATION_ZEROING))
+         {
+-            if (operand != (parser->options.intel ? 0u : request->count - 1))
++            if (operand != 0)
+             {
+                 asm_fail(parser, parser->tokens[parser->at].start, "zeroing must decorate the destination");
+             }
+@@ -2028,10 +2029,22 @@ static void asm_decorations(AsmParser* parser, uint32_t end, X86MatchRequest* re
+     }
+ }
+ 
+-// Replaces a common condition or shift alias with the canonical catalogue name it shares an identity with.
++// A mnemonic of up to eight bytes as one word, its bytes in memory order and zeros after them; any other as a word no
++// name has.
++static uint64_t asm_name_word(String8 name)
++{
++    const bool packed = name.length - 1 < 8;
++    const __m128i bytes = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(255, packed ? (uint32_t)name.length : 0), name.pointer);
++    return packed ? (uint64_t)_mm_cvtsi128_si64(bytes) : ~0ull;
++}
++
++// Replaces a common condition or shift alias with the canonical catalogue name it shares an identity with. A row is the
++// alias and its name, each eight bytes with zeros after its letters, so that a mnemonic's word is compared with every
++// alias's at once, four rows to a vector: every instruction comes here, and a scan of the rows by their first letters
++// was a quarter of asm_instruction's own time on the 9700X (AT&T, 256 functions). The last row is no alias's.
+ static bool asm_alias(String8* name)
+ {
+-    static const char* const aliases[][2] =
++    static const char aliases[68][2][8] __attribute__((aligned(64))) =
+         {
+             {"jz", "je"},
+             {"jnz", "jne"},
+@@ -2106,16 +2119,22 @@ static bool asm_alias(String8* name)
+             {"cltd", "cdq"},
+             {"cqto", "cqo"},
+     };
+-    bool found = false;
+-    // Every instruction comes here: compare whole names only with the rows of its first letter.
+-    const char first = name->length != 0 ? name->pointer[0] : 0;
+-    for (uint32_t i = 0; !found && i < BUSTER_ARRAY_LENGTH(aliases); i += 1)
++    const __m512i word = _mm512_set1_epi64((long long)asm_name_word(*name));
++    uint64_t same[3] = {0};
++    for (uint32_t vector = 0; vector < BUSTER_ARRAY_LENGTH(aliases) / 4; vector += 1)
+     {
+-        found = aliases[i][0][0] == first && x86_match_name(*name, aliases[i][0]);
+-        if (found)
+-        {
+-            *name = (String8){.pointer = (char*)aliases[i][1], .length = strlen(aliases[i][1])};
+-        }
++        // The even words are the aliases.
++        const __mmask8 rows = _mm512_mask_cmpeq_epi64_mask(0x55, word, _mm512_load_si512(aliases[vector * 4]));
++        same[vector >> 3] |= (uint64_t)rows << ((vector & 7) * 8);
++    }
++    const bool found = (same[0] | same[1] | same[2]) != 0;
++    if (found)
++    {
++        const uint32_t bit = same[0] != 0 ? (uint32_t)_tzcnt_u64(same[0]) : same[1] != 0 ? 64 + (uint32_t)_tzcnt_u64(same[1]) : 128 + (uint32_t)_tzcnt_u64(same[2]);
++        const char* canonical = aliases[bit >> 1][1];
++        uint64_t letters;
++        memcpy(&letters, canonical, sizeof(letters));
++        *name = (String8){.pointer = (char*)canonical, .length = 8 - ((uint32_t)_lzcnt_u64(letters) >> 3)};
+     }
+     return found;
+ }
+@@ -2815,12 +2834,21 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
+         {
+             asm_fail(parser, location, "unclosed operand delimiter");
+         }
++        // The shifts and rotates, and the two double shifts after them: the name's word against all of them at once.
++        static const char shift_names[8][8] __attribute__((aligned(64))) = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr", "shld" };
++        const uint64_t name_word = asm_name_word(*name);
++        const __mmask8 shift_rows = _mm512_cmpeq_epi64_mask(_mm512_set1_epi64((long long)name_word), _mm512_load_si512(shift_names));
++        const bool counted = (shift_rows & 0x9f) != 0 || x86_match_name(*name, "shrd");
++        // AT&T writes the operands in the reverse of the request's order (Intel's): each is read into its place there,
++        // as a copy of the operands afterwards read each one's narrow stores back as one wide load.
++        const uint32_t last = instruction->request.count - 1;
+         for (uint32_t i = 0; parser->result.error == 0 && i < instruction->request.count; i += 1)
+         {
++            const uint32_t place = parser->options.intel ? i : last - i;
+             parser->at = begins[i];
+-            asm_operand(parser, ends[i], instruction->branch, &instruction->request.operands[i], &instruction->expressions[i]);
+-            asm_decorations(parser, ends[i], &instruction->request, i);
+-            X86Operand* operand = &instruction->request.operands[i];
++            asm_operand(parser, ends[i], instruction->branch, &instruction->request.operands[place], &instruction->expressions[place]);
++            asm_decorations(parser, ends[i], &instruction->request, place);
++            X86Operand* operand = &instruction->request.operands[place];
+             if ((encoding & BUSTER_X86_MATCH_REL32) && operand->kind == X86_OPERAND_MEMORY)
+             {
+                 // {disp32} constrains the address on a memory operand. Without a base it already has four bytes.
+@@ -2830,8 +2858,7 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
+                     operand->mode |= BUSTER_X86_MODE_DISP32;
+                 }
+             }
+-            const bool shift = x86_match_name(*name, "shl") || x86_match_name(*name, "shr") || x86_match_name(*name, "sar") || x86_match_name(*name, "rol") || x86_match_name(*name, "ror") || x86_match_name(*name, "shld") || x86_match_name(*name, "shrd");
+-            const bool count_register = !parser->options.intel && i == 0 && shift && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
++            const bool count_register = !parser->options.intel && i == 0 && counted && operand->kind == X86_OPERAND_REGISTER && operand->class == BUSTER_X86_CLASS_GPR8 && operand->reg == 1;
+             if (checked && width != 0 && operand->kind != X86_OPERAND_IMMEDIATE && !count_register && !(address && operand->kind == X86_OPERAND_MEMORY))
+             {
+                 const uint32_t expected_width = i == 0 && source_width != 0 ? source_width : width;
+@@ -2848,13 +2875,9 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
+         }
+         // A shift or rotate of one operand shifts it by 1, as GNU as reads `shrl %ecx` (clang's x >> 1): the count written
+         // out, which takes D1's form.
+-        static const char* const shifts[] = { "shl", "shr", "sar", "rol", "ror", "rcl", "rcr" };
+-        bool shift = false;
+-        for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(shifts); i += 1)
+-        {
+-            shift |= x86_match_name(*name, shifts[i]);
+-        }
+-        // A compare-predicate name's predicate is the immediate (asm_compare_predicate): first in AT&T, last in Intel.
++        const bool shift = (shift_rows & 0x7f) != 0;
++        // A compare-predicate name's predicate is the immediate (asm_compare_predicate): first in AT&T, last in Intel,
++        // so the request's last.
+         if (parser->result.error == 0 && predicate >= 0)
+         {
+             const uint32_t count = instruction->request.count;
+@@ -2864,39 +2887,18 @@ static void asm_instruction(AsmParser* parser, uint32_t end, uint32_t encoding)
+             }
+             else
+             {
+-                const uint32_t at = parser->options.intel ? count : 0;
+-                for (uint32_t i = count; i > at; i -= 1)
+-                {
+-                    instruction->request.operands[i] = instruction->request.operands[i - 1];
+-                    instruction->expressions[i] = instruction->expressions[i - 1];
+-                }
+-                instruction->request.operands[at] = (X86Operand){ .kind = X86_OPERAND_IMMEDIATE, .value = predicate };
+-                instruction->expressions[at] = (AsmExpr){ .value = predicate };
++                instruction->request.operands[count] = (X86Operand){ .kind = X86_OPERAND_IMMEDIATE, .value = predicate };
++                instruction->expressions[count] = (AsmExpr){ .value = predicate };
+                 instruction->request.count = count + 1;
+             }
+         }
++        // The count is the request's second operand in either syntax.
+         if (parser->result.error == 0 && shift && instruction->request.count == 1 && instruction->request.operands[0].kind != X86_OPERAND_IMMEDIATE)
+         {
+-            const uint32_t count = parser->options.intel ? 1 : 0;
+-            instruction->request.operands[1] = instruction->request.operands[0];
+-            instruction->expressions[1] = instruction->expressions[0];
+-            instruction->request.operands[count] = (X86Operand){ .kind = X86_OPERAND_IMMEDIATE, .value = 1 };
+-            instruction->expressions[count] = (AsmExpr){ .value = 1 };
++            instruction->request.operands[1] = (X86Operand){ .kind = X86_OPERAND_IMMEDIATE, .value = 1 };
++            instruction->expressions[1] = (AsmExpr){ .value = 1 };
+             instruction->request.count = 2;
+         }
+-        if (!parser->options.intel)
+-        {
+-            for (uint32_t i = 0; i < instruction->request.count / 2; i += 1)
+-            {
+-                const uint32_t j = instruction->request.count - 1 - i;
+-                const X86Operand operand = instruction->request.operands[i];
+-                const AsmExpr expression = instruction->expressions[i];
+-                instruction->request.operands[i] = instruction->request.operands[j];
+-                instruction->expressions[i] = instruction->expressions[j];
+-                instruction->request.operands[j] = operand;
+-                instruction->expressions[j] = expression;
+-            }
+-        }
+         asm_x87_operands(parser, &instruction->request);
+         // An exchange of two general registers is commutative: with the accumulator first (Intel's order), its operands
+         // swap, so that the accumulator's one-byte form (90+r) can take it, as GNU as encodes `xchg rax, rcx` (#1134).

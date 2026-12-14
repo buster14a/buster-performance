@@ -1,0 +1,7 @@
+[
+("now", []),
+("to-flags-noinline", [("c_tape_values.c","static void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)\n{","static __attribute__((noinline)) void tape_cc_to_flags(TapeCC* cc, TapeValue* v, uint32_t cls)\n{")]),
+("truth-binary-main", [("c_tape_expr.c","            const bool truth = tape_cc_imm_truth(cc, a, cls);\n            op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));\n            if (truth != is_and)","            const bool truth = tape_class_in(cls, BUSTER_TAPE_CLASSES_FLOAT) ? tape_imm_double(a->imm) != 0.0 : a->imm != 0;\n            op.flags = (uint8_t)(BUSTER_TAPE_OP_CONSTANT | (truth ? BUSTER_TAPE_OP_TRUE : 0));\n            if (truth != is_and)")]),
+("incdec-bail", [("c_tape_expr.c","        tape_cc_incdec_other(cc, token, postfix, used);\n    }\n    else if (postfix && used)","        tape_cc_bail(cc, \"++ or -- of something that isn't a scalar object\");\n    }\n    else if (postfix && used)")]),
+("loadcopy-none", [("c_tape_expr.c","    else if (cls == TAPE_CLASS_F80 && (place->kind == TAPE_VALUE_LOCAL || place->kind == TAPE_VALUE_GLOBAL))\n    {\n        // So is a long double object: an operator reads it and makes its result elsewhere.\n        *out = *place;\n    }\n    else if (cls == TAPE_CLASS_F80)\n    {\n        // One reached through registers, which the place keeps: a copy of it in the frame.\n        tape_x_rm(cc, 0xdb, 5, place, 0);\n        tape_cc_f80_pop_temp(cc, out);\n    }\n","")]),
+]

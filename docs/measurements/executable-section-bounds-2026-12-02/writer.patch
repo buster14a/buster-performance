@@ -1,0 +1,168 @@
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 090d01311..0470ea873 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -2701,27 +2701,38 @@ static void executable_swap_atoms(Link* link, AtomId a, AtomId b)
+     atoms->address[b] = address;
+ }
+
+-// The distinct input sections that the link's __start_ and __stop_ references bound (link_bound_suffix), at most
+-// `capacity`: a suffix that no atom has isn't one, and neither is a name of the linker's own (executable_linker_names).
+-// `symbols` gets a bound symbol of each, for an error about the section.
+-static uint32_t executable_bound_groups(const Link* link, String8* groups, SymbolId* symbols, uint32_t capacity)
++// For sizing, count references to existing sections. When filling the arrays, keep the first symbol for each section
++// in symbol order, for diagnostics. Only linker-defined symbols can supply a bound.
++static uint32_t executable_bound_groups(const Link* link, String8* groups, SymbolId* symbols)
+ {
+     uint32_t count = 0;
+-    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
++    for (uint64_t first = 1; first < link->symbols.count; first += 64)
+     {
+-        const bool bound = link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER &&
+-                           executable_linker_index(link, symbol) == BUSTER_ARRAY_LENGTH(executable_linker_names);
+-        const String8 suffix = bound ? link_bound_suffix(link, link->symbols.name[symbol], 0) : (String8){ 0 };
+-        bool seen = suffix.length == 0 || !link_section_exists(link, suffix);
+-        for (uint32_t g = 0; !seen && g < count; g += 1)
++        const uint32_t left = link->symbols.count - (uint32_t)first;
++        const __mmask64 valid = left >= 64 ? UINT64_MAX : (1ull << left) - 1;
++        const __m512i sources = _mm512_maskz_loadu_epi8(valid, link->symbols.source + first);
++        const uint64_t linker = _mm512_mask_cmpeq_epi8_mask(valid, sources, _mm512_set1_epi8(BUSTER_LINK_SOURCE_LINKER));
++        for (uint64_t bits = linker; bits != 0; bits &= bits - 1)
+         {
+-            seen = groups[g].length == suffix.length && memcmp(groups[g].pointer, suffix.pointer, suffix.length) == 0;
+-        }
+-        if (!seen && count < capacity)
+-        {
+-            groups[count] = suffix;
+-            symbols[count] = symbol;
+-            count += 1;
++            const SymbolId symbol = (SymbolId)(first + __builtin_ctzll(bits));
++            const String8 suffix = link_bound_suffix(link, link->symbols.name[symbol], 0);
++            if (suffix.length != 0 && executable_linker_index(link, symbol) == BUSTER_ARRAY_LENGTH(executable_linker_names))
++            {
++                bool seen = false;
++                for (uint32_t g = 0; groups != 0 && !seen && g < count; g += 1)
++                {
++                    seen = groups[g].length == suffix.length && memcmp(groups[g].pointer, suffix.pointer, suffix.length) == 0;
++                }
++                if (!seen && link_section_exists(link, suffix))
++                {
++                    if (groups != 0)
++                    {
++                        groups[count] = suffix;
++                        symbols[count] = symbol;
++                    }
++                    count += 1;
++                }
++            }
+         }
+     }
+     return count;
+@@ -2819,14 +2830,10 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+ {
+     LinkAtoms* atoms = &link->atoms;
+     const uint32_t notes = executable_note_atoms(atoms);
+-    uint32_t candidates = notes;
+-    for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
+-    {
+-        const bool bound = link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER &&
+-                           executable_linker_index(link, symbol) == BUSTER_ARRAY_LENGTH(executable_linker_names);
+-        const String8 suffix = bound ? link_bound_suffix(link, link->symbols.name[symbol], 0) : (String8){ 0 };
+-        candidates += suffix.length != 0 && link_section_exists(link, suffix) ? 1 : 0;
+-    }
++    const uint32_t bound_candidates = executable_bound_groups(link, 0, 0);
++    // Each distinct group has at least one atom. Bound names are C identifiers and note section names start with '.'.
++    const uint64_t references = (uint64_t)notes + bound_candidates;
++    const uint32_t candidates = references < atoms->count ? (uint32_t)references : atoms->count;
+     String8* groups = candidates != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, String8, candidates) : 0;
+     SymbolId* symbols = candidates != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, candidates) : 0;
+     uint32_t* group_of = candidates != 0 ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, atoms->count) : 0;
+@@ -2839,7 +2846,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+     {
+         memset(group_note, 0, candidates * sizeof(*group_note));
+     }
+-    const uint32_t bound_count = fits && candidates != notes ? executable_bound_groups(link, groups, symbols, candidates - notes) : 0;
++    const uint32_t bound_count = fits && bound_candidates != 0 ? executable_bound_groups(link, groups, symbols) : 0;
+     const uint32_t group_count = fits && notes != 0 ? executable_note_groups(atoms, groups, symbols, group_note, bound_count, candidates) : bound_count;
+     bool runs = false;
+     if (fits && group_count != 0)
+@@ -2858,6 +2865,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+                 if ((group_note[g] == 0 || note) && section.length == groups[g].length && memcmp(section.pointer, groups[g].pointer, section.length) == 0)
+                 {
+                     const uint8_t class = atoms->class[atom];
++                    group_of[atom] = g + 1;
+                     group_atoms[g] += 1;
+                     const uint32_t log2 = class != BUSTER_LINK_CLASS_NONE && class < BUSTER_LINK_CLASS_COUNT ?
+                                           executable_alignment_log2(class, atoms->alignment_log2[atom], atoms->size[atom], crt) : 0;
+@@ -2878,6 +2886,7 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+                         result->symbol = symbols[g];
+                         result->atom = atom;
+                     }
++                    break;
+                 }
+             }
+         }
+@@ -2885,24 +2894,6 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+         {
+             runs = runs || group_atoms[g] > 1 || group_note[g] != 0;
+         }
+-        // The members of the sections of more than one atom, which the run's sort and bound mark: a section's single
+-        // atom is a run of its own already, in its own bucket, but for a note section's, which the note buckets take.
+-        if (runs)
+-        {
+-            for (AtomId atom = 1; atom < atoms->count; atom += 1)
+-            {
+-                const String8 section = atoms->section[atom];
+-                const bool note = notes != 0 && executable_atom_is_note(atoms, atom);
+-                for (uint32_t g = 0; section.length != 0 && g < group_count; g += 1)
+-                {
+-                    const bool member = group_note[g] != 0 ? note : group_atoms[g] > 1;
+-                    if (member && section.length == groups[g].length && memcmp(section.pointer, groups[g].pointer, section.length) == 0)
+-                    {
+-                        group_of[atom] = g + 1;
+-                    }
+-                }
+-            }
+-        }
+     }
+     bool orderable = fits && runs && result->error == EXECUTABLE_ERROR_NONE;
+     if (orderable)
+@@ -2947,6 +2938,12 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
+             }
+             for (AtomId atom = 0; atom < atoms->count; atom += 1)
+             {
++                // A singleton stays in its ordinary bucket unless its section needs a note header.
++                const uint32_t group = group_of[atom];
++                if (group != 0 && group_atoms[group - 1] == 1 && group_note[group - 1] == 0)
++                {
++                    group_of[atom] = 0;
++                }
+                 buckets[atom] = executable_bound_bucket(atoms, atom, group_of, group_bucket, crt);
+             }
+             // A stable counting sort by section, then one by bucket: each bucket's atoms are its others' in id order,
+diff --git a/src/buster/compiler/executable_test.c b/src/buster/compiler/executable_test.c
+index 37b10fe0e..022dd57ab 100644
+--- a/src/buster/compiler/executable_test.c
++++ b/src/buster/compiler/executable_test.c
+@@ -4136,9 +4136,20 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
+         .check = "section bounds",
+     };
+     ExecutableTestLink test;
+-    bool built = executable_test_link_begin(&test, BUSTER_EXECUTABLE_PAGE_BYTES);
++    const LinkCapacity capacity = {
++        .names = 16,
++        .atoms = 16,
++        .symbols = 72,
++        .fixups = 64,
++    };
++    bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+     Link* link = &test.link;
+     const uint8_t object = BUSTER_LINK_SYMBOL_OBJECT;
++    // Put the first start/stop pair on opposite sides of a 64-symbol block, with the other bounds in its short tail.
++    for (uint32_t i = 0; built && i < 63; i += 1)
++    {
++        built = link_add_symbol(link, 0, 0, i, 0, object | BUSTER_LINK_SYMBOL_LOCAL, BUSTER_LINK_SOURCE_ABSOLUTE) != 0;
++    }
+     static const char* const bound_names[] = { "bst_sec", "bst_two", "bst_wide", "bst_missing" };
+     String8 sections[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };
+     SymbolId starts[BUSTER_ARRAY_LENGTH(bound_names)] = { 0 };

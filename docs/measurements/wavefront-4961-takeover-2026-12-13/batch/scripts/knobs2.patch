@@ -1,0 +1,162 @@
+--- /home/user/buster-wavefront/src/buster/compiler/c_wavefront_pp.c	2026-12-13 15:12:12.164254567 +0000
++++ t-bdk2/src/buster/compiler/c_wavefront_pp.c	2026-12-13 15:23:18.316278391 +0000
+@@ -972,9 +972,88 @@
+     return (uint32_t)h & (BUSTER_WF_HR_INO_HT - 1u);
+ }
+ 
++// measurement knobs (#4961 batch policies; not on the branch): set by wf_cc.c's --wfk-* flags
++static bool wfk_recoff;
++static bool wfk_nodepth1;
++static uint32_t wfk_vcap;
++static uint32_t wfk_k1; // 1: a conditional-header child aborts its parents' recordings; 2: also a child with >= 2 variants
++static uint64_t wfk_norec_dev[1024];
++static uint64_t wfk_norec_ino[1024];
++static uint64_t wfk_k1_aborts;
++static bool wfk_relax; // K3 (unsound, upper bound only): matching ignores __NEED_*/__DEFINED_* dependencies
++
++static inline uint32_t wfk_norec_slot(uint64_t dev, uint64_t ino)
++{
++    return (uint32_t)(((dev * UINT64_C(0x9e3779b97f4a7c15)) ^ (ino * UINT64_C(0xbf58476d1ce4e5b9))) >> 54);
++}
++
++static bool wfk_norec_has(uint64_t dev, uint64_t ino)
++{
++    uint32_t sl = wfk_norec_slot(dev, ino);
++    bool found = false;
++    for (uint32_t pr = 0u; pr < 1024u; pr += 1u)
++    {
++        if (wfk_norec_dev[sl] == 0u && wfk_norec_ino[sl] == 0u) break;
++        if (wfk_norec_dev[sl] == dev && wfk_norec_ino[sl] == ino) { found = true; break; }
++        sl = (sl + 1u) & 1023u;
++    }
++    return found;
++}
++
++static void wfk_norec_add(uint64_t dev, uint64_t ino)
++{
++    uint32_t sl = wfk_norec_slot(dev, ino);
++    for (uint32_t pr = 0u; pr < 1024u; pr += 1u)
++    {
++        if (wfk_norec_dev[sl] == dev && wfk_norec_ino[sl] == ino) break;
++        if (wfk_norec_dev[sl] == 0u && wfk_norec_ino[sl] == 0u)
++        {
++            wfk_norec_dev[sl] = dev;
++            wfk_norec_ino[sl] = ino;
++            break;
++        }
++        sl = (sl + 1u) & 1023u;
++    }
++}
++
++BUSTER_WF_WARM_FE static void wf_hdr_rec_abort_cold(WfEngine* eng);
++
++// K1: a state-dependent child ends every active parent recording, and those parents are not recorded again.
++static void wfk_k1_abort_parents(WfEngine* eng)
++{
++    WfHdrReplayPool* const pool = eng->hdr_pool;
++    if (pool != NULL && eng->hdr_rec_active)
++    {
++        for (uint32_t r = 0u; r < pool->rec_depth; r += 1u) wfk_norec_add(pool->rec_stack[r].dev, pool->rec_stack[r].ino);
++        wf_hdr_rec_abort_cold(eng);
++        wfk_k1_aborts += 1u;
++    }
++}
++
++static uint32_t wfk_var_count_of(const WfEngine* eng, uint64_t dev, uint64_t ino)
++{
++    const WfHdrReplayPool* const pool = eng->hdr_pool;
++    uint32_t n = 0u;
++    if (pool != NULL)
++    {
++        uint32_t slot = wf_hdr_ino_hash(dev, ino);
++        for (uint32_t pr = 0u; pr < 64u; pr += 1u)
++        {
++            const WfHdrInoSlot* const sl = &pool->ino_ht[slot];
++            if (sl->dev == 0u && sl->ino == 0u) break;
++            if (sl->dev == dev && sl->ino == ino) { n = sl->var_count; break; }
++            slot = (slot + 1u) & (BUSTER_WF_HR_INO_HT - 1u);
++        }
++    }
++    return n;
++}
++
+ BUSTER_WF_WARM_FE
+ static void wf_hdr_rec_start_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx, uint32_t hdr_cache_base)
+ {
++    if (wfk_recoff || (wfk_nodepth1 && eng->inc_depth == 1u)) return;
++    if (wfk_k1 != 0u && wfk_norec_has(dev, ino)) return;
++    if (wfk_k1 >= 2u && eng->hdr_rec_active && wfk_var_count_of(eng, dev, ino) >= 2u) wfk_k1_abort_parents(eng);
+     if (!eng->batch_mode && eng->hdr_cache_enabled)
+     {
+         const WfIncFrame* const cf = &eng->inc_stack[eng->inc_depth];
+@@ -993,7 +1072,7 @@
+     // header, 71% of musl's recorded variants were never replayed. On musl's 1,336-unit batch, 4 against 32/16 is 9.1%
+     // faster in the given order and 11.6% in a shuffled one (2 reads 4.5%, 8 reads 8.4%), and Lua's batch is 1.5% faster
+     // (#4961, measured on the 9700X).
+-    const uint32_t vcap = 4u;
++    const uint32_t vcap = wfk_vcap != 0u ? wfk_vcap : 4u;
+     uint32_t slot = wf_hdr_ino_hash(dev, ino);
+     for (uint32_t pr = 0u; pr < 64u; pr += 1u)
+     {
+@@ -2152,6 +2231,12 @@
+ }
+ 
+ BUSTER_WF_WARM_FE
++static inline bool wfk_relaxed_dep(const WfHdrReplayPool* pool, const WfHdrDep* d)
++{
++    const uint8_t* const n = pool->strs + d->name_off;
++    return wfk_relax && ((d->name_len > 7u && memcmp(n, "__NEED_", 7u) == 0) || (d->name_len > 10u && memcmp(n, "__DEFINED_", 10u) == 0));
++}
++
+ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t dir_idx)
+ {
+     if (__builtin_expect(eng->hdr_cache_enabled && eng->inc_depth == 0u, 0))
+@@ -2218,6 +2303,7 @@
+             for (uint32_t di = 0u; di < v->dep_count; di += 1u)
+             {
+                 const WfHdrDep* const d = &deps[di];
++                if (wfk_relaxed_dep(pool, d)) continue;
+                 const uint32_t id = d->batch_id;
+                 const bool is_def = (id != 0u) && (((def_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+                 if (d->kind == 0u)
+@@ -2256,6 +2342,7 @@
+         for (uint32_t di = 0u; di < v->dep_count; di += 1u)
+         {
+             const WfHdrDep* const d = &deps[di];
++            if (wfk_relaxed_dep(pool, d)) continue;
+             const uint32_t h = d->hash;
+             const uint64_t bm = wf_bloom_mask(h);
+             const bool bloom_hit = eng->has_defines && ((eng->defined_bloom[wf_bloom_word(h)] & bm) == bm);
+@@ -2323,6 +2410,7 @@
+ {
+     const WfHdrReplayPool* const pool = eng->hdr_pool;
+     WfTile* const tile = eng->tile;
++    if (wfk_k1 >= 2u && eng->hdr_rec_active && wfk_var_count_of(eng, v->dev, v->ino) >= 2u) wfk_k1_abort_parents(eng);
+     const bool parent_rec = eng->hdr_rec_active;
+     eng->hdr_rec_active = false;
+     const bool fast_id = eng->batch_ident_persist && v->batch_epoch != 0u && v->batch_epoch == eng->batch_ident_epoch;
+@@ -6296,6 +6384,7 @@
+     const uint32_t cidx = (uint32_t)cs - 1u;
+     const WfCondHeader* const ch = &pool->conds[cidx];
+     if (__builtin_expect(ch->batch_epoch != eng->batch_ident_epoch, 0)) return false;
++    if (wfk_k1 != 0u && eng->hdr_rec_active) wfk_k1_abort_parents(eng);
+ 
+     const uint64_t* const def_bits = eng->is_defined_bits;
+     const uint32_t ccount = ch->cond_count;
+--- t-bdk/tools/wavefront/wf_cc.c	2026-12-13 15:08:34.068797190 +0000
++++ t-bdk2/tools/wavefront/wf_cc.c	2026-12-13 15:23:18.319257801 +0000
+@@ -108,6 +108,14 @@
+         {
+             wfk_vcap = (uint32_t)strtoul(argv[++i], NULL, 10);
+         }
++        else if (strcmp(a, "--wfk-relax") == 0)
++        {
++            wfk_relax = true;
++        }
++        else if (strcmp(a, "--wfk-k1") == 0 && i + 1 < argc)
++        {
++            wfk_k1 = (uint32_t)strtoul(argv[++i], NULL, 10);
++        }
+         else if (strcmp(a, "--no-preamble-pool") == 0)
+         {
+             preamble_pool = false;

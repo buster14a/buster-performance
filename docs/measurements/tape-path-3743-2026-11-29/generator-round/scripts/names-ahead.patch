@@ -1,0 +1,67 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 7d459ce75..0415083de 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -362,6 +362,7 @@ struct TapeFront
+     uint32_t* name_places;     // a lexer call's names: each one's start and end in the text, a pair
+     uint32_t* number_places;   // and its numbers'
+     uint32_t* word_tokens;     // the tokens of the names, in order,
++    uint32_t* name_hashes;     // the names' hashes, a batch ahead of their lookups (front_names_ahead)
+     uint32_t* number_tokens;   // and of the numbers
+     uint32_t word_capacity;    // the tokens a call may add that the lists have room for
+     bool literal_retracted;    // the last literal took its prefix's identifier back
+@@ -1811,12 +1812,33 @@ static bool front_words_reserve(TapeFront* F, uint32_t tokens)
+         F->number_places = (uint32_t*)front_heap(F, (capacity * 2u + 128u) * 4u, 64);
+         F->word_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+         F->number_tokens = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
+-        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && capacity < (UINT64_C(1) << 30);
++        F->name_hashes = (uint32_t*)front_heap(F, (capacity + 128u) * 4u, 64);
++        ok = F->name_places != NULL && F->number_places != NULL && F->word_tokens != NULL && F->number_tokens != NULL && F->name_hashes != NULL && capacity < (UINT64_C(1) << 30);
+         F->word_capacity = ok ? (uint32_t)capacity : 0;
+     }
+     return ok;
+ }
+ 
++// The hashes of a batch of names, and the line of each one's pair of slots asked for, before the first of them is
++// looked up. The identifier table of a unit like sqlite3.c is 2 MB (65,536 slots for its 17,396 names), past the
++// second-level cache, and a lookup that finds its line missing waits on it: with the lookups one after another the
++// processor has about ten in flight, as many as fit its window of instructions, and a name cost 13 cycles. A batch
++// of hashes is some six instructions a name, so the lines of 32 names are on their way before the first compare.
++#define BUSTER_FRONT_NAME_BATCH 32u
++
++static inline void front_names_ahead(const uint8_t* text, const uint32_t* names, uint32_t* hashes, const TapeSlot* slots, uint32_t slot_mask, uint32_t first, uint32_t end)
++{
++    for (uint32_t k = first; k < end; k += 1)
++    {
++        const uint8_t* const q = text + names[k * 2u];
++        const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
++        const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
++        const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
++        hashes[k] = hash;
++        _mm_prefetch((const char*)(slots + (hash & slot_mask & ~1u)), _MM_HINT_T0);
++    }
++}
++
+ // A carry settled by scalar code, so that the lexer can stop (or start a block the slow way) at a token's edge: an
+ // open comment's end found, a word's rest read and its end appended, a punctuator's covered bytes passed. The place
+ // to go on from, or NULL (a comment without its end: the unit left).
+@@ -2242,13 +2264,18 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+         const TapeSlot* slots = idents->slots;
+         const uint8_t* const name_bytes = idents->bytes;
+         uint32_t slot_mask = idents->mask;
++        uint32_t* const hashes = F->name_hashes;
+         for (uint32_t k = 0; k < name_tokens; k += 1)
+         {
++            if ((k & (BUSTER_FRONT_NAME_BATCH - 1u)) == 0)
++            {
++                front_names_ahead(text, names, hashes, slots, slot_mask, k, k + BUSTER_FRONT_NAME_BATCH < name_tokens ? k + BUSTER_FRONT_NAME_BATCH : name_tokens);
++            }
+             const uint8_t* const q = text + names[k * 2u];
+             const uint32_t length = names[k * 2u + 1u] - names[k * 2u];
+             const uint32_t index = word_tokens[k];
+             const __m128i key = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), q);
+-            const uint32_t hash = tape_ident_hash((uint64_t)_mm_cvtsi128_si64(key), (uint64_t)_mm_extract_epi64(key, 1), length);
++            const uint32_t hash = hashes[k];
+             // The hash's pair of slots is one cache line: the name is in the first, or the second, or it is rare.
+             const TapeSlot* const pair = slots + (hash & slot_mask & ~1u);
+             const uint32_t differs_first = (uint32_t)_mm_cmpneq_epi8_mask(key, _mm_loadu_si128((const __m128i*)pair[0].name)) | (pair[0].length ^ length);

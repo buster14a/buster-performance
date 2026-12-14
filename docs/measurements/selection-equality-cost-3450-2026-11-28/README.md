@@ -1,0 +1,5 @@
+# Cost of classifying floating equality selects
+
+Release builds on a Ryzen 7 9700X CPU 2 compared reference selection with original, straight-line, cached and selected-class candidates. Textual IR fixtures contain actual selects at densities of 1, 4, 16, 64 and 256 per function and a loop-carried control. The corresponding C fixtures lower to branches and serve as controls. Another 32 functions came from Lua. Each process checked the selected plans against the reference. Each outer pair has four measured repeats after warmup. The 32-function Lua aggregate sums cycles and rows before calculating its rate.
+
+Caching the candidate classification reduced cycles per row on all five straight-line IR densities. On the recurrent IR the two paired changes were −0.66% and +2.78%, with 1.52% fewer instructions in both. On the 32 Lua functions cycles rose 1.25% and 0.14%; instructions changed +0.016% in both. The cached candidate is not qualified as an unconditional improvement. Full per-function timings and alternate candidates accompany the measurement.

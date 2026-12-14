@@ -1,0 +1,529 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index bb70577ec..b822f74df 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -25,6 +25,7 @@
+ #define BUSTER_C_TAPE_CC_C
+ 
+ #include "buster/compiler/c_tape_expr.c"
++#include "buster/compiler/c_tape_wide.c"
+ 
+ #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
+ #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
+@@ -1275,9 +1276,29 @@ static TapeControl* tape_cc_control_push(TapeCC* cc, uint32_t kind)
+ 
+ static void tape_cc_expression_statement(TapeCC* cc)
+ {
+-    tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
+-    tape_cc_discard(cc, cc->vtop);
+-    cc->vtop -= 1;
++#ifdef BUSTER_TAPE_WIDE_DRY
++    {
++        // A measuring build's: the wide statement compiled and thrown away, so that the build's instructions over the
++        // general path's alone are what the wide statements cost.
++        (void)tape_cc_peek(cc, 63);
++        uint8_t* const dry_cp = cc->cp;
++        const uint32_t dry_pos = cc->pos;
++        const uint32_t dry_relocs = cc->compiled->reloc_counts[TAPE_SECTION_TEXT];
++        const uint32_t dry_fixups = cc->compiled->fixup_count;
++        (void)tape_wide_statement(cc);
++        cc->cp = dry_cp;
++        cc->pos = dry_pos;
++        cc->compiled->reloc_counts[TAPE_SECTION_TEXT] = dry_relocs;
++        cc->compiled->fixup_count = dry_fixups;
++    }
++#elif !defined(BUSTER_TAPE_NO_WIDE)
++    if (!tape_wide_statement(cc))
++#endif
++    {
++        tape_cc_expr(cc, BUSTER_TAPE_EXPR_DISCARD);
++        tape_cc_discard(cc, cc->vtop);
++        cc->vtop -= 1;
++    }
+ }
+ 
+ // A switch's end: the jump over its dispatch, the dispatch (a table where the cases are dense, compares otherwise).
+diff --git a/src/buster/compiler/c_tape_wide.c b/src/buster/compiler/c_tape_wide.c
+new file mode 100644
+index 000000000..65318a3b2
+--- /dev/null
++++ b/src/buster/compiler/c_tape_wide.c
+@@ -0,0 +1,478 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++//
++// The tape path's wide statements (#3743), part of c_tape.c's unit: an expression statement taken whole, without a
++// jump for each of its tokens.
++//
++// The expression loop of c_tape_expr.c decides at every token what the token is and what to do with it, and the
++// processor guesses each of those decisions: 48 cycles a token on the 9700X, more than half of them spent after a
++// wrong guess. Most statements of a C program need none of that generality. Here a statement's tokens are looked at
++// 64 at once: one table lookup classes them, and mask arithmetic says where the statement ends, whether every token
++// is of the plain kind, where an operand is expected and whether one stands there, which parenthesis is a call's and
++// which identifier a member's name. A statement the masks call regular is then compiled by code that knows its
++// shape: no operator stack, no value stack, no jump on a token's kind.
++//
++// What it takes (everything else is tape_cc_expr's, as before):
++//
++//   lvalue = expression ;    lvalue op= expression ;    f ( arguments ) ;    lvalue = f ( arguments ) ;
++//
++// where an lvalue is a name with `->` and `.` members; an expression is such operands and integer constants joined
++// by + - & ^ | of one precedence; a call's callee is a function's name with a prototype of at most six general
++// parameters. Names are objects of the general classes (integers, pointers, _Bool) or enumeration constants. The
++// right side is compiled before the left, as C allows, so that a call's result or a sum waits in rax while the left
++// side's pointers are followed through r10. r11 holds a right operand that needs a conversion.
++//
++// A statement is refused before any of its code is kept: tape_wide_statement answers false with the code position,
++// the relocations and the fixups as they were.
++
++#define BUSTER_TAPE_WIDE_END 0x01u     // the token ends an operand: a name, a constant, `)`
++#define BUSTER_TAPE_WIDE_IDENT 0x02u
++#define BUSTER_TAPE_WIDE_INT 0x04u
++#define BUSTER_TAPE_WIDE_BINARY 0x08u  // + - & ^ |
++#define BUSTER_TAPE_WIDE_ASSIGN 0x10u  // = += -= &= ^= |=
++#define BUSTER_TAPE_WIDE_MEMBER 0x20u  // -> .
++#define BUSTER_TAPE_WIDE_PUNCT 0x40u   // ( ) ,
++#define BUSTER_TAPE_WIDE_SEMI 0x80u
++
++// A token's class by its kind; 0 for a kind no wide statement has.
++static const uint8_t tape_wide_classes[128] = {
++    [TAPE_IDENT] = BUSTER_TAPE_WIDE_IDENT | BUSTER_TAPE_WIDE_END,
++    [TAPE_INT] = BUSTER_TAPE_WIDE_INT | BUSTER_TAPE_WIDE_END,
++    [TAPE_LPAREN] = BUSTER_TAPE_WIDE_PUNCT,
++    [TAPE_RPAREN] = BUSTER_TAPE_WIDE_PUNCT | BUSTER_TAPE_WIDE_END,
++    [TAPE_COMMA] = BUSTER_TAPE_WIDE_PUNCT,
++    [TAPE_SEMI] = BUSTER_TAPE_WIDE_SEMI,
++    [TAPE_DOT] = BUSTER_TAPE_WIDE_MEMBER,
++    [TAPE_ARROW] = BUSTER_TAPE_WIDE_MEMBER,
++    [TAPE_PLUS] = BUSTER_TAPE_WIDE_BINARY,
++    [TAPE_MINUS] = BUSTER_TAPE_WIDE_BINARY,
++    [TAPE_AMP] = BUSTER_TAPE_WIDE_BINARY,
++    [TAPE_CARET] = BUSTER_TAPE_WIDE_BINARY,
++    [TAPE_PIPE] = BUSTER_TAPE_WIDE_BINARY,
++    [TAPE_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++    [TAPE_PLUS_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++    [TAPE_MINUS_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++    [TAPE_AMP_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++    [TAPE_CARET_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++    [TAPE_PIPE_ASSIGN] = BUSTER_TAPE_WIDE_ASSIGN,
++};
++
++// A binary operator's (or its compound assignment's) number among the eight arithmetic instructions, and its
++// precedence's level.
++static const uint8_t tape_wide_alu[128] = {
++    [TAPE_PLUS] = TAPE_ALU_ADD,
++    [TAPE_MINUS] = TAPE_ALU_SUB,
++    [TAPE_AMP] = TAPE_ALU_AND,
++    [TAPE_CARET] = TAPE_ALU_XOR,
++    [TAPE_PIPE] = TAPE_ALU_OR,
++    [TAPE_PLUS_ASSIGN] = TAPE_ALU_ADD,
++    [TAPE_MINUS_ASSIGN] = TAPE_ALU_SUB,
++    [TAPE_AMP_ASSIGN] = TAPE_ALU_AND,
++    [TAPE_CARET_ASSIGN] = TAPE_ALU_XOR,
++    [TAPE_PIPE_ASSIGN] = TAPE_ALU_OR,
++};
++
++static const uint8_t tape_wide_levels[128] = {
++    [TAPE_PLUS] = 1,
++    [TAPE_MINUS] = 1,
++    [TAPE_AMP] = 2,
++    [TAPE_CARET] = 3,
++    [TAPE_PIPE] = 4,
++};
++
++#ifdef BUSTER_TAPE_WIDE_STATS
++// A measuring build's: the statements taken and their tokens.
++static uint64_t tape_wide_stats[2];
++static uint64_t tape_wide_why[10][2];
++static uint64_t tape_wide_kind_seen[128];
++static __attribute__((destructor)) void tape_wide_report(void)
++{
++    extern int dprintf(int, const char*, ...);
++    static const char* const why[10] = { "no ; in 64 tokens", "a token of another kind", "an operator where an operand is expected (unary, grouping)", "two operands in a row", "a member's operator out of place",
++                                         "the shape (two assignments, a call not last, commas)", "no assignment and no call", "refused by its names or types", "dead code or a replay", "fewer than three tokens" };
++    dprintf(2, "WIDE %llu statements, %llu tokens\n", (unsigned long long)tape_wide_stats[0], (unsigned long long)tape_wide_stats[1]);
++    for (uint32_t i = 0; i < 10; i += 1) { dprintf(2, "WIDE refused %6llu statements %7llu tokens: %s\n", (unsigned long long)tape_wide_why[i][0], (unsigned long long)tape_wide_why[i][1], why[i]); }
++    for (uint32_t k = 0; k < 128; k += 1) { if (tape_wide_kind_seen[k] != 0) { dprintf(2, "WIDE other kind %-12s first in %6llu statements\n", k < TAPE_KIND_COUNT && tape_kind_spellings[k] != NULL ? tape_kind_spellings[k] : "?", (unsigned long long)tape_wide_kind_seen[k]); } }
++}
++#endif
++
++#define BUSTER_TAPE_WIDE_VALUE_KINDS ((1u << TAPE_VALUE_IMM) | (1u << TAPE_VALUE_LOCAL))
++
++// A general value (a constant, a local, an object through a register) into `reg` from class `from`, 64 bits wide or
++// 32: one instruction built as one word, with no call. False for a value that isn't one of those (an object at a
++// symbol): the statement is the general path's.
++static inline __attribute__((always_inline)) bool tape_wide_load(TapeCC* cc, const TapeValue* v, uint32_t from, bool wide, uint32_t reg)
++{
++    const uint32_t kind = v->kind;
++    const bool memory = ((((1u << TAPE_VALUE_LOCAL) | (1u << TAPE_VALUE_IND)) >> kind) & 1u) != 0;
++    if (memory)
++    {
++        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, v->reg, v->disp);
++    }
++    else if (kind == TAPE_VALUE_IMM)
++    {
++        tape_x_mov_ri(cc, reg, wide ? v->imm : (int64_t)(uint32_t)v->imm, true);
++    }
++    return memory || kind == TAPE_VALUE_IMM;
++}
++
++// An operand and its members, from token `i` to before `end`: its value where it lies (a constant, an object), with a
++// pointer that `->` follows loaded into `base`. The token after it, or 0: the operand isn't one this path takes.
++static inline __attribute__((always_inline)) uint32_t tape_wide_chain(TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t i, uint32_t end, uint32_t base, TapeValue* out)
++{
++    uint32_t next = i + 1u;
++    if (kinds[i] == TAPE_INT)
++    {
++        *out = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_IMM, .imm = (int64_t)data[i] };
++    }
++    else
++    {
++        tape_value_copy(out, cc->bindings + data[i]);
++        next = ((BUSTER_TAPE_WIDE_VALUE_KINDS >> out->kind) & 1u) != 0 && out->index == 0 ? next : 0u;
++    }
++    while (next != 0 && next < end && (kinds[next] == TAPE_ARROW || kinds[next] == TAPE_DOT))
++    {
++        uint32_t type = out->type;
++        bool ok = ((BUSTER_TAPE_KINDS_MEMORY >> out->kind) & 1u) != 0 && out->kind != TAPE_VALUE_IND_SLOT;
++        if (kinds[next] == TAPE_ARROW)
++        {
++            // The pointer's value into the base register; the object is what it points to.
++            ok = ok && (type & BUSTER_TAPE_TYPE_DEPTH) == 1u;
++            if (ok)
++            {
++                tape_x_rb_plain(cc, 0x8b | BUSTER_TAPE_X_W, base, out->reg, out->disp);
++                type -= 1u;
++                *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_IND, .reg = (uint8_t)base };
++            }
++        }
++        ok = ok && (type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->type_classes[type >> BUSTER_TAPE_TYPE_SHIFT] == TAPE_CLASS_RECORD;
++        const TapeMemberSlot* const member = ok ? tape_cc_member_find(cc, type >> BUSTER_TAPE_TYPE_SHIFT, data[next + 1u]) : NULL;
++        if (member != NULL)
++        {
++            out->disp += (int32_t)member->offset;
++            out->type = member->type;
++            next += 2u;
++        }
++        else
++        {
++            next = 0;
++        }
++    }
++    return next;
++}
++
++// rax's 32-bit value of class `from` made the 64-bit one of a wide class: a sign extension for int; an unsigned
++// int's upper half is cleared (a call's result may have left it otherwise).
++static inline void tape_wide_widen(TapeCC* cc, uint32_t from)
++{
++    if (from == TAPE_CLASS_I32)
++    {
++        tape_x_rr(cc, 0x63 | BUSTER_TAPE_X_W, TAPE_RAX, TAPE_RAX);
++    }
++    else if (from == TAPE_CLASS_U32)
++    {
++        tape_x_rr(cc, 0x8b, TAPE_RAX, TAPE_RAX);
++    }
++}
++
++// An expression from token `i` to before `end`: operands joined by operators of one precedence. A lone operand's
++// value stays where it lies; a computed one is in rax at `*cls`, its operands' common class. False: not this path's.
++static inline bool tape_wide_expr(TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t i, uint32_t end, TapeValue* out, uint32_t* cls)
++{
++    uint32_t next = i < end ? tape_wide_chain(cc, kinds, data, i, end, TAPE_RAX, out) : 0u;
++    uint32_t ca = next != 0 ? tape_cc_class(cc, out->type) : (uint32_t)TAPE_CLASS_VOID;
++    bool ok = next != 0 && tape_class_in(ca, BUSTER_TAPE_CLASSES_GP);
++    if (ok && next < end)
++    {
++        const uint32_t level = tape_wide_levels[kinds[next]];
++        uint32_t type = out->type;
++        const uint32_t loaded = tape_class_promote(ca) == TAPE_CLASS_BOOL ? (uint32_t)TAPE_CLASS_I32 : tape_class_promote(ca);
++        ok = tape_wide_load(cc, out, ca, tape_class_in(loaded, BUSTER_TAPE_CLASSES_WIDE), TAPE_RAX);
++        ca = loaded;
++        while (ok && next < end)
++        {
++            const uint32_t operator = kinds[next];
++            const uint32_t alu = tape_wide_alu[operator];
++            TapeValue b;
++            ok = tape_wide_levels[operator] == level && level != 0 && next + 1u < end;
++            const uint32_t after = ok ? tape_wide_chain(cc, kinds, data, next + 1u, end, TAPE_R11, &b) : 0u;
++            ok = after != 0;
++            const uint32_t cb = ok ? tape_cc_class(cc, b.type) : (uint32_t)TAPE_CLASS_VOID;
++            ok = ok && tape_class_in(cb, BUSTER_TAPE_CLASSES_GP);
++            if (ok && ca == TAPE_CLASS_PTR)
++            {
++                // A pointer and a constant: the constant times the pointed-to type's size.
++                const uint32_t element = type - 1u;
++                const int64_t offset = b.kind == TAPE_VALUE_IMM ? b.imm * (int64_t)tape_cc_size(cc, element) : 0;
++                ok = b.kind == TAPE_VALUE_IMM && level == 1u && tape_cc_type_complete(cc, element) && tape_cc_size(cc, element) != 0 && offset == (int64_t)(int32_t)offset;
++                if (ok)
++                {
++                    tape_x_alu_ri(cc, alu, TAPE_RAX, (int32_t)offset, true);
++                }
++            }
++            else if (ok)
++            {
++                const uint32_t pb = tape_class_promote(cb) == TAPE_CLASS_BOOL ? (uint32_t)TAPE_CLASS_I32 : tape_class_promote(cb);
++                const uint32_t common = ca > pb ? ca : pb;
++                const bool wide = tape_class_in(common, BUSTER_TAPE_CLASSES_WIDE);
++                const uint32_t w = wide ? BUSTER_TAPE_X_W : 0u;
++                ok = pb != TAPE_CLASS_PTR;
++                if (ok && wide && !tape_class_in(ca, BUSTER_TAPE_CLASSES_WIDE))
++                {
++                    tape_wide_widen(cc, ca);
++                }
++                if (ok && b.kind == TAPE_VALUE_IMM)
++                {
++                    ok = b.imm == (int64_t)(int32_t)b.imm;
++                    if (ok)
++                    {
++                        tape_x_alu_ri(cc, alu, TAPE_RAX, (int32_t)b.imm, wide);
++                    }
++                }
++                else if (ok && tape_class_sizes[cb] == tape_class_sizes[common])
++                {
++                    tape_x_rm(cc, ((alu << 3) | 3u) | w, TAPE_RAX, &b, 0);
++                }
++                else if (ok)
++                {
++                    ok = tape_wide_load(cc, &b, cb, wide, TAPE_R11);
++                    tape_x_rr(cc, ((alu << 3) | 3u) | w, TAPE_RAX, TAPE_R11);
++                }
++                ca = common;
++                type = tape_class_types[common];
++            }
++            next = after;
++        }
++        *out = (TapeValue){ .type = type, .kind = TAPE_VALUE_REG, .reg = TAPE_RAX };
++    }
++    *cls = ca;
++    return ok;
++}
++
++// The store of a statement's right side into its left: `left` is tokens 0 to before `assign`, the operator is at
++// `assign`, and the right side's value is `right` at class `cr` (a constant, an object, or rax; `dirty`: rax is a
++// call's result, whose bits past its class's are anything).
++static inline bool tape_wide_store(TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t assign, TapeValue* right, uint32_t cr, bool dirty)
++{
++    TapeValue left;
++    bool ok = assign != 0 && tape_wide_chain(cc, kinds, data, 0, assign, TAPE_R10, &left) == assign;
++    const uint32_t cl = ok ? tape_cc_class(cc, left.type) : (uint32_t)TAPE_CLASS_VOID;
++    ok = ok && tape_class_in(cl, BUSTER_TAPE_CLASSES_GP) && ((BUSTER_TAPE_KINDS_MEMORY >> left.kind) & 1u) != 0;
++    const uint32_t size = tape_class_sizes[cl];
++    const uint32_t operator = kinds[assign];
++    const bool plain = operator == TAPE_ASSIGN;
++    const uint32_t alu = tape_wide_alu[operator];
++    // _Bool takes 0 or 1: a _Bool's value or a constant. A compound assignment computes in the left side's width,
++    // which for these five operators is the truncation of the wider result.
++    ok = ok && (cl != TAPE_CLASS_BOOL || (plain && (cr == TAPE_CLASS_BOOL || right->kind == TAPE_VALUE_IMM)));
++    int64_t constant = right->imm;
++    if (ok && !plain && cl == TAPE_CLASS_PTR)
++    {
++        const uint32_t element = left.type - 1u;
++        ok = right->kind == TAPE_VALUE_IMM && (operator == TAPE_PLUS_ASSIGN || operator == TAPE_MINUS_ASSIGN) && tape_cc_type_complete(cc, element) && tape_cc_size(cc, element) != 0;
++        constant = ok ? constant * (int64_t)tape_cc_size(cc, element) : 0;
++    }
++    ok = ok && (plain || cr != TAPE_CLASS_PTR || cl == TAPE_CLASS_PTR);
++    if (ok && right->kind == TAPE_VALUE_IMM)
++    {
++        constant = cl == TAPE_CLASS_BOOL ? (int64_t)(constant != 0) : constant;
++        ok = constant == (int64_t)(int32_t)constant;
++        if (ok && plain)
++        {
++            tape_x_mov_mi(cc, &left, (int32_t)constant, size);
++        }
++        else if (ok)
++        {
++            tape_x_alu_mi(cc, alu, &left, (int32_t)constant, size);
++        }
++    }
++    else if (ok)
++    {
++        // The value in rax with the bytes the store takes: all of the left side's width.
++        if (right->kind != TAPE_VALUE_REG)
++        {
++            ok = tape_wide_load(cc, right, cr, size == 8u, TAPE_RAX);
++        }
++        else
++        {
++            // (A call's narrow result is right in its own bytes only.)
++            ok = !dirty || size <= tape_class_sizes[cr] || !tape_class_in(cr, BUSTER_TAPE_CLASSES_NARROW);
++            if (ok && size == 8u && !tape_class_in(cr, BUSTER_TAPE_CLASSES_WIDE) && (dirty || cr == TAPE_CLASS_I32))
++            {
++                tape_wide_widen(cc, tape_class_in(cr, BUSTER_TAPE_CLASSES_SIGNED) ? (uint32_t)TAPE_CLASS_I32 : (uint32_t)TAPE_CLASS_U32);
++            }
++        }
++        if (ok)
++        {
++            const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
++            const uint32_t byte = size == 1u ? BUSTER_TAPE_X_BYTE : 0u;
++            const uint32_t opcode = plain ? (size == 1u ? 0x88u : 0x89u) : ((alu << 3) | (size == 1u ? 0u : 1u));
++            tape_x_rm(cc, opcode | width | byte, TAPE_RAX, &left, 0);
++        }
++    }
++    return ok;
++}
++
++// A call of the function named at token `callee`, its `(` right after and its `)` at `close`: every argument to its
++// register, the call. The result's class in `*cls` (void's for none); the value is in rax.
++static inline bool tape_wide_call(TapeCC* cc, const uint8_t* kinds, const uint32_t* data, uint32_t callee, uint32_t close, uint64_t commas, uint32_t* cls)
++{
++    const TapeValue* const binding = cc->bindings + data[callee];
++    const uint32_t function_type = binding->type;
++    bool ok = binding->kind == TAPE_VALUE_GLOBAL && (function_type & BUSTER_TAPE_TYPE_DEPTH) == 0 && cc->type_classes[function_type >> BUSTER_TAPE_TYPE_SHIFT] == TAPE_CLASS_FUNCTION;
++    const TapeType* const function = cc->types + (ok ? function_type >> BUSTER_TAPE_TYPE_SHIFT : 0u);
++    const uint32_t param_count = ok ? function->count : 0u;
++    const uint32_t* const params = cc->params + (ok ? function->first : 0u);
++    const uint32_t result_class = ok ? tape_cc_class(cc, function->inner) : (uint32_t)TAPE_CLASS_VOID;
++    const uint32_t open = callee + 1u;
++    const uint32_t argc = close == open + 1u ? 0u : (uint32_t)_mm_popcnt_u64(commas) + 1u;
++    ok = ok && (function->flags & (BUSTER_TAPE_TYPE_OLD_STYLE | BUSTER_TAPE_TYPE_VARIADIC)) == 0 && argc == param_count && argc <= 6u &&
++         tape_class_in(result_class, BUSTER_TAPE_CLASSES_GP | BUSTER_TAPE_CLASS_BIT(TAPE_CLASS_VOID));
++    uint32_t from = open + 1u;
++    uint64_t rest = commas;
++    for (uint32_t a = 0; a < argc && ok; a += 1)
++    {
++        const uint32_t to = rest != 0 ? (uint32_t)_tzcnt_u64(rest) : close;
++        rest &= rest - 1u;
++        TapeValue v;
++        uint32_t cv = TAPE_CLASS_VOID;
++        const uint32_t parameter = tape_cc_class(cc, params[a]);
++        const uint32_t target = tape_class_promote(parameter);
++        const uint32_t reg = tape_arg_gp_regs[a];
++        ok = tape_wide_expr(cc, kinds, data, from, to, &v, &cv) && tape_class_in(parameter, BUSTER_TAPE_CLASSES_GP) && (parameter != TAPE_CLASS_BOOL || cv == TAPE_CLASS_BOOL);
++        if (ok && v.kind != TAPE_VALUE_REG)
++        {
++            ok = tape_wide_load(cc, &v, cv, tape_class_in(target, BUSTER_TAPE_CLASSES_WIDE), reg);
++        }
++        else if (ok)
++        {
++            const bool wide = tape_class_in(target, BUSTER_TAPE_CLASSES_WIDE);
++            const bool extend = wide && cv == TAPE_CLASS_I32;
++            tape_x_rr(cc, extend ? (0x63u | BUSTER_TAPE_X_W) : (wide ? (0x8bu | BUSTER_TAPE_X_W) : 0x8bu), reg, TAPE_RAX);
++        }
++        from = to + 1u;
++    }
++    if (ok)
++    {
++        const uint32_t sym = binding->sym;
++        const TapeObjSym* const symbol = cc->compiled->syms + sym;
++        uint8_t* const p = cc->cp;
++        const uint32_t at = (uint32_t)(p + 1 - cc->text);
++        const uint32_t flags = symbol->flags;
++        p[0] = 0xe8;
++        memset(p + 1, 0, 4);
++        cc->cp = p + 5;
++        if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
++        {
++            const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
++            memcpy(p + 1, &rel, 4);
++            cc->compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
++        }
++        else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
++        {
++            tape_object_fixup(cc->compiled, at, sym);
++        }
++        else
++        {
++            tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, sym, -4, R_X86_64_PLT32);
++        }
++    }
++    *cls = result_class;
++    return ok;
++}
++
++// The expression statement at the current token, if it is a wide one: its code, and the current token its `;`.
++// False: nothing was kept, and the statement is tape_cc_expr's.
++static __attribute__((noinline)) bool tape_wide_statement(TapeCC* cc)
++{
++    // Sixty-four tokens from the statement's first are in the window, or the unit ends before them: what is taken
++    // here must not depend on where a window ends.
++    if (__builtin_expect(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(cc->kinds + cc->pos), _mm512_setzero_si512()) != 0, 0))
++    {
++        (void)tape_cc_peek(cc, 63);
++    }
++    const uint8_t* const kinds = cc->kinds + cc->pos;
++    const uint32_t* const data = cc->data + cc->pos;
++    const __m512i k = _mm512_loadu_si512(kinds);
++    const __m512i classes = _mm512_permutex2var_epi8(_mm512_loadu_si512(tape_wide_classes), k, _mm512_loadu_si512(tape_wide_classes + 64));
++    const uint64_t semis = _mm512_test_epi8_mask(classes, _mm512_set1_epi8((char)BUSTER_TAPE_WIDE_SEMI));
++    const uint32_t count = semis != 0 ? (uint32_t)_tzcnt_u64(semis) : 64u;
++    const uint64_t below = _bzhi_u64(~UINT64_C(0), count);
++    const uint64_t irregular = _mm512_testn_epi8_mask(classes, classes);
++    const uint64_t ident = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TAPE_WIDE_IDENT));
++    const uint64_t operand = ident | _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TAPE_WIDE_INT));
++    const uint64_t ends = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TAPE_WIDE_END));
++    const uint64_t member = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TAPE_WIDE_MEMBER));
++    const uint64_t assigns = _mm512_test_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TAPE_WIDE_ASSIGN)) & below;
++    const uint64_t opens = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(TAPE_LPAREN)) & below;
++    const uint64_t closes = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(TAPE_RPAREN)) & below;
++    const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(TAPE_COMMA)) & below;
++    // After an operand's end comes an operator; anywhere else an operand, or the `)` of a call without arguments.
++    const uint64_t after = ends << 1;
++    const uint64_t misplaced = (operand & after) | (~operand & ~after & ~(closes & (opens << 1)));
++    // A member's operator stands after a name and before one.
++    const uint64_t members_bad = (member & ~(ident << 1)) | ((member << 1) & ~ident);
++    // One assignment at most, before a call's parenthesis; one call at most, its `)` the statement's last token,
++    // its `(` after the statement's first name or the first after the assignment; commas inside it only.
++    const uint32_t assign = assigns != 0 ? (uint32_t)_tzcnt_u64(assigns) : 0u;
++    const uint32_t callee = assigns != 0 ? assign + 1u : 0u;
++    const uint64_t one_open = UINT64_C(1) << ((callee + 1u) & 63u);
++    const uint64_t one_close = UINT64_C(1) << ((count - 1u) & 63u);
++    const bool call = opens != 0;
++    const uint64_t shape_bad = (assigns & (assigns - 1u)) | (call ? (opens ^ one_open) | (closes ^ one_close) : closes | commas);
++    bool ok = count >= 3u && count < 64u && ((irregular | misplaced | members_bad) & below) == 0 && shape_bad == 0 && (call ? ((ident >> callee) & 1u) != 0 : assigns != 0) && cc->dead == 0 &&
++              cc->kinds == cc->tape->kinds;
++#ifdef BUSTER_TAPE_WIDE_STATS
++    if (!ok)
++    {
++        const uint32_t why = semis == 0 ? 0u : count < 3u ? 9u : (irregular & below) != 0 ? 1u : (~operand & ~after & ~(closes & (opens << 1)) & below) != 0 ? 2u : (operand & after & below) != 0 ? 3u : (members_bad & below) != 0 ? 4u :
++                             (!call && assigns == 0) ? 6u : shape_bad != 0 || (call && ((ident >> callee) & 1u) == 0) ? 5u : 8u;
++        tape_wide_why[why][0] += 1;
++        tape_wide_why[why][1] += count;
++        if (why == 1u) { tape_wide_kind_seen[kinds[_tzcnt_u64(irregular & below)] & 127u] += 1; }
++    }
++#endif
++    if (ok)
++    {
++        TapeCompiled* const compiled = cc->compiled;
++        uint8_t* const cp = cc->cp;
++        const uint32_t relocs = compiled->reloc_counts[TAPE_SECTION_TEXT];
++        const uint32_t fixups = compiled->fixup_count;
++        TapeValue right = { 0 };
++        uint32_t cr = TAPE_CLASS_VOID;
++        if (call)
++        {
++            ok = tape_wide_call(cc, kinds, data, callee, count - 1u, commas, &cr);
++            right = (TapeValue){ .kind = TAPE_VALUE_REG, .reg = TAPE_RAX };
++        }
++        else
++        {
++            ok = tape_wide_expr(cc, kinds, data, assign + 1u, count, &right, &cr);
++        }
++        if (ok && assigns != 0)
++        {
++            ok = cr != TAPE_CLASS_VOID && tape_wide_store(cc, kinds, data, assign, &right, cr, call);
++        }
++        cc->gp_free = BUSTER_TAPE_GP_TEMPS;
++        if (ok && cc->bail == NULL)
++        {
++            cc->pos += count;
++#ifdef BUSTER_TAPE_WIDE_STATS
++            tape_wide_stats[0] += 1;
++            tape_wide_stats[1] += count;
++#endif
++        }
++        else
++        {
++#ifdef BUSTER_TAPE_WIDE_STATS
++            tape_wide_why[7][0] += 1;
++            tape_wide_why[7][1] += count;
++#endif
++            ok = false;
++            cc->cp = cp;
++            compiled->reloc_counts[TAPE_SECTION_TEXT] = relocs;
++            compiled->fixup_count = fixups;
++        }
++    }
++    return ok;
++}

@@ -1,0 +1,108 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 2773fbd3c..edafd6a7e 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -8758,8 +8758,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
+     const uint32_t end = pos + ((scan->closers[closer] - pos) & (0u - found));
+     // A body with no end (the unit's end, without its brace) or one too long has no census.
+     uint32_t halt = (found ^ 1u) | (uint32_t)(end - pos >= BUSTER_TAPE_CENSUS_TOKENS);
+-    // (Whether it read the body's names at all: an asm's stop, below, takes the homes away and counts on.)
+-    const uint32_t unread = halt;
+     // Its names and its marks: the scan's lists between its braces.
+     const TapeScanBlock* const last = scan->blocks + (end >> 6);
+     const uint64_t below = _bzhi_u64(~UINT64_C(0), pos & 63u);
+@@ -8923,7 +8921,6 @@ static __attribute__((noinline)) void tape_cc_census(TapeCC* cc, const TapeType*
+         census[param_list[i]] &= BUSTER_TAPE_CENSUS_SPECIAL;
+     }
+     // No homes where the body calls setjmp's family or the census stopped.
+-    cc->census_twice = (special | unread) != 0;
+     keys &= (uint32_t)((special | halt) != 0) - 1u;
+     top = _mm512_maskz_mov_epi32(BUSTER_TAPE_CENSUS_LANES(keys), top);
+     uint32_t chosen = keys;
+@@ -9014,6 +9011,23 @@ static __attribute__((noinline, cold)) uint32_t tape_cc_homes_trim(TapeCC* cc)
+                                          ((uint64_t)TAPE_LPAREN << 32) | ((uint64_t)TAPE_INT << 40) | ((uint64_t)TAPE_RPAREN << 48) | ((uint64_t)TAPE_RPAREN << 56))
+ _Static_assert(BUSTER_TAPE_WINDOW_PAD >= 9u, "a statement's first nine kinds are read past the window's end");
+ 
++// Under -fcf-protection=branch (#4251), whether the body at the current token (its `{`, after its census) names
++// setjmp's family, which the census's words keep marked, or is one the census couldn't read (the window's end, or
++// BUSTER_TAPE_CENSUS_TOKENS tokens or more). Its own pass over the body, so that a plain unit's census keeps nothing.
++static __attribute__((noinline, cold)) bool tape_cc_cf_returns_twice(const TapeCC* cc)
++{
++    const TapeScan* const scan = cc->scan;
++    const uint32_t pos = cc->pos;
++    const uint32_t closer = BUSTER_TAPE_CENSUS_CLOSERS(scan, pos);
++    bool twice = closer >= scan->closer_count || scan->closers[closer] - pos >= BUSTER_TAPE_CENSUS_TOKENS;
++    const uint32_t end = twice ? pos : scan->closers[closer];
++    for (uint32_t at = pos; at < end && !twice; at += 1)
++    {
++        twice = cc->kinds[at] == TAPE_IDENT && (cc->census[cc->data[at]] & BUSTER_TAPE_CENSUS_SPECIAL) != 0;
++    }
++    return twice;
++}
++
+ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t name)
+ {
+     TapeCompiled* const compiled = cc->compiled;
+@@ -9093,7 +9107,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+         static const uint8_t endbr64[4] = { 0xf3, 0x0f, 0x1e, 0xfa };
+         memcpy(cc->cp, endbr64, 4);
+         cc->cp += 4;
+-        if (cc->census_twice)
++        if (tape_cc_cf_returns_twice(cc))
+         {
+             tape_cc_bail(cc, "a call of setjmp's family (or a body the census can't read) under -fcf-protection=branch");
+         }
+diff --git a/src/buster/compiler/c_tape_elf.c b/src/buster/compiler/c_tape_elf.c
+index 06508382e..433fdc77d 100644
+--- a/src/buster/compiler/c_tape_elf.c
++++ b/src/buster/compiler/c_tape_elf.c
+@@ -842,10 +842,6 @@ static bool tape_object_finish(TapeCompiled* compiled)
+         else
+         {
+             memcpy(eh_frame, tape_elf_cie, sizeof(tape_elf_cie));
+-            // The FDEs' instructions, their first advance past endbr64 with -fcf-protection=branch (#4251), once a unit.
+-            uint8_t fde_tail[sizeof(tape_elf_fde_tail)];
+-            memcpy(fde_tail, tape_elf_fde_tail, sizeof(fde_tail));
+-            fde_tail[1] = (uint8_t)(fde_tail[1] + ((compiled->cf_protection & 1u) != 0 ? 4u : 0u));
+             const uint32_t text_symbol = number[compiled->section_syms[TAPE_SECTION_TEXT]];
+             uint32_t at = (uint32_t)sizeof(tape_elf_cie);
+             for (uint32_t i = 0; i < function_count; i += 1)
+@@ -860,7 +856,7 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                 memcpy(fde + 4, &cie_pointer, 4);
+                 memcpy(fde + 8, &pc_begin, 4);
+                 memcpy(fde + 12, &compiled->functions[i].length, 4);
+-                memcpy(fde + 16, fde_tail, sizeof(fde_tail));
++                memcpy(fde + 16, tape_elf_fde_tail, sizeof(tape_elf_fde_tail));
+                 fde[25] = tape_elf_fde_advances[homes];
+                 memcpy(fde + 26, tape_elf_fde_homes, 16);
+                 memset(fde + 26u + 2u * homes, 0, bytes - 26u - 2u * homes);
+@@ -870,6 +866,17 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                 at += bytes;
+             }
+             eh_frame_size = at;
++            if (__builtin_expect((compiled->cf_protection & 1u) != 0, 0))
++            {
++                // With -fcf-protection=branch (#4251) each FDE's first advance passes endbr64 too: a pass of its own,
++                // which leaves the plain unit's loop as it was.
++                uint32_t fix = (uint32_t)sizeof(tape_elf_cie);
++                for (uint32_t i = 0; i < function_count; i += 1)
++                {
++                    eh_frame[fix + 17u] = (uint8_t)(eh_frame[fix + 17u] + 4u);
++                    fix += compiled->functions[i].homes > 3u ? BUSTER_TAPE_FDE_HOMES_BYTES : BUSTER_TAPE_FDE_BYTES;
++                }
++            }
+         }
+     }
+ 
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 7a363c006..dab1e9c88 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -876,7 +876,6 @@ struct TapeCC
+     const char* bail;
+     bool pic;
+     bool cf_branch;            // -fcf-protection=branch (#4251): endbr64 at every function's entry (CTapeRequest.cf_protection)
+-    bool census_twice;         // the function's census saw setjmp's family's name, or couldn't read the body (tape_cc_census)
+     bool unsigned_char;
+     bool pending_function;     // a function's definition read up to its body (tape_cc_declaration)
+     uint32_t pending_sym;

@@ -1,0 +1,939 @@
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index 2690260dd..d6bf8e9c0 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -722,8 +722,19 @@ static __attribute__((noinline)) uint32_t tape_ident_insert(TapeIdents* idents,
+         slot->kind = TAPE_IDENT;
+         slot->flags = 0;
+         idents->slot_of[id] = at;
+-        memcpy(idents->bytes + idents->bytes_used, text, length);
+-        idents->bytes[idents->bytes_used + length] = 0;
++        // A name of 63 bytes or fewer, nearly every one, with its terminating zero as one store of 64 bytes (zeros past
++        // it, where the next name goes), where the bytes have that room: a call of memcpy for some 13 bytes cost three
++        // times the copy (#3743, a system header's thousands of new names).
++        uint8_t* const to = idents->bytes + idents->bytes_used;
++        if (length < 64u && (uint64_t)idents->bytes_used + 64u <= idents->bytes_capacity)
++        {
++            _mm512_storeu_si512(to, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), length), text));
++        }
++        else
++        {
++            memcpy(to, text, length);
++            to[length] = 0;
++        }
+         idents->bytes_used += length + 1u;
+         if (id >= idents->limit && !tape_idents_grow(idents))
+         {
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 69b383035..1be2b7489 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -3913,7 +3913,7 @@ static inline bool front_kind_is_marker(uint32_t kind)
+ }
+ 
+ // Two tokens pasted (##): their spellings side by side, lexed again; it must make one token.
+-static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
++static bool front_paste_spellings(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
+ {
+     const uint32_t left_length = front_spelling_length(F, left->spell);
+     const uint32_t right_length = front_spelling_length(F, right->spell);
+@@ -3964,6 +3964,51 @@ static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* righ
+     return ok;
+ }
+ 
++// Two names pasted, the commonest paste (an X-macro list's `E_##NAME`, #3743): each name's spelling is its text in the
++// identifier table (the lexer interns a name's bytes as written, and leaves where a splice is inside one), so the
++// lengths and the bytes are read there rather than found in the text a byte at a time; and the result, all of it a
++// name's bytes, is a name for the table to find (front_paste_spellings' first way). Each name, of 63 bytes or fewer,
++// is one store of 64 bytes, zeros past it: the scratch has BUSTER_FRONT_TEXT_PAD zero bytes past what it gives, and
++// a spelling ends at the zeros after it.
++static bool front_paste_names(TapeFront* F, const TapeSlot* left_slot, const TapeSlot* right_slot, uint8_t flags, FrontTok* result)
++{
++    const TapeIdents* const idents = &F->tape->idents;
++    const uint32_t left_length = left_slot->length;
++    const uint32_t right_length = right_slot->length;
++    const uint8_t* const left_bytes = idents->bytes + left_slot->text;
++    const uint8_t* const right_bytes = idents->bytes + right_slot->text;
++    uint8_t* const at = front_scratch(F, left_length + right_length);
++    bool ok = at != NULL;
++    if (ok)
++    {
++        _mm512_storeu_si512(at, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), left_length), left_bytes));
++        _mm512_storeu_si512(at + left_length, _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), right_length), right_bytes));
++        uint8_t kind = 0;
++        uint32_t data = 0;
++        ok = front_line_word(F, at, left_length + right_length, &kind, &data);
++        if (ok)
++        {
++            *result = (FrontTok){ .data = data, .spell = (uint32_t)(at - F->text), .kind = kind, .flags = flags };
++        }
++        else
++        {
++            front_bail(F, "the identifier table is full");
++        }
++    }
++    return ok;
++}
++
++// Two tokens pasted (##): two names by their table's text (front_paste_names), anything else by its spellings.
++static bool front_paste(TapeFront* F, const FrontTok* left, const FrontTok* right, FrontTok* result)
++{
++    const TapeIdents* const idents = &F->tape->idents;
++    const bool names = front_kind_is_name(left->kind) && front_kind_is_name(right->kind) && left->data != 0 && right->data != 0;
++    const TapeSlot* const left_slot = names ? idents->slots + idents->slot_of[left->data] : NULL;
++    const TapeSlot* const right_slot = names ? idents->slots + idents->slot_of[right->data] : NULL;
++    const bool short_names = names && left_slot->length < 64u && right_slot->length < 64u;
++    return short_names ? front_paste_names(F, left_slot, right_slot, (uint8_t)(left->flags & BUSTER_FRONT_TOK_SPACE), result) : front_paste_spellings(F, left, right, result);
++}
++
+ // The line `offset` is on in the file being read (the main file's line 1 is its first).
+ static uint32_t front_line_of(TapeFront* F, uint32_t offset)
+ {
+@@ -5347,12 +5392,231 @@ static void front_line_expand_end(TapeFront* F, const FrontLineRun* run)
+     F->pending_space = run->pending_space;
+ }
+ 
++// Whether `defined` stands at `q` as a whole word (8 bytes read: a text is padded past its end).
++static inline bool front_condition_defined(const uint8_t* q)
++{
++    uint64_t word = 0;
++    memcpy(&word, q, sizeof(word));
++    const uint32_t next = q[7];
++    return (word & UINT64_C(0x00ffffffffffffff)) == UINT64_C(0x0064656e69666564) && !((uint32_t)((next | 0x20u) - 'a') < 26u || next - (uint32_t)'0' < 10u || next == '_');
++}
++
++// An integer the simple condition reads in its line (front_condition_simple): decimal, hexadecimal or octal digits and
++// an `l`, `ll`, `u` suffix as C has them, of a value no more than INT64_MAX (no conversion then changes a comparison
++// of two of them). NULL where it is anything else, for the line to be read as before.
++static const uint8_t* front_condition_number(const uint8_t* q, int64_t* value)
++{
++    const bool hex = q[0] == '0' && (q[1] | 0x20u) == 'x';
++    const uint32_t base = hex ? 16u : q[0] == '0' ? 8u : 10u;
++    q += hex ? 2u : 0u;
++    uint64_t bits = 0;
++    uint32_t digits = 0;
++    bool ok = true;
++    bool scanning = true;
++    while (scanning)
++    {
++        const uint32_t c = *q;
++        const uint32_t digit = c - '0' < 10u ? c - '0' : (c | 0x20u) - 'a' < 6u ? (c | 0x20u) - 'a' + 10u : 99u;
++        scanning = digit < base;
++        ok = ok && (!scanning || bits <= (UINT64_C(0x7fffffffffffffff) - digit) / base);
++        bits = scanning ? bits * base + digit : bits;
++        digits += scanning ? 1u : 0u;
++        q += scanning ? 1u : 0u;
++    }
++    // The suffix: u or U, then l, L, ll or LL; or those the other way about.
++    const bool unsigned_first = (*q | 0x20u) == 'u';
++    q += unsigned_first ? 1u : 0u;
++    const uint32_t longs = *q == 'l' ? (q[1] == 'l' ? 2u : 1u) : *q == 'L' ? (q[1] == 'L' ? 2u : 1u) : 0u;
++    q += longs;
++    q += !unsigned_first && (*q | 0x20u) == 'u' ? 1u : 0u;
++    // No more of a pp-number: a letter, a digit, a `.`, an `_` or a quote would make it another.
++    const uint32_t next = *q;
++    ok = ok && (digits != 0 || !hex) && !((next | 0x20u) - 'a' < 26u || next - '0' < 10u || next == '.' || next == '_' || next == '\'' || next >= 0x80u);
++    *value = (int64_t)bits;
++    return ok ? q : NULL;
++}
++
++// A name the simple condition reads in its line, at `q`: its value there (`defined` aside), with `*end` past it. False
++// for the line to be read as before: a keyword (C23's true among them), a builtin, a function-like macro or one whose
++// body isn't one integer, which the engine expands. A name that is no macro is 0; a lazy one's line is read, as the
++// expansion would.
++static bool front_condition_name(TapeFront* F, const uint8_t* q, const uint8_t** end, int64_t* value)
++{
++    const uint8_t* const after = front_name_end(q);
++    const TapeSlot* const slot = tape_intern_slot(&F->tape->idents, q, (uint32_t)(after - q));
++    bool ok = slot != NULL && slot->id != F->id_defined;
++    const uint32_t id = ok ? slot->id : 0;
++    const uint32_t m = ok ? front_macro_of(F, id) : 0;
++    ok = ok && (m != 0 || slot->kind == TAPE_IDENT);
++    int64_t result = 0;
++    if (ok && m != 0)
++    {
++        (void)front_macro_use(F, id);
++        const FrontMacro* const macro = F->macros + m;
++        ok = !F->bailed && (macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN | BUSTER_FRONT_MACRO_LAZY)) == 0 && macro->body_count == 1;
++        const uint8_t kind = ok ? F->body_kinds[macro->body] : 0;
++        const uint32_t data = ok ? F->body_data[macro->body] : 0;
++        if (ok && kind == TAPE_INT)
++        {
++            result = (int64_t)data;
++        }
++        else if (ok && kind == TAPE_NUMBER)
++        {
++            const TapeNumber number = F->tape->numbers[data];
++            ok = number.type <= TAPE_NUMBER_ULLONG && number.bits <= UINT64_C(0x7fffffffffffffff);
++            result = (int64_t)number.bits;
++        }
++        else
++        {
++            ok = false;
++        }
++    }
++    *end = after;
++    *value = result;
++    return ok;
++}
++
++// #if's and #elif's condition read straight from the line where it is some terms joined by || and && (the commonest
++// in headers: `defined(__linux__) || defined(__gnu_linux__)`, `OS_WINDOWS`, `_MSC_VER >= 1920`, `0`), each a name, an
++// integer or `defined NAME` (or `defined (NAME)`), with `!` before it and a comparison with another after it. Its line
++// was lexed, its tokens expanded by the engine and evaluated, some 2,000 instructions a line (#3743: 1,743 lines in
++// raddbg_server_main.c). True with `*value` and the cursor at the line's newline; false with nothing read, for any
++// other line (an operator more, a comment, a splice, a name the engine must expand).
++static bool front_condition_simple(TapeFront* F, FrontCursor* cursor, bool* value)
++{
++    const uint8_t* q = cursor->cur;
++    bool ok = true;
++    bool any = false;      // the terms joined by || so far
++    bool all = true;       // the terms joined by && since the last ||
++    bool more = true;
++    while (ok && more)
++    {
++        while (*q == ' ' || *q == '\t')
++        {
++            q += 1;
++        }
++        uint32_t nots = 0;
++        while (*q == '!' && q[1] != '=')
++        {
++            nots += 1;
++            q += 1;
++            while (*q == ' ' || *q == '\t')
++            {
++                q += 1;
++            }
++        }
++        int64_t term = 0;
++        const bool letter = (uint32_t)((*q | 0x20u) - 'a') < 26u || *q == '_';
++        const bool defined = letter && front_condition_defined(q);
++        if (defined)
++        {
++            q += 7;
++            while (*q == ' ' || *q == '\t')
++            {
++                q += 1;
++            }
++            const bool parenthesized = *q == '(';
++            q += parenthesized ? 1u : 0u;
++            while (*q == ' ' || *q == '\t')
++            {
++                q += 1;
++            }
++            ok = (uint32_t)((*q | 0x20u) - 'a') < 26u || *q == '_';
++            const uint8_t* const after = ok ? front_name_end(q) : q;
++            const TapeSlot* const slot = ok ? tape_intern_slot(&F->tape->idents, q, (uint32_t)(after - q)) : NULL;
++            ok = slot != NULL;
++            term = ok && front_macro_of(F, slot->id) != 0 ? 1 : 0;
++            q = after;
++            while (*q == ' ' || *q == '\t')
++            {
++                q += 1;
++            }
++            ok = ok && (!parenthesized || *q == ')');
++            q += parenthesized ? 1u : 0u;
++        }
++        else if (letter)
++        {
++            ok = front_condition_name(F, q, &q, &term);
++        }
++        else if ((uint32_t)(*q - '0') < 10u)
++        {
++            q = front_condition_number(q, &term);
++            ok = q != NULL;
++        }
++        else
++        {
++            ok = false;
++        }
++        // `!` makes 0 or 1 of its operand: `!!31` is 1, not 31.
++        term = nots == 0 ? term : (nots & 1u) != 0 ? term == 0 : term != 0;
++        while (ok && (*q == ' ' || *q == '\t'))
++        {
++            q += 1;
++        }
++        // A comparison with a name or an integer, both of them no more than INT64_MAX (no conversion changes it).
++        const uint32_t compare = !ok ? 0u : q[0] == '=' && q[1] == '=' ? 1u : q[0] == '!' && q[1] == '=' ? 2u : q[0] == '<' && q[1] == '=' ? 3u :
++                                 q[0] == '>' && q[1] == '=' ? 4u : q[0] == '<' && q[1] != '<' ? 5u : q[0] == '>' && q[1] != '>' ? 6u : 0u;
++        if (compare != 0)
++        {
++            q += compare <= 4u ? 2u : 1u;
++            while (*q == ' ' || *q == '\t')
++            {
++                q += 1;
++            }
++            int64_t right = 0;
++            if ((uint32_t)((*q | 0x20u) - 'a') < 26u || *q == '_')
++            {
++                ok = !front_condition_defined(q) && front_condition_name(F, q, &q, &right);
++            }
++            else if ((uint32_t)(*q - '0') < 10u)
++            {
++                q = front_condition_number(q, &right);
++                ok = q != NULL;
++            }
++            else
++            {
++                ok = false;
++            }
++            term = compare == 1u ? term == right : compare == 2u ? term != right : compare == 3u ? term <= right : compare == 4u ? term >= right : compare == 5u ? term < right : term > right;
++            while (ok && (*q == ' ' || *q == '\t'))
++            {
++                q += 1;
++            }
++        }
++        all = all && term != 0;
++        if (ok && q[0] == '&' && q[1] == '&')
++        {
++            q += 2;
++        }
++        else if (ok && q[0] == '|' && q[1] == '|')
++        {
++            any = any || all;
++            all = true;
++            q += 2;
++        }
++        else
++        {
++            more = false;
++        }
++    }
++    ok = ok && !F->bailed && *q == '\n';
++    if (ok)
++    {
++        *value = any || all;
++        cursor->cur = q;
++    }
++    return ok;
++}
++
+ // #if's and #elif's condition, from the cursor (after the directive's name) to the line's end.
+ static bool front_condition(TapeFront* F, FrontCursor* cursor, uint32_t directive_text)
+ {
+     const uint32_t clock = front_clock(BUSTER_FRONT_CLOCK_CONDITION);
+     bool value = false;
+-    if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
++    if (front_condition_simple(F, cursor, &value) || F->bailed)
++    {
++    }
++    else if (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line))
+     {
+         FrontLineRun run;
+         if (front_line_expand(F, directive_text, &run))
+@@ -5451,6 +5715,21 @@ static FrontDirective front_directive_name(const uint8_t* at, const uint8_t** af
+     return directive;
+ }
+ 
++// After a #define's line, the next line's own `#define`, at its first byte and followed by a space or a tab: true with
++// the cursor past `define`, where front_directive_name leaves it, or false with the cursor unchanged (the next line is
++// anything else, or starts with white space, or the file ends): the segment's loop looks at it then. The cursor is at
++// the line's newline (a line read lazily) or past it. (A file's text is padded past its end, so its 8 bytes can be
++// read.)
++static inline __attribute__((always_inline)) bool front_define_next(FrontCursor* cursor)
++{
++    const uint8_t* const q = cursor->cur + (*cursor->cur == '\n' ? 1u : 0u);
++    uint64_t word = 0;
++    memcpy(&word, q, sizeof(word));
++    const bool next = q < cursor->end && q[-1] == '\n' && (word == UINT64_C(0x20656e6966656423) || word == UINT64_C(0x09656e6966656423));
++    cursor->cur = next ? q + 7u : cursor->cur;
++    return next;
++}
++
+ // The rest of a directive's line, which must hold no token (a comment may be there).
+ static bool front_line_empty(TapeFront* F, FrontCursor* cursor)
+ {
+@@ -6484,16 +6763,25 @@ static void front_directive(TapeFront* F, bool inside)
+         }
+         case FRONT_DIRECTIVE_DEFINE:
+         {
+-            if (inside)
+-            {
+-                front_bail(F, "a #define between a macro's arguments");
+-            }
+-            else if (front_define_lazy(F, cursor))
+-            {
+-            }
+-            else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
++            // A run of #define lines, each next one found here (front_define_next) rather than by the segment's loop,
++            // the directive's name and its dispatch between every two: a system header's thousands of constants, of
++            // which those three were a quarter of each line's instructions (#3743). (The guard's state needs nothing
++            // past the run's first: it left it open or none.)
++            bool next = true;
++            while (next)
+             {
+-                front_define(F);
++                if (inside)
++                {
++                    front_bail(F, "a #define between a macro's arguments");
++                }
++                else if (front_define_lazy(F, cursor))
++                {
++                }
++                else if (front_define_simple(F, cursor) || (front_lex_line(F, &F->line, cursor) == FRONT_STOP_LINE && front_line_tokens(F, &F->line)))
++                {
++                    front_define(F);
++                }
++                next = !F->bailed && front_define_next(cursor);
+             }
+             break;
+         }
+@@ -8002,16 +8290,11 @@ static inline __attribute__((always_inline)) bool front_plan_use_plain(TapeFront
+     const uint8_t* const plan_kinds = F->cache_kinds + first;
+     const uint32_t* const plan_data = F->cache_data + first;
+     const __m512i marker = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
+-    // The room the expansion takes: at most the plan's tokens and, for each marker, the `span` of all the arguments
+-    // together; counted exactly only where that doesn't fit, which is what the tape grows by. (The cache's arrays have
+-    // a vector's room past what they hold.)
+-    uint64_t markers = 0;
+-#pragma clang loop unroll(disable)
+-    for (uint32_t b = 0; b < length; b += 64)
+-    {
+-        markers += (uint64_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(_mm512_loadu_si512(plan_kinds + b), marker) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u));
+-    }
+-    const uint64_t room = length + markers * span;
++    // The room the expansion takes: at most the `span` of all the arguments together for each of the plan's tokens (a
++    // marker's argument, and one token for any other); counted exactly only where that doesn't fit, which is what the
++    // tape grows by. (A count of the markers at every use was 0.6% of raddbg_main.c's cycles, #3743. The cache's arrays
++    // have a vector's room past what they hold.)
++    const uint64_t room = (uint64_t)length * ((uint64_t)span + 1u);
+     bool done = room < (UINT32_C(1) << 28) && (uint64_t)*count + room <= F->tape->capacity;
+     if (!done)
+     {
+@@ -8365,44 +8648,68 @@ static bool front_plan_use_list(TapeFront* F, uint32_t m, const uint32_t* starts
+             }
+         }
+     }
+-    uint64_t tokens = 0;
+-    for (uint32_t k = first; ok && k < plan_end; k += 1)
++    // The plan's markers (an argument's or a made token's) found 64 kinds a step, and the tokens between them copied as
++    // runs: a test of every token's kind, to count and then to copy, was some 190 instructions of an X-macro list's
++    // entry (#3743). The cache's arrays have a vector's room past what they hold.
++    const uint32_t length = plan_end - first;
++    const uint8_t* const plan_kinds = F->cache_kinds + first;
++    const uint32_t* const plan_data = F->cache_data + first;
++    const __m512i parameter = _mm512_set1_epi8((char)TAPE_FRONT_PARAMETER);
++    const __m512i dynamic = _mm512_set1_epi8((char)TAPE_FRONT_DYNAMIC);
++    uint64_t tokens = length;
++#pragma clang loop unroll(disable)
++    for (uint32_t b = 0; ok && b < length; b += 64)
+     {
+-        const uint8_t kind = F->cache_kinds[k];
+-        const uint32_t data = F->cache_data[k];
+-        tokens += kind == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : kind == TAPE_FRONT_DYNAMIC ? made_state[data] : 1u;
++        const __m512i kinds = _mm512_loadu_si512(plan_kinds + b);
++        uint64_t at = (_mm512_cmpeq_epi8_mask(kinds, parameter) | _mm512_cmpeq_epi8_mask(kinds, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
++        while (at != 0)
++        {
++            const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
++            const uint32_t data = plan_data[k];
++            tokens += (plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[data] - starts[data] : made_state[data]) - 1u;
++            at &= at - 1u;
++        }
+     }
+     const bool done = ok && tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
+     if (done)
+     {
+         Tape* const tape = F->tape;
++        uint8_t* const kinds = tape->kinds;
++        uint32_t* const data = tape->data;
+         uint32_t out = tape->count;
+-        for (uint32_t k = first; k < plan_end; k += 1)
++        uint32_t from = 0;
++#pragma clang loop unroll(disable)
++        for (uint32_t b = 0; b < length; b += 64)
+         {
+-            const uint8_t kind = F->cache_kinds[k];
+-            const uint32_t data = F->cache_data[k];
+-            if (kind == TAPE_FRONT_PARAMETER)
++            const __m512i block = _mm512_loadu_si512(plan_kinds + b);
++            uint64_t at = (_mm512_cmpeq_epi8_mask(block, parameter) | _mm512_cmpeq_epi8_mask(block, dynamic)) & _bzhi_u64(~UINT64_C(0), length - b < 64u ? length - b : 64u);
++            while (at != 0)
+             {
+-                for (uint32_t t = starts[data]; t < ends[data]; t += 1)
++                const uint32_t k = b + (uint32_t)_tzcnt_u64(at);
++                const uint32_t marker = plan_data[k];
++                front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, k - from);
++                out += k - from;
++                if (plan_kinds[k] == TAPE_FRONT_PARAMETER)
+                 {
+-                    tape->kinds[out] = F->xbuf[t].kind;
+-                    tape->data[out] = F->xbuf[t].data;
+-                    out += 1;
++                    for (uint32_t t = starts[marker]; t < ends[marker]; t += 1)
++                    {
++                        kinds[out] = (uint8_t)F->xbuf[t].kind;
++                        data[out] = (uint32_t)F->xbuf[t].data;
++                        out += 1;
++                    }
+                 }
+-            }
+-            else if (kind == TAPE_FRONT_DYNAMIC)
+-            {
+-                tape->kinds[out] = (uint8_t)made[data].kind;
+-                tape->data[out] = (uint32_t)made[data].data;
+-                out += made_state[data];
+-            }
+-            else
+-            {
+-                tape->kinds[out] = kind;
+-                tape->data[out] = data;
+-                out += 1;
++                else
++                {
++                    kinds[out] = (uint8_t)made[marker].kind;
++                    data[out] = (uint32_t)made[marker].data;
++                    out += made_state[marker];
++                }
++                from = k + 1u;
++                at &= at - 1u;
+             }
+         }
++        front_tokens_copy(kinds + out, data + out, plan_kinds + from, plan_data + from, length - from);
++        out += length - from;
+         tape->count = out;
+     }
+     return done;
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index 24e86f2ea..eb57112ff 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -1629,11 +1629,12 @@ static bool tape_test_search(const TapeTestPaths* paths, const char* directory)
+ // are, so each unit here has a system directory with two headers, `lazy.h` (small, read) and `lazy_big.h` (past
+ // BUSTER_FRONT_MAPPED_BYTES, mapped). The first program is the one "function-like macros read where they are first
+ // used" compiles with its definitions in its own file, which are read at once: the same 176. The second is of
+-// object-like ones, the third of lines with block comments and the fourth of macros defined again; and one must leave:
+-// a body right after an object-like macro's name. One is a line a deferral must not take, a comment over two lines.
+-// Then four units the path must leave: a header's macro whose backslash and newline are apart, which a deferral must
+-// not take either; one defined again with another body in the unit's file; one used with an argument too few; and an
+-// unused one whose # stringifies no parameter (clang's error where it is defined).
++// object-like ones, the third of lines with block comments, the fourth of macros defined again and the fifth of a run
++// of #define lines in every form; and two must leave: a body right after an object-like macro's name, and a #defineX in
++// a run. One is a line a deferral must not take, a comment over two lines. Then four units the path must leave: a
++// header's macro whose backslash and newline are apart, which a deferral must not take either; one defined again with
++// another body in the unit's file; one used with an argument too few; and an unused one whose # stringifies no
++// parameter (clang's error where it is defined).
+ typedef struct TapeTestLazyUnit TapeTestLazyUnit;
+ struct TapeTestLazyUnit
+ {
+@@ -1714,6 +1715,353 @@ static bool tape_test_lazy(const TapeTestPaths* paths, const char* directory)
+             .reason = NULL,
+             .expected = 65327,
+         },
++        {
++            // A run of #define lines (#3743, front_define_next): each next line's `#define` found where it is the line's
++            // first bytes with a space or a tab after it, and every other form left to the segment's loop (white space
++            // before or after the `#`); an #undef and an #ifdef in the run, a line read at once inside it (a string),
++            // a function-like macro, lazy_big.h's last line without its newline, and a run in the unit's own file.
++            // clang 23.1 gives 209 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour sanitizer.
++            .name = "a system header's run of #define lines in every form",
++            .header = "#define A1 1\n#define\tA2 2\n  #define A3 3\n# define A4 4\n#define A5 5 /* c */\n#undef A5\n#define A5 50\n#define F1(x) ((x) + A1)\n"
++                      "#ifdef A2\n#define A6 6\n#endif\n#define A7 7\n#define A8 \"eight\"\n#define A9 sizeof(A8)\n",
++            .big_tail = "#define B1 11\n#define B2 12",
++            .source = "#include <lazy.h>\n#include <lazy_big.h>\n#define U1 100\n#define U2 (U1 + 1)\nlong run(long v)\n{\n"
++                      "    return A1 + A2 + A3 + A4 + A5 + F1(v) + A6 + A7 + (long)A9 + B1 + B2 + U2;\n}\n",
++            .reason = NULL,
++            .expected = 209,
++        },
++        {
++            // #if and #elif lines read straight from their text (#3743, front_condition_simple): `defined` with and
++            // without parentheses, `!` once and twice, names that are no macro, macros of one integer (decimal, hex,
++            // octal, suffixed, and lazy ones in the header, one of them a comment's line), comparisons of each kind,
++            // INT64_MAX both ways, || and && together, `!` before a comparison (it negates the left operand) and `!!`
++            // (which makes 0 or 1 of it), each comparison at equality, an #elif chain; and next to them the lines the
++            // full path reads: a macro of parentheses or of several tokens, an alias, a function-like macro's
++            // invocation, a sum, chained comparisons. clang 23.1 gives 4473335568911 at -O0 and at -O2 with -fwrapv,
++            // and under its undefined-behaviour sanitizer.
++            .name = "conditions read straight from their lines",
++            .header = "#define SYS_ONE 1 /* one */\n"
++                      "#define SYS_TWO 2\n"
++                      "#define SYS_ZERO 0\n"
++                      "#define SYS_LATER SYS_TWO\n",
++            .big_tail = "\n",
++            .source = "#include <lazy.h>\n"
++                      "#define ONE 1\n"
++                      "#define ZERO 0\n"
++                      "#define BIG 199901L\n"
++                      "#define HEX 0x1F\n"
++                      "#define OCT 017\n"
++                      "#define UNS 7u\n"
++                      "#define LL 5LL\n"
++                      "#define PAREN (2)\n"
++                      "#define SUM 1 + 1\n"
++                      "#define ALIAS ONE\n"
++                      "#define F(x) x\n"
++                      "#if defined ONE && defined(ZERO) && !defined UNDEF\n"
++                      "#define C0 1\n"
++                      "#else\n"
++                      "#define C0 0\n"
++                      "#endif\n"
++                      "#if defined ( ONE )\n"
++                      "#define C1 1\n"
++                      "#else\n"
++                      "#define C1 0\n"
++                      "#endif\n"
++                      "#if !defined ONE\n"
++                      "#define C2 1\n"
++                      "#else\n"
++                      "#define C2 0\n"
++                      "#endif\n"
++                      "#if ONE\n"
++                      "#define C3 1\n"
++                      "#else\n"
++                      "#define C3 0\n"
++                      "#endif\n"
++                      "#if ZERO\n"
++                      "#define C4 1\n"
++                      "#else\n"
++                      "#define C4 0\n"
++                      "#endif\n"
++                      "#if !ONE\n"
++                      "#define C5 1\n"
++                      "#else\n"
++                      "#define C5 0\n"
++                      "#endif\n"
++                      "#if !!ONE\n"
++                      "#define C6 1\n"
++                      "#else\n"
++                      "#define C6 0\n"
++                      "#endif\n"
++                      "#if ! ONE\n"
++                      "#define C7 1\n"
++                      "#else\n"
++                      "#define C7 0\n"
++                      "#endif\n"
++                      "#if UNDEF\n"
++                      "#define C8 1\n"
++                      "#else\n"
++                      "#define C8 0\n"
++                      "#endif\n"
++                      "#if !UNDEF\n"
++                      "#define C9 1\n"
++                      "#else\n"
++                      "#define C9 0\n"
++                      "#endif\n"
++                      "#if BIG >= 199901\n"
++                      "#define C10 1\n"
++                      "#else\n"
++                      "#define C10 0\n"
++                      "#endif\n"
++                      "#if BIG > 199901L\n"
++                      "#define C11 1\n"
++                      "#else\n"
++                      "#define C11 0\n"
++                      "#endif\n"
++                      "#if HEX == 31\n"
++                      "#define C12 1\n"
++                      "#else\n"
++                      "#define C12 0\n"
++                      "#endif\n"
++                      "#if OCT == 15\n"
++                      "#define C13 1\n"
++                      "#else\n"
++                      "#define C13 0\n"
++                      "#endif\n"
++                      "#if UNS == 7\n"
++                      "#define C14 1\n"
++                      "#else\n"
++                      "#define C14 0\n"
++                      "#endif\n"
++                      "#if LL != 5\n"
++                      "#define C15 1\n"
++                      "#else\n"
++                      "#define C15 0\n"
++                      "#endif\n"
++                      "#if PAREN == 2\n"
++                      "#define C16 1\n"
++                      "#else\n"
++                      "#define C16 0\n"
++                      "#endif\n"
++                      "#if SUM == 2\n"
++                      "#define C17 1\n"
++                      "#else\n"
++                      "#define C17 0\n"
++                      "#endif\n"
++                      "#if ALIAS\n"
++                      "#define C18 1\n"
++                      "#else\n"
++                      "#define C18 0\n"
++                      "#endif\n"
++                      "#if F(1)\n"
++                      "#define C19 1\n"
++                      "#else\n"
++                      "#define C19 0\n"
++                      "#endif\n"
++                      "#if 0x7fffffffffffffff > 9223372036854775806\n"
++                      "#define C20 1\n"
++                      "#else\n"
++                      "#define C20 0\n"
++                      "#endif\n"
++                      "#if 9223372036854775807 == 0x7fffffffffffffff\n"
++                      "#define C21 1\n"
++                      "#else\n"
++                      "#define C21 0\n"
++                      "#endif\n"
++                      "#if 1 || 0 && 0\n"
++                      "#define C22 1\n"
++                      "#else\n"
++                      "#define C22 0\n"
++                      "#endif\n"
++                      "#if 0 && 0 || 1\n"
++                      "#define C23 1\n"
++                      "#else\n"
++                      "#define C23 0\n"
++                      "#endif\n"
++                      "#if 0 || 0\n"
++                      "#define C24 1\n"
++                      "#else\n"
++                      "#define C24 0\n"
++                      "#endif\n"
++                      "#if ONE < 2 && ZERO > 1\n"
++                      "#define C25 1\n"
++                      "#else\n"
++                      "#define C25 0\n"
++                      "#endif\n"
++                      "#if ONE<=1\n"
++                      "#define C26 1\n"
++                      "#else\n"
++                      "#define C26 0\n"
++                      "#endif\n"
++                      "#if ONE>=2\n"
++                      "#define C27 1\n"
++                      "#else\n"
++                      "#define C27 0\n"
++                      "#endif\n"
++                      "#if ZERO<1\n"
++                      "#define C28 1\n"
++                      "#else\n"
++                      "#define C28 0\n"
++                      "#endif\n"
++                      "#if 2>ONE\n"
++                      "#define C29 1\n"
++                      "#else\n"
++                      "#define C29 0\n"
++                      "#endif\n"
++                      "#if 00\n"
++                      "#define C30 1\n"
++                      "#else\n"
++                      "#define C30 0\n"
++                      "#endif\n"
++                      "#if 0x0\n"
++                      "#define C31 1\n"
++                      "#else\n"
++                      "#define C31 0\n"
++                      "#endif\n"
++                      "#if HEX != 0x1fu\n"
++                      "#define C32 1\n"
++                      "#else\n"
++                      "#define C32 0\n"
++                      "#endif\n"
++                      "#if OCT == 017\n"
++                      "#define C33 1\n"
++                      "#else\n"
++                      "#define C33 0\n"
++                      "#endif\n"
++                      "#if BIG == BIG\n"
++                      "#define C34 1\n"
++                      "#else\n"
++                      "#define C34 0\n"
++                      "#endif\n"
++                      "#if ONE == ALIAS\n"
++                      "#define C35 1\n"
++                      "#else\n"
++                      "#define C35 0\n"
++                      "#endif\n"
++                      "#if ZERO || ONE && ZERO\n"
++                      "#define C36 1\n"
++                      "#else\n"
++                      "#define C36 0\n"
++                      "#endif\n"
++                      "#if defined F && F(0) == 0\n"
++                      "#define C37 1\n"
++                      "#else\n"
++                      "#define C37 0\n"
++                      "#endif\n"
++                      "#if 1 == 1 == 1\n"
++                      "#define C38 1\n"
++                      "#else\n"
++                      "#define C38 0\n"
++                      "#endif\n"
++                      "#if 3 > 2 > 1\n"
++                      "#define C39 1\n"
++                      "#else\n"
++                      "#define C39 0\n"
++                      "#endif\n"
++                      "#if ONE + 1 == 2\n"
++                      "#define C40 1\n"
++                      "#else\n"
++                      "#define C40 0\n"
++                      "#endif\n"
++                      "#if SYS_ONE == 1\n"
++                      "#define C41 1\n"
++                      "#else\n"
++                      "#define C41 0\n"
++                      "#endif\n"
++                      "#if SYS_TWO\n"
++                      "#define C42 1\n"
++                      "#else\n"
++                      "#define C42 0\n"
++                      "#endif\n"
++                      "#if !SYS_ZERO\n"
++                      "#define C43 1\n"
++                      "#else\n"
++                      "#define C43 0\n"
++                      "#endif\n"
++                      "#if defined SYS_LATER\n"
++                      "#define C44 1\n"
++                      "#else\n"
++                      "#define C44 0\n"
++                      "#endif\n"
++                      "#if SYS_LATER\n"
++                      "#define C45 1\n"
++                      "#else\n"
++                      "#define C45 0\n"
++                      "#endif\n"
++                      "#if !HEX == 1\n"
++                      "#define C46 1\n"
++                      "#else\n"
++                      "#define C46 0\n"
++                      "#endif\n"
++                      "#if !ZERO < 2\n"
++                      "#define C47 1\n"
++                      "#else\n"
++                      "#define C47 0\n"
++                      "#endif\n"
++                      "#if HEX >= 31\n"
++                      "#define C48 1\n"
++                      "#else\n"
++                      "#define C48 0\n"
++                      "#endif\n"
++                      "#if HEX <= 31\n"
++                      "#define C49 1\n"
++                      "#else\n"
++                      "#define C49 0\n"
++                      "#endif\n"
++                      "#if HEX > 31\n"
++                      "#define C50 1\n"
++                      "#else\n"
++                      "#define C50 0\n"
++                      "#endif\n"
++                      "#if HEX < 31\n"
++                      "#define C51 1\n"
++                      "#else\n"
++                      "#define C51 0\n"
++                      "#endif\n"
++                      "#if !!HEX > 1\n"
++                      "#define C52 1\n"
++                      "#else\n"
++                      "#define C52 0\n"
++                      "#endif\n"
++                      "#if !!OCT == 1\n"
++                      "#define C53 1\n"
++                      "#else\n"
++                      "#define C53 0\n"
++                      "#endif\n"
++                      "#if ZERO\n"
++                      "#define CHAIN 1\n"
++                      "#elif UNDEF\n"
++                      "#define CHAIN 2\n"
++                      "#elif defined ONE && ONE == 2\n"
++                      "#define CHAIN 3\n"
++                      "#elif HEX == 31 || 0\n"
++                      "#define CHAIN 4\n"
++                      "#else\n"
++                      "#define CHAIN 5\n"
++                      "#endif\n"
++                      "long run(long v)\n"
++                      "{\n"
++                      "    return v + CHAIN * 1000000000000L + (long)C0 * 1 + (long)C1 * 2 + (long)C2 * 4 + (long)C3 * 8 + (long)C4 * 16 + (long)C5 * 32 + (long)C6 * 64 + (long)C7 * 128 + (long)C8 * 256 + (long)C9 * 512 + (long)C10 * 1024 + (long)C11 * 2048 + (long)C12 * 4096 + (long)C13 * 8192 + (long)C14 * 16384 + (long)C15 * 32768 + (long)C16 * 65536 + (long)C17 * 131072 + (long)C18 * 262144 + (long)C19 * 524288 + (long)C20 * 1048576 + (long)C21 * 2097152 + (long)C22 * 4194304 + (long)C23 * 8388608 + (long)C24 * 16777216 + (long)C25 * 33554432 + (long)C26 * 67108864 + (long)C27 * 134217728 + (long)C28 * 268435456 + (long)C29 * 536870912 + (long)C30 * 1073741824 + (long)C31 * 2147483648 + (long)C32 * 4294967296 + (long)C33 * 8589934592 + (long)C34 * 17179869184 + (long)C35 * 34359738368 + (long)C36 * 68719476736 + (long)C37 * 137438953472 + (long)C38 * 274877906944 + (long)C39 * 549755813888 + (long)C40 * 1 + (long)C41 * 2 + (long)C42 * 4 + (long)C43 * 8 + (long)C44 * 16 + (long)C45 * 32 + (long)C46 * 64 + (long)C47 * 128 + (long)C48 * 256 + (long)C49 * 512 + (long)C50 * 1024 + (long)C51 * 2048 + (long)C52 * 4096 + (long)C53 * 8192;\n"
++                      "}\n",
++            .reason = NULL,
++            .expected = INT64_C(4473335568911),
++        },
++        {
++            // An integer the simple condition mustn't take: `08` is no octal number (clang's error).
++            .name = "a condition with an octal number's digit 8",
++            .header = "#define X 1\n",
++            .big_tail = "\n",
++            .source = "#include <lazy.h>\n#if 08 == 8\nlong v = 1;\n#endif\nlong run(long v)\n{\n    return v;\n}\n",
++            .reason = "a directive's expression the front doesn't take",
++        },
++        {
++            // A line in a run that starts with `#define` and goes on with a letter is no #define (clang: an invalid
++            // directive), which the run mustn't take for one.
++            .name = "a system header's run of #define lines with a #defineX in it",
++            .header = "#define A1 1\n#defineX 2\n#define A2 2\n",
++            .big_tail = "\n",
++            .source = "#include <lazy.h>\nlong run(long v)\n{\n    return v + A1;\n}\n",
++            .reason = "a directive the front doesn't take",
++        },
+         {
+             // A body right after an object-like macro's name: clang's warning (C99 wants white space there), which the
+             // line's read at once says, unused as it is.
+diff --git a/src/buster/compiler/c_tape_test_cases.inc b/src/buster/compiler/c_tape_test_cases.inc
+index d41c94247..194a78c52 100644
+--- a/src/buster/compiler/c_tape_test_cases.inc
++++ b/src/buster/compiler/c_tape_test_cases.inc
+@@ -1714,6 +1714,61 @@
+           "    return r;\n"
+           "}\n",
+     },
++    {
++        // X-macro lists the engine reads (#3743, front_engine_plan and front_plan_use_list): entries of names and
++        // numbers, an argument in parentheses, more than 16 tokens, a variadic X; an argument that is a macro's name
++        // (the engine's); names of 62, 63 and 64 bytes pasted (front_paste_names takes those of 63 or fewer); pastes
++        // that make keywords and pastes of them (`in ## t`); an entry a `)` follows (a list in parentheses, whose X
++        // has tokens after its last parameter, so that a `)` taken into the argument shows); and an X of no
++        // parameters. clang 23.1 gives -167894978 at -O0 and at -O2 with -fwrapv, and under its undefined-behaviour
++        // sanitizer.
++        .name = "X-macro lists the engine reads, and names pasted",
++        .argument = 5,
++        .expected = INT64_C(-167894978),
++        .source =
++          "#define ONE 1\n"
++          "#define REGS(X) X(AL, 1, 8) X(CL, 2, 8) X(DL, 3, 8) X(BL, 4, 8) X(AX, 5, 16) X(CX, 6, 16) X(EAX, 7, 32) X(RAX, 8, 64) \\\n"
++          "    X(NEST, (9), 8) X(SUM, 5 + 5, 8) X(BIG, 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1, 8) X(MAC, ONE + 11, 8) \\\n"
++          "    X(Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, 13, 1) X(Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy, 14, 2) X(Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz, 15, 4) X(LAST, 16, 128)\n"
++          "enum E\n"
++          "{\n"
++          "#define X(N, C, B) E_##N = C,\n"
++          "    REGS(X)\n"
++          "#undef X\n"
++          "};\n"
++          "static long bits(int r)\n"
++          "{\n"
++          "    switch (r)\n"
++          "    {\n"
++          "#define X(N, C, B) case E_##N: return B;\n"
++          "        REGS(X)\n"
++          "#undef X\n"
++          "    }\n"
++          "    return 0;\n"
++          "}\n"
++          "#define CAT(a, b) a##b\n"
++          "#define TYPES(X) X(in, t) X(lo, ng) X(sh, ort) X(ch, ar) X(dou, ble)\n"
++          "#define X(a, b) static CAT(a, b) v_##a##b##_##a = sizeof(CAT(a, b));\n"
++          "TYPES(X)\n"
++          "#undef X\n"
++          "#define VLIST(X) X(1, 2, 3) X(4, 5) X(6) X(7, 8)\n"
++          "#define X(first, ...) + first\n"
++          "static long vsum = 0 VLIST(X);\n"
++          "#undef X\n"
++          "#define PAREN(X) (X(1, 2) + X(3, 4))\n"
++          "#define X(a, b) ((a) - (b) * 10)\n"
++          "static long paren = PAREN(X) + PAREN(X) + PAREN(X);\n"
++          "#undef X\n"
++          "#define ZLIST(X) X() X() X() X()\n"
++          "#define X() + 1\n"
++          "static long zsum = 0 ZLIST(X);\n"
++          "#undef X\n"
++          "long run(long v)\n"
++          "{\n"
++          "    return bits(E_RAX) * 1000 + bits(E_SUM) + bits(E_Nzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) + bits(E_Nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy) + bits(E_Nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) + E_NEST * 100 + E_BIG + E_MAC + E_LAST\n"
++          "           + v_int_in + v_long_lo + v_short_sh + v_char_ch * 7 + v_double_dou * 3 + vsum + zsum * 10000 + paren * 1000000 + v;\n"
++          "}\n",
++    },
+     {
+         // A plan's uses in the text, as front_expand_fast takes them (#3743): simple invocations, whole in a block of 64
+         // raw kinds with no parenthesis before their `)` (their arguments read from masks), with one marker, two in

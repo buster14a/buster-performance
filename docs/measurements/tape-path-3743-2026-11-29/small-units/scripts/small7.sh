@@ -1,0 +1,13 @@
+#!/bin/bash
+# small7.sh: all of musl's units by tcc, by this branch's direct path and by its tape path (../tree-main), two rounds
+# in turn, a process a unit on CPU 2. One hold.
+W=$(cd "$(dirname "$0")" && pwd); cd "$W"
+CMP=/home/david/buster-fast-bench/compare-claude-hlhm2c/tree/build/compiler
+NEW=$W/../tree-main/build/compiler
+(cd ../tree-main && git log --oneline -1)
+for k in direct tape; do sed "s|$CMP|$NEW|" lists/musl.buster-$k > lists/musl.new-$k; done
+E=task-clock,cycles:u,instructions:u,cycles:k,page-faults
+T=/tmp/3743-small7
+one() { rm -rf $T && mkdir -p $T; echo "== $1 $2"; taskset -c 2 perf stat -r $3 -e $E --pre "rm -rf $T/o; mkdir -p $T/o" -- bin/runlist -C $T/o -s $T/status lists/$1.$2 2>&1 > /dev/null | grep -E "cycles|faults|elapsed" | sed 's/ *#.*//' | cut -c1-80; echo "   written by: $(for f in $T/o/*.o; do readelf -p .comment $f 2>/dev/null | grep -o 'buster[a-z ]*' | head -1; done | sort | uniq -c | tr '\n' ' ')"; }
+for round in 1 2; do for k in tcc new-direct new-tape; do one musl $k 2; done; done
+rm -rf $T

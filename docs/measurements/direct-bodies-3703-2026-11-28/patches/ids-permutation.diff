@@ -1,0 +1,120 @@
+diff --git a/src/buster/compiler/c_direct_lex.c b/src/buster/compiler/c_direct_lex.c
+index d22ee7b..27e09ad 100644
+--- a/src/buster/compiler/c_direct_lex.c
++++ b/src/buster/compiler/c_direct_lex.c
+@@ -442,8 +442,83 @@ struct FastIdentTable
+     uint32_t va_opt_id;        // __VA_OPT__'s IdentId, a seed's (#3577: a macro body's check)
+ 
+     FastArena* arena;
++    // #3703's check 1 (an experiment, not for main): the order ids are handed out in. BUSTER_DIRECT_IDS=affine:KEY[:FROM]
++    // gives the k-th new name the id FROM + 1 + (a (k - FROM - 1) + b) mod (49151 - FROM) for k > FROM (a and b from KEY,
++    // a coprime to the modulus); reverse:B[:FROM] reverses each block of B ids. Unset: k, as main.
++    uint32_t perm_mode;
++    uint32_t perm_from;
++    uint64_t perm_a;
++    uint64_t perm_b;
++    uint32_t perm_block;
+ };
+ 
++// #3703's check 1: the id of the k-th name interned (k from 1).
++static inline uint32_t fast_ident_permuted(const FastIdentTable* t, uint32_t k)
++{
++    uint32_t id = k;
++    if (t->perm_mode != 0 && k > t->perm_from)
++    {
++        const uint32_t z = k - t->perm_from - 1u;
++        const uint32_t m = (BUSTER_FIDENT_MAX_IDS - 1u) - t->perm_from;
++        if (t->perm_mode == 1u)
++        {
++            id = t->perm_from + 1u + (uint32_t)((t->perm_a * z + t->perm_b) % m);
++        }
++        else
++        {
++            const uint32_t b = t->perm_block;
++            id = t->perm_from + 1u + (z / b) * b + (b - 1u - z % b);
++        }
++    }
++    return id;
++}
++
++static uint64_t fast_ident_gcd(uint64_t a, uint64_t b)
++{
++    while (b != 0)
++    {
++        const uint64_t r = a % b;
++        a = b;
++        b = r;
++    }
++    return a;
++}
++
++static void fast_ident_permutation_from_environment(FastIdentTable* t)
++{
++    const char* spec = getenv("BUSTER_DIRECT_IDS");
++    if (spec != NULL && spec[0] != '\0')
++    {
++        char* rest = NULL;
++        if (strncmp(spec, "affine:", 7) == 0)
++        {
++            const uint64_t key = strtoull(spec + 7, &rest, 0);
++            t->perm_from = (rest != NULL && rest[0] == ':') ? (uint32_t)strtoul(rest + 1, NULL, 0) : 0u;
++            const uint64_t m = (BUSTER_FIDENT_MAX_IDS - 1u) - t->perm_from;
++            uint64_t x = key * UINT64_C(0x9e3779b97f4a7c15) + UINT64_C(0x632be59bd9b4e019);
++            x ^= x >> 29;
++            uint64_t a = (x % (m - 2u)) + 2u;
++            while (fast_ident_gcd(a, m) != 1u) { a += 1u; }
++            t->perm_a = a;
++            t->perm_b = (x >> 32) % m;
++            t->perm_mode = 1u;
++        }
++        else if (strncmp(spec, "reverse:", 8) == 0)
++        {
++            t->perm_block = (uint32_t)strtoul(spec + 8, &rest, 0);
++            t->perm_from = (rest != NULL && rest[0] == ':') ? (uint32_t)strtoul(rest + 1, NULL, 0) : 0u;
++            t->perm_block = t->perm_block != 0 ? t->perm_block : 64u;
++            t->perm_mode = 2u;
++        }
++        if (getenv("BUSTER_DIRECT_IDS_LOG") != NULL)
++        {
++            fprintf(stderr, "ids: mode %u from %u a %llu b %llu block %u; the first six names' ids: %u %u %u %u %u %u\n", t->perm_mode, t->perm_from,
++                    (unsigned long long)t->perm_a, (unsigned long long)t->perm_b, t->perm_block, fast_ident_permuted(t, 1u), fast_ident_permuted(t, 2u),
++                    fast_ident_permuted(t, 3u), fast_ident_permuted(t, 4u), fast_ident_permuted(t, 5u), fast_ident_permuted(t, 6u));
++        }
++    }
++}
++
+ static inline uint64_t fast_hash_ident(const uint8_t* p, uint32_t len)
+ {
+     uint64_t h = (uint64_t)len * UINT64_C(0x9e3779b97f4a7c15);
+@@ -522,8 +597,9 @@ static __attribute__((noinline)) bool fast_ident_grow(FastIdentTable* t)
+         memset(new_ctrl, 0, reuse ? (uint64_t)t->group_count * 64u : new_slots_count);
+         const uint32_t new_mask = new_groups - 1u;
+         const __m512i v_zero = _mm512_setzero_si512();
+-        for (uint32_t id = 1u; id <= t->count; id += 1)
++        for (uint32_t k = 1u; k <= t->count; k += 1)
+         {
++            const uint32_t id = fast_ident_permuted(t, k);
+             const uint32_t h32 = t->entries[id].hash;
+             const uint8_t h2 = (uint8_t)((h32 >> 25) | 0x80u);
+             uint32_t g = h32 & new_mask;
+@@ -600,9 +676,10 @@ static BUSTER_DIRECT_HOT uint32_t fast_ident_intern(FastIdentTable* t, const uin
+             {
+                 const uint32_t bit = (uint32_t)__builtin_ctzll(empty);
+                 const uint64_t slot = base | bit;
+-                if (t->count + 1u < t->capacity && t->str_used + len + 1u <= t->str_cap)
++                // (With a reversed block the last block's ids run past count: the room is kept below the capacity.)
++                if (t->count + 1u + (t->perm_mode == 2u ? t->perm_block : 0u) < t->capacity && t->str_used + len + 1u <= t->str_cap)
+                 {
+-                    const uint32_t id = ++t->count;
++                    const uint32_t id = fast_ident_permuted(t, ++t->count);
+                     const uint32_t off = (uint32_t)t->str_used;
+                     memcpy(t->strings + off, text, len);
+                     t->strings[off + len] = '\0';
+@@ -701,6 +778,7 @@ static bool fast_ident_init(FastIdentTable* t, FastArena* arena, bool small)
+ {
+     memset(t, 0, sizeof(*t));
+     t->arena = arena;
++    fast_ident_permutation_from_environment(t);
+     t->group_count = small ? BUSTER_FIDENT_SMALL_GROUPS : BUSTER_FIDENT_RESERVED_GROUPS;
+     t->group_mask = t->group_count - 1u;
+     const uint64_t slot_count = (uint64_t)BUSTER_FIDENT_RESERVED_GROUPS * 64u;

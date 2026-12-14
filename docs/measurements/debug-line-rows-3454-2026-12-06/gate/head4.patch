@@ -1,0 +1,385 @@
+diff --git a/src/buster/compiler/debug.c b/src/buster/compiler/debug.c
+index bde0a5191..1151f23d9 100644
+--- a/src/buster/compiler/debug.c
++++ b/src/buster/compiler/debug.c
+@@ -14,7 +14,8 @@
+ // Four rows at a time: write fitting address/line deltas as special opcodes. For other deltas, spread the seven-bit
+ // groups with vpmultishiftqb and compact each row's bytes into the line program. No per-row allocations. The rows
+ // the groups stop before (a function's last rows, its body's row and a row in another file) are written one at a time,
+-// each opcode and LEB128 value alone. All vector loads/stores are bounded.
++// each row's LEBs deposited by PDEP and its bytes stored once (debug_row_leb): a group of four costs more than a row
++// does where it has one row with LEBs to write (#3454). All vector loads/stores are bounded.
+ //
+ // The caller owns every slice and keeps input and output disjoint. No padding is read or written. Empty units are
+ // valid. debug_write checks inputs and measures all sections before writing; on DEBUG_ERROR_CAPACITY it sets the
+@@ -154,7 +155,9 @@ static void debug_uleb(DebugWriter* writer, uint64_t value)
+     } while (value != 0);
+ }
+ 
+-static void debug_sleb(DebugWriter* writer, int64_t value)
++// The line program's rows deposit their own LEBs (debug_row_leb, debug_rows_pack); the checker's values
++// (c_check_debug_values.c) write theirs here, so the units without them leave this unused.
++static __attribute__((unused)) void debug_sleb(DebugWriter* writer, int64_t value)
+ {
+     bool more = true;
+     while (more)
+@@ -176,28 +179,51 @@ static void debug_length(DebugWriter* writer, uint64_t offset, uint64_t value)
+     }
+ }
+ 
+-// A row, its offset and line from the row before's; `prologue_end` marks it the function body's start.
+-static void debug_row_scalar(DebugWriter* writer, uint32_t offset, int32_t line, bool prologue_end)
++// A row that fits no special opcode, at `bytes` (0 to measure it): DW_LNS_advance_pc and DW_LNS_advance_line, each LEB's
++// seven-bit groups deposited by PDEP and its length from the leading zeros, the body's flag (DW_LNS_set_prologue_end) and
++// DW_LNS_copy. At most 14 bytes, formed at once and stored once, in a bounded 16-byte store. Returns its size.
++static inline __attribute__((always_inline)) uint32_t debug_row_leb(uint8_t* bytes, uint32_t offset, int32_t line, bool prologue_end)
++{
++    // An unsigned LEB has a byte per seven significant bits; a signed one counts its sign's bit too.
++    const uint32_t magnitude = (uint32_t)(line < 0 ? ~line : line);
++    const uint32_t offset_bytes = (38 - (uint32_t)_lzcnt_u32(offset | 1)) / 7;
++    const uint32_t line_bytes = (39 - (uint32_t)_lzcnt_u32(magnitude)) / 7;
++    const uint32_t size = 3 + offset_bytes + line_bytes + (prologue_end ? 1 : 0);
++    if (bytes != 0)
++    {
++        const uint64_t groups = 0x7f7f7f7f7full;
++        const uint64_t continuation = 0x8080808080ull;
++        const uint64_t offset_leb = _pdep_u64(offset, groups) | _bzhi_u64(continuation, 8 * (offset_bytes - 1));
++        const uint64_t line_leb = _bzhi_u64(_pdep_u64((uint64_t)(int64_t)line, groups), 8 * line_bytes) | _bzhi_u64(continuation, 8 * (line_bytes - 1));
++        // DW_LNS_advance_line, its LEB, the flag and DW_LNS_copy: at most eight bytes, after DW_LNS_advance_pc's.
++        const uint64_t last = prologue_end ? 0x010a : 0x01;
++        const uint64_t second = 3 | (line_leb << 8) | (last << (8 * (1 + line_bytes)));
++        const uint32_t shift = 8 * (1 + offset_bytes);
++        const uint64_t low = 2 | (offset_leb << 8) | (second << shift);
++        const uint64_t high = second >> (64 - shift);
++        _mm_mask_storeu_epi8(bytes, (__mmask16)_bzhi_u32(0xffff, size), _mm_set_epi64x((long long)high, (long long)low));
++    }
++    return size;
++}
++
++// A row, its offset and line from the row before's; `prologue_end` marks it the function body's start, whose flag goes
++// before the opcode that makes the row: a special opcode where its deltas fit one.
++static void debug_row(DebugWriter* writer, uint32_t offset, int32_t line, bool prologue_end)
+ {
+     const uint32_t adjusted = (uint32_t)line - BUSTER_DEBUG_LINE_BASE;
+     const uint64_t special = BUSTER_DEBUG_OPCODE_BASE + (uint64_t)offset * BUSTER_DEBUG_LINE_RANGE + adjusted;
+-    uint8_t opcode = 1; // DW_LNS_copy
+     if (adjusted < BUSTER_DEBUG_LINE_RANGE && special <= UINT8_MAX)
+     {
+-        opcode = (uint8_t)special;
++        if (prologue_end)
++        {
++            debug_integer(writer, 10, 1); // DW_LNS_set_prologue_end
++        }
++        debug_integer(writer, (uint32_t)special, 1);
+     }
+     else
+     {
+-        debug_integer(writer, 2, 1); // DW_LNS_advance_pc
+-        debug_uleb(writer, offset);
+-        debug_integer(writer, 3, 1); // DW_LNS_advance_line
+-        debug_sleb(writer, line);
+-    }
+-    if (prologue_end)
+-    {
+-        debug_integer(writer, 10, 1); // DW_LNS_set_prologue_end
++        writer->size += debug_row_leb(writer->bytes != 0 ? writer->bytes + writer->size : 0, offset, line, prologue_end);
+     }
+-    debug_integer(writer, opcode, 1);
+ }
+ 
+ // At least one of the four rows needs LEBs. Each pair of address and line qwords becomes a 16-byte template.
+@@ -346,7 +372,7 @@ static void debug_line(const DebugUnit* unit, DebugWriter* output, uint32_t* add
+                     debug_uleb(writer, row_file);
+                     file = row_file;
+                 }
+-                debug_row_scalar(writer, unit->offsets[index] - offset, (int32_t)unit->lines[index] - line, row == body);
++                debug_row(writer, unit->offsets[index] - offset, (int32_t)unit->lines[index] - line, row == body);
+                 offset = unit->offsets[index];
+                 line = (int32_t)unit->lines[index];
+             }
+diff --git a/src/buster/compiler/debug_benchmark.c b/src/buster/compiler/debug_benchmark.c
+index 153928be6..a24c85012 100644
+--- a/src/buster/compiler/debug_benchmark.c
++++ b/src/buster/compiler/debug_benchmark.c
+@@ -18,6 +18,10 @@ static int run_debug_benchmark(int argc, char** argv)
+ {
+     uint32_t count = 4096;
+     uint32_t rows = 64;
++    // The shapes compiled code has (#3454): the body's row second, rows whose advances need LEBs, and rows of another file.
++    bool body = false;
++    uint32_t long_eighths = 0;
++    uint32_t other_every = 0;
+     bool valid = true;
+     for (int i = 0; valid && i < argc; i += 1)
+     {
+@@ -36,6 +40,26 @@ static int run_debug_benchmark(int argc, char** argv)
+             }
+             i += 1;
+         }
++        else if (strcmp(argv[i], "--body") == 0)
++        {
++            body = true;
++        }
++        else if ((strcmp(argv[i], "--long") == 0 || strcmp(argv[i], "--other-file") == 0) && i + 1 < argc)
++        {
++            char* end = 0;
++            const unsigned long value = strtoul(argv[i + 1], &end, 10);
++            const bool eighths = strcmp(argv[i], "--long") == 0;
++            valid = end != argv[i + 1] && *end == 0 && value <= (eighths ? 8u : 65536u);
++            if (eighths)
++            {
++                long_eighths = (uint32_t)value;
++            }
++            else
++            {
++                other_every = (uint32_t)value;
++            }
++            i += 1;
++        }
+         else
+         {
+             valid = false;
+@@ -46,37 +70,50 @@ static int run_debug_benchmark(int argc, char** argv)
+     DebugFunction* functions = BUSTER_ARENA_PUSH_ARRAY(&arena, DebugFunction, count);
+     uint32_t* offsets = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
+     uint32_t* lines = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
++    uint32_t* row_files = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, (uint64_t)count * rows);
+     uint64_t* addresses = BUSTER_ARENA_PUSH_ARRAY(&arena, uint64_t, count);
+     DebugOutput output = { 0 };
+-    valid &= functions != 0 && offsets != 0 && lines != 0 && addresses != 0;
+-    const String8 file = BUSTER_S8("generated.c");
++    valid &= functions != 0 && offsets != 0 && lines != 0 && row_files != 0 && addresses != 0;
++    const String8 files[2] = { BUSTER_S8("generated.c"), BUSTER_S8("generated.h") };
+     const DebugUnit unit = {
+         .directory = BUSTER_S8("."),
+-        .files = &file,
+-        .file_count = 1,
++        .files = files,
++        .file_count = other_every != 0 ? 2 : 1,
+         .functions = functions,
+         .function_count = count,
+         .offsets = offsets,
+         .lines = lines,
++        .row_files = other_every != 0 ? row_files : 0,
+         .row_count = count * rows,
+     };
+     if (valid)
+     {
++        uint64_t address = 0x401000;
+         for (uint32_t function = 0; function < count; function += 1)
+         {
+             functions[function] = (DebugFunction){
+                 .name = BUSTER_S8("generated"),
+-                .size = rows * 8 + 1,
+                 .first_row = function * rows,
+                 .row_count = rows,
+                 .line = function + 1,
++                .prologue_end = body ? (rows < 2 ? 1 : 2) : 0,
+             };
+-            addresses[function] = 0x401000 + (uint64_t)function * (rows * 8 + 16);
++            uint32_t offset = 0;
+             for (uint32_t row = 0; row < rows; row += 1)
+             {
+-                offsets[function * rows + row] = row * 8;
+-                lines[function * rows + row] = function + 1 + row / 3;
++                // A long row's address advance is past a special opcode's reach; which rows are long follows no group's
++                // place.
++                const uint32_t index = function * rows + row;
++                const bool is_long = ((index * 2654435761u) >> 29) < long_eighths;
++                offset += row == 0 ? 0 : is_long ? 24 : 8;
++                offsets[index] = offset;
++                lines[index] = function + 1 + row / 3;
++                row_files[index] = other_every != 0 && index % other_every == other_every - 1 ? 1 : 0;
+             }
++            // Eight bytes of code after the last row's, and fifteen between functions.
++            functions[function].size = offset + 9;
++            addresses[function] = address;
++            address += offset + 24;
+         }
+         valid &= debug_write(&unit, &output) == DEBUG_ERROR_CAPACITY;
+         output.line_addresses = BUSTER_ARENA_PUSH_ARRAY(&arena, uint32_t, count);
+@@ -145,6 +182,10 @@ static int run_debug_benchmark(int argc, char** argv)
+             output_bytes += output.sections[section].size;
+         }
+         printf("debug: %u functions, %u rows, %llu output bytes; no emitter scratch; 21 passes, %u iterations\n", count, unit.row_count, (unsigned long long)output_bytes, iterations);
++        if (body || long_eighths != 0 || other_every != 0)
++        {
++            printf("  shape: %s, %u of 8 rows' advances in LEBs, %s%u\n", body ? "the body's row second" : "no body's row", long_eighths, other_every != 0 ? "another file's row every " : "one file, ", other_every);
++        }
+         const double denominator = (double)unit.row_count * iterations;
+         printf("  %.3f ns/row [%.3f, %.3f]; %.3f ms/unit; %.3f GB/s", samples[10] / denominator, samples[0] / denominator, samples[20] / denominator,
+                (double)samples[10] / iterations / 1000000, (double)output_bytes * iterations / samples[10]);
+@@ -163,7 +204,7 @@ static int run_debug_benchmark(int argc, char** argv)
+     }
+     if (!valid)
+     {
+-        fprintf(stderr, "debug benchmark: invalid arguments, allocation failure or a failed write\nusage: benchmark-debug [--functions N] [--rows N]\n");
++        fprintf(stderr, "debug benchmark: invalid arguments, allocation failure or a failed write\nusage: benchmark-debug [--functions N] [--rows N] [--body] [--long EIGHTHS] [--other-file EVERY]\n");
+     }
+     arena_release(&arena);
+     return valid ? 0 : 1;
+diff --git a/src/buster/compiler/debug_test.c b/src/buster/compiler/debug_test.c
+index 86a25b793..be9aa6961 100644
+--- a/src/buster/compiler/debug_test.c
++++ b/src/buster/compiler/debug_test.c
+@@ -65,28 +65,72 @@ static uint64_t debug_test_leb(const uint8_t* bytes, uint64_t size, uint64_t* po
+ }
+ #endif
+ #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
+-// Decode a single unflagged row. With this header PC 16 fits every special line, and PC 17 only lines -5 through -1.
+-static bool debug_test_delta(const uint8_t* bytes, uint64_t size, uint64_t* position, uint32_t pc, int32_t line)
++#define BUSTER_DEBUG_TEST_ROWS_DIGEST 0x8aeba6685a50d989ull
++#define BUSTER_DEBUG_TEST_RANDOM_ROWS_DIGEST 0x38fe5f467632e65dull
++
++// Decode a single row, `flagged` the body's. With this header PC 16 fits every special line, and PC 17 only lines -5
++// through -1. A row that fits a special opcode is that byte alone, and another's LEBs are their shortest; the body's has
++// DW_LNS_set_prologue_end before the opcode that makes the row.
++static bool debug_test_delta(const uint8_t* bytes, uint64_t size, uint64_t* position, uint32_t pc, int32_t line, bool flagged)
+ {
+-    bool valid = *position < size;
++    const bool fits = line >= -5 && line <= 8 && (pc < 17 || (pc == 17 && line < 0));
++    const uint64_t start = *position;
++    bool valid = true;
++    uint32_t address_bytes = 1;
++    uint32_t line_bytes = 1;
++    for (uint32_t rest = pc >> 7; rest != 0; rest >>= 7)
++    {
++        address_bytes += 1;
++    }
++    for (int32_t rest = line; rest < -64 || rest > 63; rest >>= 7)
++    {
++        line_bytes += 1;
++    }
++    if (!fits)
++    {
++        valid = *position < size && bytes[(*position)++] == 2;
++        const uint64_t address = debug_test_leb(bytes, size, position, false, &valid);
++        valid = valid && address == pc && *position < size && bytes[(*position)++] == 3;
++        const int64_t advance = (int64_t)debug_test_leb(bytes, size, position, true, &valid);
++        valid = valid && advance == line;
++    }
++    if (flagged)
++    {
++        valid = valid && *position < size && bytes[(*position)++] == 10;
++    }
++    valid = valid && *position < size;
+     if (valid)
+     {
+         const uint8_t opcode = bytes[(*position)++];
+-        if (opcode >= 13)
+-        {
+-            const int32_t adjusted = opcode - 13;
+-            valid = (uint32_t)(adjusted / 14) == pc && adjusted % 14 - 5 == line;
+-        }
+-        else
+-        {
+-            const bool fits = line >= -5 && line <= 8 && (pc < 17 || (pc == 17 && line < 0));
+-            valid = !fits && opcode == 2;
+-            const uint64_t address = debug_test_leb(bytes, size, position, false, &valid);
+-            valid = valid && address == pc && *position < size && bytes[(*position)++] == 3;
+-            const int64_t advance = (int64_t)debug_test_leb(bytes, size, position, true, &valid);
+-            valid = valid && advance == line && *position < size && bytes[(*position)++] == 1;
+-        }
++        const int32_t adjusted = opcode - 13;
++        valid = fits ? opcode >= 13 && (uint32_t)(adjusted / 14) == pc && adjusted % 14 - 5 == line : opcode == 1;
++    }
++    return valid && *position - start == (fits ? 1u : 3u + address_bytes + line_bytes) + flagged;
++}
++
++// One row written alone (debug_row), the body's (`flagged`) or not, into a buffer of 0xa5: it decodes to its deltas in
++// its shortest form, ends where the writer says, nothing is written after it, a measuring writer counts the same
++// bytes, and the bytes join `digest`.
++static bool debug_test_row(uint32_t delta, int32_t advance, bool flagged, uint64_t* digest)
++{
++    uint8_t bytes[32];
++    memset(bytes, 0xa5, sizeof(bytes));
++    DebugWriter written = { .bytes = bytes };
++    DebugWriter measured = { 0 };
++    debug_row(&written, delta, advance, flagged);
++    debug_row(&measured, delta, advance, flagged);
++    uint64_t position = 0;
++    bool valid = written.size == measured.size && written.size <= 14;
++    valid = valid && debug_test_delta(bytes, written.size, &position, delta, advance, flagged) && position == written.size;
++    for (uint64_t i = written.size; valid && i < sizeof(bytes); i += 1)
++    {
++        valid = bytes[i] == 0xa5;
++    }
++    for (uint64_t i = 0; valid && i < written.size; i += 1)
++    {
++        *digest = (*digest ^ bytes[i]) * 0x100000001b3ull;
+     }
++    *digest = (*digest ^ written.size) * 0x100000001b3ull;
+     return valid;
+ }
+ 
+@@ -97,6 +141,7 @@ static bool debug_test_rows(void)
+     const int32_t lines[] = { -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 63, 64, -64, -65, 8191, 8192, -8192, -8193, INT32_MIN, INT32_MAX };
+     bool valid = true;
+     uint64_t checks = 0;
++    uint64_t digest = 0xcbf29ce484222325ull;
+     for (uint32_t pc = 0; pc < BUSTER_ARRAY_LENGTH(offsets); pc += 1)
+     {
+         for (uint32_t line = 0; line < BUSTER_ARRAY_LENGTH(lines); line += 1)
+@@ -114,22 +159,26 @@ static bool debug_test_rows(void)
+             memset(vector, 0xa5, sizeof(vector));
+             DebugWriter a = { .bytes = scalar };
+             DebugWriter b = { .bytes = vector };
++            // The rows one at a time and as a group of four are the same bytes, and each row alone and as its body's.
+             for (uint32_t row = 0; row < 4; row += 1)
+             {
+-                debug_row_scalar(&a, delta[row], advance[row], false);
++                debug_row(&a, delta[row], advance[row], false);
+             }
+             debug_rows_vector(&b, _mm_loadu_si128((const __m128i*)delta), _mm_loadu_si128((const __m128i*)advance));
+             valid &= a.size == b.size && memcmp(scalar, vector, sizeof(scalar)) == 0;
+             uint64_t position = 0;
+             for (uint32_t row = 0; valid && row < 4; row += 1)
+             {
+-                valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row]);
++                valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row], false);
+             }
+             valid &= position == b.size;
+-            checks += 1;
++            valid &= debug_test_row(delta[0], advance[0], false, &digest) && debug_test_row(delta[0], advance[0], true, &digest);
++            checks += 3;
+         }
+     }
+-    printf("debug special and LEB rows: %llu boundary batches, %s\n", (unsigned long long)checks, valid ? "pass" : "FAIL");
++    // The bytes are the frozen ones: those of the writer that wrote each opcode and LEB byte alone (#3454).
++    valid &= digest == BUSTER_DEBUG_TEST_ROWS_DIGEST;
++    printf("debug special and LEB rows: %llu boundary checks, digest 0x%016llx, %s\n", (unsigned long long)checks, (unsigned long long)digest, valid ? "pass" : "FAIL");
+     return valid;
+ }
+ 
+@@ -137,6 +186,7 @@ static bool debug_test_random_rows(void)
+ {
+     bool valid = true;
+     uint64_t state = 88;
++    uint64_t digest = 0xcbf29ce484222325ull;
+     for (uint32_t batch = 0; valid && batch < 4096; batch += 1)
+     {
+         uint32_t delta[4];
+@@ -156,18 +206,20 @@ static bool debug_test_random_rows(void)
+                 delta[row] %= 17;
+                 advance[row] = (int32_t)((uint32_t)advance[row] % 14) - 5;
+             }
+-            debug_row_scalar(&a, delta[row], advance[row], false);
++            debug_row(&a, delta[row], advance[row], false);
++            valid &= debug_test_row(delta[row], advance[row], (batch >> 4 & 3) == row, &digest);
+         }
+         debug_rows_vector(&b, _mm_loadu_si128((const __m128i*)delta), _mm_loadu_si128((const __m128i*)advance));
+         valid &= a.size == b.size && memcmp(scalar, vector, sizeof(scalar)) == 0;
+         uint64_t position = 0;
+         for (uint32_t row = 0; valid && row < 4; row += 1)
+         {
+-            valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row]);
++            valid &= debug_test_delta(vector, b.size, &position, delta[row], advance[row], false);
+         }
+         valid &= position == b.size;
+     }
+-    printf("debug special and LEB rows: 4096 deterministic mixed batches, %s\n", valid ? "pass" : "FAIL");
++    valid &= digest == BUSTER_DEBUG_TEST_RANDOM_ROWS_DIGEST;
++    printf("debug special and LEB rows: 4096 deterministic mixed batches, digest 0x%016llx, %s\n", (unsigned long long)digest, valid ? "pass" : "FAIL");
+     return valid;
+ }
+ #endif

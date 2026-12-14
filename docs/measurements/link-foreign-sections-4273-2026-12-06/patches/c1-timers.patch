@@ -1,0 +1,343 @@
+diff --git a/src/buster/compiler/foreign_link.c b/src/buster/compiler/foreign_link.c
+index bfff34f8a..3d42109d8 100644
+--- a/src/buster/compiler/foreign_link.c
++++ b/src/buster/compiler/foreign_link.c
+@@ -240,50 +240,10 @@ static uint32_t* foreign_link_order(const Foreign* foreign, Arena* arena)
+     return from;
+ }
+ 
+-// Compact this object's atoms only, before anything refers to them. The section map supplies the kept old-to-new
+-// ids; priorities are rewritten while their section is visited. Objects without discarded COMDAT sections avoid it.
+-static void foreign_link_keep_sections(Link* link, const ForeignObject* input, ImportObject* output, uint32_t first_atom, uint32_t first_priority)
+-{
+-    if (input->discarded != 0)
+-    {
+-        LinkAtoms* atoms = &link->atoms;
+-        uint32_t next = first_atom;
+-        uint32_t priority = first_priority;
+-        uint32_t next_priority = first_priority;
+-        for (uint32_t section = 1; section < output->section_count; section += 1)
+-        {
+-            const AtomId old = output->section_atoms[section];
+-            const bool prioritized = priority < link->priorities.count && link->priorities.atom[priority] == old;
+-            if (old != 0 && input->discarded[section] == 0)
+-            {
+-                atoms->class[next] = atoms->class[old];
+-                atoms->alignment_log2[next] = atoms->alignment_log2[old];
+-                atoms->unit[next] = atoms->unit[old];
+-                atoms->size[next] = atoms->size[old];
+-                atoms->bytes[next] = atoms->bytes[old];
+-                atoms->fixup_begin[next] = 0;
+-                atoms->fixup_count[next] = 0;
+-                atoms->address[next] = 0;
+-                output->section_atoms[section] = next;
+-                if (prioritized)
+-                {
+-                    link->priorities.atom[next_priority] = next;
+-                    link->priorities.priority[next_priority] = link->priorities.priority[priority];
+-                    next_priority += 1;
+-                }
+-                next += 1;
+-            }
+-            else
+-            {
+-                output->section_atoms[section] = 0;
+-            }
+-            priority += prioritized ? 1 : 0;
+-        }
+-        atoms->count = next;
+-        link->priorities.count = next_priority;
+-    }
+-}
+-
++// An object's sections: an atom for each one with a class that the resolution kept. A section it discarded, a COMDAT
++// group's copy that lost or an excluded one, is checked as the others are and costs no atom, name or priority, so the
++// atoms are dense in section order with nothing to compact; a C++ link discards nearly every copy of an inline
++// function's section (3,449 atoms of the 380,000 sections of #4273's 129 C++ objects).
+ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObject* input, uint32_t id, ForeignPath path, Arena* arena)
+ {
+     ImportObject* object = &output->objects[id];
+@@ -312,7 +272,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
+             found.symbol_tables = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+             found.extended = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+             found.relocations = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, object->section_count);
+-            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, object, &found);
++            vector = found.symbol_tables != 0 && found.extended != 0 && found.relocations != 0 && import_vector_sections(link, &input->elf, id, input->discarded, object, &found);
+             scratch_end(scratch);
+             if (!vector)
+             {
+@@ -324,11 +284,7 @@ static ImportResult foreign_link_sections(ForeignLink* output, const ForeignObje
+         }
+         if (!vector)
+         {
+-            result = import_sections(link, &input->elf, id, object);
+-        }
+-        if (result.error == IMPORT_ERROR_NONE)
+-        {
+-            foreign_link_keep_sections(link, input, object, first_atom, first_priority);
++            result = import_sections(link, &input->elf, id, input->discarded, object);
+         }
+     }
+     return result;
+@@ -1813,8 +1769,10 @@ struct ForeignLinkBuild
+ 
+ // The steps up to the global names: the libraries, the order, the __start_ and __stop_ plan, the link, every object's
+ // sections and locals, the COMDAT unwind plans and the names the link requires.
++static double tmp_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec * 1e3 + (double)t.tv_nsec * 1e-6; }
+ static void foreign_link_build_begin(ForeignLinkBuild* build)
+ {
++    double tmp[8] = { 0 }; double tmp_sections = 0, tmp_locals = 0; tmp[0] = tmp_now();
+     ForeignLink* output = build->output;
+     const Foreign* foreign = build->foreign;
+     Arena* arena = build->arena;
+@@ -1838,6 +1796,7 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
+         result.error = foreign_link_libraries(output, foreign, arena, executable ? build->interpreter : (String8){ 0 });
+     }
+     build->scratch = scratch_begin(arena);
++    tmp[1] = tmp_now();
+     uint32_t* order = result.error == FOREIGN_LINK_ERROR_NONE ? foreign_link_order(foreign, build->scratch.arena) : 0;
+     build->order = order;
+     build->bounds = (ForeignLinkBounds){ 0 };
+@@ -1845,10 +1804,12 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
+     {
+         result.error = order != 0 ? foreign_link_bounds_plan(foreign, order, &build->bounds, build->scratch.arena) : FOREIGN_LINK_ERROR_MEMORY;
+     }
++    tmp[2] = tmp_now();
+     if (result.error == FOREIGN_LINK_ERROR_NONE && !foreign_link_capacity(foreign, build->bounds.group_count, &capacity, &build->has_shared_names))
+     {
+         result.error = FOREIGN_LINK_ERROR_CAPACITY;
+     }
++    tmp[3] = tmp_now();
+     if (result.error == FOREIGN_LINK_ERROR_NONE)
+     {
+         output->names = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, foreign->names.count);
+@@ -1861,13 +1822,16 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
+             memset(output->objects, 0, (uint64_t)foreign->object_count * sizeof(ImportObject));
+         }
+     }
++    tmp[4] = tmp_now();
+     for (uint32_t at = 0; result.error == FOREIGN_LINK_ERROR_NONE && at < foreign->object_count; at += 1)
+     {
+         const uint32_t id = order[at];
+         const ForeignObject* input = &foreign->objects[id];
+         if (id != 0 && input->library == 0)
+         {
++            const double t0 = tmp_now();
+             result.import = foreign_link_sections(output, input, id, foreign->path, arena);
++            const double t1 = tmp_now(); tmp_sections += t1 - t0;
+             const uint32_t stack_section = output->objects[id].executable_stack_section;
+             if (result.import.error == IMPORT_ERROR_NONE && stack_section != 0)
+             {
+@@ -1881,21 +1845,27 @@ static void foreign_link_build_begin(ForeignLinkBuild* build)
+             }
+             if (result.import.error == IMPORT_ERROR_NONE)
+             {
++                const double t2 = tmp_now();
+                 result.import = foreign_link_locals(output, input, id, foreign->path, arena);
++                tmp_locals += tmp_now() - t2;
+             }
+             result.error = result.import.error != IMPORT_ERROR_NONE ? FOREIGN_LINK_ERROR_IMPORT : FOREIGN_LINK_ERROR_NONE;
+             result.object = result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
+         }
+     }
++    tmp[5] = tmp_now();
+     if (result.error == FOREIGN_LINK_ERROR_NONE)
+     {
+         result = foreign_link_prepare_unwind(output, foreign, arena);
+     }
++    tmp[6] = tmp_now();
+     if (result.error == FOREIGN_LINK_ERROR_NONE)
+     {
+         build->required = foreign_link_undefined(output, foreign, kind, build->scratch.arena);
+         result.error = build->required != 0 ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_MEMORY;
+     }
++    tmp[7] = tmp_now();
++    if (getenv("TMP_TIMES")) fprintf(stderr, "begin: libs %.3f order+bounds %.3f capacity %.3f init %.3f objects %.3f (sections %.3f locals %.3f) unwind %.3f undefined %.3f; atoms %u symbols %u\n", tmp[1]-tmp[0], tmp[2]-tmp[1], tmp[3]-tmp[2], tmp[4]-tmp[3], tmp[5]-tmp[4], tmp_sections, tmp_locals, tmp[6]-tmp[5], tmp[7]-tmp[6], output->link.atoms.count, output->link.symbols.count);
+     build->result = result;
+ }
+ 
+diff --git a/src/buster/compiler/import.c b/src/buster/compiler/import.c
+index 03386f80b..532586548 100644
+--- a/src/buster/compiler/import.c
++++ b/src/buster/compiler/import.c
+@@ -534,7 +534,8 @@ static bool import_table(const Elf64_Shdr* header, uint64_t entry_size, uint64_t
+ #define BUSTER_IMPORT_PATTERN_BYTES 16
+ 
+ // The section names the classes and input metadata depend on, each with how many of its bytes a name must match:
+-// all of them and the NUL, or a dotted family prefix for .data.rel.ro, .ctors and .dtors.
++// all of them and the NUL, or a dotted family prefix for .data.rel.ro, .ctors and .dtors; and the two prefixes that say
++// whether an atom keeps its section's name (import_section_name_is_kept).
+ typedef enum ImportPattern
+ {
+     IMPORT_PATTERN_INIT,
+@@ -550,6 +551,8 @@ typedef enum ImportPattern
+     IMPORT_PATTERN_DTORS,
+     IMPORT_PATTERN_DTORS_DOT,
+     IMPORT_PATTERN_GNU_STACK,
++    IMPORT_PATTERN_DOT,
++    IMPORT_PATTERN_NOTE,
+     IMPORT_PATTERNS,
+ } ImportPattern;
+ 
+@@ -567,6 +570,8 @@ static const char import_section_patterns[IMPORT_PATTERNS][BUSTER_IMPORT_PATTERN
+     [IMPORT_PATTERN_DTORS] = ".dtors",
+     [IMPORT_PATTERN_DTORS_DOT] = ".dtors.",
+     [IMPORT_PATTERN_GNU_STACK] = ".note.GNU-stack",
++    [IMPORT_PATTERN_DOT] = ".",
++    [IMPORT_PATTERN_NOTE] = ".note",
+ };
+ 
+ static const uint8_t import_section_pattern_bytes[IMPORT_PATTERNS] = {
+@@ -583,6 +588,8 @@ static const uint8_t import_section_pattern_bytes[IMPORT_PATTERNS] = {
+     [IMPORT_PATTERN_DTORS] = sizeof(".dtors"),
+     [IMPORT_PATTERN_DTORS_DOT] = sizeof(".dtors.") - 1,
+     [IMPORT_PATTERN_GNU_STACK] = sizeof(".note.GNU-stack"),
++    [IMPORT_PATTERN_DOT] = sizeof(".") - 1,
++    [IMPORT_PATTERN_NOTE] = sizeof(".note") - 1,
+ };
+ 
+ // A section without an init or fini array's priority.
+@@ -829,8 +836,19 @@ static ImportResult import_object_capacity(String8 bytes, LinkCapacity* capacity
+     return result;
+ }
+ 
+-// Imports the sections: an atom for each one with a class.
+-static ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, ImportObject* object)
++// Whether an atom keeps its input section's name: only a name a link can observe is one. A __start_ or __stop_
++// reference bounds a section whose name is an identifier (link_bound_suffix), and a read-only atom of a .note section
++// is a note (executable_atom_is_note); every other name starts with a dot, and nothing looks one up. A C++ object has
++// a section a function, each with its mangled name, so keeping those would read every one of them to its NUL.
++static bool import_section_name_is_kept(String8 name)
++{
++    const uint64_t note = import_section_pattern_bytes[IMPORT_PATTERN_NOTE];
++    return name.length != 0 && (name.pointer[0] != '.' || (name.length >= note && memcmp(name.pointer, import_section_patterns[IMPORT_PATTERN_NOTE], note) == 0));
++}
++
++// Imports the sections: an atom for each one with a class, but those `discarded` marks (a byte a section, or none):
++// a COMDAT group's copy that lost, or a section the link excludes, is checked as the others are and makes no atom.
++static ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object)
+ {
+     ImportResult result = { 0 };
+     for (uint32_t index = 1; result.error == IMPORT_ERROR_NONE && index < elf->section_count; index += 1)
+@@ -860,10 +878,11 @@ static ImportResult import_sections(Link* link, const ImportElf* elf, uint32_t u
+             const String8 contents = import_section_bytes(elf, &header);
+             uint8_t* section_bytes = link_class_is_zero_fill(class) || header.sh_size == 0 ? 0 : (uint8_t*)contents.pointer;
+             const bool zero_fill_matches = link_class_is_zero_fill(class) == (header.sh_type == SHT_NOBITS);
+-            const AtomId atom = zero_fill_matches ? link_add_atom(link, class, (uint8_t)alignment_log2, header.sh_size, section_bytes, unit) : 0;
+-            const bool sectioned = atom != 0 && link_set_atom_section(link, atom, name);
++            const bool kept = discarded == 0 || discarded[index] == 0;
++            const AtomId atom = zero_fill_matches && kept ? link_add_atom(link, class, (uint8_t)alignment_log2, header.sh_size, section_bytes, unit) : 0;
++            const bool sectioned = atom != 0 && (!import_section_name_is_kept(name) || link_set_atom_section(link, atom, name));
+             const bool prioritized = sectioned && (priority == BUSTER_IMPORT_NO_PRIORITY || link_add_priority(link, atom, priority));
+-            if (atom == 0 || !prioritized)
++            if (kept ? atom == 0 || !prioritized : !zero_fill_matches)
+             {
+                 result = import_fail(zero_fill_matches ? IMPORT_ERROR_LINK : IMPORT_ERROR_UNSUPPORTED, header_offset);
+                 result.section = index;
+@@ -1244,7 +1263,7 @@ static ImportResult import_object_scalar(Link* link, String8 bytes, uint32_t uni
+     }
+     if (result.error == IMPORT_ERROR_NONE)
+     {
+-        result = import_sections(link, &elf, unit, object);
++        result = import_sections(link, &elf, unit, 0, object);
+     }
+     if (result.error == IMPORT_ERROR_NONE)
+     {
+@@ -1398,6 +1417,15 @@ static void import_store8(void* destination, __m512i lanes, uint32_t count)
+     _mm_mask_storeu_epi8(destination, (__mmask16)import_lane_mask(count), _mm512_cvtepi64_epi8(lanes));
+ }
+ 
++// Empties `count` strings, up to 8: two words each, and no byte past them.
++static void import_clear_strings(String8* destination, uint32_t count)
++{
++    _Static_assert(sizeof(String8) == 2 * sizeof(uint64_t), "a String8 is a pointer and a length");
++    const uint32_t words = _bzhi_u32(0xffff, 2 * count);
++    _mm512_mask_storeu_epi64(destination, (__mmask8)words, _mm512_setzero_si512());
++    _mm512_mask_storeu_epi64(destination + 4, (__mmask8)(words >> 8), _mm512_setzero_si512());
++}
++
+ // Loads `count` records of three 64-bit words (Elf64_Rela, Elf64_Sym), up to 8, and transposes them: words[j] lane i is
+ // word j of record i, and 0 past `count`. The masked loads read nothing past the count'th record.
+ static void import_load_records3(const char* records, uint32_t count, __m512i* words)
+@@ -1490,8 +1518,9 @@ static __m512i import_kind_table(void)
+ }
+ 
+ // The section pass: the checks import_elf makes of each section and import_sections of each one's name, alignment and
+-// class, and the atoms, eight sections at a time; and the lists of the sections the other passes read.
+-static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, ImportObject* object, ImportVectorSections* found)
++// class, and the atoms, eight sections at a time, none for a section `discarded` marks; and the lists of the sections
++// the other passes read.
++static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t unit, const uint8_t* discarded, ImportObject* object, ImportVectorSections* found)
+ {
+     LinkAtoms* atoms = &link->atoms;
+     const char* table = elf->bytes.pointer + elf->section_offset;
+@@ -1611,7 +1640,10 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
+         // A zero-fill class exactly for a NOBITS section.
+         const uint32_t mismatched = classed & ~zero_fill & nobits;
+         const uint32_t failed = active & ((~in_file & ~nobits) | ~named | ~aligned | unsupported | no_contents | read_only_nobits | mismatched);
+-        const uint32_t atom_count = (uint32_t)__builtin_popcount(classed);
++        // A discarded section was checked above like the others, and makes no atom.
++        const __m128i marks = discarded != 0 ? _mm_maskz_loadu_epi8((__mmask16)import_lane_mask(n), discarded + first) : _mm_setzero_si128();
++        const uint32_t kept = classed & ~(uint32_t)_mm_test_epi8_mask(marks, marks);
++        const uint32_t atom_count = (uint32_t)__builtin_popcount(kept);
+         result = failed == 0 && atom_count <= atoms->capacity - atoms->count;
+         if (result)
+         {
+@@ -1621,35 +1653,37 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
+                 object->executable_stack_section = first + (uint32_t)__builtin_ctz(executable_stack);
+             }
+             const uint32_t at = atoms->count;
+-            const __m512i bytes = _mm512_maskz_add_epi64((__mmask8)(classed & ~zero_fill & _mm512_test_epi64_mask(size, size)), file_base, offset);
+-            import_store8(atoms->class + at, _mm512_maskz_compress_epi64((__mmask8)classed, class), atom_count);
+-            import_store8(atoms->alignment_log2 + at, _mm512_maskz_compress_epi64((__mmask8)classed, alignment_log2), atom_count);
++            const __m512i bytes = _mm512_maskz_add_epi64((__mmask8)(kept & ~zero_fill & _mm512_test_epi64_mask(size, size)), file_base, offset);
++            import_store8(atoms->class + at, _mm512_maskz_compress_epi64((__mmask8)kept, class), atom_count);
++            import_store8(atoms->alignment_log2 + at, _mm512_maskz_compress_epi64((__mmask8)kept, alignment_log2), atom_count);
+             import_store32(atoms->unit + at, _mm512_set1_epi64(unit), atom_count);
+-            import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)classed, size), atom_count);
+-            import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)classed, bytes), atom_count);
++            import_store64(atoms->size + at, _mm512_maskz_compress_epi64((__mmask8)kept, size), atom_count);
++            import_store64(atoms->bytes + at, _mm512_maskz_compress_epi64((__mmask8)kept, bytes), atom_count);
+             import_store32(atoms->fixup_begin + at, zero, atom_count);
+             import_store32(atoms->fixup_count + at, zero, atom_count);
+             import_store64(atoms->address + at, zero, atom_count);
+-            import_store32(object->section_atoms + first, _mm512_maskz_expand_epi64((__mmask8)classed, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
++            import_store32(object->section_atoms + first, _mm512_maskz_expand_epi64((__mmask8)kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+             atoms->count += atom_count;
+-            // Each atom's input section's name, which a __start_ or __stop_ reference bounds: a few sections an object.
+-            for (uint32_t rare = classed; result && rare != 0; rare &= rare - 1)
++            // The names the atoms keep (import_section_name_is_kept), a section at a time: there are a few in an
++            // object, where a section a function has thousands of the others. An atom without one has none.
++            import_clear_strings(atoms->section + at, atom_count);
++            for (uint32_t rare = kept & (~matches[IMPORT_PATTERN_DOT] | matches[IMPORT_PATTERN_NOTE]); result && rare != 0; rare &= rare - 1)
+             {
+                 const uint32_t lane = (uint32_t)__builtin_ctz(rare);
+                 const Elf64_Shdr header = import_section_header(elf, first + lane);
+                 String8 name = { 0 };
+-                const AtomId atom = at + (AtomId)__builtin_popcount(classed & ((1u << lane) - 1));
++                const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
+                 result = import_section_name(elf, &header, &name) && link_set_atom_section(link, atom, name);
+             }
+             // The arrays with a priority, a section at a time: there are a few in a library's thousands of objects.
+-            for (uint32_t rare = classed & prioritized; result && rare != 0; rare &= rare - 1)
++            for (uint32_t rare = kept & prioritized; result && rare != 0; rare &= rare - 1)
+             {
+                 const uint32_t lane = (uint32_t)__builtin_ctz(rare);
+                 const Elf64_Shdr header = import_section_header(elf, first + lane);
+                 const char* base = (init_array >> lane & 1) != 0 ? import_section_patterns[IMPORT_PATTERN_INIT_ARRAY] : import_section_patterns[IMPORT_PATTERN_FINI_ARRAY];
+                 String8 name = { 0 };
+                 uint32_t priority = BUSTER_IMPORT_NO_PRIORITY;
+-                const AtomId atom = at + (AtomId)__builtin_popcount(classed & ((1u << lane) - 1));
++                const AtomId atom = at + (AtomId)__builtin_popcount(kept & ((1u << lane) - 1));
+                 // With room for it, link_add_priority can't fail, and leaves link->error as the exact path would find it.
+                 result = import_section_name(elf, &header, &name) && import_array_priority(name, base, &priority) && link->priorities.count < link->priorities.capacity &&
+                          link_add_priority(link, atom, priority);
+@@ -2167,7 +2201,7 @@ static bool import_object_vector(Link* link, String8 bytes, uint32_t unit, uint8
+         memset(object->section_atoms, 0, (uint64_t)elf.section_count * sizeof(AtomId));
+         object->section_count = elf.section_count;
+     }
+-    result = result && import_vector_sections(link, &elf, unit, object, &found);
++    result = result && import_vector_sections(link, &elf, unit, 0, object, &found);
+     result = result && import_vector_symbol_table(&elf, &found, &symbols);
+     if (result)
+     {

@@ -1,0 +1,103 @@
+diff --git a/src/buster/compiler/tier1_certificate_emitted.c b/src/buster/compiler/tier1_certificate_emitted.c
+index c97e9d8da..c1e5d1216 100644
+--- a/src/buster/compiler/tier1_certificate_emitted.c
++++ b/src/buster/compiler/tier1_certificate_emitted.c
+@@ -1550,7 +1550,7 @@ static bool tier1_cert_emitted_kernel(Tier1CertEmittedBuild* build, uint32_t nod
+             kernel->count = tier1_select_fixed(&holes, kernel->records);
+             valid = kernel->count != 0;
+         }
+-        else if (valid && pattern->rule == TIER1_RULE_VECTOR && pattern->scale == BUSTER_TIER1_VECTOR_CONSTANT)
++        else if (valid && pattern->rule == TIER1_RULE_VECTOR && (pattern->scale == BUSTER_TIER1_VECTOR_CONSTANT || pattern->scale == BUSTER_TIER1_VECTOR_LITERAL_BINARY))
+         {
+             // A vector constant of no simpler kind (#141, #1284): its quadword broadcast from the scratch register, or its
+             // literal's load, rip-relative (#2744, tier1_emit_cfg_vector_constant). The literal is the one the emission's
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 11455be3e..4c0ac3583 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -2562,11 +2562,35 @@ static Tier1EmitError tier1_emit_cfg_vector_constant(const IrFunction* function,
+     else if (error == TIER1_EMIT_OK)
+     {
+         error = literal != UINT32_MAX ? error : TIER1_EMIT_UNSUPPORTED;
+-        const X86Instruction load = {
++        X86Instruction load = {
+             .form = (uint16_t)(tier1_select_class_forms(width, tier1_select_holes_encoding(holes))->load | BUSTER_X86_FORM_FIXUP),
+             .reg = (uint8_t)(holes->destination & 31),
+             .mode = BUSTER_X86_MEMORY_RIP,
+         };
++        if (holes->scale == BUSTER_TIER1_VECTOR_LITERAL_BINARY)
++        {
++            // Reuse the target's binary form and its SSE destination copy. The final register source is replaced
++            // by the aligned memory operand. Keeping both temporary inputs equal avoids a spurious right-operand save.
++            Tier1SelectHoles binary = *holes;
++            binary.scale = BUSTER_TIER1_VECTOR_BINARY;
++            binary.right = binary.left;
++            const Tier1SelectRecords expansion = tier1_select_expand(&binary);
++            if (expansion.count == 0 || expansion.overflowed)
++            {
++                error = TIER1_EMIT_UNSUPPORTED;
++            }
++            else
++            {
++                for (uint32_t k = 0; error == TIER1_EMIT_OK && k + 1 < expansion.count; k += 1)
++                {
++                    error = tier1_emit_append(buffer, expansion.records[k]) ? TIER1_EMIT_OK : TIER1_EMIT_MEMORY;
++                }
++                load = expansion.records[expansion.count - 1];
++                load.form |= BUSTER_X86_FORM_FIXUP;
++                load.rm = 0;
++                load.mode = BUSTER_X86_MEMORY_RIP;
++            }
++        }
+         *reference = (LinkReference){
+             .instruction = buffer->count,
+             .field = X86_FIXUP_DISPLACEMENT,
+@@ -4645,7 +4669,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+                 asm_range_count += 1;
+                 tier1_emit_fixed_rows(&saves, tier1_select_node_fixed(function, &plan->patterns[node]));
+             }
+-            else if (error == TIER1_EMIT_OK && selected && plan->patterns[node].rule == TIER1_RULE_VECTOR && plan->patterns[node].scale == BUSTER_TIER1_VECTOR_CONSTANT)
++            else if (error == TIER1_EMIT_OK && selected && plan->patterns[node].rule == TIER1_RULE_VECTOR && (plan->patterns[node].scale == BUSTER_TIER1_VECTOR_CONSTANT || plan->patterns[node].scale == BUSTER_TIER1_VECTOR_LITERAL_BINARY))
+             {
+                 // A literal's load names it (#2744): its reference, by its index among the code's records.
+                 const uint32_t literal = tier1_emit_cfg_vector_uniform(function, &holes) ? UINT32_MAX : tier1_emit_cfg_literal(emitted, function, (uint32_t)holes.immediate, holes.width);
+diff --git a/src/buster/compiler/tier1_select.c b/src/buster/compiler/tier1_select.c
+index 5842075f4..9208960e9 100644
+--- a/src/buster/compiler/tier1_select.c
++++ b/src/buster/compiler/tier1_select.c
+@@ -429,6 +429,7 @@ typedef enum Tier1SelectRule
+ // bytes, whose comparison the select alone reads, as vpblendvb, vblendvps or vblendvpd; `source_width` the lanes
+ // (IrSimdLane), values[0] a (vvvv), values[1] b (rm), values[2] s (the immediate's bits 7 to 4).
+ #define BUSTER_TIER1_VECTOR_BLENDV 36
++#define BUSTER_TIER1_VECTOR_LITERAL_BINARY 37
+ // A floating operation at its own rounding of values[0] and values[1] (#1840): `immediate` the IR's flags, one record of
+ // ir_simd_fround_forms' with the rounding in its decorations.
+ #define BUSTER_TIER1_VECTOR_FROUND 26
+@@ -6557,6 +6558,27 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
+             base.intrinsic_cost = 1;
+             if (tier1_select_lane_form(operation, lane, vector_width, false) != X86_FORM_NONE)
+             {
++                // An existing pool load can occupy the ModRM operand. Uniform quadwords may use a register broadcast.
++                const bool commutative = operation == BUSTER_TIER1_VECTOR_ADD || operation == BUSTER_TIER1_VECTOR_MUL ||
++                                         (operation >= BUSTER_TIER1_VECTOR_AND && operation <= BUSTER_TIER1_VECTOR_XOR);
++                const uint32_t literal = function->op[b] == IR_VCONST ? b : commutative && function->op[a] == IR_VCONST ? a : BUSTER_IR_NONE;
++                if (literal != BUSTER_IR_NONE && tier1_select_tree_child(forest, node, literal))
++                {
++                    const uint32_t index = function->a[literal];
++                    bool uniform = true;
++                    for (uint32_t word = 1; index < function->vector_constant_count && uniform && word < vector_width / 8; word += 1)
++                    {
++                        uniform = function->vector_constants[index].words[word] == function->vector_constants[index].words[0];
++                    }
++                    if (!uniform)
++                    {
++                        base.scale = BUSTER_TIER1_VECTOR_LITERAL_BINARY;
++                        base.immediate = index;
++                        base.values[0] = literal == b ? a : b;
++                        base.values[1] = BUSTER_IR_NONE;
++                        tier1_select_fold(forest, node, literal, &base);
++                    }
++                }
+                 tier1_select_add_candidate(forest, node, &candidates, base);
+             }
+         }

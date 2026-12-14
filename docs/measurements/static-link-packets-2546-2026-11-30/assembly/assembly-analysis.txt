@@ -1,0 +1,83 @@
+Issue #2546: final head assembly evidence
+Binary: /workspace/scratch/99a551fac3d0/link-measure/fresh-link-head
+Binary SHA-256: 79dbf1f9b26caa38205575a6e4ce38930add1d4c2f53585148a8180acb2e86ce
+Build: official Clang 23.1.4; project vector Release flags documented in README.md.
+Harness: fresh_link.c, including the actual runtime.c/bind.c/snapshot.c source in one TU.
+Inspection only: no recompile and no source edits for this capture.
+Disassembler: objdump -d --no-show-raw-insn --disassemble=<symbol>
+
+Findings
+========
+
+1. Whole 512-byte hash strides
+
+The compiled bind_join checks packet length against 0x200 before entering the
+full-stride path. At 0x262040..0x2620a9 there are eight pairs of VAESENC
+instructions. Each first round folds a separate 64-byte memory operand at
+offsets 0, 64, 128, 192, 256, 320, 384, and 448; each second round uses the
+register-held key. The eight accumulator chains stay in zmm0..zmm7. The loop
+increments the cursor by 512, subtracts 512 from the remaining count, and
+continues only when the remaining count is greater than 511.
+
+There are no mask operations, accumulator rotations, width-table loads, or
+stack reads/writes inside this loop. Memory operands of VAESENC fold the
+loads into the AES instructions. Constants load outside the loop.
+
+2. Tail bounds and final fold
+
+After whole strides, an unsigned cursor/length comparison skips the tail when
+no bytes remain. The tail computes min(remaining, 64) with SUB/CMOVAE, forms
+the low-bit mask using BZHI/KMOVQ, and uses VMOVDQU8 with {k1}{z}. The loop
+advances by 64 and repeats only while cursor < packet length. This permits
+up to eight masked chunks for the final 1..511 bytes. A zero-length packet
+skips both loops. No byte beyond the packet's declared end is enabled.
+
+Tail accumulator rotation remains visible as 14 vector register moves per
+iteration, but there are no vector spills to stack in either hash loop. The
+128-bit final hash is stored once at 0x262290 after the fold; this is the
+source hash output, not a repeatedly spilled accumulator. The directory hash
+is compared using VPXOR/VPTEST, and only the success branch calls
+runtime_piece_view. This preserves hash-before-record-read ordering.
+
+3. Packet layout
+
+The final runtime_piece_layout at 0x25a160 is completely unrolled. Its only
+branches select the first piece's zero-record prefix. Column widths are
+constant shifts and LEAs; eight-byte alignment is ADD/AND. There is no loop,
+no runtime_piece_widths lookup, and no dynamic column-class dispatch.
+
+The function saves six callee-saved general registers but allocates no
+additional local stack frame and has no stack intermediate spills. It writes
+the 26 returned offsets directly into the caller's result buffer.
+
+4. View construction
+
+runtime_piece_view at 0x264850 uses a 248-byte local stack frame plus six
+callee-saved register pushes. The frame holds the 208-byte returned layout
+and five saved count/offset values, rather than a spilling hash state. The
+function copies the 320-byte Link value, reads snapshot/directory pointers,
+calls runtime_piece_layout once, and fills the active column pointers with
+constant-width address calculations. No packet column's contents are read
+while constructing this view. No dynamic width-table lookup or column loop
+remains in either view or layout.
+
+Remaining costs are explicit: one Link copy, one layout call, temporary
+offsets and scalar pointer stores per joined piece; the tail still rotates
+registers. This inspection verifies the requested code shape and bounds; it
+is not a timing result and makes no 9700X performance claim.
+
+Provenance and scope
+====================
+
+The actual final Release-flag harness was already built by build_environment.
+This capture disassembles that executable, rather than an extracted or
+modified toy function. The harness includes the production modules but is
+not the complete compiler driver. README.md records the exact build flags.
+The runtime_piece_widths constant still exists elsewhere in the executable
+for serialization/inspection; it has no reference in these two hot helpers.
+
+Decoded instructions (including prologue, epilogue and any padding NOPs):
+  runtime_piece_layout: 130
+  runtime_piece_view: 174
+  512-byte loop: 20; VAESENC: 16
+  tail loop: 25; vector register moves: 14

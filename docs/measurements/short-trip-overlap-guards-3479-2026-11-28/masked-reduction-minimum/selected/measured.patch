@@ -1,0 +1,88 @@
+diff --git a/src/buster/compiler/ir_vectorize_loops.c b/src/buster/compiler/ir_vectorize_loops.c
+index 4f290b8b8..af62e5cc8 100644
+--- a/src/buster/compiler/ir_vectorize_loops.c
++++ b/src/buster/compiler/ir_vectorize_loops.c
+@@ -2863,8 +2863,7 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
+     const uint32_t lanes = plan->lanes;
+     const uint32_t itype = f->type[plan->induction];
+     const bool masked = plan->masked;
+-    // Without overlap or narrow-index guards a masked loop can start with its tail. Use a scalar loop below four
+-    // elements and avoid making the partial-vector case run a full-width scalar remainder (#3479).
++    // Without overlap or narrow-index guards a masked loop can start with its tail as soon as it pays (#3479).
+     const bool direct_tail = masked && plan->guards == 0 && plan->narrows == 0 && lanes > 4;
+     const uint32_t entry = ir_vectorize_block(build);
+     const uint32_t g = entry + 1;
+@@ -2886,7 +2885,22 @@ static void ir_vectorize_emit(IrVectorizeWork* work, IrVectorizeBuild* build, ui
+         unwrapped = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, first, start, ge, BUSTER_IR_NONE);
+     }
+     const uint32_t step = ir_vectorize_const(build, itype, lanes);
+-    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, 4) : step;
++    uint32_t short_minimum = 4;
++    if (direct_tail && plan->reductions == 1)
++    {
++        // On Zen 5 a masked dword min/max beats its scalar diamond from two elements.
++        // A byte comparison count reaches that point at three (#3479).
++        const IrVectorizeReduction reduction = work->reduction[0];
++        if (lanes == 16 && work->sizes[reduction.phi] == 2 && reduction.operation < BUSTER_IR_REDUCE_ADD)
++        {
++            short_minimum = 2;
++        }
++        else if (lanes == 64 && reduction.operation == BUSTER_IR_VECTORIZE_COUNT)
++        {
++            short_minimum = 3;
++        }
++    }
++    const uint32_t minimum = direct_tail ? ir_vectorize_const(build, itype, short_minimum) : step;
+     const uint32_t threshold = ir_vectorize_row(build, IR_ADD, itype, 0, 0, first, minimum, BUSTER_IR_NONE, BUSTER_IR_NONE);
+     const uint32_t fits = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, threshold, first, ge, BUSTER_IR_NONE);
+     const uint32_t enough = ir_vectorize_row(build, IR_ICMP, IR_I1, 0, 0, bound, threshold, ge, BUSTER_IR_NONE);
+diff --git a/src/buster/compiler/ir_vectorize_loops_test.c b/src/buster/compiler/ir_vectorize_loops_test.c
+index a85b02b66..68d1b58f1 100644
+--- a/src/buster/compiler/ir_vectorize_loops_test.c
++++ b/src/buster/compiler/ir_vectorize_loops_test.c
+@@ -68,6 +68,8 @@ struct IrVectorizeTestFixture
+     uint32_t byte_masks;
+     // Its counts (#2808), reductions whose masked tail needs no select.
+     uint32_t counts;
++    // Minimum trip count for entering a masked reduction at the 64-byte target, when specified.
++    uint32_t masked_minimum;
+     // Whether a load is strided (#2808): its tail is the scalar loop's.
+     bool strided;
+     // Whether some trials fault (#2808: a 32-bit index's wrap): the input and the result must fault alike, leaving the
+@@ -392,6 +394,20 @@ static void ir_vectorize_test_fixture(IrVectorizeTest* test, const IrVectorizeTe
+                 }
+                 ir_vectorize_test_expect(test, trip_only, fixture->name, "only the full-vector trip test precedes scalar fallback");
+             }
++            if (t == 0 && fixture->masked_minimum != 0)
++            {
++                const IrFunction* result = &a.function;
++                const uint32_t entry = function.block_count;
++                bool minimum = false;
++                for (uint32_t row = result->block_offsets[entry]; row < result->block_offsets[entry + 1]; row += 1)
++                {
++                    if (result->op[row] == IR_ADD && result->op[result->b[row]] == IR_CONST)
++                    {
++                        minimum |= result->constants[result->a[result->b[row]]].low == fixture->masked_minimum;
++                    }
++                }
++                ir_vectorize_test_expect(test, minimum, fixture->name, "the entry adds the measured trip minimum to the start");
++            }
+             if (t == 0 && fixture->alias_guards != 0)
+             {
+                 ir_vectorize_test_expect(test, a.guards == fixture->alias_guards, fixture->name, "a store tests the shared input span once");
+@@ -599,13 +615,13 @@ static __attribute__((unused)) int run_ir_vectorize_tests(int argc, char** argv)
+             { .name = "sitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
+             { .name = "uitofp-i32", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
+             { .name = "uitofp-i64", .roles = "ppn", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .floating = true },
+-            { .name = "minmax-select", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS },
++            { .name = "minmax-select", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .masked_minimum = 2 },
+             { .name = "refuse-minmax-clobber", .roles = "pnk", .refusal = IR_VECTORIZE_REFUSE_SHAPE },
+             { .name = "refuse-minmax-partial", .roles = "ppnk", .refusal = IR_VECTORIZE_REFUSE_USE },
+             // #2808: counts of comparisons (bytes compared as bytes, into a 64-bit count; an int's into an int), strided
+             // loads (#2743's array-of-structs sum, RGB to gray through 32-bit indices, pairs, a stride of eight bytes),
+             // and a 32-bit index that wraps.
+-            { .name = "count-u8", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
++            { .name = "count-u8", .roles = "pnk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1, .masked_minimum = 3 },
+             { .name = "count-i32", .roles = "pnkk", .vectorized = { 1, 1, 1 }, .refusal = IR_VECTORIZE_REFUSALS, .counts = 1 },
+             { .name = "aos-sum", .roles = "pn", .vectorized = { 1, 1, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 2 },
+             { .name = "rgb-gray", .roles = "ppm", .vectorized = { 1, 0, 0 }, .refusal = IR_VECTORIZE_REFUSALS, .strided = true, .vector_loads = 1, .alias_guards = 1 },

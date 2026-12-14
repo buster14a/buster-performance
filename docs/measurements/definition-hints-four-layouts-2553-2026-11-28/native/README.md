@@ -1,0 +1,7 @@
+# Late-definition register hints on the Ryzen 7 9700X
+
+PR #3631 at `171b5cddb405beef37cfba0489d729584703fc8f` and its parent were linked at 0, 16, 32 and 48 bytes of text padding. All 48 native captures have zero unmatched instructions. SQLite mix1 reproduces its verification hash at all eight configurations. Lua reproduces the expected output for every script. The differential counts can be regenerated from the raw joined tables with the parent directory's summarize.py.
+
+At every layout SQLite executes 869,434–869,435 fewer edge moves, 741 fewer edge stores and 740–741 fewer edge reloads. The five Lua workloads execute exactly 12,742,604 fewer edge moves at each layout. Their ordinary spills, reloads, call saves and edge memory counts are unchanged. All executed instructions fall by 979,272–979,314 in SQLite and 12,742,604 in Lua.
+
+The 16-byte placement's first SQLite comparison counted one additional ordinary spill and one additional tagged phi reload in `sqlite3_str_vappendf`. Repeating the exact control executable reproduces both candidate counts. The function's 15,233 raw text bytes and 3,791 origin tags are identical in the two object files. The code SHA-256 is `f8850eef7e24a9957e40d292bb969b40f0f631892cd76022ac35e97dd0e89ea8`; the tag SHA-256 is `91ae6ec0c681ca57dca5234a0f0011b36b58d39824045ce0f6ced197d30eaaf4`. Both the original observation and the exact-binary repeats are included.

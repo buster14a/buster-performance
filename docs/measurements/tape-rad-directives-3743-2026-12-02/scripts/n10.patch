@@ -1,0 +1,270 @@
+diff --git a/docs/commands/tape.md b/docs/commands/tape.md
+index 79a53b12d..a513ab2ef 100644
+--- a/docs/commands/tape.md
++++ b/docs/commands/tape.md
+@@ -120,7 +120,7 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions
+ ./build/compiler test-tape --cross-check
+ ```
+ 
+-- **Programs.** 108 small programs, each a `long run(long)`, are compiled by
++- **Programs.** 110 small programs, each a `long run(long)`, are compiled by
+   the path with no predefined macros and no search directories, loaded in the
+   test's own process (the object's allocated sections laid out, its `R_X86_64_64`,
+   `PC32` and `PLT32` relocations applied, the code's pages made executable)
+@@ -128,10 +128,14 @@ each unit's distinct input byte count for calculating GB/s. [Measured revisions
+   are clang 23.1's for the same sources at `-O0` and at `-O2` with `-fwrapv`,
+   each also run under clang's undefined-behaviour sanitizer when the table was
+   made. A new case needs its result from clang the same way. A byte-array case crosses window boundaries,
+-  checks signed and unsigned elements and resumes at a designator after two groups of literals. Two of them are
++  checks signed and unsigned elements and resumes at a designator after two groups of literals. Three of them are
+   the front's macro plans and kept expansions (nested invocations that paste,
+   arguments that are macros, a name defined after an expansion was kept): each
+-  check a plan's use makes was taken out in turn, and the program failed.
++  check a plan's use makes was taken out in turn, and the program failed. The
++  third (#3743) has an object-like macro met only inside other macros'
++  expansions, whose expansion is kept once the engine is done with a use, copied
++  at the next and made again after a name it met is defined, undefined, pushed
++  or popped.
+   One is 32-bit conditionals whose register keeps an upper half (a second
+   arm's narrowed `long` already in the result's register, a negative constant
+   first arm), widened by a store, a cast or a compare: each of the join's two
+diff --git a/docs/tape-path.md b/docs/tape-path.md
+index a6cb62bb3..7bd423022 100644
+--- a/docs/tape-path.md
++++ b/docs/tape-path.md
+@@ -727,6 +727,41 @@ test in each block, some 13 instructions a block, and its cycles over the eight
+ (68.50 to 69.73 M after, 67.90 to 68.87 M before). `raddbg_main.c`'s 5 M more are its blocks' tests too, where Zydis's
+ 11.9 MB has few comments.
+ 
++### Macros met inside other macros' expansions (#3743)
++
++`raddbg_main.c`'s macro engine substituted 45,940 macros, and 17,416 of them were `rd_regs()`
++(`#define rd_regs() (&rd_state->top_regs->v)`). `rd_regs_lit_init_top`, an object-like macro of the RAD Debugger's
++generated code, holds 55 of them. It is used only inside `rd_cmd`, `rd_push_regs` and `rd_set_autocomp_regs`, whose
++uses go to the engine because their arguments invoke macros. Where the engine's tokens go straight to the tape, it copies
++an object-like macro's kept expansion (`front_engine_kept`), but it made none there: a kept expansion came only from a
++use of the macro in the text (`front_expand_fast`). So each of `rd_cmd`'s uses substituted `rd_regs_lit_init_top` and
++its 55 `rd_regs()` again. Now the engine lists an object-like macro it substituted there with no expansion kept this
++epoch. Once it is done with the text's use (`front_expand_hit`) the expansion is kept, as a use in the text would keep
++it, and the next use copies it. It is made there and not inside the engine because the expansion is the engine's own
++run above a barrier. A small unit makes some 70 such expansions and copies each about twice; `raddbg_main.c` makes 76
++and copies them 1,044 times.
++
++On the 9700X, against the tree before it (#3943's), every object the same bytes
++([the record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/tape-rad-kept-3743-2026-12-02)):
++`raddbg_main.c` takes 2.4% fewer user cycles over eight placements (331.24 M to 323.16 M, each placement's range below
++the other's) and 2.1% less time, for 43 M fewer instructions (-3.4%); the other units and `sqlite3.c` are the same
++within 0.1%; the five units take 1.3% fewer user cycles. Clearing the names flagged in an epoch when it ends, so that
++a name met only by out-of-date expansions ends no later epoch, was measured with it: it took nothing off and cost the
++small units 0.3% to 0.45%, so it isn't kept.
++
++### A plan's plain uses (#3743)
++
++Zydis's tables hold 146,569 uses of `ZYDIS_NOTMIN(x)` (`#define ZYDIS_NOTMIN(x) , x`), each one a plan's use
++(`front_plan_use`): 3.4% of `raddbg_main.c`'s profile and 7.8% of a unit of Zydis alone. The use's checks are for plans
++that make tokens (a `##`'s) and for arguments that hold tokens of the front's own kinds, and it zeroed its scratch for
++made tokens each time. A use with neither, which all of these are, goes to `front_plan_use_plain` now: the plan's
++tokens counted, the room reserved, and the plan's tokens and the arguments copied, the same tokens as before. On the
++9700X, against the kept expansions' tree, `raddbg_main.c` takes 0.5% fewer user cycles over eight placements (323.04 M
++to 321.54 M) for 17 M fewer instructions (-1.4%), and a unit of Zydis alone 1.3% fewer at one placement. The other
++units run 1.0% to 1.3% fewer instructions (`sqlite3.c` 0.3%) in the same cycles within 0.1%. In the Zydis unit's
++profile `front_plan_use`'s 7.8% became `front_plan_use_plain`'s 4.7%, but `tape_cc_refill`, where the use's dispatch
++(`front_expand_fast`) is inlined, rose from 4.7% to 6.7%.
++
+ ## Debug information (#3743)
+ 
+ The owner asked on 2026-11-30 that the path write full debug information, and not get slower for it. `-c -g --tape`
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 16c81867c..34271ddba 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -423,6 +423,8 @@ struct TapeFront
+     uint32_t cache_count;
+     uint32_t cache_capacity;
+     uint32_t epoch;            // counts definitions and undefinitions, from 1
++    uint32_t kept_wanted[4];   // object-like macros the engine substituted with no expansion kept this epoch, to keep
++    uint32_t kept_wanted_count;
+     uint32_t trial_barrier;    // a trial expansion's barrier: its context's index + 1
+     uint64_t trial_met;        // the macros a trial has met
+     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
+@@ -4321,7 +4323,8 @@ static uint32_t front_census[65536];
+ // An object-like macro met where the engine's tokens go straight to the tape (no invocation is collecting them): the
+ // one token the lexer would have put for it, or the expansion kept for it this epoch when none of the macros that
+ // expansion met is being expanded now (such a macro's name would be painted here, and wasn't there). Nothing is
+-// made here: a kept expansion comes from a use in the text. True when the macro's tokens are on the tape.
++// made here, where the engine is at work: a kept expansion is the engine's own run above a barrier, made for a use in
++// the text, or for one met here once the text's use is done. True when the macro's tokens are on the tape.
+ static bool front_engine_kept(TapeFront* F, uint32_t m)
+ {
+     const FrontMacro* const macro = F->macros + m;
+@@ -4338,7 +4341,23 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
+             done = true;
+         }
+     }
+-    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch == F->epoch && macro->cache_count != UINT32_MAX)
++    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch)
++    {
++        // None kept this epoch: the engine substitutes it now, and its expansion is kept once the engine is done with
++        // the text's use it is part of (front_expand_hit). A macro used only inside other macros, as the RAD
++        // Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted every time.
++        bool listed = false;
++        for (uint32_t i = 0; i < F->kept_wanted_count; i += 1)
++        {
++            listed = listed || F->kept_wanted[i] == m;
++        }
++        if (!listed && F->kept_wanted_count < sizeof(F->kept_wanted) / sizeof(F->kept_wanted[0]))
++        {
++            F->kept_wanted[F->kept_wanted_count] = m;
++            F->kept_wanted_count += 1;
++        }
++    }
++    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_count != UINT32_MAX)
+     {
+         uint64_t active = 0;
+         for (uint32_t c = 0; c < F->context_count; c += 1)
+@@ -7590,6 +7609,49 @@ static bool front_kept_stands(TapeFront* F, uint32_t m, uint64_t active)
+            (F->macros[m].cache_met & active) == 0 && front_kept_is_whole(F, m);
+ }
+ 
++// A plan's use where nothing can refuse it: the plan makes no token (it has no ## that makes one) and no argument holds
++// a token of the front's own kinds (a macro's name among them), so each argument is its own expansion and is copied
++// where its marker stands. front_plan_use writes the same tokens for such a use; its checks, and its scratch for made
++// tokens zeroed at every use, were most of the cost of Zydis's 146,569 uses of ZYDIS_NOTMIN(x), each `, x` (#3743).
++static bool front_plan_use_plain(TapeFront* F, uint32_t m, const uint32_t* starts, const uint32_t* ends, uint32_t close)
++{
++    const uint32_t first = F->macros[m].cache_start + 1u;
++    const uint32_t plan_end = F->macros[m].cache_start + F->macros[m].cache_count;
++    const uint8_t* const plan_kinds = F->cache_kinds;
++    const uint32_t* const plan_data = F->cache_data;
++    uint64_t tokens = 0;
++    for (uint32_t k = first; k < plan_end; k += 1)
++    {
++        tokens += plan_kinds[k] == TAPE_FRONT_PARAMETER ? ends[plan_data[k]] - starts[plan_data[k]] : 1u;
++    }
++    const bool done = tokens < (UINT32_C(1) << 28) && front_tape_reserve(F, (uint32_t)tokens);
++    if (done)
++    {
++        Tape* const tape = F->tape;
++        uint32_t out = tape->count;
++        for (uint32_t k = first; k < plan_end; k += 1)
++        {
++            const uint8_t kind = plan_kinds[k];
++            const uint32_t data = plan_data[k];
++            if (kind == TAPE_FRONT_PARAMETER)
++            {
++                front_tokens_copy(tape->kinds + out, tape->data + out, F->raw.kinds + starts[data], F->raw.data + starts[data], ends[data] - starts[data]);
++                out += ends[data] - starts[data];
++            }
++            else
++            {
++                tape->kinds[out] = kind;
++                tape->data[out] = data;
++                out += 1;
++            }
++        }
++        tape->count = out;
++        F->raw_pos = close + 1u;
++    }
++    BUSTER_FRONT_COUNT(done ? 29 : 30, 1);
++    return done;
++}
++
+ #define BUSTER_FRONT_MADE_NOTHING 0u    // both operands were arguments without tokens
+ #define BUSTER_FRONT_MADE_TOKEN 1u
+ #define BUSTER_FRONT_MADE_MACRO 2u      // a name that is an object-like macro: its kept expansion (data: the macro)
+@@ -7891,7 +7953,14 @@ static bool front_expand_fast(TapeFront* F)
+         }
+         else if (front_macro_planned(F, m))
+         {
+-            done = front_plan_use(F, m, starts, ends, fronts, j);
++            // (A plan that makes tokens has them counted in its first word.)
++            uint8_t any = 0;
++            for (uint32_t i = 0; i < parameters; i += 1)
++            {
++                any |= fronts[i];
++            }
++            const bool plain = (any & 0x80u) == 0 && F->cache_data[F->macros[m].cache_start] == 0;
++            done = plain ? front_plan_use_plain(F, m, starts, ends, j) : front_plan_use(F, m, starts, ends, fronts, j);
+         }
+     }
+     F->fast_expansions += done ? 1u : 0u;
+@@ -7932,6 +8001,12 @@ static void front_expand_hit(TapeFront* F)
+         F->xbuf_count = 0;
+         F->obuf_count = 0;
+         F->range_count = 0;
++        // The object-like macros the engine met with no expansion kept: kept now, for their next uses this epoch.
++        for (uint32_t i = 0; i < F->kept_wanted_count && !F->bailed; i += 1)
++        {
++            (void)front_macro_isolated(F, F->kept_wanted[i]);
++        }
++        F->kept_wanted_count = 0;
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_tape_test_cases.inc b/src/buster/compiler/c_tape_test_cases.inc
+index 258ed6448..54e4aae28 100644
+--- a/src/buster/compiler/c_tape_test_cases.inc
++++ b/src/buster/compiler/c_tape_test_cases.inc
+@@ -1186,6 +1186,62 @@
+           "    return r + SIX * 1000000;\n"
+           "}\n",
+     },
++    {
++        // (#3743) An object-like macro met only inside other macros' expansions, as INNER is inside OUTER's (an argument
++        // that invokes a macro sends OUTER's uses to the engine): its expansion is kept once the engine is done with a
++        // use, copied at the next, and made again after a name it met is defined, undefined, pushed or popped; USES_A
++        // and USES_B, kept apart, each go out of date with their own names.
++        .name = "macros met inside other macros' expansions, kept and made again",
++        .argument = 1,
++        .expected = INT64_C(87420956),
++        .source =
++          "#define X(a) ((a) * 2)\n"
++          "#define Y 3\n"
++          "#define INNER (X(1) + Y + plain_name)\n"
++          "#define OUTER(v) ((v) + INNER)\n"
++          "#define LIST X(10) + X(20)\n"
++          "#define A 1\n"
++          "#define B 10\n"
++          "#define USES_A (A + 1)\n"
++          "#define USES_B (B + 2)\n"
++          "#define CALL_A(v) ((v) * USES_A)\n"
++          "#define CALL_B(v) ((v) * USES_B)\n"
++          "static long plain_name = 100;\n"
++          "long run(long x)\n"
++          "{\n"
++          "    long s = x;\n"
++          "    s = s * 3 + OUTER(X(1));\n"
++          "    s = s * 3 + OUTER(X(2));\n"
++          "    s = s * 3 + OUTER(2);\n"
++          "#undef Y\n"
++          "#define Y 5\n"
++          "    s = s * 3 + OUTER(X(3));\n"
++          "#undef X\n"
++          "#define X(a) ((a) + 1)\n"
++          "    s = s * 3 + OUTER(X(4)) + (LIST);\n"
++          "#define plain_name 7\n"
++          "    s = s * 3 + OUTER(X(5));\n"
++          "#undef plain_name\n"
++          "    s = s * 3 + OUTER(X(6));\n"
++          "#pragma push_macro(\"Y\")\n"
++          "#undef Y\n"
++          "#define Y 11\n"
++          "    s = s * 3 + OUTER(X(7));\n"
++          "#pragma pop_macro(\"Y\")\n"
++          "    s = s * 3 + OUTER(X(8));\n"
++          "    s = s * 3 + CALL_A(X(1));\n"
++          "#undef A\n"
++          "#define A 2\n"
++          "    s = s * 3 + CALL_B(X(1));\n"
++          "#undef A\n"
++          "#define A 3\n"
++          "    s = s * 3 + CALL_B(X(2)) + CALL_A(X(2));\n"
++          "#undef B\n"
++          "#define B 20\n"
++          "    s = s * 3 + CALL_B(X(3)) + CALL_A(X(3));\n"
++          "    return s;\n"
++          "}\n",
++    },
+     {
+         .name = "conditional compilation",
+         .argument = 1,

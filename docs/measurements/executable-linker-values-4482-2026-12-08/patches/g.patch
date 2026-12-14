@@ -1,0 +1,147 @@
+diff --git a/src/buster/compiler/executable_benchmark.c b/src/buster/compiler/executable_benchmark.c
+index ad0c4a5b..29887814 100644
+--- a/src/buster/compiler/executable_benchmark.c
++++ b/src/buster/compiler/executable_benchmark.c
+@@ -901,6 +901,7 @@ static bool executable_benchmark_references(ExecutableBenchmarkReferenceKind kin
+         layout->sections[EXECUTABLE_SECTION_TDATA].address = 0x10000 + 4096 * (uint64_t)(atom_count - 4);
+         layout->tls_block = 4 * 4096;
+         layout->image_size = 0x10000 + 4096 * (uint64_t)atom_count;
++        executable_linker_values(layout);
+         uint64_t times[BUSTER_EXECUTABLE_BENCHMARK_RUNS];
+         ExecutableLaneError error = { 0 };
+         uint64_t sum = 0;
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 8e4f0eb6..1004f5e0 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -1367,6 +1367,9 @@ struct ExecutableSectionGroups
+     uint32_t count;
+ };
+ 
++// The names the linker defines (executable_linker_names).
++#define BUSTER_EXECUTABLE_LINKER_NAMES 20
++
+ typedef struct ExecutableLayout ExecutableLayout;
+ struct ExecutableLayout
+ {
+@@ -1399,6 +1402,9 @@ struct ExecutableLayout
+     // What a file offset in the bucket's section is past its address there.
+     uint64_t bucket_delta[BUSTER_EXECUTABLE_BUCKETS];
+     const ExecutableSectionGroups* bound_sections;
++    // Each of the linker's names' image offset, by its index among them (executable_linker_values): computed once a
++    // link, after the layout, for each name looked up to index.
++    uint64_t linker_values[BUSTER_EXECUTABLE_LINKER_NAMES];
+     // The note sections' names, by section from EXECUTABLE_SECTION_NOTE (ExecutableShared.note_names).
+     String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
+     // Where the prioritized init and fini array atoms start, by executable_array_index: their class's start in its
+@@ -2887,9 +2893,9 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
+     return atom != 0 ? link_class_is_tls(link->atoms.class[atom]) : (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
+ }
+ 
+-// The names the linker defines (BUSTER_LINK_SOURCE_LINKER), each one's image offset in `values` (by its index here),
+-// as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step 4's
+-// executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and, which
++// The names the linker defines (BUSTER_LINK_SOURCE_LINKER), each one's image offset in the layout's linker_values (by
++// its index here), as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step
++// 4's executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and, which
+ // binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF header's
+ // address and the image's start, the preinit array's bounds (where .init_array starts: there is no .preinit_array), the
+ // text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and .bss's start, and
+@@ -2918,8 +2924,10 @@ static const char executable_linker_names[][BUSTER_EXECUTABLE_LINKER_NAME_BYTES]
+     "_end",
+     "end",
+ };
++_Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) == BUSTER_EXECUTABLE_LINKER_NAMES, "the layout's room for the names' values");
+ 
+-static void executable_linker_values(const ExecutableLayout* layout, uint64_t* values)
++// The linker's names' values, in the layout's linker_values: once a link, after its layout, all 20 together.
++static void executable_linker_values(ExecutableLayout* layout)
+ {
+     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
+     const ExecutableSectionLayout* fini = &layout->sections[EXECUTABLE_SECTION_FINI_ARRAY];
+@@ -2956,7 +2964,7 @@ static void executable_linker_values(const ExecutableLayout* layout, uint64_t* v
+         layout->image_size,
+     };
+     _Static_assert(BUSTER_ARRAY_LENGTH(computed) == BUSTER_ARRAY_LENGTH(executable_linker_names), "a value per name");
+-    memcpy(values, computed, sizeof(computed));
++    memcpy(layout->linker_values, computed, sizeof(computed));
+ }
+ 
+ // The index of `symbol` among executable_linker_names, or their count: a linker-defined symbol's name. The name's
+@@ -3413,9 +3421,7 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
+         found = index < BUSTER_ARRAY_LENGTH(executable_linker_names);
+         if (found)
+         {
+-            uint64_t values[BUSTER_ARRAY_LENGTH(executable_linker_names)];
+-            executable_linker_values(layout, values);
+-            *value = values[index];
++            *value = layout->linker_values[index];
+         }
+     }
+     return found;
+@@ -5619,7 +5625,9 @@ static __attribute__((noinline, cold)) void executable_resolve_rare(Link* link,
+     LinkSymbols* symbols = &link->symbols;
+     const uint32_t slots = (uint32_t)(kinds >> 32) & 0xffff;
+     __m512i references = _mm512_setzero_si512();
+-    uint32_t named = 0;
++    __m512i indices = _mm512_setzero_si512();
++    uint32_t listed = 0;
++    uint32_t bounds = 0;
+     uint32_t undefined = 0;
+     uint32_t unsupported = (uint32_t)(kinds >> 16) & 0xffff;
+     for (uint32_t left = (uint32_t)kinds & 0xffff; left != 0; left &= left - 1)
+@@ -5627,17 +5635,19 @@ static __attribute__((noinline, cold)) void executable_resolve_rare(Link* link,
+         const uint32_t lane = (uint32_t)__builtin_ctz(left);
+         const SymbolId symbol = block + lane;
+         const uint8_t source = symbols->source[symbol];
++        const bool linker = source == BUSTER_LINK_SOURCE_LINKER;
++        const bool bound = linker && link_bound_suffix(link, symbols->name[symbol], NULL).length != 0;
++        const uint32_t index = linker && !bound ? executable_linker_index(link, symbol) : BUSTER_EXECUTABLE_LINKER_NAMES;
+         uint64_t value = 0;
+-        if (source == BUSTER_LINK_SOURCE_LINKER && executable_linker_value(link, layout, symbol, &value))
++        if (bound && executable_linker_value(link, layout, symbol, &value))
+         {
+             references = _mm512_mask_set1_epi32(references, (__mmask16)(1u << lane), (int)(uint32_t)value);
+-            named |= 1u << lane;
+-            if ((slots >> lane & 1) != 0)
+-            {
+-                const int64_t tls_addend = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED ? (int64_t)layout->tls_block : 0;
+-                const int64_t slot_value = executable_slot_value(shared->far_addresses, symbol, (int32_t)(uint32_t)value, (kinds >> (48 + lane) & 1) != 0, tls_addend, layout->base);
+-                memcpy(shared->got + 8 * (uint64_t)symbols->got_slot[symbol], &slot_value, sizeof(slot_value));
+-            }
++            bounds |= 1u << lane;
++        }
++        else if (index < BUSTER_EXECUTABLE_LINKER_NAMES)
++        {
++            indices = _mm512_mask_set1_epi32(indices, (__mmask16)(1u << lane), (int)index);
++            listed |= 1u << lane;
+         }
+         else if (source == BUSTER_LINK_SOURCE_NONE)
+         {
+@@ -5648,7 +5658,18 @@ static __attribute__((noinline, cold)) void executable_resolve_rare(Link* link,
+             unsupported |= 1u << lane;
+         }
+     }
++    // The names' values by their indices, the low half of each: a reference is 32 bits.
++    references = _mm512_mask_i32gather_epi32(references, (__mmask16)listed, indices, layout->linker_values, 8);
++    const uint32_t named = listed | bounds;
+     _mm512_mask_storeu_epi32(symbols->reference + block, (__mmask16)named, references);
++    const int64_t tls_addend = shared->scope == BUSTER_EXECUTABLE_SCOPE_SHARED ? (int64_t)layout->tls_block : 0;
++    for (uint32_t left = named & slots; left != 0; left &= left - 1)
++    {
++        const uint32_t lane = (uint32_t)__builtin_ctz(left);
++        const SymbolId symbol = block + lane;
++        const int64_t slot_value = executable_slot_value(shared->far_addresses, symbol, (int32_t)symbols->reference[symbol], (kinds >> (48 + lane) & 1) != 0, tls_addend, layout->base);
++        memcpy(shared->got + 8 * (uint64_t)symbols->got_slot[symbol], &slot_value, sizeof(slot_value));
++    }
+     if ((undefined | unsupported) != 0)
+     {
+         const uint32_t first = (uint32_t)__builtin_ctz(undefined | unsupported);
+@@ -8051,6 +8072,7 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
+     if (laid_out)
+     {
+         layout->bound_sections = &shared->bound_sections;
++        executable_linker_values(layout);
+         // The IFUNCs' stubs' slots, after the GOT kinds'.
+         layout->stub_slot = shared->ifuncs ? got_slots + 1 : 0;
+         layout->tlsgd_slot = got_slots + 1;

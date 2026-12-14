@@ -1,0 +1,18 @@
+int _BitInt;
+int _Decimal32;
+int _Imaginary;
+int _Nonnull;
+int __real__;
+int __imag__;
+int __builtin_FILE;
+int __builtin_bit_cast;
+int __cdecl;
+int __fp16;
+int __ibm128;
+int __nullptr;
+int __private_extern__;
+int f(int _Float16);
+int g(int __extension__);
+int h(int __bf16);
+int _Thread_local;
+int __thread;

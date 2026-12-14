@@ -1,0 +1,187 @@
+diff -ru src-h0/buster/compiler/c_tape_types.c src-h1/buster/compiler/c_tape_types.c
+--- src-h0/buster/compiler/c_tape_types.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h1/buster/compiler/c_tape_types.c	2026-11-29 20:03:02.000000000 +0000
+@@ -344,9 +344,35 @@
+     cc->tags[ident] = type;
+ }
+ 
++// A scope's names back to what they were, newest first. How many a scope declared is news at each `}` (none for
++// most blocks, a few for the rest), and a loop's exit on that count was guessed wrong for half the scopes: so the
++// first BUSTER_TAPE_SCOPE_STEPS records are always taken, each binding stored through a mask that is empty past the
++// scope's own (a step past them reads the log's first record, which is always there, and writes nothing). The loop
++// after them is for a scope with more.
++#define BUSTER_TAPE_SCOPE_STEPS 4u
++
+ static void tape_cc_scope_close(TapeCC* cc, uint32_t mark)
+ {
+     uint32_t count = cc->undo_count;
++    const uint32_t records = count - mark;
++    for (uint32_t step = 0; step < BUSTER_TAPE_SCOPE_STEPS; step += 1)
++    {
++        const uint32_t live = step < records;
++        const TapeUndo* const undo = cc->undo + tape_x_pick(0, count - 1u - step, live);
++        const uint32_t ident = undo->ident;
++        if (__builtin_expect((ident & 0x80000000u) != 0, 0))
++        {
++            if (live != 0)
++            {
++                cc->tags[ident & 0x7fffffffu] = undo->tag;
++            }
++        }
++        else
++        {
++            _mm_mask_storeu_epi8(cc->bindings + ident, (__mmask16)(0u - live), _mm_loadu_si128((const __m128i*)&undo->value));
++        }
++    }
++    count -= records < BUSTER_TAPE_SCOPE_STEPS ? records : BUSTER_TAPE_SCOPE_STEPS;
+     while (count > mark)
+     {
+         count -= 1;
+@@ -429,10 +455,10 @@
+     }
+ }
+ 
+-// A record's member by name, or NULL.
+-static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
++// A member's search past the two slots tape_cc_member_find compared: every slot from the first, to the member or to
++// an empty one.
++static __attribute__((noinline)) const TapeMemberSlot* tape_cc_member_find_far(const TapeCC* cc, uint32_t record, uint32_t name, uint32_t at)
+ {
+-    uint32_t at = tape_cc_member_hash(record, name) & cc->member_slot_mask;
+     const TapeMemberSlot* result = NULL;
+     bool searching = true;
+     while (searching)
+@@ -455,6 +481,33 @@
+     return result;
+ }
+ 
++// A record's member by name, or NULL. The slot the hash names and the one after it are both compared and one is
++// picked without a jump: with the table half full a member is in its second slot for one search in four, which a
++// loop's "found yet?" was guessed wrong for (1.9% of the compile's mispredicted branches). A member is never past
++// an empty slot, so the second slot's match stands whatever the first holds.
++static inline const TapeMemberSlot* tape_cc_member_find(const TapeCC* cc, uint32_t record, uint32_t name)
++{
++    const uint32_t mask = cc->member_slot_mask;
++    const TapeMemberSlot* const slots = cc->member_slots;
++    const uint32_t at = tape_cc_member_hash(record, name) & mask;
++    const TapeMemberSlot* const first = slots + at;
++    const TapeMemberSlot* const second = slots + ((at + 1u) & mask);
++    const uint64_t key = (uint64_t)record | ((uint64_t)name << 32);
++    uint64_t first_key;
++    uint64_t second_key;
++    memcpy(&first_key, first, 8);
++    memcpy(&second_key, second, 8);
++    const uint32_t in_first = first_key == key;
++    const uint32_t in_second = second_key == key;
++    const TapeMemberSlot* result = (const TapeMemberSlot*)(uintptr_t)tape_x_pick64((uint64_t)(uintptr_t)second, (uint64_t)(uintptr_t)first, in_first);
++    if (__builtin_expect((in_first | in_second) == 0, 0))
++    {
++        result = tape_cc_member_find_far(cc, record, name, at);
++    }
++    return result;
++}
++_Static_assert(offsetof(TapeMemberSlot, record) == 0 && offsetof(TapeMemberSlot, name) == 4, "a member's slot starts with its key's eight bytes");
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Attributes.
+ 
+diff -ru src-h0/buster/compiler/c_tape_values.c src-h1/buster/compiler/c_tape_values.c
+--- src-h0/buster/compiler/c_tape_values.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h1/buster/compiler/c_tape_values.c	2026-11-29 20:01:35.000000000 +0000
+@@ -436,15 +436,67 @@
+     return tape_x_extend_ops[tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE)][from];
+ }
+ 
++// How tape_cc_load_into's straight line takes a value of each kind: by one instruction with a memory operand, whose
++// base is rbp or the value's own register, or by a constant moved in.
++#define BUSTER_TAPE_LOAD_MEMORY 1u     // the class's extending load from [base + disp]
++#define BUSTER_TAPE_LOAD_ADDRESS 2u    // that address itself (lea)
++#define BUSTER_TAPE_LOAD_CONSTANT 4u   // mov reg, imm32
++#define BUSTER_TAPE_LOAD_OWN_BASE 8u   // the base is the value's register, which the load frees
++static const uint8_t tape_load_forms[16] = {
++    [TAPE_VALUE_IMM] = BUSTER_TAPE_LOAD_CONSTANT,
++    [TAPE_VALUE_LOCAL] = BUSTER_TAPE_LOAD_MEMORY,
++    [TAPE_VALUE_IND] = BUSTER_TAPE_LOAD_MEMORY | BUSTER_TAPE_LOAD_OWN_BASE,
++    [TAPE_VALUE_ADDR_LOCAL] = BUSTER_TAPE_LOAD_ADDRESS,
++    [TAPE_VALUE_REG_DISP] = BUSTER_TAPE_LOAD_ADDRESS | BUSTER_TAPE_LOAD_OWN_BASE,
++};
++_Static_assert(TAPE_VALUE_BUILTIN < 16, "a value's kind indexes tape_load_forms");
++
+ // A general value loaded into `reg` as class `to`, whatever register it was in; its own registers are released.
+ // The caller owns `reg`, and no other value's register is disturbed.
++//
++// What an argument or a result is (a local, a constant, a member through a register, an address) is news each time:
++// a test of the kind here was guessed wrong for six calls in ten, 3% of the compile's mispredicted branches, at some
++// fifty cycles each. So the five commonest kinds, 85% of sqlite3.c's calls, are one straight line: the instruction
++// with a memory operand and the constant's move are both made, as words, and one is kept by selects. The one test
++// left is for the rest.
+ static void tape_cc_load_into(TapeCC* cc, TapeValue* v, uint32_t from, uint32_t to, uint32_t reg)
+ {
+     const bool wide = tape_class_in(to, BUSTER_TAPE_CLASSES_WIDE);
+-    if (v->kind == TAPE_VALUE_LOCAL && tape_class_in(from, BUSTER_TAPE_CLASSES_GP))
++    const uint32_t form = tape_load_forms[v->kind & 15u];
++    const uint32_t own = (form >> 3) & 1u;
++    const uint32_t base = tape_x_pick((uint32_t)TAPE_RBP, v->reg, own);
++    const int64_t constant = wide ? v->imm : (int64_t)(uint32_t)v->imm;
++    const uint32_t memory = (form & BUSTER_TAPE_LOAD_MEMORY) & (uint32_t)tape_class_in(from, BUSTER_TAPE_CLASSES_GP) & (uint32_t)(v->index == 0);
++    const uint32_t address = (form >> 1) & 1u;
++    const uint32_t moved = ((form >> 2) & 1u) & (uint32_t)(constant == (int64_t)(uint32_t)constant);
++    if ((((memory | address) & (uint32_t)((base & 7u) != 4u)) | moved) != 0)
+     {
+-        // A local, half of sqlite3.c's arguments: its class's row with rbp for a base; it holds no register.
+-        tape_x_rb_plain(cc, tape_x_extend_ops[wide][from], reg, TAPE_RBP, v->disp);
++        // op reg, [base + disp], as tape_x_rb_plain builds it (these operations have no mandatory prefix and no
++        // byte register).
++        const uint32_t op = tape_x_pick(tape_x_extend_ops[wide][from], 0x8du | BUSTER_TAPE_X_W, address);
++        const int32_t disp = v->disp;
++        const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)((base & 7u) != 5u);
++        const uint32_t small = disp == (int32_t)(int8_t)disp;
++        const uint32_t mod = (2u - small) & (none - 1u);
++        const uint32_t memory_rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
++        const uint64_t memory_word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
++        const uint32_t memory_length = 2u + ((4u - 3u * small) & (none - 1u));
++        // mov reg, imm32, as tape_x_mov_ri writes a constant of 32 bits that keeps the flags.
++        const uint64_t moved_word = ((uint64_t)(uint32_t)constant << 8) | 0xb8u | (reg & 7u);
++        const uint32_t rex = tape_x_pick(memory_rex, 0x41u, moved);
++        const uint32_t need = tape_x_pick((uint32_t)(memory_rex != 0x40u), reg >> 3, moved);
++        const uint32_t escape = tape_x_pick((op >> 8) & 1u, 0u, moved);
++        const uint64_t word = tape_x_pick64(memory_word, moved_word, moved);
++        const uint32_t length = tape_x_pick(memory_length, 5u, moved);
++        uint8_t* p = cc->cp;
++        p[0] = (uint8_t)rex;
++        p += need;
++        p[0] = 0x0f;
++        p += escape;
++        memcpy(p, &word, 8);
++        cc->cp = p + length;
++        // A base of the value's own is free again (rbp is no temporary: the mask below keeps it out).
++        cc->gp_free |= own << base;
+     }
+     else
+     {
+diff -ru src-h0/buster/compiler/c_tape_x86.c src-h1/buster/compiler/c_tape_x86.c
+--- src-h0/buster/compiler/c_tape_x86.c	2026-11-29 19:16:46.000000000 +0000
++++ src-h1/buster/compiler/c_tape_x86.c	2026-11-29 20:01:35.000000000 +0000
+@@ -610,6 +610,22 @@
+     cc->cp = p + (none ? 0 : (small ? 1 : 4));
+ }
+ 
++// `second` where `which` is 1 and `first` where it is 0, without a jump. The mask is put out of the compiler's
++// sight: it turns a select whose arms it can sink a load or a computation into (and a group of selects on one
++// condition) back into a jump, and the jumps these replace are the ones the processor can't guess (which of two
++// kinds an operand is).
++static inline __attribute__((always_inline)) uint64_t tape_x_pick64(uint64_t first, uint64_t second, uint32_t which)
++{
++    uint64_t mask = 0u - (uint64_t)which;
++    __asm__("" : "+r"(mask));
++    return first ^ ((first ^ second) & mask);
++}
++
++static inline __attribute__((always_inline)) uint32_t tape_x_pick(uint32_t first, uint32_t second, uint32_t which)
++{
++    return (uint32_t)tape_x_pick64(first, second, which);
++}
++
+ // op reg, [base + disp]. No branch but the one to the rare encodings: the instruction is built as one
+ // word of at most eight bytes (REX, escape, opcode, ModRM, displacement), each optional part shifted in.
+ // tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12: built as one word.

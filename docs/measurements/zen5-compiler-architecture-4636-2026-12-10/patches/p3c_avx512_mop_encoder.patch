@@ -1,0 +1,2568 @@
+diff --git a/cmake/BusterStartOrder.txt b/cmake/BusterStartOrder.txt
+index 42f38e2a..32980a16 100644
+--- a/cmake/BusterStartOrder.txt
++++ b/cmake/BusterStartOrder.txt
+@@ -92,6 +92,7 @@ c_tape.c front_line_tokens_into
+ c_tape.c front_lex_line
+ c_tape.c front_lex_names_line
+ c_tape.c front_define_lazy_batch
++c_tape.c tape_x_emit_function
+ c_tape.c front_find_slot_prehashed_slow
+ c_tape.c tape_front_snap_restore_front
+ c_tape.c tape_cc_snap_restore_cc
+diff --git a/src/buster/compiler/c_tape.c b/src/buster/compiler/c_tape.c
+index a60ed19e..01aad6ae 100644
+--- a/src/buster/compiler/c_tape.c
++++ b/src/buster/compiler/c_tape.c
+@@ -950,6 +950,15 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
+             const uint64_t def_scratch = def_tokens < BUSTER_TAPE_CENSUS_TOKENS ? def_tokens : BUSTER_TAPE_CENSUS_TOKENS;
+             ls->deferred_scan_blocks = tape_arena_span(a, (def_tokens / 64u + 2u) * sizeof(TapeScanBlock) + (16u + 3u * (def_tokens + BUSTER_TAPE_SCAN_ROOM) + 2u * (def_scratch + BUSTER_TAPE_SCAN_ROOM)) * 4u);
+             ls->report_text = (char*)tape_arena_span(a, UINT64_C(1) << 22);
++            ls->mops = (uint64_t*)tape_arena_span(a, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 8u);
++            ls->mop_offs = (uint32_t*)tape_arena_span(a, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 4u);
++            ls->mop_patches = (uint32_t*)tape_arena_span(a, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 4u);
++            ls->mop_syms = (uint32_t*)tape_arena_span(a, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 64u) * 4u);
++            ls->mop_dead = (uint64_t*)tape_arena_span(a, ((uint64_t)BUSTER_TAPE_MOP_DEAD_MAX + 128u) * 8u);
++            ls->mop_relocs = tape_arena_span(a, (uint64_t)BUSTER_TAPE_MOP_RELOCS_MAX * sizeof(TapeMopReloc));
++            ls->mop_switches = tape_arena_span(a, (uint64_t)BUSTER_TAPE_MOP_SWITCHES_MAX * sizeof(TapeMopSwitch));
++            ls->mop_switch_cases = tape_arena_span(a, (uint64_t)BUSTER_TAPE_MOP_SWITCH_CASES_MAX * sizeof(TapeMopSwitchCase));
++            ls->mop_asm_fixups = tape_arena_span(a, (uint64_t)BUSTER_TAPE_MOP_ASM_FIXUPS_MAX * sizeof(TapeMopAsmFixup));
+             ls->persistent_end = (a->used + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+             a->used = ls->persistent_end;
+             a->spans = ls;
+@@ -966,7 +975,9 @@ CTapeLaneCache* c_tape_lane_cache_create(void)
+                  ls->label_refs != NULL && ls->cases != NULL && ls->f80_values != NULL && ls->sym_targets != NULL && ls->replay_kinds != NULL && ls->replay_data != NULL &&
+                  ls->replay_pairs != NULL && ls->window_pairs != NULL && ls->census != NULL && ls->census_params != NULL && ls->window_scan_blocks != NULL && ls->enum_values != NULL &&
+                  ls->deferred != NULL && ls->deferred_kinds != NULL && ls->deferred_data != NULL && ls->deferred_names != NULL && ls->deferred_body_kinds != NULL &&
+-                 ls->deferred_body_data != NULL && ls->deferred_body_pairs != NULL && ls->raw_func_kinds != NULL && ls->raw_func_data != NULL && ls->deferred_scan_blocks != NULL && ls->report_text != NULL;
++                 ls->deferred_body_data != NULL && ls->deferred_body_pairs != NULL && ls->raw_func_kinds != NULL && ls->raw_func_data != NULL && ls->deferred_scan_blocks != NULL && ls->report_text != NULL &&
++                 ls->mops != NULL && ls->mop_offs != NULL && ls->mop_patches != NULL && ls->mop_syms != NULL && ls->mop_dead != NULL &&
++                 ls->mop_relocs != NULL && ls->mop_switches != NULL && ls->mop_switch_cases != NULL && ls->mop_asm_fixups != NULL;
+         }
+         if (!ok)
+         {
+diff --git a/src/buster/compiler/c_tape_asm.c b/src/buster/compiler/c_tape_asm.c
+index 16efcceb..68f00e11 100644
+--- a/src/buster/compiler/c_tape_asm.c
++++ b/src/buster/compiler/c_tape_asm.c
+@@ -1311,10 +1311,8 @@ static void tape_asm_before(TapeCC* cc, TapeAsm* statement)
+         const bool input = !operand->output || operand->read;
+         if (operand->kind == TAPE_ASM_FLAG)
+         {
+-            const uint32_t zero = 0;
+             tape_x_rb(cc, 0xc7u | BUSTER_TAPE_X_W, 0, TAPE_RBP, operand->slot);
+-            memcpy(cc->cp, &zero, 4);
+-            cc->cp += 4;
++            tape_x_imm32(cc, 0);
+         }
+         else if (operand->kind == TAPE_ASM_MEMORY && !operand->direct)
+         {
+@@ -1569,7 +1567,6 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
+             // Assembled where it goes, after the loads: its alignment directives pad against that offset, and .text is
+             // aligned as far as they ask.
+             const char* reason = "inline assembly without the assembler";
+-            code.offset = (uint64_t)(cc->cp - cc->text);
+             const uint32_t text_hash = tape_asm_hash(text, length);
+             const uint32_t cached = tape_asm_cached(cc->asm_cache, text, length, text_hash);
+             if (cached != BUSTER_TAPE_ASM_CACHE)
+@@ -1579,6 +1576,7 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
+             }
+             else
+             {
++                code.offset = tape_x_current_byte_offset(cc);
+                 ok = cc->request->assemble != NULL && cc->request->assemble((const uint8_t*)text, length, &code, &reason);
+                 if (ok && code.alignment == 1u && code.fixup_count == 0)
+                 {
+@@ -1596,9 +1594,8 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
+         }
+         if (ok)
+         {
+-            uint8_t* const start = cc->cp;
+-            memcpy(cc->cp, bytes, code.size);
+-            cc->cp += code.size;
++            const uint32_t asm_start_mop = tape_cc_here(cc);
++            tape_x_raw(cc, bytes, code.size);
+             tape_asm_finish(cc, &statement);
+             if (statement.label_count != 0)
+             {
+@@ -1611,11 +1608,22 @@ static __attribute__((noinline)) void tape_cc_asm(TapeCC* cc)
+                     tape_asm_finish(cc, &statement);
+                     for (uint32_t f = 0; f < code.fixup_count; f += 1)
+                     {
+-                        if (code.fixups[f].label == l)
++                        if (code.fixups[f].label == l && cc->dead == 0)
+                         {
+-                            const int32_t field = (int32_t)(start - cc->text) + (int32_t)code.fixups[f].offset;
+-                            const int32_t rel = (int32_t)stub + code.fixups[f].addend - field;
+-                            memcpy(start + code.fixups[f].offset, &rel, 4);
++                            if (cc->mop_asm_fixup_count < BUSTER_TAPE_MOP_ASM_FIXUPS_MAX)
++                            {
++                                cc->mop_asm_fixups[cc->mop_asm_fixup_count] = (TapeMopAsmFixup){
++                                    .asm_start_mop = asm_start_mop,
++                                    .byte_offset = (uint32_t)code.fixups[f].offset,
++                                    .stub_mop = stub,
++                                    .addend = code.fixups[f].addend,
++                                };
++                                cc->mop_asm_fixup_count += 1;
++                            }
++                            else
++                            {
++                                tape_cc_bail(cc, "too many asm goto fixups in a function");
++                            }
+                         }
+                     }
+                     TapeLabel* const label = tape_cc_label(cc, statement.labels[l]);
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index 0972d789..20b38499 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -588,6 +588,15 @@ struct TapeLaneSpans
+     uint32_t* raw_func_data;
+     void* deferred_scan_blocks;
+     char* report_text;
++    uint64_t* mops;
++    uint32_t* mop_offs;
++    uint32_t* mop_patches;
++    uint32_t* mop_syms;
++    uint64_t* mop_dead;
++    void* mop_relocs;
++    void* mop_switches;
++    void* mop_switch_cases;
++    void* mop_asm_fixups;
+     uint64_t persistent_end;
+     bool front_huge_ready;
+ };
+diff --git a/src/buster/compiler/c_tape_builtins.c b/src/buster/compiler/c_tape_builtins.c
+index e897e5b3..4e349fea 100644
+--- a/src/buster/compiler/c_tape_builtins.c
++++ b/src/buster/compiler/c_tape_builtins.c
+@@ -855,14 +855,14 @@ static TapeValue tape_cc_builtin_machine(TapeCC* cc, uint32_t id, TapeValue* arg
+         if (id == TAPE_BUILTIN_LATE_THREAD_POINTER)
+         {
+             // mov reg, fs:[0]
+-            uint8_t* const p = cc->cp;
+-            p[0] = 0x64;
+-            p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
+-            p[2] = 0x8b;
+-            p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
+-            p[4] = 0x25;
+-            memset(p + 5, 0, 4);
+-            cc->cp = p + 9;
++            uint8_t buf[9];
++            buf[0] = 0x64;
++            buf[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
++            buf[2] = 0x8b;
++            buf[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
++            buf[4] = 0x25;
++            memset(buf + 5, 0, 4);
++            tape_x_raw(cc, buf, 9);
+         }
+         else
+         {
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 91958996..7485d7ea 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -46,8 +46,7 @@ _Static_assert(BUSTER_TAPE_LABELS_MAX - 1u <= UINT16_MAX, "a label index fits in
+ #define BUSTER_TAPE_DEFERRED_MAX (UINT32_C(1) << 17)
+ #define BUSTER_TAPE_DEFERRED_TOKENS (UINT32_C(1) << 25)
+ #define BUSTER_TAPE_DEFERRED_NAMES (UINT32_C(1) << 20)
+-// A function gives up when its code comes this close to .text's end.
+-#define BUSTER_TAPE_TEXT_MARGIN (UINT64_C(1) << 24)
++// A function gives up when its code comes this close to .text's end (BUSTER_TAPE_TEXT_MARGIN in c_tape_elf.c).
+ 
+ typedef enum TapeControlKind
+ {
+@@ -315,11 +314,22 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const
+     // distinct names and its candidates, the parameters it marked, and the window's scan.
+     cc->census = ls != NULL ? ls->census : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX + 32u) * 4u);
+     cc->census_params = ls != NULL ? ls->census_params : (uint32_t*)tape_arena_bump(arena, ((uint64_t)BUSTER_TAPE_PARAM_NAMES + 16u) * 4u, 64u);
++    uint64_t* const mops_span = ls != NULL ? ls->mops : (uint64_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 8u);
++    uint32_t* const mop_offs_span = ls != NULL ? ls->mop_offs : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 4u);
++    uint32_t* const mop_patches_span = ls != NULL ? ls->mop_patches : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 128u) * 4u);
++    uint32_t* const mop_syms_span = ls != NULL ? ls->mop_syms : (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_MOPS_MAX + 64u) * 4u);
++    uint64_t* const mop_dead_span = ls != NULL ? ls->mop_dead : (uint64_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_MOP_DEAD_MAX + 128u) * 8u);
++    cc->mop_relocs = ls != NULL ? (TapeMopReloc*)ls->mop_relocs : (TapeMopReloc*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MOP_RELOCS_MAX * sizeof(TapeMopReloc));
++    cc->mop_switches = ls != NULL ? (TapeMopSwitch*)ls->mop_switches : (TapeMopSwitch*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MOP_SWITCHES_MAX * sizeof(TapeMopSwitch));
++    cc->mop_switch_cases = ls != NULL ? (TapeMopSwitchCase*)ls->mop_switch_cases : (TapeMopSwitchCase*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MOP_SWITCH_CASES_MAX * sizeof(TapeMopSwitchCase));
++    cc->mop_asm_fixups = ls != NULL ? (TapeMopAsmFixup*)ls->mop_asm_fixups : (TapeMopAsmFixup*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MOP_ASM_FIXUPS_MAX * sizeof(TapeMopAsmFixup));
+     const bool scanned = tape_cc_scan_init(&cc->window_scan, arena, BUSTER_TAPE_WINDOW_PAIRS_MAX);
+     cc->scan = &cc->window_scan;
+     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->tag_marks != NULL && cc->frame_idents != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_buckets != NULL && cc->member_buckets_other != NULL && (!(compact || large_pack) || cc->member_buckets_spare != NULL) && cc->member_indexes != NULL && cc->member_indexes_other != NULL && (!(compact || large_pack) || cc->member_indexes_spare != NULL) &&
+               cc->params != NULL && cc->param_names != NULL && cc->header_kinds != NULL && cc->header_data != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_idents != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
+-              cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL && scanned;
++              cc->f80_values != NULL && cc->sym_targets != NULL && cc->census != NULL && cc->census_params != NULL &&
++              mops_span != NULL && mop_offs_span != NULL && mop_patches_span != NULL && mop_syms_span != NULL && mop_dead_span != NULL &&
++              cc->mop_relocs != NULL && cc->mop_switches != NULL && cc->mop_switch_cases != NULL && cc->mop_asm_fixups != NULL && scanned;
+ #if BUSTER_TAPE_DWARF
+     _Static_assert(BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_PARAM_NAMES && BUSTER_TAPE_DWARF_PARAM_PLACES >= BUSTER_TAPE_DECLARATOR_PARAMS, "a place for each parameter's name");
+     _Static_assert(BUSTER_TAPE_DWARF_NO_LINES >= (uint64_t)BUSTER_TAPE_DEFERRED_TOKENS + 2u * BUSTER_TAPE_WINDOW_PAD, "a line for each token of a set-aside body");
+@@ -337,6 +347,17 @@ static bool tape_cc_init_tables(TapeCC* cc, Tape* tape, TapeArena* arena, const
+         cc->text = compiled->sections[TAPE_SECTION_TEXT].bytes;
+         cc->cp = cc->text;
+         cc->text_limit = cc->text + compiled->sections[TAPE_SECTION_TEXT].capacity - BUSTER_TAPE_TEXT_MARGIN;
++        // 1-based indexing with mops + 1, mop_offs + 1, and mop_dead + 1 aligned to 64-byte cache lines (#4639).
++        cc->mops = mops_span + 7u;
++        cc->mop_offs = mop_offs_span + 15u;
++        cc->mop_words = (uint64_t*)mop_patches_span;
++        cc->mop_patches = mop_patches_span + 64u;
++        cc->mop_syms = mop_syms_span;
++        cc->mop_dead = mop_dead_span + 7u;
++        cc->mp_limit = cc->mops + BUSTER_TAPE_MOPS_MAX - BUSTER_TAPE_MOPS_MARGIN;
++        cc->mop_base = cc->mops;
++        cc->mp = cc->mops + 1;
++        cc->in_mops = false;
+         cc->statement_limit = (uintptr_t)cc->text_limit;
+         cc->vtop = cc->values;
+         cc->argument_limit = cc->values + BUSTER_TAPE_VALUE_STACK - 8u;
+@@ -8789,9 +8810,7 @@ static __attribute__((noinline)) bool tape_cc_expr_stmt_ident_fast(TapeCC* cc, u
+                             tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                             const uint32_t sz = tape_class_sizes[mcls];
+                             tape_x_rb_any(cc, sz == 1u ? 0xc6u : (sz == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, TAPE_RAX, (int32_t)moff, 0u);
+-                            const int32_t imm = (int32_t)val;
+-                            memcpy(cc->cp, &imm, 4);
+-                            cc->cp += sz == 1u ? 1 : 4;
++                            tape_x_imm_n(cc, (int32_t)val, sz == 1u ? 1u : 4u);
+                             cc->pos += 6u;
+                             handled = true;
+                         }
+@@ -8817,9 +8836,7 @@ static __attribute__((noinline)) bool tape_cc_expr_stmt_ident_fast(TapeCC* cc, u
+                             tape_x_rm(cc, 0x8b | BUSTER_TAPE_X_W, TAPE_RAX, p, 0);
+                             const uint32_t sz = tape_class_sizes[mcls];
+                             tape_x_rb_any(cc, sz == 1u ? 0xc6u : (sz == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, TAPE_RAX, (int32_t)moff, 0u);
+-                            const int32_t imm = (int32_t)eval;
+-                            memcpy(cc->cp, &imm, 4);
+-                            cc->cp += sz == 1u ? 1 : 4;
++                            tape_x_imm_n(cc, (int32_t)eval, sz == 1u ? 1u : 4u);
+                             cc->pos += 6u;
+                             handled = true;
+                         }
+@@ -9169,62 +9186,39 @@ static __attribute__((noinline)) void tape_cc_switch_end(TapeCC* cc, TapeControl
+         uint32_t out = tape_cc_jump_if(cc, TAPE_CC_A, 0);
+         // lea rcx, [rip + table]; movsxd rax, dword [rcx + rax * 4]; add rax, rcx; jmp rax (notrack jmp rax with
+         // -fcf-protection=branch, #4251: the cases have no endbr64)
+-        uint8_t* const p = cc->cp;
+-        const uint32_t notrack = cc->cf_branch ? 1u : 0u;
+-        p[0] = 0x48;
+-        p[1] = 0x8d;
+-        p[2] = 0x0d;
+-        const int32_t table_rel = 4 + 3 + 2 + (int32_t)notrack;
+-        memcpy(p + 3, &table_rel, 4);
+-        p[7] = 0x48;
+-        p[8] = 0x63;
+-        p[9] = 0x04;
+-        p[10] = 0x81;
+-        p[11] = 0x48;
+-        p[12] = 0x01;
+-        p[13] = 0xc8;
+-        p[14] = 0x3e;
+-        p[14 + notrack] = 0xff;
+-        p[15 + notrack] = 0xe0;
+-        cc->cp = p + 16 + notrack;
+-        const uint32_t table = tape_cc_here(cc);
+         const uint32_t entries = (uint32_t)range + 1u;
+-        if (cc->cp + (uint64_t)entries * 4u > cc->text_limit + BUSTER_TAPE_TEXT_MARGIN / 2u)
++        if (cc->dead != 0)
++        {
++            tape_x_raw_zero(cc, 5u);
++        }
++        else if (cc->mop_switch_count >= BUSTER_TAPE_MOP_SWITCHES_MAX || cc->mop_switch_case_count + count > BUSTER_TAPE_MOP_SWITCH_CASES_MAX)
+         {
+             tape_cc_bail(cc, "a switch table past .text's room");
+         }
+         else
+         {
+-            // Every entry the default's (or the end's, patched below through a chain of the holes) first.
+-            const uint32_t fallback = control->top != 0 ? control->top - 1u : 0;
+-            for (uint32_t i = 0; i < entries; i += 1)
+-            {
+-                const int32_t rel = (int32_t)(fallback - table);
+-                memcpy(cc->cp + (uint64_t)i * 4u, &rel, 4);
+-            }
+-            for (uint32_t i = 0; i < count; i += 1)
++            const uint32_t sidx = cc->mop_switch_count;
++            cc->mop_switch_count = sidx + 1u;
++            const uint32_t case_first = cc->mop_switch_case_count;
++            TapeMopSwitchCase* const dst_cases = cc->mop_switch_cases + case_first;
++            for (uint32_t i = 0; i < count; i += 1u)
+             {
+-                const int32_t rel = (int32_t)(cases[i].offset - table);
+-                memcpy(cc->cp + ((uint64_t)cases[i].value - (uint64_t)low) * 4u, &rel, 4);
+-            }
+-            cc->cp += (uint64_t)entries * 4u;
+-            if (control->top == 0)
+-            {
+-                // Without a default the holes go to the end, which is here.
+-                const uint32_t end = tape_cc_here(cc);
+-                uint8_t* const entries_at = cc->text + table;
+-                // The cases' own entries are told from the holes by a second pass over the cases.
+-                for (uint32_t i = 0; i < entries; i += 1)
+-                {
+-                    int32_t rel;
+-                    memcpy(&rel, entries_at + (uint64_t)i * 4u, 4);
+-                    if (rel == (int32_t)(0u - table))
+-                    {
+-                        rel = (int32_t)(end - table);
+-                        memcpy(entries_at + (uint64_t)i * 4u, &rel, 4);
+-                    }
+-                }
++                dst_cases[i] = (TapeMopSwitchCase){
++                    .delta = (uint32_t)((uint64_t)cases[i].value - (uint64_t)low),
++                    .target = cases[i].offset,
++                };
+             }
++            cc->mop_switch_case_count = case_first + count;
++            cc->mop_switches[sidx] = (TapeMopSwitch){
++                .entries = entries,
++                .fallback_mop = control->top != 0 ? control->top - 1u : 0u,
++                .case_first = case_first,
++                .case_count = count,
++                .notrack = cc->cf_branch ? 1u : 0u,
++            };
++            uint64_t* const mp = cc->mp;
++            *mp = (uint64_t)(sidx | ((uint32_t)TAPE_MOP_SWITCH << 28));
++            cc->mp = mp + 1;
+         }
+         if (control->top != 0)
+         {
+@@ -11009,12 +11003,11 @@ static const uint8_t tape_home_nops[10][9] = {
+ // A return's room for its check.
+ static __attribute__((noinline, cold)) void tape_cc_guard_site(TapeCC* cc)
+ {
+-    uint8_t* const p = cc->cp;
+     if (cc->dead == 0)
+     {
+         if (cc->guard_site_count < BUSTER_TAPE_GUARD_SITES)
+         {
+-            cc->guard_sites[cc->guard_site_count] = (uint32_t)(p - cc->text);
++            cc->guard_sites[cc->guard_site_count] = tape_cc_here(cc);
+             cc->guard_site_count += 1;
+         }
+         else
+@@ -11022,10 +11015,11 @@ static __attribute__((noinline, cold)) void tape_cc_guard_site(TapeCC* cc)
+             tape_cc_bail(cc, "more returns than the stack protector's checks the path keeps");
+         }
+     }
+-    memcpy(p, tape_home_nops[9], 9);
+-    memcpy(p + 9, tape_home_nops[9], 9);
+-    p[18] = 0x90;
+-    cc->cp = p + BUSTER_TAPE_GUARD_CHECK_BYTES;
++    uint8_t nops[BUSTER_TAPE_GUARD_CHECK_BYTES];
++    memcpy(nops, tape_home_nops[9], 9);
++    memcpy(nops + 9, tape_home_nops[9], 9);
++    nops[18] = 0x90;
++    tape_x_raw(cc, nops, BUSTER_TAPE_GUARD_CHECK_BYTES);
+ }
+ 
+ // A protected function's start (#4251), after its prologue: the canary's slot below the homes' saves, and its store's
+@@ -11104,6 +11098,20 @@ static __attribute__((noinline, cold)) void tape_cc_guard_finish(TapeCC* cc)
+     }
+ }
+ 
++#define BUSTER_TAPE_RAW_MOP(len, b0, b1, b2, b3, b4, b5, b6) \
++    (((uint64_t)(((uint32_t)(len) << 28) | (uint32_t)(b4) | ((uint32_t)(b5) << 8) | ((uint32_t)(b6) << 16))) | \
++     ((uint64_t)((uint32_t)(b0) | ((uint32_t)(b1) << 8) | ((uint32_t)(b2) << 16) | ((uint32_t)(b3) << 24)) << 32))
++
++static const uint64_t tape_home_epilogue_mops[6][4] = {
++    { BUSTER_TAPE_RAW_MOP(2, 0xc9, 0xc3, 0, 0, 0, 0, 0), 0, 0, 0 },
++    { BUSTER_TAPE_RAW_MOP(6, 0x48, 0x8b, 0x5d, 0xf8, 0xc9, 0xc3, 0), 0, 0, 0 },
++    { BUSTER_TAPE_RAW_MOP(7, 0x48, 0x8b, 0x5d, 0xf8, 0x4c, 0x8b, 0x65), BUSTER_TAPE_RAW_MOP(3, 0xf0, 0xc9, 0xc3, 0, 0, 0, 0), 0, 0 },
++    { BUSTER_TAPE_RAW_MOP(7, 0x48, 0x8b, 0x5d, 0xf8, 0x4c, 0x8b, 0x65), BUSTER_TAPE_RAW_MOP(7, 0xf0, 0x4c, 0x8b, 0x6d, 0xe8, 0xc9, 0xc3), 0, 0 },
++    { BUSTER_TAPE_RAW_MOP(7, 0x48, 0x8b, 0x5d, 0xf8, 0x4c, 0x8b, 0x65), BUSTER_TAPE_RAW_MOP(7, 0xf0, 0x4c, 0x8b, 0x6d, 0xe8, 0x4c, 0x8b), BUSTER_TAPE_RAW_MOP(4, 0x75, 0xe0, 0xc9, 0xc3, 0, 0, 0), 0 },
++    { BUSTER_TAPE_RAW_MOP(7, 0x48, 0x8b, 0x5d, 0xf8, 0x4c, 0x8b, 0x65), BUSTER_TAPE_RAW_MOP(7, 0xf0, 0x4c, 0x8b, 0x6d, 0xe8, 0x4c, 0x8b), BUSTER_TAPE_RAW_MOP(7, 0x75, 0xe0, 0x4c, 0x8b, 0x7d, 0xd8, 0xc9), BUSTER_TAPE_RAW_MOP(1, 0xc3, 0, 0, 0, 0, 0, 0) },
++};
++static const uint8_t tape_home_epilogue_counts[6] = { 1, 1, 2, 2, 3, 4 };
++
+ // A return: the homes' registers restored, then `leave; ret`. Its place is kept for tape_cc_homes_trim (not code that
+ // isn't kept, which is elsewhere). With a stack protector (#4251) the canary's check goes before it.
+ static inline void tape_cc_epilogue(TapeCC* cc)
+@@ -11112,14 +11120,22 @@ static inline void tape_cc_epilogue(TapeCC* cc)
+     {
+         tape_cc_guard_site(cc);
+     }
+-    uint8_t* const p = cc->cp;
+-    const uint32_t restores = 4u * cc->home_count;
+-    cc->home_returns[cc->home_return_count % BUSTER_TAPE_HOME_RETURNS] = (uint32_t)(p - cc->text);
++    const uint32_t home_count = cc->home_count;
++    cc->home_returns[cc->home_return_count % BUSTER_TAPE_HOME_RETURNS] = tape_cc_here(cc);
+     cc->home_return_count += (uint32_t)(cc->dead == 0);
+-    memcpy(p, tape_home_restores, 24);
+-    p[restores] = 0xc9;
+-    p[restores + 1u] = 0xc3;
+-    cc->cp = p + restores + 2u;
++    uint64_t* const mp = cc->mp;
++    const uint64_t* const row = tape_home_epilogue_mops[home_count];
++    mp[0] = row[0];
++    if (home_count >= 2u)
++    {
++        mp[1] = row[1];
++        if (home_count >= 4u)
++        {
++            mp[2] = row[2];
++            mp[3] = row[3];
++        }
++    }
++    cc->mp = mp + tape_home_epilogue_counts[home_count];
+ }
+ 
+ // A musttail return's epilogue (#4245, tape_cc_tail_call): the homes' registers restored and `leave`, the jump after it
+@@ -11133,12 +11149,20 @@ static void tape_cc_tail_epilogue(TapeCC* cc)
+     {
+         tape_cc_guard_site(cc);
+     }
+-    uint8_t* const p = cc->cp;
+-    const uint32_t restores = 4u * cc->home_count;
++    const uint32_t home_count = cc->home_count;
+     cc->home_return_count = BUSTER_TAPE_HOME_RETURNS + 1u;
+-    memcpy(p, tape_home_restores, 24);
+-    p[restores] = 0xc9;
+-    cc->cp = p + restores + 1u;
++    if (home_count == 0)
++    {
++        tape_x_byte(cc, 0xc9);
++    }
++    else
++    {
++        uint8_t buf[28];
++        const uint32_t restores = 4u * home_count;
++        memcpy(buf, tape_home_restores, 24);
++        buf[restores] = 0xc9;
++        tape_x_raw(cc, buf, restores + 1u);
++    }
+ }
+ 
+ // `count` bytes of nops, at most 9 an instruction (-fpatchable-function-entry's, #4251).
+@@ -11258,6 +11282,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+         tape_cc_bail(cc, "a function whose result's type the path doesn't return");
+         return;
+     }
++    if (__builtin_expect(cc->cp > cc->text_limit, 0))
++    {
++        tape_cc_bail(cc, ".text is full");
++        return;
++    }
+     // Its place: aligned to 16, the gap filled with int3: one store of 16 bytes and a step over the gap, not a store and a
+     // test of cc->cp a byte (the prologue's own writes already reach past cp + 16); -fpatchable-function-entry's nops
+     // before its symbol after them (#4251).
+@@ -11270,7 +11299,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     {
+         tape_cc_nops(cc, compiled->patchable_offset);
+     }
+-    const uint32_t start = tape_cc_here(cc);
++    const uint32_t start = tape_cc_text_here(cc);
+     if (__builtin_expect(!cc->arena->huge && start >= (UINT32_C(3) << 19) && (cc->sec_huge_mask & (1u << TAPE_SECTION_TEXT)) == 0, 0))
+     {
+         cc->sec_huge_mask |= (uint16_t)(1u << TAPE_SECTION_TEXT);
+@@ -11362,6 +11391,10 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     {
+         tape_cc_guard_begin(cc);
+     }
++#if BUSTER_TAPE_DWARF
++    tape_dwarf_function_mops_begin(cc);
++#endif
++    tape_x_function_begin(cc);
+ 
+     cc->pos += 1;
+     cc->scope_depth = 1;
+@@ -11375,8 +11408,8 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     while (running && cc->bail == NULL)
+     {
+         cc->temps = cc->locals;
+-        // .text's room, and a statement while a cleanup is in scope (c_tape_cleanup.c): one test.
+-        if (__builtin_expect((uintptr_t)cc->cp > cc->statement_limit, 0))
++        // Mop stream room, and a statement while a cleanup is in scope (c_tape_cleanup.c): one test.
++        if (__builtin_expect((uintptr_t)cc->mp > cc->statement_limit, 0))
+         {
+             tape_cc_statement_rare(cc);
+         }
+@@ -11693,11 +11726,11 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+             case TAPE_KW_RETURN:
+             {
+                 BUSTER_TAPE_WALL_JUMP(cc);
+-                uint8_t* const return_start = cc->cp;
++                uint64_t* const return_start = cc->mp;
+                 tape_cc_return_value(cc);
+                 // A final return can use the function's epilogue. A return that emitted no code needs its own
+                 // instruction for its line row before the closing brace's row.
+-                final_return = cc->cp != return_start && cc->control_count == 1u && tape_cc_peek(cc, 0) == TAPE_RBRACE;
++                final_return = cc->mp != return_start && cc->control_count == 1u && tape_cc_peek(cc, 0) == TAPE_RBRACE;
+                 if (!final_return)
+                 {
+                     tape_cc_epilogue(cc);
+@@ -11946,6 +11979,12 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+         tape_x_x87(cc, 0xd9, 0xee);
+     }
+     tape_cc_epilogue(cc);
++    const uint32_t mop_end_idx = tape_x_emit_function(cc);
++#if BUSTER_TAPE_DWARF
++    tape_dwarf_function_mops_end(cc, mop_end_idx);
++#else
++    (void)mop_end_idx;
++#endif
+ #ifdef BUSTER_TAPE_HOME_CHECK
+     // A check build's: no home's register was ever a memory operand's base.
+     if (cc->home_misuse != 0)
+@@ -11995,7 +12034,7 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+     {
+         tape_cc_guard_finish(cc);
+     }
+-    const uint32_t end = tape_cc_here(cc);
++    const uint32_t end = tape_cc_text_here(cc);
+     compiled->syms[sym].size = end - start;
+ #if BUSTER_TAPE_DWARF
+     tape_dwarf_function_end(cc);
+diff --git a/src/buster/compiler/c_tape_cleanup.c b/src/buster/compiler/c_tape_cleanup.c
+index baeae8f0..1bbc7bc3 100644
+--- a/src/buster/compiler/c_tape_cleanup.c
++++ b/src/buster/compiler/c_tape_cleanup.c
+@@ -344,7 +344,7 @@ static void tape_cc_cleanup_statement(TapeCC* cc, TapeCleanups* state)
+ static __attribute__((noinline, cold)) void tape_cc_statement_rare(TapeCC* cc)
+ {
+     TapeCleanups* const state = cc->cleanups;
+-    if (cc->cp > cc->text_limit)
++    if (cc->mp > cc->mp_limit)
+     {
+         tape_cc_bail(cc, ".text is full");
+     }
+@@ -360,7 +360,7 @@ static __attribute__((noinline, cold)) void tape_cc_statement_rare(TapeCC* cc)
+     }
+     if ((state == NULL || (state->count | state->pending) == 0) && (vlas == NULL || vlas->active == 0))
+     {
+-        cc->statement_limit = (uintptr_t)cc->text_limit;
++        cc->statement_limit = (uintptr_t)cc->mp_limit;
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_tape_complex.c b/src/buster/compiler/c_tape_complex.c
+index 12c89c04..b66740a7 100644
+--- a/src/buster/compiler/c_tape_complex.c
++++ b/src/buster/compiler/c_tape_complex.c
+@@ -452,17 +452,21 @@ static __attribute__((noinline, cold)) void tape_cc_complex_libcall(TapeCC* cc,
+         tape_x_rm(cc, load_op, 2, &mb, 0);
+         tape_x_rm(cc, load_op, 3, &mb_im, 0);
+     }
+-    uint8_t* const p = cc->cp;
+-    p[0] = 0xe8;
+-    memset(p + 1, 0, 4);
+-    cc->cp = p + 5;
+     if (cc->dead == 0)
+     {
+         const uint32_t sym = tape_cc_complex_libcall_sym(cc, kind_index);
+         if (sym != 0)
+         {
+-            tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, -4, R_X86_64_PLT32);
++            tape_x_call_sym(cc, 0xe8, sym, true);
+         }
++        else
++        {
++            tape_x_raw_zero(cc, 5u);
++        }
++    }
++    else
++    {
++        tape_x_raw_zero(cc, 5u);
+     }
+     cc->gp_free = BUSTER_TAPE_GP_TEMPS;
+     cc->xmm_free = BUSTER_TAPE_XMM_TEMPS;
+diff --git a/src/buster/compiler/c_tape_dwarf.c b/src/buster/compiler/c_tape_dwarf.c
+index c5a58f55..0421f27b 100644
+--- a/src/buster/compiler/c_tape_dwarf.c
++++ b/src/buster/compiler/c_tape_dwarf.c
+@@ -280,6 +280,8 @@ struct TapeDwarfFrame
+ #define BUSTER_TAPE_DWARF_FRAMES_MAX (UINT32_C(1) << 16)
+ #define BUSTER_TAPE_DWARF_WAITING_MAX (UINT32_C(1) << 20)
+ #define BUSTER_TAPE_DWARF_ROW_BATCH 1024u // rows held before they are encoded (16 bytes a row at most: far less than the margin)
++#define BUSTER_TAPE_DWARF_ROW_FN_MAX 262144u // demand-paged per-function row buffer while cc->in_mops (#4639)
++#define BUSTER_TAPE_DWARF_BLOCK_FIXES_MAX 65536u
+ #define BUSTER_TAPE_DWARF_THREAD_OBJECTS_MAX (UINT32_C(1) << 16)
+ #define BUSTER_TAPE_DWARF_SCOPES 1024u
+ #define BUSTER_TAPE_DWARF_HEAD_MAX 16384u
+@@ -290,6 +292,15 @@ struct TapeDwarfFrame
+ // And how deep its records' bodies open inside one another.
+ #define BUSTER_TAPE_DWARF_NEST 16u
+ 
++// A closed lexical block waiting for its function's mop offsets to resolve high_pc (#4639).
++typedef struct TapeDwarfBlockFix TapeDwarfBlockFix;
++struct TapeDwarfBlockFix
++{
++    uint32_t entry_off;
++    uint32_t start_mop;
++    uint32_t end_mop;
++};
++
+ // A type's entry's state (TapeDwarf.handle_dies, .sugar_dies): 0 where nothing named it yet, its offset in the unit
+ // once it is written, or with BUSTER_TAPE_DIE_WAITS the chain of the fields that wait for it (the newest one's offset
+ // in the types, plus one, each field holding the one before it), with BUSTER_TAPE_DIE_OPEN while it is being written.
+@@ -381,6 +392,9 @@ struct TapeDwarf
+     uint64_t* param_places;    // its parameters' names' places (BUSTER_TAPE_PARAM_NAMES of them)
+     uint32_t scope_blocks[BUSTER_TAPE_DWARF_SCOPES]; // by scope depth: where its open block's high_pc is, plus one, or 0
+     uint32_t open_blocks;      // how many of them are open
++    uint32_t fn_addr_start;    // address_count at tape_dwarf_function_mops_begin (#4639)
++    TapeDwarfBlockFix* fn_block_fixes;
++    uint32_t fn_block_fix_count;
+ 
+     // The unit's objects, by symbol: where each was defined, and its type as spelled.
+     uint64_t* sym_places;
+@@ -576,11 +590,9 @@ static uint8_t* tape_dwarf_row_encode(TapeDwarf* dw, uint8_t* p, uint64_t before
+ // the special opcode), and the pieces the rows do have compressed together. A step with a row the lanes don't hold
+ // (another file's, or a line or an address further than two bytes say) is encoded row by row. The last of them
+ // becomes the row the next ones go on from.
+-static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
++static void tape_dwarf_rows_encode(TapeDwarf* dw, const uint64_t* places, const uint32_t* addresses, uint32_t count)
+ {
+     _Static_assert(BUSTER_TAPE_LINE_BASE == -5 && BUSTER_TAPE_LINE_RANGE == 14 && BUSTER_TAPE_LINE_OPCODES == 13, "the lanes' arithmetic is these numbers'");
+-    const uint64_t* const places = dw->row_places;
+-    const uint32_t* const addresses = dw->row_addresses;
+     uint8_t* p = dw->row;
+     // (The encoded program's span has a batch's room past its limit: tape_dwarf_rows_flush leaves at the limit.)
+     const __m512i low_half = _mm512_set1_epi64(0xffffffffll);
+@@ -645,8 +657,6 @@ static void tape_dwarf_rows_encode(TapeDwarf* dw, uint32_t count)
+         }
+     }
+     dw->row = p;
+-    dw->row_places[0] = places[count];
+-    dw->row_addresses[0] = addresses[count];
+ }
+ 
+ // The batch is full, or the sequence ends (`all`): its rows encoded, but the last one where more may come, which a
+@@ -655,13 +665,20 @@ static __attribute__((noinline)) void tape_dwarf_rows_flush(TapeDwarf* dw, bool
+ {
+     const uint32_t count = dw->row_count;
+     const uint32_t encoded = all || count == 0 ? count : count - 1u;
+-    if ((uint64_t)(dw->row - dw->rows) > BUSTER_TAPE_DWARF_ROWS_MAX - BUSTER_TAPE_DWARF_MARGIN)
++    for (uint32_t done = 0; done < encoded;)
+     {
+-        // The program's span is full: the unit leaves the path at its end, and the rows go nowhere.
+-        dw->full = true;
+-        dw->row = dw->rows;
++        const uint32_t step = encoded - done > BUSTER_TAPE_DWARF_ROW_BATCH ? BUSTER_TAPE_DWARF_ROW_BATCH : encoded - done;
++        if ((uint64_t)(dw->row - dw->rows) > BUSTER_TAPE_DWARF_ROWS_MAX - BUSTER_TAPE_DWARF_MARGIN)
++        {
++            // The program's span is full: the unit leaves the path at its end, and the rows go nowhere.
++            dw->full = true;
++            dw->row = dw->rows;
++        }
++        tape_dwarf_rows_encode(dw, dw->row_places + done, dw->row_addresses + done, step);
++        done += step;
+     }
+-    tape_dwarf_rows_encode(dw, encoded);
++    dw->row_places[0] = dw->row_places[encoded];
++    dw->row_addresses[0] = dw->row_addresses[encoded];
+     if (encoded != count)
+     {
+         dw->row_places[1] = dw->row_places[count];
+@@ -676,15 +693,22 @@ static __attribute__((noinline)) void tape_dwarf_rows_flush(TapeDwarf* dw, bool
+ static inline void tape_dwarf_row_add(TapeCC* cc, uint64_t place)
+ {
+     TapeDwarf* const dw = cc->dwarf;
+-    const uint32_t address = tape_cc_here(cc);
++    const uint32_t address = cc->in_mops ? tape_cc_here(cc) : tape_cc_text_here(cc);
+     uint32_t count = dw->row_count;
+     count -= (uint32_t)((dw->row_addresses[count] == address) & (count != 0));
+-    dw->row_addresses[count + 1u] = address;
+-    dw->row_places[count + 1u] = place;
+-    count += (uint32_t)(dw->row_places[count] != place);
+-    dw->row_count = count;
++    if (__builtin_expect(count < BUSTER_TAPE_DWARF_ROW_FN_MAX, 1))
++    {
++        dw->row_addresses[count + 1u] = address;
++        dw->row_places[count + 1u] = place;
++        count += (uint32_t)(dw->row_places[count] != place);
++        dw->row_count = count;
++    }
++    else
++    {
++        dw->full = true;
++    }
+     dw->last_place = place;
+-    if (__builtin_expect(count == BUSTER_TAPE_DWARF_ROW_BATCH, 0))
++    if (__builtin_expect(!cc->in_mops && count == BUSTER_TAPE_DWARF_ROW_BATCH, 0))
+     {
+         tape_dwarf_rows_flush(dw, false);
+     }
+@@ -717,7 +741,7 @@ static void tape_dwarf_rows_end(TapeCC* cc)
+         {
+             uint8_t* p = dw->row;
+             p[0] = 2; // DW_LNS_advance_pc
+-            p = tape_dwarf_uleb(p + 1, tape_cc_here(cc) - dw->row_addresses[0]);
++            p = tape_dwarf_uleb(p + 1, tape_cc_text_here(cc) - dw->row_addresses[0]);
+             p[0] = 0; // DW_LNE_end_sequence
+             p[1] = 1;
+             p[2] = 1;
+@@ -1706,7 +1730,7 @@ static void tape_dwarf_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, u
+         const uint32_t base = type >> BUSTER_TAPE_TYPE_SHIFT;
+         const TapeType* const function = cc->types + base;
+         const uint32_t result = tape_dwarf_type(cc, dw->inners[base] != 0 ? dw->inners[base] : function->inner);
+-        const uint32_t start = tape_cc_here(cc);
++        const uint32_t start = tape_cc_text_here(cc);
+         uint8_t* p = dw->entry;
+         dw->function_entry = (uint32_t)(p - dw->entries);
+         p[0] = (uint8_t)(result != 0 ? TAPE_DW_SUBPROGRAM : TAPE_DW_SUBPROGRAM_VOID);
+@@ -1728,6 +1752,76 @@ static void tape_dwarf_function_begin(TapeCC* cc, uint32_t sym, uint32_t type, u
+     }
+ }
+ 
++// Right after the function's prologue (which emitted >= 11 bytes directly into .text): flush the prologue row so
++// every body row, block range, and label address can record 1-based mop indices and remap once at function end (#4639).
++static void tape_dwarf_function_mops_begin(TapeCC* cc)
++{
++    TapeDwarf* const dw = cc->dwarf;
++    if (!dw->silent)
++    {
++        tape_dwarf_rows_flush(dw, true);
++    }
++    dw->fn_addr_start = dw->address_count;
++    dw->fn_block_fix_count = 0;
++}
++
++static void tape_dwarf_function_mops_end(TapeCC* cc, uint32_t mop_end_idx)
++{
++    TapeDwarf* const dw = cc->dwarf;
++    if (mop_end_idx == 0)
++    {
++        dw->row_count = 0;
++        dw->fn_block_fix_count = 0;
++        if (dw->open_blocks != 0)
++        {
++            memset(dw->scope_blocks, 0, sizeof(dw->scope_blocks));
++            dw->open_blocks = 0;
++        }
++    }
++    else if (!dw->silent)
++    {
++        const uint32_t* const mop_offs = cc->mop_offs;
++        const uint32_t text_sym = cc->compiled->section_syms[TAPE_SECTION_TEXT];
++        for (uint32_t i = dw->fn_addr_start; i < dw->address_count; i += 1u)
++        {
++            if (dw->addresses[i].sym == text_sym)
++            {
++                const uint32_t m = dw->addresses[i].offset;
++                dw->addresses[i].offset = m <= mop_end_idx ? mop_offs[m] : mop_offs[mop_end_idx];
++            }
++        }
++        for (uint32_t i = 0; i < dw->fn_block_fix_count; i += 1u)
++        {
++            const TapeDwarfBlockFix* const f = dw->fn_block_fixes + i;
++            const uint32_t s = f->start_mop <= mop_end_idx ? mop_offs[f->start_mop] : mop_offs[mop_end_idx];
++            const uint32_t e = f->end_mop <= mop_end_idx ? mop_offs[f->end_mop] : mop_offs[mop_end_idx];
++            const uint32_t length = e - s;
++            memcpy(dw->entries + f->entry_off, &length, 4);
++        }
++        dw->fn_block_fix_count = 0;
++        if (__builtin_expect(dw->open_blocks != 0, 0))
++        {
++            for (uint32_t depth = 0; depth < BUSTER_TAPE_DWARF_SCOPES; depth += 1u)
++            {
++                if (dw->scope_blocks[depth] != 0)
++                {
++                    uint8_t* const field = dw->entries + (dw->scope_blocks[depth] - 1u);
++                    uint32_t start_mop;
++                    memcpy(&start_mop, field, 4);
++                    const uint32_t start_off = start_mop <= mop_end_idx ? mop_offs[start_mop] : mop_offs[mop_end_idx];
++                    memcpy(field, &start_off, 4);
++                }
++            }
++        }
++        for (uint32_t r = 1u; r <= dw->row_count; r += 1u)
++        {
++            const uint32_t m = dw->row_addresses[r];
++            dw->row_addresses[r] = m <= mop_end_idx ? mop_offs[m] : mop_offs[mop_end_idx];
++        }
++        tape_dwarf_rows_flush(dw, true);
++    }
++}
++
+ // A location in the frame: DW_OP_fbreg and its offset from rbp, with a DW_OP_deref for an object reached through a
+ // slot that holds its address.
+ static inline uint8_t* tape_dwarf_frame_location(uint8_t* p, int32_t disp, bool through)
+@@ -1812,12 +1906,32 @@ static __attribute__((noinline)) void tape_dwarf_block_open(TapeCC* cc, uint32_t
+ static __attribute__((noinline)) void tape_dwarf_block_close(TapeCC* cc, uint32_t depth)
+ {
+     TapeDwarf* const dw = cc->dwarf;
+-    uint8_t* const field = dw->entries + (dw->scope_blocks[depth] - 1u);
++    const uint32_t entry_off = dw->scope_blocks[depth] - 1u;
++    uint8_t* const field = dw->entries + entry_off;
+     uint32_t start;
+     memcpy(&start, field, 4);
+-    // (A block whose scope made no code after its first declaration still needs a byte to be a range.)
+-    const uint32_t length = tape_cc_here(cc) - start;
+-    memcpy(field, &length, 4);
++    if (cc->in_mops)
++    {
++        if (dw->fn_block_fix_count < BUSTER_TAPE_DWARF_BLOCK_FIXES_MAX)
++        {
++            dw->fn_block_fixes[dw->fn_block_fix_count] = (TapeDwarfBlockFix){
++                .entry_off = entry_off,
++                .start_mop = start,
++                .end_mop = tape_cc_here(cc),
++            };
++            dw->fn_block_fix_count += 1u;
++        }
++        else
++        {
++            dw->full = true;
++        }
++    }
++    else
++    {
++        // (A block whose scope made no code after its first declaration still needs a byte to be a range.)
++        const uint32_t length = tape_cc_text_here(cc) - start;
++        memcpy(field, &length, 4);
++    }
+     dw->entry[0] = 0;
+     dw->entry += 1;
+     dw->scope_blocks[depth] = 0;
+@@ -1901,7 +2015,7 @@ static void tape_dwarf_function_end(TapeCC* cc)
+         uint8_t* const field = dw->entries + (dw->function_high - 1u);
+         uint32_t start;
+         memcpy(&start, field, 4);
+-        const uint32_t length = tape_cc_here(cc) - start;
++        const uint32_t length = tape_cc_text_here(cc) - start;
+         memcpy(field, &length, 4);
+         if (dw->entry == field + 8)
+         {
+@@ -1951,8 +2065,9 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
+         cc->dwarf = dw;
+         // (Written densely from their starts in a large unit: of huge pages there, as .text is.)
+         dw->rows = (uint8_t*)tape_arena_span_huge(arena, BUSTER_TAPE_DWARF_ROWS_MAX);
+-        dw->row_places = (uint64_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_BATCH + 16u) * 8u);
+-        dw->row_addresses = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_BATCH + 16u) * 4u);
++        dw->row_places = (uint64_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_FN_MAX + 16u) * 8u);
++        dw->row_addresses = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_DWARF_ROW_FN_MAX + 16u) * 4u);
++        dw->fn_block_fixes = (TapeDwarfBlockFix*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_DWARF_BLOCK_FIXES_MAX * sizeof(TapeDwarfBlockFix));
+         dw->entries = (uint8_t*)tape_arena_span_huge(arena, BUSTER_TAPE_DWARF_ENTRIES_MAX);
+         dw->types = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_TYPES_MAX);
+         dw->head = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_DWARF_HEAD_MAX);
+@@ -1985,7 +2100,7 @@ static bool tape_dwarf_init(TapeCC* cc, TapeArena* arena)
+         dw->file_order = (uint16_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SOURCE_FILES_MAX * 2u);
+         cc->replay_lines = (uint32_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 4u);
+         cc->replay_files = (uint16_t*)tape_arena_span(arena, ((uint64_t)cc->replay_capacity + BUSTER_TAPE_WINDOW_PAD) * 2u);
+-        ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_rows != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
++        ok = dw->rows != NULL && dw->row_places != NULL && dw->row_addresses != NULL && dw->fn_block_fixes != NULL && dw->entries != NULL && dw->types != NULL && dw->head != NULL && dw->handle_rows != NULL && dw->handle_dies != NULL && dw->sugar_dies != NULL && dw->sugars != NULL && dw->sugar_slots != NULL &&
+              dw->sugar_slots_other != NULL && dw->enums != NULL && dw->enumerators != NULL && dw->tag_enums != NULL && dw->tag_enum_bits != NULL && dw->ident_enums != NULL && dw->inners != NULL && dw->params != NULL &&
+              dw->type_places != NULL && dw->member_places != NULL && dw->owners != NULL && dw->frames != NULL && dw->waiting != NULL && dw->addresses != NULL && dw->thread_offsets != NULL && dw->param_places != NULL && dw->sym_places != NULL &&
+              dw->sym_dtypes != NULL && dw->no_lines != NULL && dw->no_files != NULL && dw->file_numbers != NULL && dw->file_order != NULL && cc->replay_lines != NULL &&
+diff --git a/src/buster/compiler/c_tape_elf.c b/src/buster/compiler/c_tape_elf.c
+index 61a9390c..b4c1b937 100644
+--- a/src/buster/compiler/c_tape_elf.c
++++ b/src/buster/compiler/c_tape_elf.c
+@@ -235,6 +235,7 @@ struct TapeCompiled
+ };
+ 
+ #define BUSTER_TAPE_TEXT_MAX (UINT64_C(1) << 30)
++#define BUSTER_TAPE_TEXT_MARGIN (UINT64_C(1) << 24)
+ #define BUSTER_TAPE_DATA_MAX (UINT64_C(1) << 28)
+ #define BUSTER_TAPE_SYMS_MAX (UINT32_C(1) << 22)
+ #define BUSTER_TAPE_RELOCS_MAX (UINT32_C(1) << 22)
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index d19aedc5..6282acf3 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -198,10 +198,12 @@ static void tape_cc_dead_enter(TapeCC* cc)
+ {
+     if (cc->dead == 0)
+     {
+-        cc->live_cp = cc->cp;
++        cc->live_mp = cc->mp;
++        cc->live_mop_base = cc->mop_base;
+         cc->live_gp = cc->gp_free;
+         cc->live_xmm = cc->xmm_free;
+-        cc->cp = cc->compiled->scratch;
++        cc->mop_base = cc->mop_dead;
++        cc->mp = cc->mop_dead + 1;
+     }
+     cc->dead += 1;
+ }
+@@ -211,19 +213,20 @@ static void tape_cc_dead_leave(TapeCC* cc)
+     cc->dead -= 1;
+     if (cc->dead == 0)
+     {
+-        cc->cp = cc->live_cp;
++        cc->mp = cc->live_mp;
++        cc->mop_base = cc->live_mop_base;
+         cc->gp_free = cc->live_gp;
+         cc->xmm_free = cc->live_xmm;
+     }
+ }
+ 
+-// Past half of the scratch span an expression of dead code gives up (each of its operators checks).
++// Past half of the scratch mop span an expression of dead code gives up (each of its operators checks).
+ static inline void tape_cc_dead_check(TapeCC* cc)
+ {
+-    if (cc->dead != 0 && cc->cp > cc->compiled->scratch + BUSTER_TAPE_SCRATCH_MAX / 2u)
++    if (cc->dead != 0 && cc->mp > cc->mop_dead + BUSTER_TAPE_MOP_DEAD_MAX / 2u)
+     {
+         tape_cc_bail(cc, "an unevaluated expression too large for the path");
+-        cc->cp = cc->compiled->scratch;
++        cc->mp = cc->mop_dead + 1;
+     }
+ }
+ 
+@@ -659,9 +662,7 @@ static void tape_cc_compound(TapeCC* cc, uint32_t token)
+             {
+                 const bool small = scale == (int64_t)(int8_t)scale;
+                 tape_x_rr(cc, (small ? 0x6bu : 0x69u) | BUSTER_TAPE_X_W, value->reg, value->reg);
+-                const int32_t factor = (int32_t)scale;
+-                memcpy(cc->cp, &factor, 4);
+-                cc->cp += small ? 1 : 4;
++                tape_x_imm_n(cc, (int32_t)scale, small ? 1u : 4u);
+             }
+             const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
+             tape_x_rm(cc, (size == 1u ? ((alu << 3) | BUSTER_TAPE_X_BYTE) : ((alu << 3) | 1u)) | width, value->reg, place, 0);
+@@ -1668,30 +1669,7 @@ static __attribute__((noinline)) bool tape_cc_call_record_fast(TapeCC* cc, TapeV
+             }
+             if (!through_pointer)
+             {
+-                const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+-                uint8_t* const p = cc->cp;
+-                p[0] = 0xe8;
+-                memset(p + 1, 0, 4);
+-                cc->cp = p + 5;
+-                if (cc->dead == 0)
+-                {
+-                    const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                    const uint32_t flags = symbol->flags;
+-                    if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+-                    {
+-                        const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+-                        memcpy(p + 1, &rel, 4);
+-                        cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+-                    }
+-                    else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+-                    {
+-                        tape_object_fixup(cc->compiled, at, callee->sym);
+-                    }
+-                    else
+-                    {
+-                        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+-                    }
+-                }
++                tape_x_call_sym(cc, 0xe8, callee->sym, false);
+             }
+             else if (callee->kind == TAPE_VALUE_REG)
+             {
+@@ -2053,30 +2031,7 @@ static __attribute__((noinline, cold)) bool tape_cc_tail_call(TapeCC* cc, TapeVa
+         }
+         else
+         {
+-            const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+-            uint8_t* const p = cc->cp;
+-            p[0] = 0xe9;
+-            memset(p + 1, 0, 4);
+-            cc->cp = p + 5;
+-            if (cc->dead == 0)
+-            {
+-                const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                const uint32_t flags = symbol->flags;
+-                if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+-                {
+-                    const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+-                    memcpy(p + 1, &rel, 4);
+-                    cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+-                }
+-                else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+-                {
+-                    tape_object_fixup(cc->compiled, at, callee->sym);
+-                }
+-                else
+-                {
+-                    tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+-                }
+-            }
++            tape_x_call_sym(cc, 0xe9, callee->sym, false);
+         }
+         cc->musttail = 2;
+         jumped = true;
+@@ -2333,30 +2288,7 @@ static __attribute__((noinline)) void tape_cc_call(TapeCC* cc)
+             }
+             else if (!through_pointer)
+             {
+-                const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+-                uint8_t* const p = cc->cp;
+-                p[0] = 0xe8;
+-                memset(p + 1, 0, 4);
+-                cc->cp = p + 5;
+-                if (cc->dead == 0)
+-                {
+-                    const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                    const uint32_t flags = symbol->flags;
+-                    if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !cc->pic))
+-                    {
+-                        const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+-                        memcpy(p + 1, &rel, 4);
+-                        cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+-                    }
+-                    else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
+-                    {
+-                        tape_object_fixup(cc->compiled, at, callee->sym);
+-                    }
+-                    else
+-                    {
+-                        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+-                    }
+-                }
++                tape_x_call_sym(cc, 0xe8, callee->sym, false);
+             }
+             else if (callee->kind == TAPE_VALUE_REG)
+             {
+@@ -2883,36 +2815,7 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+         // The call itself.
+         if (!through_pointer && callee->kind == TAPE_VALUE_GLOBAL)
+         {
+-            const TapeObjSym* const symbol = cc->compiled->syms + callee->sym;
+-            uint8_t* const p = cc->cp;
+-            p[0] = 0xe8;
+-            memset(p + 1, 0, 4);
+-            cc->cp = p + 5;
+-            if (cc->dead == 0)
+-            {
+-                const uint32_t at = (uint32_t)(p + 1 - cc->text);
+-                if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0 || (!cc->pic && (symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0))
+-                {
+-                    if ((symbol->flags & BUSTER_TAPE_SYM_DEFINED) != 0)
+-                    {
+-                        const int32_t rel = (int32_t)((int64_t)symbol->value - ((int64_t)at + 4));
+-                        memcpy(p + 1, &rel, 4);
+-                        cc->compiled->syms[callee->sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
+-                    }
+-                    else if ((symbol->flags & BUSTER_TAPE_SYM_STATIC) != 0)
+-                    {
+-                        tape_object_fixup(cc->compiled, at, callee->sym);
+-                    }
+-                    else
+-                    {
+-                        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+-                    }
+-                }
+-                else
+-                {
+-                    tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, at, callee->sym, -4, R_X86_64_PLT32);
+-                }
+-            }
++            tape_x_call_sym(cc, 0xe8, callee->sym, false);
+         }
+         else if (!through_pointer && callee->kind == TAPE_VALUE_IND_SLOT)
+         {
+@@ -2959,13 +2862,13 @@ static __attribute__((noinline)) void tape_cc_call_general(TapeCC* cc, TapeValue
+                     break;
+                 case TAPE_VALUE_ADDR_GLOBAL:
+                 {
+-                    uint8_t* const p = cc->cp;
+-                    p[0] = 0xe8;
+-                    memset(p + 1, 0, 4);
+-                    cc->cp = p + 5;
+-                    if (cc->dead == 0)
++                    if (callee->disp == 0)
++                    {
++                        tape_x_call_sym(cc, 0xe8, callee->sym, true);
++                    }
++                    else
+                     {
+-                        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), callee->sym, (int64_t)callee->disp - 4, R_X86_64_PLT32);
++                        tape_x_reloc_call(cc, 0xe8, callee->sym, (int64_t)callee->disp - 4);
+                     }
+                     break;
+                 }
+@@ -3882,7 +3785,7 @@ static __attribute__((noinline, cold)) TapeValue tape_cc_constant_p(TapeCC* cc,
+         cc->fp_query -= 1;
+         cc->fp_folded = ((uint32_t)callee->index >> 4) & 1u;
+     }
+-    else if (argc == 1u && cc->cp == cc->compiled->scratch + callee->sym)
++    else if (argc == 1u && cc->mp == cc->mop_dead + callee->sym)
+     {
+         const TapeValue* const v = args;
+         const uint32_t kind = v->kind;
+@@ -4148,13 +4051,13 @@ static __attribute__((noinline)) void tape_cc_builtin(TapeCC* cc, TapeValue* cal
+                     else
+                     {
+                         // bswap reg: 0F C8+r.
+-                        uint8_t* p = cc->cp;
++                        uint8_t buf[4];
+                         const uint32_t rex = 0x40u | (wide ? 8u : 0u) | (reg >> 3);
+-                        p[0] = (uint8_t)rex;
+-                        p += rex != 0x40u;
+-                        p[0] = 0x0f;
+-                        p[1] = (uint8_t)(0xc8u | (reg & 7u));
+-                        cc->cp = p + 2;
++                        buf[0] = (uint8_t)rex;
++                        const uint32_t len = (uint32_t)(rex != 0x40u);
++                        buf[len] = 0x0f;
++                        buf[len + 1u] = (uint8_t)(0xc8u | (reg & 7u));
++                        tape_x_raw_small(cc, buf, len + 2u);
+                     }
+                     result = args[0];
+                     result.type = builtin == TAPE_BUILTIN_BSWAP64 ? BUSTER_TAPE_T_ULONG : (builtin == TAPE_BUILTIN_BSWAP32 ? BUSTER_TAPE_T_UINT : (builtin == TAPE_BUILTIN_BSWAP16 ? BUSTER_TAPE_TYPE(TAPE_BASIC_USHORT) : BUSTER_TAPE_T_INT));
+@@ -6288,14 +6191,13 @@ static __attribute__((noinline, cold)) void tape_cc_tls_address(TapeCC* cc, Tape
+     {
+         const uint32_t reg = tape_cc_gp_alloc(cc);
+         tape_x_global(cc, 0x8b | BUSTER_TAPE_X_W, reg, v->sym, -4, R_X86_64_GOTTPOFF);
+-        uint8_t* const p = cc->cp;
+-        p[0] = 0x64;
+-        p[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
+-        p[2] = 0x03;
+-        p[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
+-        p[4] = 0x25;
+-        memset(p + 5, 0, 4);
+-        cc->cp = p + 9;
++        uint8_t buf[9] = { 0 };
++        buf[0] = 0x64;
++        buf[1] = (uint8_t)(0x48u | ((reg >> 3) << 2));
++        buf[2] = 0x03;
++        buf[3] = (uint8_t)(((reg & 7u) << 3) | 4u);
++        buf[4] = 0x25;
++        tape_x_raw(cc, buf, 9u);
+         v->kind = TAPE_VALUE_IND;
+         v->reg = (uint8_t)reg;
+         v->index = 0;
+@@ -6558,9 +6460,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_sizeof_vla_close(Ta
+                     {
+                         const bool small = elem_size <= 127u;
+                         tape_x_rr(cc, (small ? 0x6bu : 0x69u) | BUSTER_TAPE_X_W, v->reg, v->reg);
+-                        const int32_t imm = (int32_t)elem_size;
+-                        memcpy(cc->cp, &imm, 4);
+-                        cc->cp += small ? 1 : 4;
++                        tape_x_imm_n(cc, (int32_t)elem_size, small ? 1u : 4u);
+                     }
+                 }
+             }
+@@ -6742,7 +6642,7 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc,
+                     cc->constant += 1;
+                 }
+                 *v = (TapeValue){ .type = BUSTER_TAPE_T_INT, .kind = TAPE_VALUE_BUILTIN, .index = (uint8_t)(cc->unseen | cc->constant_p << 1 | (uint32_t)live << 2 | (uint32_t)fenv << 3 | folded << 4),
+-                                  .disp = TAPE_BUILTIN_CONSTANT_P, .sym = (uint32_t)(cc->cp - cc->compiled->scratch) };
++                                  .disp = TAPE_BUILTIN_CONSTANT_P, .sym = live ? 0u : (uint32_t)(cc->mp - cc->mop_dead) };
+                 cc->unseen = 0;
+                 cc->constant_p = 1;
+                 cc->vtop = v;
+diff --git a/src/buster/compiler/c_tape_f80.c b/src/buster/compiler/c_tape_f80.c
+index 61da1c1d..40d10ce4 100644
+--- a/src/buster/compiler/c_tape_f80.c
++++ b/src/buster/compiler/c_tape_f80.c
+@@ -165,9 +165,9 @@ static void tape_cc_f80_to_memory(TapeCC* cc, TapeValue* v)
+ 
+ static inline void tape_x_x87(TapeCC* cc, uint32_t first, uint32_t second)
+ {
+-    cc->cp[0] = (uint8_t)first;
+-    cc->cp[1] = (uint8_t)second;
+-    cc->cp += 2;
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)TAPE_MOP_RAW2 << 28) | ((uint64_t)((first & 0xffu) | ((second & 0xffu) << 8)) << 32);
++    cc->mp = mp + 1;
+ }
+ 
+ // The arithmetic value `v` of class `cls`, pushed on the x87 stack as a long double. The value is consumed: its
+diff --git a/src/buster/compiler/c_tape_i128.c b/src/buster/compiler/c_tape_i128.c
+index ebfaf00d..b2bd0bd8 100644
+--- a/src/buster/compiler/c_tape_i128.c
++++ b/src/buster/compiler/c_tape_i128.c
+@@ -253,13 +253,13 @@ static void tape_cc_wide_call(TapeCC* cc, uint32_t which)
+             cc->wide_helper_count += 1;
+         }
+     }
+-    uint8_t* const p = cc->cp;
+-    p[0] = 0xe8;
+-    memset(p + 1, 0, 4);
+-    cc->cp = p + 5;
+-    if (cc->dead == 0 && sym != 0)
++    if (sym != 0)
+     {
+-        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, -4, R_X86_64_PLT32);
++        tape_x_call_sym(cc, 0xe8, sym, true);
++    }
++    else
++    {
++        tape_x_raw_zero(cc, 5u);
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_tape_values.c b/src/buster/compiler/c_tape_values.c
+index 73cf968e..59e4a437 100644
+--- a/src/buster/compiler/c_tape_values.c
++++ b/src/buster/compiler/c_tape_values.c
+@@ -2639,8 +2639,7 @@ static void tape_cc_store_classes(TapeCC* cc, TapeValue* target, TapeValue* valu
+         }
+         const int32_t imm = (int32_t)value->imm;
+         tape_x_rb_any(cc, size == 1u ? 0xc6u : (size == 8u ? 0xc7u | BUSTER_TAPE_X_W : 0xc7u), 0, target->reg, target->disp, BUSTER_TAPE_X_HOME(target));
+-        memcpy(cc->cp, &imm, 4);
+-        cc->cp += size == 1u ? 1 : 4;
++        tape_x_imm_n(cc, imm, size == 1u ? 1u : 4u);
+     }
+     else if (target_plain && classes_plain && (value_kind == TAPE_VALUE_REG || value_memory) && (from_class == to || size <= tape_class_sizes[from_class]))
+     {
+@@ -3125,9 +3124,7 @@ static __attribute__((noinline)) void tape_cc_binary_special(TapeCC* cc, uint32_
+             {
+                 const bool small = factor == (int64_t)(int8_t)factor;
+                 tape_x_rr(cc, (small ? 0x6bu : 0x69u) | w, a->reg, a->reg);
+-                const int32_t value = (int32_t)factor;
+-                memcpy(cc->cp, &value, 4);
+-                cc->cp += small ? 1 : 4;
++                tape_x_imm_n(cc, (int32_t)factor, small ? 1u : 4u);
+             }
+         }
+         else
+@@ -3458,9 +3455,7 @@ static __attribute__((noinline)) void tape_cc_binary_pointer(TapeCC* cc, uint32_
+                 {
+                     const bool small = size == (int64_t)(int8_t)size;
+                     tape_x_rr(cc, (small ? 0x6bu : 0x69u) | BUSTER_TAPE_X_W, b->reg, b->reg);
+-                    const int32_t value = (int32_t)size;
+-                    memcpy(cc->cp, &value, 4);
+-                    cc->cp += small ? 1 : 4;
++                    tape_x_imm_n(cc, (int32_t)size, small ? 1u : 4u);
+                 }
+             }
+             tape_cc_to_reg(cc, a, ca);
+@@ -5098,9 +5093,7 @@ static void tape_cc_index(TapeCC* cc, TapeValue* a, TapeValue* i, uint32_t follo
+                 {
+                     const bool small = size == (int64_t)(int8_t)size;
+                     tape_x_rr(cc, (small ? 0x6bu : 0x69u) | BUSTER_TAPE_X_W, i->reg, i->reg);
+-                    const int32_t value = (int32_t)size;
+-                    memcpy(cc->cp, &value, 4);
+-                    cc->cp += small ? 1 : 4;
++                    tape_x_imm_n(cc, (int32_t)size, small ? 1u : 4u);
+                 }
+             }
+             int32_t disp = 0;
+diff --git a/src/buster/compiler/c_tape_vector.c b/src/buster/compiler/c_tape_vector.c
+index e6805315..325d1604 100644
+--- a/src/buster/compiler/c_tape_vector.c
++++ b/src/buster/compiler/c_tape_vector.c
+@@ -214,7 +214,8 @@ static inline uint32_t tape_v_needs(uint32_t op, uint32_t encoding, uint32_t byt
+ static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t bytes, uint32_t reg, uint32_t vvvv, uint32_t rm, uint32_t mask, bool zeroing, int32_t imm)
+ {
+     BUSTER_TAPE_TARGET_NEEDS(cc, tape_v_needs(op, encoding, bytes));
+-    uint8_t* p = cc->cp;
++    uint8_t buf[16];
++    uint8_t* p = buf;
+     const uint32_t map = (op >> 8) & 3u;
+     const uint32_t pp = (op >> 10) & 3u;
+     const uint32_t w = (op >> 12) & 1u;
+@@ -264,7 +265,7 @@ static void tape_v_emit(TapeCC* cc, uint32_t op, uint32_t encoding, uint32_t byt
+     {
+         *p++ = (uint8_t)imm;
+     }
+-    cc->cp = p;
++    tape_x_raw(cc, buf, (uint32_t)(p - buf));
+ }
+ 
+ // The encoding an operation of `bytes` takes: SSE's legacy one for 16, VEX for 32, EVEX for 64.
+diff --git a/src/buster/compiler/c_tape_vla.c b/src/buster/compiler/c_tape_vla.c
+index 5d5cbba4..dd3dbcb4 100644
+--- a/src/buster/compiler/c_tape_vla.c
++++ b/src/buster/compiler/c_tape_vla.c
+@@ -574,9 +574,12 @@ static void tape_cc_vla_statement(TapeCC* cc, TapeVlas* state)
+ static __attribute__((noinline, cold)) void tape_cc_vla_patch(TapeCC* cc)
+ {
+     TapeVlas* const state = cc->vlas;
+-    for (uint32_t i = 0; i < state->fixup_count; i += 1)
++    if (cc->bail == NULL)
+     {
+-        memcpy(cc->text + state->fixups[i], &cc->out_args_max, 4);
++        for (uint32_t i = 0; i < state->fixup_count; i += 1)
++        {
++            memcpy(cc->text + cc->mop_offs[state->fixups[i]], &cc->out_args_max, 4);
++        }
+     }
+     // A label's address may be jumped to from anywhere: not with variable arrays.
+     if (state->active && (cc->label_addresses || cc->computed_gotos))
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 63972473..10f04ee3 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -733,6 +733,74 @@ struct TapeTypeof
+ // The returns a protected function's checks are patched at (#4251): a function with more leaves under -fstack-protector.
+ #define BUSTER_TAPE_GUARD_SITES 4096u
+ 
++// Whole-function 8-byte TapeMop buffer and 16-wide AVX-512 x86-64 encoder (#4639).
++#define BUSTER_TAPE_MOPS_MAX (UINT32_C(1) << 22)
++#define BUSTER_TAPE_MOPS_MARGIN (UINT32_C(1) << 16)
++#define BUSTER_TAPE_MOP_DEAD_MAX (UINT32_C(1) << 21)
++#define BUSTER_TAPE_MOP_RELOCS_MAX (UINT32_C(1) << 18)
++#define BUSTER_TAPE_MOP_SWITCHES_MAX (UINT32_C(1) << 14)
++#define BUSTER_TAPE_MOP_SWITCH_CASES_MAX (UINT32_C(1) << 18)
++#define BUSTER_TAPE_MOP_ASM_FIXUPS_MAX (UINT32_C(1) << 14)
++
++typedef enum TapeMopKind
++{
++    TAPE_MOP_FAST = 0,
++    TAPE_MOP_RAW1 = 1,
++    TAPE_MOP_RAW2 = 2,
++    TAPE_MOP_RAW3 = 3,
++    TAPE_MOP_RAW4 = 4,
++    TAPE_MOP_RAW5 = 5,
++    TAPE_MOP_RAW6 = 6,
++    TAPE_MOP_RAW7 = 7,
++    TAPE_MOP_PATCH = 8,
++    TAPE_MOP_CALL = 9,
++    TAPE_MOP_RELOC_FAST = 10,
++    TAPE_MOP_JMP_BACK = 12,
++    TAPE_MOP_JCC_BACK = 13,
++    TAPE_MOP_RELOC_RARE = 14,
++    TAPE_MOP_SWITCH = 15
++} TapeMopKind;
++
++typedef struct TapeMopReloc TapeMopReloc;
++struct TapeMopReloc
++{
++    uint8_t bytes[16];
++    int64_t addend;
++    uint32_t sym;
++    uint16_t type;
++    uint8_t len;
++    uint8_t reloc_off;
++};
++
++_Static_assert(sizeof(TapeMopReloc) == 32u, "a mop relocation record is 32 bytes");
++
++typedef struct TapeMopSwitchCase TapeMopSwitchCase;
++struct TapeMopSwitchCase
++{
++    uint32_t delta;
++    uint32_t target;
++};
++
++typedef struct TapeMopSwitch TapeMopSwitch;
++struct TapeMopSwitch
++{
++    uint32_t entries;
++    uint32_t fallback_mop;
++    uint32_t case_first;
++    uint32_t case_count;
++    uint32_t notrack;
++    uint32_t pad;
++};
++
++typedef struct TapeMopAsmFixup TapeMopAsmFixup;
++struct TapeMopAsmFixup
++{
++    uint32_t asm_start_mop;
++    uint32_t byte_offset;
++    uint32_t stub_mop;
++    int32_t addend;
++};
++
+ typedef struct TapeCC TapeCC;
+ struct TapeCC
+ {
+@@ -756,13 +824,14 @@ struct TapeCC
+     uint8_t* replay_pairs;     // the set-aside tokens' pairs
+ 
+     // Code.
+-    uint8_t* cp;               // the next byte of code
++    uint8_t* cp;               // the next byte of code (.text, prologue and post-emit)
+     uint8_t* text;             // .text's first byte
+     uint8_t* text_limit;       // past it a function gives up
+-    uintptr_t statement_limit; // a statement that starts with cp past it goes to tape_cc_statement_rare first: text_limit,
+-                               // or 0 while a cleanup is in scope (c_tape_cleanup.c)
+-    uint32_t dead;             // nesting of code that isn't kept; cp is in the scratch span while it isn't 0
+-    uint8_t* live_cp;          // cp where the kept code stopped,
++    uintptr_t statement_limit; // a statement that starts with mp past it goes to tape_cc_statement_rare first: mp_limit,
++                               // or 0 while a cleanup/VLA is in scope (c_tape_cleanup.c)
++    uint64_t* mp;              // next mop slot
++    uint64_t* mop_base;        // mops (live) or mop_dead (dead mode)
++    uint32_t dead;             // nesting of code that isn't kept; mp is in mop_dead while it isn't 0
+     uint32_t live_gp;          // and the registers free there
+     uint32_t live_xmm;
+     uint32_t constant;         // nesting of constant expressions: a GOT object's name stays its symbol
+@@ -1095,6 +1164,24 @@ struct TapeCC
+     TapeArena* arena;
+     uint32_t attr_cache_keys[256]; // inline L1D direct-mapped attribute lookup cache (#4637)
+     uint8_t attr_cache_vals[256];
++    uint64_t* mops;            // 1-based function mop buffer (mops + 1 is 64B-aligned)
++    uint64_t* mp_limit;        // mops + BUSTER_TAPE_MOPS_MAX - BUSTER_TAPE_MOPS_MARGIN
++    uint64_t* mop_dead;        // dead-mode mop scratch (mop_dead + 1 is 64B-aligned)
++    uint64_t* live_mp;         // mp where kept code stopped across dead mode
++    uint64_t* live_mop_base;   // mop_base where kept code stopped across dead mode
++    uint32_t* mop_offs;        // 1-based .text offset per mop (mop_offs + 1 is 64B-aligned)
++    uint64_t* mop_words;       // 64B-aligned 256B scratch (16 words + 17 offs) for zero-STLF-stall ZMM scatter
++    uint32_t* mop_patches;     // forward jump/label_addr mop indices collected branchlessly during encode
++    uint32_t* mop_syms;        // call/reloc mop indices collected branchlessly during encode
++    TapeMopReloc* mop_relocs;
++    TapeMopSwitch* mop_switches;
++    TapeMopSwitchCase* mop_switch_cases;
++    TapeMopAsmFixup* mop_asm_fixups;
++    uint32_t mop_reloc_count;
++    uint32_t mop_switch_count;
++    uint32_t mop_switch_case_count;
++    uint32_t mop_asm_fixup_count;
++    bool in_mops;              // true between tape_x_function_begin and tape_x_emit_function
+ 
+     TapeValue values[BUSTER_TAPE_VALUE_STACK];
+     TapeOp ops[BUSTER_TAPE_OP_STACK];
+@@ -1283,11 +1370,16 @@ static void tape_report_string_plus_pending(TapeCC* cc, uint32_t bare_type);
+ static void tape_report_expression(TapeCC* cc, uint32_t start, uint32_t end);
+ #endif
+ 
+-static inline uint32_t tape_cc_here(const TapeCC* cc)
++static inline uint32_t tape_cc_text_here(const TapeCC* cc)
+ {
+     return (uint32_t)(cc->cp - cc->text);
+ }
+ 
++static inline uint32_t tape_cc_here(const TapeCC* cc)
++{
++    return (uint32_t)(cc->mp - cc->mop_base);
++}
++
+ static inline uint32_t tape_cc_label_find(const TapeCC* cc, uint32_t ident)
+ {
+     uint32_t found = UINT32_MAX;
+@@ -1314,6 +1406,7 @@ static inline uint32_t tape_cc_label_find(const TapeCC* cc, uint32_t ident)
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Instructions. An opcode word: the opcode's byte, with BUSTER_TAPE_X_* for what goes around it.
++// Emitted as compact 8-byte TapeMops during a function body and encoded in one 16-wide AVX-512 sweep at function end.
+ 
+ #define BUSTER_TAPE_X_0F      0x0100u // the 0F escape
+ #define BUSTER_TAPE_X_66      0x0200u // a mandatory prefix: 66,
+@@ -1339,27 +1432,97 @@ static inline uint8_t* tape_x_head(uint8_t* p, uint32_t op, uint32_t reg, uint32
+     return p + 1;
+ }
+ 
++static inline __attribute__((always_inline)) uint64_t tape_mop_fast(uint32_t op, uint32_t reg, uint32_t base, uint32_t direct, int32_t disp)
++{
++    const uint32_t lo = (op & 0x3fffu) | ((reg & 15u) << 14) | ((base & 15u) << 18) | ((direct & 1u) << 22);
++    return (uint64_t)lo | ((uint64_t)(uint32_t)disp << 32);
++}
++
++static inline void tape_x_raw_zero(TapeCC* cc, uint32_t len)
++{
++    uint64_t* const mp = cc->mp;
++    *mp = (uint64_t)(len << 28);
++    cc->mp = mp + 1;
++}
++
++static inline void tape_x_raw_small(TapeCC* cc, const uint8_t* bytes, uint32_t len)
++{
++    uint8_t buf[8] = { 0 };
++    memcpy(buf, bytes, len);
++    uint32_t w0;
++    uint32_t w1;
++    memcpy(&w0, buf, 4);
++    memcpy(&w1, buf + 4, 4);
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)((w1 & 0x00ffffffu) | (len << 28))) | ((uint64_t)w0 << 32);
++    cc->mp = mp + 1;
++}
++
++// Emit 1..14 raw bytes already assembled in a >= 16-byte stack buffer.
++static inline void tape_x_raw_buf(TapeCC* cc, const uint8_t* buf, uint32_t len)
++{
++    uint32_t at = 0;
++    if (len > 7u)
++    {
++        uint32_t w0;
++        uint32_t w1;
++        memcpy(&w0, buf, 4);
++        memcpy(&w1, buf + 4, 4);
++        uint64_t* const mp = cc->mp;
++        *mp = ((uint64_t)((w1 & 0x00ffffffu) | (7u << 28))) | ((uint64_t)w0 << 32);
++        cc->mp = mp + 1;
++        at = 7u;
++        len -= 7u;
++    }
++    uint32_t w0;
++    uint32_t w1;
++    memcpy(&w0, buf + at, 4);
++    memcpy(&w1, buf + at + 4u, 4);
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)((w1 & 0x00ffffffu) | (len << 28))) | ((uint64_t)w0 << 32);
++    cc->mp = mp + 1;
++}
++
++static __attribute__((noinline)) void tape_x_raw(TapeCC* cc, const uint8_t* bytes, uint32_t len)
++{
++    uint32_t at = 0;
++    while (at + 7u < len)
++    {
++        uint32_t w0;
++        uint32_t w1 = 0;
++        memcpy(&w0, bytes + at, 4);
++        memcpy(&w1, bytes + at + 4u, 3);
++        uint64_t* const mp = cc->mp;
++        *mp = ((uint64_t)(w1 | (7u << 28))) | ((uint64_t)w0 << 32);
++        cc->mp = mp + 1;
++        at += 7u;
++    }
++    if (at < len)
++    {
++        tape_x_raw_small(cc, bytes + at, len - at);
++    }
++}
++
++static __attribute__((noinline)) void tape_x_rr_slow(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t rm)
++{
++    uint8_t buf[16] = { 0 };
++    uint8_t* const q = tape_x_head(buf, op, reg, 0, rm);
++    q[0] = (uint8_t)(0xc0u | ((reg & 7u) << 3) | (rm & 7u));
++    tape_x_raw_buf(cc, buf, (uint32_t)(q + 1 - buf));
++}
++
+ // op reg, rm (both registers).
+ static inline void tape_x_rr(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t rm)
+ {
+-    uint8_t* const p = cc->cp;
+     if (__builtin_expect((op & 0x0600u) == 0, 1))
+     {
+-        // No mandatory prefix: the instruction as one word, the escape and a REX shifted in front where they are needed.
+-        const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (rm >> 3);
+-        const uint32_t need = rex != 0x40u || ((op & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || ((op & BUSTER_TAPE_X_BYTE_RM) != 0 && rm >= 4u);
+-        const uint32_t escape = (op >> 8) & 1u;
+-        uint32_t word = (op & 0xffu) | ((0xc0u | ((reg & 7u) << 3) | (rm & 7u)) << 8);
+-        word = escape ? (word << 8) | 0x0fu : word;
+-        word = need ? (word << 8) | rex : word;
+-        memcpy(p, &word, 4);
+-        cc->cp = p + need + escape + 2u;
++        uint64_t* const mp = cc->mp;
++        *mp = tape_mop_fast(op, reg, rm, 1u, 0);
++        cc->mp = mp + 1;
+     }
+     else
+     {
+-        uint8_t* q = tape_x_head(p, op, reg, 0, rm);
+-        q[0] = (uint8_t)(0xc0u | ((reg & 7u) << 3) | (rm & 7u));
+-        cc->cp = q + 1;
++        tape_x_rr_slow(cc, op, reg, rm);
+     }
+ }
+ 
+@@ -1379,7 +1542,8 @@ static inline void tape_x_rr(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t rm)
+ static __attribute__((noinline)) void tape_x_rb_slow(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp, uint32_t direct)
+ {
+     BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+-    uint8_t* p = tape_x_head(cc->cp, op, reg, 0, base);
++    uint8_t buf[16] = { 0 };
++    uint8_t* p = tape_x_head(buf, op, reg, 0, base);
+     const uint32_t sib = (uint32_t)((base & 7u) == 4u) & (direct ^ 1u);
+     const bool none = disp == 0 && (base & 7u) != 5u;
+     const bool small = disp == (int32_t)(int8_t)disp;
+@@ -1388,57 +1552,31 @@ static __attribute__((noinline)) void tape_x_rb_slow(TapeCC* cc, uint32_t op, ui
+     p[1] = 0x24;
+     p += 1 + sib;
+     memcpy(p, &disp, 4);
+-    cc->cp = p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u));
++    const uint32_t len = (uint32_t)((p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u))) - buf);
++    tape_x_raw_buf(cc, buf, len);
+ }
+ 
+-// op reg, [base + disp]. No branch but the one to the rare encodings: the instruction is built as one
+-// word of at most eight bytes (REX, escape, opcode, ModRM, displacement), each optional part shifted in.
+-// tape_x_rb's instruction where it has no mandatory prefix and its base isn't rsp or r12 (or is a home's register, and
+-// `direct`): built as one word.
++// op reg, [base + disp] (no mandatory prefix, no SIB base; or direct home register): one 8-byte TapeMop push.
+ static inline __attribute__((always_inline)) void tape_x_rb_any(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp, uint32_t direct)
+ {
+     BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+-    uint8_t* p = cc->cp;
+-    const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
+-    const uint32_t need = (uint32_t)(rex != 0x40u) | ((op >> 12) & (reg >> 2) & 1u);
+-    // The REX byte and the escape are each written where they would go and kept by stepping past them.
+-    p[0] = (uint8_t)rex;
+-    p += need;
+-    p[0] = 0x0f;
+-    p += (op >> 8) & 1u;
+-    const uint32_t none = (uint32_t)(disp == 0) & (uint32_t)((base & 7u) != 5u);
+-    const uint32_t small = disp == (int32_t)(int8_t)disp;
+-    const uint32_t mod = (none ? 0u : 2u - small) | (direct * 3u);
+-    const uint32_t disp_bytes = (none ? 0u : 4u - 3u * small) & (direct - 1u);
+-    const uint64_t word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
+-    memcpy(p, &word, 8);
+-    cc->cp = p + 2u + disp_bytes;
++    uint64_t* const mp = cc->mp;
++    *mp = tape_mop_fast(op, reg, base, direct, disp);
++    cc->mp = mp + 1;
+ }
+ 
+ // Whether a LOCAL or IND operand is a home: its register is one of theirs (#3820). These two are macros: the compile's
+ // count (G2) counts each call of a function, and they run for most operands.
+ #define BUSTER_TAPE_X_HOME(m) ((BUSTER_TAPE_HOME_REGISTERS >> (m)->reg) & 1u)
+ 
+-// op reg, a local whose instruction has no mandatory prefix: [rbp + disp], or its home's register itself (a LOCAL's
+-// register is rbp or a home's). tape_x_rb_any's word, without what another base asks: rbp always has a displacement,
+-// and whether the operand is the register is one compare.
++// op reg, a local whose instruction has no mandatory prefix: [rbp + disp], or its home's register itself.
+ static inline __attribute__((always_inline)) void tape_x_rb_local(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t base, int32_t disp)
+ {
+     const uint32_t direct = (uint32_t)(base != TAPE_RBP);
+     BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+-    uint8_t* p = cc->cp;
+-    const uint32_t rex = 0x40u | ((op >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
+-    const uint32_t need = (uint32_t)(rex != 0x40u) | ((op >> 12) & (reg >> 2) & 1u);
+-    p[0] = (uint8_t)rex;
+-    p += need;
+-    p[0] = 0x0f;
+-    p += (op >> 8) & 1u;
+-    const uint32_t small = disp == (int32_t)(int8_t)disp;
+-    const uint32_t mod = ((2u - small) | (0u - direct)) & 3u;
+-    const uint32_t disp_bytes = (4u - 3u * small) & (direct - 1u);
+-    const uint64_t word = ((uint64_t)(uint32_t)disp << 16) | (((mod << 6) | ((reg & 7u) << 3) | (base & 7u)) << 8) | (op & 0xffu);
+-    memcpy(p, &word, 8);
+-    cc->cp = p + 2u + disp_bytes;
++    uint64_t* const mp = cc->mp;
++    *mp = tape_mop_fast(op, reg, base, direct, disp);
++    cc->mp = mp + 1;
+ }
+ 
+ #define BUSTER_TAPE_X_LOCAL(cc, op, target, value) tape_x_rb_local((cc), (op), (target), (value)->reg, (value)->disp)
+@@ -1459,19 +1597,93 @@ static void tape_cc_keep_symbol(TapeCC* cc, uint32_t index);
+ 
+ static __attribute__((noinline)) void tape_x_global(TapeCC* cc, uint32_t op, uint32_t reg, uint32_t sym, int64_t addend, uint32_t type)
+ {
+-    uint8_t* p = tape_x_head(cc->cp, op, reg, 0, 0);
+-    p[0] = (uint8_t)(((reg & 7u) << 3) | 5u);
+-    memset(p + 1, 0, 4);
++    if (cc->dead != 0)
++    {
++        if (cc->hinted != 0)
++        {
++            // A hint's operand, whose code isn't kept (#4207): a link's unit keeps the symbol the full pipeline refers to.
++            tape_cc_keep_symbol(cc, sym);
++        }
++        tape_x_raw_zero(cc, 5u);
++    }
++    else if (cc->mop_reloc_count < BUSTER_TAPE_MOP_RELOCS_MAX)
++    {
++        const uint32_t ridx = cc->mop_reloc_count;
++        cc->mop_reloc_count = ridx + 1u;
++        TapeMopReloc* const r = cc->mop_relocs + ridx;
++        memset(r->bytes, 0, sizeof(r->bytes));
++        uint8_t* const p = tape_x_head(r->bytes, op, reg, 0, 0);
++        p[0] = (uint8_t)(((reg & 7u) << 3) | 5u);
++        const uint32_t reloc_off = (uint32_t)(p + 1 - r->bytes);
++        const uint32_t len = reloc_off + 4u;
++        r->reloc_off = (uint8_t)reloc_off;
++        r->len = (uint8_t)len;
++        r->sym = sym;
++        r->addend = addend;
++        r->type = (uint16_t)type;
++        cc->compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
++        uint64_t* const mp = cc->mp;
++        if (len <= 7u)
++        {
++            const uint32_t hdr24 = (uint32_t)r->bytes[0] | ((uint32_t)r->bytes[1] << 8) | ((uint32_t)r->bytes[2] << 16);
++            *mp = (uint64_t)(hdr24 | (len << 24) | ((uint32_t)TAPE_MOP_RELOC_FAST << 28)) | ((uint64_t)ridx << 32);
++        }
++        else
++        {
++            *mp = ((uint64_t)TAPE_MOP_RELOC_RARE << 28) | ((uint64_t)ridx << 32);
++        }
++        cc->mp = mp + 1;
++    }
++    else
++    {
++        tape_cc_bail(cc, "the relocation table is full");
++        tape_x_raw_zero(cc, 5u);
++    }
++}
++
++static inline void tape_x_call_sym(TapeCC* cc, uint32_t opcode, uint32_t sym, bool force_plt32)
++{
+     if (cc->dead == 0)
+     {
+-        tape_object_reloc(cc->compiled, TAPE_SECTION_TEXT, (uint64_t)(p + 1 - cc->text), sym, addend, type);
++        cc->compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
++        uint64_t* const mp = cc->mp;
++        *mp = (uint64_t)((opcode & 0xffu) | (5u << 24) | ((uint32_t)force_plt32 << 27) | ((uint32_t)TAPE_MOP_CALL << 28)) | ((uint64_t)sym << 32);
++        cc->mp = mp + 1;
++    }
++    else
++    {
++        tape_x_raw_zero(cc, 5u);
++    }
++}
++
++static __attribute__((noinline)) void tape_x_reloc_call(TapeCC* cc, uint32_t opcode, uint32_t sym, int64_t addend)
++{
++    if (cc->dead != 0)
++    {
++        tape_x_raw_zero(cc, 5u);
+     }
+-    else if (cc->hinted != 0)
++    else if (cc->mop_reloc_count < BUSTER_TAPE_MOP_RELOCS_MAX)
+     {
+-        // A hint's operand, whose code isn't kept (#4207): a link's unit keeps the symbol the full pipeline refers to.
+-        tape_cc_keep_symbol(cc, sym);
++        const uint32_t ridx = cc->mop_reloc_count;
++        cc->mop_reloc_count = ridx + 1u;
++        TapeMopReloc* const r = cc->mop_relocs + ridx;
++        memset(r->bytes, 0, sizeof(r->bytes));
++        r->bytes[0] = (uint8_t)opcode;
++        r->reloc_off = 1u;
++        r->len = 5u;
++        r->sym = sym;
++        r->addend = addend;
++        r->type = (uint16_t)R_X86_64_PLT32;
++        cc->compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
++        uint64_t* const mp = cc->mp;
++        *mp = (uint64_t)((opcode & 0xffu) | (5u << 24) | ((uint32_t)TAPE_MOP_RELOC_FAST << 28)) | ((uint64_t)ridx << 32);
++        cc->mp = mp + 1;
++    }
++    else
++    {
++        tape_cc_bail(cc, "the relocation table is full");
++        tape_x_raw_zero(cc, 5u);
+     }
+-    cc->cp = p + 5;
+ }
+ 
+ // op reg, m: m is LOCAL, IND or GLOBAL. `tail` counts the instruction's bytes after the operand (an immediate's),
+@@ -1481,13 +1693,14 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
+ {
+     if (m->kind == TAPE_VALUE_LOCAL || m->kind == TAPE_VALUE_IND)
+     {
++        uint8_t buf[16] = { 0 };
+         if (m->index == 0)
+         {
+             const uint32_t base = m->reg;
+             const int32_t disp = m->disp;
+             const uint32_t direct = BUSTER_TAPE_X_HOME(m);
+             BUSTER_TAPE_HOME_MISUSE(cc, base, direct);
+-            uint8_t* p = tape_x_head(cc->cp, op, reg, 0, base);
++            uint8_t* p = tape_x_head(buf, op, reg, 0, base);
+             const uint32_t sib = (uint32_t)((base & 7u) == 4u) & (direct ^ 1u);
+             const bool none = disp == 0 && (base & 7u) != 5u;
+             const bool small = disp == (int32_t)(int8_t)disp;
+@@ -1496,7 +1709,8 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
+             p[1] = 0x24;
+             p += 1 + sib;
+             memcpy(p, &disp, 4);
+-            cc->cp = p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u));
++            const uint32_t len = (uint32_t)((p + ((none ? 0u : (small ? 1u : 4u)) & (direct - 1u))) - buf);
++            tape_x_raw_buf(cc, buf, len);
+         }
+         else
+         {
+@@ -1504,14 +1718,15 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
+             const uint32_t scale = (m->index >> 4) & 3u;
+             const uint32_t base = m->reg;
+             const int32_t disp = m->disp;
+-            uint8_t* p = tape_x_head(cc->cp, op, reg, index, base);
++            uint8_t* p = tape_x_head(buf, op, reg, index, base);
+             const bool none = disp == 0 && (base & 7u) != 5u;
+             const bool small = disp == (int32_t)(int8_t)disp;
+             const uint32_t mod = none ? 0u : (small ? 1u : 2u);
+             p[0] = (uint8_t)((mod << 6) | ((reg & 7u) << 3) | 4u);
+             p[1] = (uint8_t)((scale << 6) | ((index & 7u) << 3) | (base & 7u));
+             memcpy(p + 2, &disp, 4);
+-            cc->cp = p + 2 + (none ? 0 : (small ? 1 : 4));
++            const uint32_t len = (uint32_t)((p + 2 + (none ? 0 : (small ? 1 : 4))) - buf);
++            tape_x_raw_buf(cc, buf, len);
+         }
+     }
+     else
+@@ -1522,11 +1737,6 @@ static __attribute__((noinline)) void tape_x_rm_other(TapeCC* cc, uint32_t op, u
+ 
+ static inline void tape_x_rm(TapeCC* cc, uint32_t op, uint32_t reg, const TapeValue* m, uint32_t tail)
+ {
+-    // A local is the object at [rbp + disp] and carries rbp as its register, so it and an object through a
+-    // pointer are one case here. Everything that sends an operand the other way is gathered into one word and
+-    // tested once: which kind an operand is, and whether its base is rsp or r12, follow no pattern a jump for each
+-    // could learn (five jumps here were 20 K of a compile's mispredicted branches).
+-    // A home's register is its object: r12's needs no SIB byte then (#3820).
+     const uint32_t kind_other = ((((1u << TAPE_VALUE_LOCAL) | (1u << TAPE_VALUE_IND)) >> m->kind) & 1u) ^ 1u;
+     const uint32_t home = BUSTER_TAPE_X_HOME(m);
+     const uint32_t base_other = (((((uint32_t)m->reg & 7u) ^ 4u) - 1u) >> 31) & (home ^ 1u);
+@@ -1543,20 +1753,31 @@ static inline void tape_x_rm(TapeCC* cc, uint32_t op, uint32_t reg, const TapeVa
+ 
+ static inline void tape_x_byte(TapeCC* cc, uint32_t byte)
+ {
+-    cc->cp[0] = (uint8_t)byte;
+-    cc->cp += 1;
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)TAPE_MOP_RAW1 << 28) | ((uint64_t)(byte & 0xffu) << 32);
++    cc->mp = mp + 1;
+ }
+ 
+ static inline void tape_x_imm8(TapeCC* cc, int32_t value)
+ {
+-    cc->cp[0] = (uint8_t)value;
+-    cc->cp += 1;
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)TAPE_MOP_RAW1 << 28) | ((uint64_t)(uint8_t)value << 32);
++    cc->mp = mp + 1;
+ }
+ 
+ static inline void tape_x_imm32(TapeCC* cc, int32_t value)
+ {
+-    memcpy(cc->cp, &value, 4);
+-    cc->cp += 4;
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)TAPE_MOP_RAW4 << 28) | ((uint64_t)(uint32_t)value << 32);
++    cc->mp = mp + 1;
++}
++
++// Emit 1, 2, or 4 immediate bytes as a single TAPE_MOP_RAW{1,2,4}.
++static inline void tape_x_imm_n(TapeCC* cc, int32_t value, uint32_t size)
++{
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)size << 28) | ((uint64_t)(uint32_t)value << 32);
++    cc->mp = mp + 1;
+ }
+ 
+ // mov reg, imm: the shortest of xor, the 32-bit move, the sign-extended one and the 64-bit one. Flags are kept
+@@ -1569,12 +1790,13 @@ static void tape_x_mov_ri(TapeCC* cc, uint32_t reg, int64_t value, bool keep_fla
+     }
+     else if (value == (int64_t)(uint32_t)value)
+     {
+-        uint8_t* const p = cc->cp;
+         const uint32_t high = reg >> 3;
+         uint64_t word = ((uint64_t)(uint32_t)value << 8) | (0xb8u | (reg & 7u));
+         word = high ? (word << 8) | 0x41u : word;
+-        memcpy(p, &word, 8);
+-        cc->cp = p + 5u + high;
++        const uint32_t len = 5u + high;
++        uint64_t* const mp = cc->mp;
++        *mp = (uint64_t)(((uint32_t)(word >> 32) & 0x00ffffffu) | (len << 28)) | (word << 32);
++        cc->mp = mp + 1;
+     }
+     else if (value == (int64_t)(int32_t)value)
+     {
+@@ -1583,11 +1805,11 @@ static void tape_x_mov_ri(TapeCC* cc, uint32_t reg, int64_t value, bool keep_fla
+     }
+     else
+     {
+-        uint8_t* p = cc->cp;
+-        p[0] = (uint8_t)(0x48u | (reg >> 3));
+-        p[1] = (uint8_t)(0xb8u | (reg & 7u));
+-        memcpy(p + 2, &value, 8);
+-        cc->cp = p + 10;
++        uint8_t buf[10];
++        buf[0] = (uint8_t)(0x48u | (reg >> 3));
++        buf[1] = (uint8_t)(0xb8u | (reg & 7u));
++        memcpy(buf + 2, &value, 8);
++        tape_x_raw(cc, buf, 10);
+     }
+ }
+ 
+@@ -1602,13 +1824,18 @@ enum
+     TAPE_ALU_CMP = 7
+ };
+ 
+-// op reg, imm (32 or, with `wide`, 64 bits; the immediate fits 32 signed bits).
++// op reg, imm (32 or, with `wide`, 64 bits; the immediate fits 32 signed bits): always 3..7 bytes, one RAW mop.
+ static inline void tape_x_alu_ri(TapeCC* cc, uint32_t alu, uint32_t reg, int32_t value, bool wide)
+ {
+     const bool small = value == (int32_t)(int8_t)value;
+-    tape_x_rr(cc, (small ? 0x83u : 0x81u) | (wide ? BUSTER_TAPE_X_W : 0u), alu, reg);
+-    memcpy(cc->cp, &value, 4);
+-    cc->cp += small ? 1 : 4;
++    const uint32_t rex = 0x40u | (wide ? 8u : 0u) | (reg >> 3);
++    const uint32_t need = (uint32_t)(rex != 0x40u);
++    uint64_t word = (uint64_t)(small ? 0x83u : 0x81u) | ((uint64_t)(0xc0u | (alu << 3) | (reg & 7u)) << 8) | ((uint64_t)(uint32_t)value << 16);
++    word = need ? (word << 8) | rex : word;
++    const uint32_t len = (small ? 3u : 6u) + need;
++    uint64_t* const mp = cc->mp;
++    *mp = (uint64_t)(((uint32_t)(word >> 32) & 0x00ffffffu) | (len << 28)) | (word << 32);
++    cc->mp = mp + 1;
+ }
+ 
+ // op m, imm for an operand of `size` bytes.
+@@ -1618,8 +1845,7 @@ static inline void tape_x_alu_mi(TapeCC* cc, uint32_t alu, const TapeValue* m, i
+     const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
+     const uint32_t tail = size == 1u || small ? 1u : (size == 2u ? 2u : 4u);
+     tape_x_rm(cc, (size == 1u ? 0x80u : (small ? 0x83u : 0x81u)) | width, alu, m, tail);
+-    memcpy(cc->cp, &value, 4);
+-    cc->cp += tail;
++    tape_x_imm_n(cc, value, tail);
+ }
+ 
+ // mov m, imm for an operand of `size` bytes (the immediate fits 32 signed bits).
+@@ -1628,8 +1854,7 @@ static inline void tape_x_mov_mi(TapeCC* cc, const TapeValue* m, int32_t value,
+     const uint32_t width = size == 8u ? BUSTER_TAPE_X_W : (size == 2u ? BUSTER_TAPE_X_66 : 0u);
+     const uint32_t tail = size == 1u ? 1u : (size == 2u ? 2u : 4u);
+     tape_x_rm(cc, (size == 1u ? 0xc6u : 0xc7u) | width, 0, m, tail);
+-    memcpy(cc->cp, &value, 4);
+-    cc->cp += tail;
++    tape_x_imm_n(cc, value, tail);
+ }
+ 
+ // The load of a class from memory into a general register, and its store.
+@@ -1664,37 +1889,41 @@ static const uint16_t tape_x_store_ops[TAPE_CLASS_COUNT] = {
+ };
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+-// Jumps. A forward jump's rel32 field holds the offset of the chain's next one until its target is known.
++// Jumps. A forward jump's upper 32 bits hold the 1-based mop index of the chain's next jump until patched with its
++// target mop index; 0 marks end of chain.
+ 
+ static inline uint32_t tape_cc_jump(TapeCC* cc, uint32_t chain)
+ {
+-    uint8_t* const p = cc->cp;
+-    const uint64_t word = ((uint64_t)chain << 8) | 0xe9u;
+-    memcpy(p, &word, 8);
+-    cc->cp = p + 5;
+-    return (uint32_t)(p + 1 - cc->text);
++    uint64_t* const mp = cc->mp;
++    const uint32_t idx = (uint32_t)(mp - cc->mop_base);
++    *mp = (uint64_t)(0xe9u | (5u << 24) | ((uint32_t)TAPE_MOP_PATCH << 28)) | ((uint64_t)chain << 32);
++    cc->mp = mp + 1;
++    return idx;
+ }
+ 
+ static inline uint32_t tape_cc_jump_if(TapeCC* cc, uint32_t condition, uint32_t chain)
+ {
+-    uint8_t* const p = cc->cp;
+-    const uint64_t word = ((uint64_t)chain << 16) | ((0x80u | condition) << 8) | 0x0fu;
+-    memcpy(p, &word, 8);
+-    cc->cp = p + 6;
+-    return (uint32_t)(p + 2 - cc->text);
++    uint64_t* const mp = cc->mp;
++    const uint32_t idx = (uint32_t)(mp - cc->mop_base);
++    const uint32_t lo = 0x0fu | ((0x80u | condition) << 8) | (6u << 24) | ((uint32_t)TAPE_MOP_PATCH << 28);
++    *mp = (uint64_t)lo | ((uint64_t)chain << 32);
++    cc->mp = mp + 1;
++    return idx;
+ }
+ 
+ static inline void tape_cc_patch_chain(TapeCC* cc, uint32_t chain, uint32_t target)
+ {
+-    uint8_t* const text = cc->text;
+-    uint32_t at = chain;
+-    while (at != 0)
++    if (__builtin_expect(cc->bail == NULL, 1))
+     {
+-        uint32_t next;
+-        memcpy(&next, text + at, 4);
+-        const int32_t rel = (int32_t)(target - (at + 4u));
+-        memcpy(text + at, &rel, 4);
+-        at = next;
++        uint64_t* const base = cc->mop_base;
++        uint32_t at = chain;
++        while (at != 0)
++        {
++            const uint64_t m = base[at];
++            const uint32_t next = (uint32_t)(m >> 32);
++            base[at] = (m & UINT64_C(0xffffffff)) | ((uint64_t)target << 32);
++            at = next;
++        }
+     }
+ }
+ 
+@@ -1705,99 +1934,576 @@ static inline uint32_t tape_cc_join_chains(TapeCC* cc, uint32_t first, uint32_t
+     if (second != 0)
+     {
+         result = second;
+-        if (first != 0)
++        if (first != 0 && __builtin_expect(cc->bail == NULL, 1))
+         {
+-            uint8_t* const text = cc->text;
++            uint64_t* const base = cc->mop_base;
+             uint32_t at = second;
+-            uint32_t next;
+-            memcpy(&next, text + at, 4);
++            uint32_t next = (uint32_t)(base[at] >> 32);
+             while (next != 0)
+             {
+                 at = next;
+-                memcpy(&next, text + at, 4);
++                next = (uint32_t)(base[at] >> 32);
+             }
+-            memcpy(text + at, &first, 4);
++            base[at] = (base[at] & UINT64_C(0xffffffff)) | ((uint64_t)first << 32);
+         }
+     }
+     return result;
+ }
+ 
+-// A label's address into `reg` (`&&name`, GNU): lea reg, [rip + rel32], the field a link of the label's chain until
+-// its place is known.
++// A label's address into `reg` (`&&name`, GNU): lea reg, [rip + rel32], threaded into label->fixups until defined.
+ static inline void tape_cc_label_address(TapeCC* cc, uint32_t reg, TapeLabel* label)
+ {
+-    uint8_t* const p = cc->cp;
+-    p[0] = (uint8_t)(0x48u | ((reg & 8u) >> 1));
+-    p[1] = 0x8d;
+-    p[2] = (uint8_t)(0x05u | ((reg & 7u) << 3));
+-    const uint32_t at = (uint32_t)(p + 3 - cc->text);
+-    if (label->offset != 0)
+-    {
+-        const int32_t rel = (int32_t)(label->offset - (at + 4u));
+-        memcpy(p + 3, &rel, 4);
+-    }
+-    else
++    uint64_t* const mp = cc->mp;
++    const uint32_t idx = (uint32_t)(mp - cc->mop_base);
++    const uint32_t hdr = (0x48u | ((reg & 8u) >> 1)) | (0x8du << 8) | ((0x05u | ((reg & 7u) << 3)) << 16);
++    uint32_t hi = 0;
++    if (cc->dead == 0)
+     {
+-        memcpy(p + 3, &label->fixups, 4);
+-        label->fixups = at;
++        if (label->offset != 0)
++        {
++            hi = label->offset;
++        }
++        else
++        {
++            hi = label->fixups;
++            label->fixups = idx;
++        }
+     }
+-    cc->cp = p + 7;
++    *mp = (uint64_t)(hdr | (7u << 24) | ((uint32_t)TAPE_MOP_PATCH << 28)) | ((uint64_t)hi << 32);
++    cc->mp = mp + 1;
+ }
+ 
+-// An indirect jump (`goto *expression`, GNU): jmp reg. Under -fcf-protection=branch (#4251) its targets, the labels
+-// whose addresses are taken, would each need an endbr64, which the path doesn't place: the unit leaves.
++// An indirect jump (`goto *expression`, GNU): jmp reg.
+ static inline void tape_cc_jump_reg(TapeCC* cc, uint32_t reg)
+ {
+     if (__builtin_expect(cc->cf_branch, 0))
+     {
+         tape_cc_bail(cc, "an indirect goto under -fcf-protection=branch");
+     }
+-    uint8_t* p = cc->cp;
+-    if (reg >= 8u)
++    tape_x_rr(cc, 0xff, 4, reg);
++}
++
++// A jump back to a known mop index: encoded as 2 bytes when within -128 bytes at emission time.
++static inline void tape_cc_jump_back(TapeCC* cc, uint32_t target)
++{
++    uint64_t* const mp = cc->mp;
++    *mp = ((uint64_t)TAPE_MOP_JMP_BACK << 28) | ((uint64_t)target << 32);
++    cc->mp = mp + 1;
++}
++
++static inline void tape_cc_jump_back_if(TapeCC* cc, uint32_t condition, uint32_t target)
++{
++    uint64_t* const mp = cc->mp;
++    *mp = (uint64_t)((condition & 15u) | ((uint32_t)TAPE_MOP_JCC_BACK << 28)) | ((uint64_t)target << 32);
++    cc->mp = mp + 1;
++}
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Whole-function 16-wide AVX-512 x86-64 encoder (#4639).
++
++static inline void tape_x_function_begin(TapeCC* cc)
++{
++    cc->mop_base = cc->mops;
++    cc->mp = cc->mops + 1;
++    cc->mop_reloc_count = 0;
++    cc->mop_switch_count = 0;
++    cc->mop_switch_case_count = 0;
++    cc->mop_asm_fixup_count = 0;
++    cc->in_mops = true;
++    cc->statement_limit = (uintptr_t)cc->mp_limit;
++}
++
++// Exact current .text byte offset of cc->mp, used only on inline-asm cache misses for .align directives.
++static __attribute__((noinline, cold)) uint64_t tape_x_current_byte_offset(TapeCC* cc)
++{
++    uint64_t off = (uint64_t)(cc->cp - cc->text);
++    if (cc->in_mops && cc->dead == 0)
+     {
+-        *p++ = 0x41;
++        const uint64_t* const mops = cc->mops;
++        uint32_t* const mop_offs = cc->mop_offs;
++        const uint32_t cur_idx = (uint32_t)(cc->mp - mops);
++        mop_offs[0] = (uint32_t)off;
++        for (uint32_t k = 1u; k < cur_idx; k += 1u)
++        {
++            mop_offs[k] = (uint32_t)off;
++            const uint64_t m = mops[k];
++            const uint32_t lo = (uint32_t)m;
++            const uint32_t kind = lo >> 28;
++            if (kind == TAPE_MOP_FAST)
++            {
++                const uint32_t reg = (lo >> 14) & 15u;
++                const uint32_t base = (lo >> 18) & 15u;
++                const uint32_t direct = (lo >> 22) & 1u;
++                const int32_t disp = (int32_t)(uint32_t)(m >> 32);
++                const uint32_t rex = 0x40u | ((lo >> 8) & 8u) | ((reg >> 3) << 2) | (base >> 3);
++                const uint32_t need = (uint32_t)(rex != 0x40u || ((lo & BUSTER_TAPE_X_BYTE) != 0 && reg >= 4u) || (direct != 0 && (lo & BUSTER_TAPE_X_BYTE_RM) != 0 && base >= 4u));
++                const uint32_t esc = (lo >> 8) & 1u;
++                const uint32_t none = (uint32_t)(disp == 0 && (base & 7u) != 5u);
++                const uint32_t small = (uint32_t)(disp == (int32_t)(int8_t)disp);
++                const uint32_t disp_len = (direct != 0 || none != 0) ? 0u : (small != 0 ? 1u : 4u);
++                off += 2u + esc + need + disp_len;
++            }
++            else if (kind <= TAPE_MOP_RAW7)
++            {
++                off += kind;
++            }
++            else if (kind <= TAPE_MOP_RELOC_FAST)
++            {
++                off += (lo >> 24) & 7u;
++            }
++            else if (kind == TAPE_MOP_JMP_BACK)
++            {
++                const uint32_t tgt = (uint32_t)(m >> 32);
++                const uint32_t tgt_off = tgt <= k ? mop_offs[tgt] : (uint32_t)off;
++                const int64_t near = (int64_t)tgt_off - ((int64_t)off + 2);
++                off += near >= -128 ? 2u : 5u;
++            }
++            else if (kind == TAPE_MOP_JCC_BACK)
++            {
++                const uint32_t tgt = (uint32_t)(m >> 32);
++                const uint32_t tgt_off = tgt <= k ? mop_offs[tgt] : (uint32_t)off;
++                const int64_t near = (int64_t)tgt_off - ((int64_t)off + 2);
++                off += near >= -128 ? 2u : 6u;
++            }
++            else if (kind == TAPE_MOP_RELOC_RARE)
++            {
++                off += cc->mop_relocs[(uint32_t)(m >> 32)].len;
++            }
++            else
++            {
++                const TapeMopSwitch* const sw = cc->mop_switches + (lo & 0x00ffffffu);
++                off += 16u + sw->notrack + (uint64_t)sw->entries * 4u;
++            }
++        }
+     }
+-    p[0] = 0xff;
+-    p[1] = (uint8_t)(0xe0u | (reg & 7u));
+-    cc->cp = p + 2;
++    return off;
+ }
+ 
+-// A jump back to a known place: two bytes where it is near.
+-static inline void tape_cc_jump_back(TapeCC* cc, uint32_t target)
++static __attribute__((noinline, cold)) uint8_t* tape_x_emit_switch(TapeCC* cc, uint32_t idx, uint32_t sidx, uint8_t* cur)
+ {
+-    const int64_t near = (int64_t)target - ((int64_t)tape_cc_here(cc) + 2);
+-    if (near >= -128)
++    uint8_t* const text = cc->text;
++    const uint32_t* const mop_offs = cc->mop_offs;
++    const TapeMopSwitch* const sw = cc->mop_switches + sidx;
++    const uint32_t notrack = sw->notrack;
++    const uint32_t entries = sw->entries;
++    if (cur + 16u + notrack + (uint64_t)entries * 4u > cc->text_limit + BUSTER_TAPE_TEXT_MARGIN / 2u)
+     {
+-        cc->cp[0] = 0xeb;
+-        cc->cp[1] = (uint8_t)near;
+-        cc->cp += 2;
++        tape_cc_bail(cc, "a switch table past .text's room");
+     }
+     else
+     {
+-        const int32_t rel = (int32_t)(near - 3);
+-        cc->cp[0] = 0xe9;
+-        memcpy(cc->cp + 1, &rel, 4);
+-        cc->cp += 5;
++        cur[0] = 0x48;
++        cur[1] = 0x8d;
++        cur[2] = 0x0d;
++        const int32_t table_rel = 4 + 3 + 2 + (int32_t)notrack;
++        memcpy(cur + 3, &table_rel, 4);
++        cur[7] = 0x48;
++        cur[8] = 0x63;
++        cur[9] = 0x04;
++        cur[10] = 0x81;
++        cur[11] = 0x48;
++        cur[12] = 0x01;
++        cur[13] = 0xc8;
++        cur[14] = 0x3e;
++        cur[14 + notrack] = 0xff;
++        cur[15 + notrack] = 0xe0;
++        cur += 16u + notrack;
++        const uint32_t table = (uint32_t)(cur - text);
++        const uint32_t end = table + entries * 4u;
++        const uint32_t fallback_off = sw->fallback_mop != 0 ? (sw->fallback_mop <= idx ? mop_offs[sw->fallback_mop] : end) : end;
++        const int32_t fallback_rel = (int32_t)(fallback_off - table);
++        const __m512i v_fb = _mm512_set1_epi32(fallback_rel);
++        uint32_t e = 0;
++        for (; e + 16u <= entries; e += 16u)
++        {
++            _mm512_storeu_si512(cur + (uint64_t)e * 4u, v_fb);
++        }
++        if (e < entries)
++        {
++            const __mmask16 k_tail = (__mmask16)((1u << (entries - e)) - 1u);
++            _mm512_mask_storeu_epi32(cur + (uint64_t)e * 4u, k_tail, v_fb);
++        }
++        const TapeMopSwitchCase* const sw_cases = cc->mop_switch_cases + sw->case_first;
++        const uint32_t count = sw->case_count;
++        for (uint32_t k = 0; k < count; k += 1u)
++        {
++            const uint32_t tgt_off = sw_cases[k].target <= idx ? mop_offs[sw_cases[k].target] : end;
++            const int32_t rel = (int32_t)(tgt_off - table);
++            memcpy(cur + (uint64_t)sw_cases[k].delta * 4u, &rel, 4);
++        }
++        cur += (uint64_t)entries * 4u;
+     }
++    return cur;
+ }
+ 
+-static inline void tape_cc_jump_back_if(TapeCC* cc, uint32_t condition, uint32_t target)
++// Emit all symbol relocations and direct call displacements in exact .text offset order after the 16-wide encode sweep.
++static __attribute__((noinline)) void tape_x_emit_syms(TapeCC* cc, const uint32_t* syms, uint32_t sym_count)
+ {
+-    const int64_t near = (int64_t)target - ((int64_t)tape_cc_here(cc) + 2);
+-    if (near >= -128)
++    const uint64_t* const mops = cc->mops;
++    const uint32_t* const mop_offs = cc->mop_offs;
++    const TapeMopReloc* const relocs = cc->mop_relocs;
++    uint8_t* const text = cc->text;
++    TapeCompiled* const compiled = cc->compiled;
++    const bool pic = cc->pic;
++    for (uint32_t k = 0; k < sym_count; k += 1u)
+     {
+-        cc->cp[0] = (uint8_t)(0x70u | condition);
+-        cc->cp[1] = (uint8_t)near;
+-        cc->cp += 2;
++        const uint32_t idx = syms[k];
++        const uint64_t mop = mops[idx];
++        const uint32_t lo = (uint32_t)mop;
++        const uint32_t kind = lo >> 28;
++        const uint32_t off = mop_offs[idx];
++        if (kind == TAPE_MOP_CALL)
++        {
++            const uint32_t sym = (uint32_t)(mop >> 32);
++            const uint32_t at = off + 1u;
++            if ((lo & (1u << 27)) != 0)
++            {
++                tape_object_reloc(compiled, TAPE_SECTION_TEXT, at, sym, -4, R_X86_64_PLT32);
++            }
++            else
++            {
++                const uint32_t flags = compiled->syms[sym].flags;
++                if ((flags & BUSTER_TAPE_SYM_DEFINED) != 0 && ((flags & BUSTER_TAPE_SYM_STATIC) != 0 || !pic))
++                {
++                    const int32_t rel = (int32_t)((int64_t)compiled->syms[sym].value - ((int64_t)at + 4));
++                    memcpy(text + at, &rel, 4);
++                    compiled->syms[sym].flags |= BUSTER_TAPE_SYM_REFERENCED;
++                }
++                else if ((flags & BUSTER_TAPE_SYM_STATIC) != 0)
++                {
++                    tape_object_fixup(compiled, at, sym);
++                }
++                else
++                {
++                    tape_object_reloc(compiled, TAPE_SECTION_TEXT, at, sym, -4, R_X86_64_PLT32);
++                }
++            }
++        }
++        else
++        {
++            const TapeMopReloc* const r = relocs + (uint32_t)(mop >> 32);
++            tape_object_reloc(compiled, TAPE_SECTION_TEXT, (uint64_t)off + r->reloc_off, r->sym, r->addend, r->type);
++        }
++    }
++}
++
++static __attribute__((noinline)) uint32_t tape_x_emit_function(TapeCC* cc)
++{
++    uint32_t result = 0u;
++    if (cc->bail != NULL)
++    {
++        cc->in_mops = false;
++        cc->statement_limit = (uintptr_t)cc->text_limit;
++        cc->home_return_count = 0;
++        cc->guard_site_count = 0;
+     }
+     else
+     {
+-        const int32_t rel = (int32_t)(near - 4);
+-        cc->cp[0] = 0x0f;
+-        cc->cp[1] = (uint8_t)(0x80u | condition);
+-        memcpy(cc->cp + 2, &rel, 4);
+-        cc->cp += 6;
++        uint64_t* const mops = cc->mops;
++        uint32_t* const mop_offs = cc->mop_offs;
++        uint64_t* const words = cc->mop_words;
++        uint32_t* const offs = (uint32_t*)(words + 16u);
++        uint32_t* const patches = cc->mop_patches;
++        uint32_t* const syms = cc->mop_syms;
++        uint8_t* const text = cc->text;
++        uint8_t* const text_limit = cc->text_limit;
++        const uint32_t end_idx = (uint32_t)(cc->mp - mops);
++        uint8_t* cur = cc->cp;
++        const uint32_t base_off = (uint32_t)(cur - text);
++        mop_offs[0] = base_off;
++
++        const __m512i v_zero = _mm512_setzero_si512();
++        _mm512_storeu_si512(mops + end_idx, v_zero);
++        _mm512_storeu_si512(mops + end_idx + 8u, v_zero);
++
++        const __m512i idx_even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
++        const __m512i idx_odd = _mm512_setr_epi32(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31);
++        const __m512i v_iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
++        const __m512i p1 = _mm512_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14);
++        const __m512i p2 = _mm512_setr_epi32(0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
++        const __m512i p4 = _mm512_setr_epi32(0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
++        const __m512i p8 = _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7);
++        const __m512i v_1 = _mm512_set1_epi32(1);
++        const __m512i v_2 = _mm512_set1_epi32(2);
++        const __m512i v_3 = _mm512_set1_epi32(3);
++        const __m512i v_4 = _mm512_set1_epi32(4);
++        const __m512i v_5 = _mm512_set1_epi32(5);
++        const __m512i v_7 = _mm512_set1_epi32(7);
++        const __m512i v_8 = _mm512_set1_epi32(8);
++        const __m512i v_12 = _mm512_set1_epi32(12);
++        const __m512i v_15 = _mm512_set1_epi32(15);
++        const __m512i v_0x0f = _mm512_set1_epi32(0x0f);
++        const __m512i v_0x40 = _mm512_set1_epi32(0x40);
++        const __m512i v_ff = _mm512_set1_epi32(0xff);
++        const __m512i v_00ffffff = _mm512_set1_epi32(0x00ffffff);
++
++        uint32_t patch_count = 0u;
++        uint32_t sym_count = 0u;
++        for (uint32_t i = 1u; i < end_idx;)
++        {
++            if (__builtin_expect(cur > text_limit, 0))
++            {
++                tape_cc_bail(cc, ".text is full");
++                break;
++            }
++            const uint32_t rem = end_idx - i;
++            uint32_t n = rem < 16u ? rem : 16u;
++            __mmask16 k_valid = n == 16u ? (__mmask16)0xffffu : (__mmask16)((1u << n) - 1u);
++
++            const __m512i m0 = _mm512_loadu_si512(mops + i);
++            const __m512i m1 = _mm512_loadu_si512(mops + i + 8u);
++            const __m512i lo = _mm512_permutex2var_epi32(m0, idx_even, m1);
++            const __m512i hi = _mm512_permutex2var_epi32(m0, idx_odd, m1);
++            const __m512i kind = _mm512_srli_epi32(lo, 28);
++
++            const __mmask16 k_rare = _mm512_mask_cmpge_epu32_mask(k_valid, kind, v_12);
++            uint32_t has_rare = 0u;
++            if (__builtin_expect(k_rare != 0, 0))
++            {
++                const uint32_t run = (uint32_t)_tzcnt_u32((uint32_t)k_rare);
++                n = run;
++                k_valid = (__mmask16)((1u << run) - 1u);
++                has_rare = 1u;
++            }
++
++            if (__builtin_expect(n != 0u, 1))
++            {
++                const __mmask16 k_fast = _mm512_cmpeq_epi32_mask(kind, v_zero);
++                const __mmask16 k_ctrl = _mm512_cmpge_epu32_mask(kind, v_8);
++                const __mmask16 k_raw = (__mmask16)(~(uint32_t)(k_fast | k_ctrl));
++
++                const __m512i reg = _mm512_and_epi32(_mm512_srli_epi32(lo, 14), v_15);
++                const __m512i base = _mm512_and_epi32(_mm512_srli_epi32(lo, 18), v_15);
++                const __mmask16 k_dir = _mm512_test_epi32_mask(lo, _mm512_set1_epi32(1 << 22));
++                const __mmask16 k_esc = _mm512_test_epi32_mask(lo, _mm512_set1_epi32(BUSTER_TAPE_X_0F));
++
++                const __m512i rex_w = _mm512_and_epi32(_mm512_srli_epi32(lo, 8), v_8);
++                const __m512i rex_r = _mm512_slli_epi32(_mm512_srli_epi32(reg, 3), 2);
++                const __m512i rex_b = _mm512_srli_epi32(base, 3);
++                const __m512i rex = _mm512_or_epi32(_mm512_or_epi32(v_0x40, rex_w), _mm512_or_epi32(rex_r, rex_b));
++                const __mmask16 k_rex_nz = _mm512_cmpneq_epi32_mask(rex, v_0x40);
++                const __mmask16 k_breg = _mm512_test_epi32_mask(lo, _mm512_set1_epi32(BUSTER_TAPE_X_BYTE)) & _mm512_cmpge_epu32_mask(reg, v_4);
++                const __mmask16 k_brm = k_dir & _mm512_test_epi32_mask(lo, _mm512_set1_epi32(BUSTER_TAPE_X_BYTE_RM)) & _mm512_cmpge_epu32_mask(base, v_4);
++                const __mmask16 k_need = k_rex_nz | k_breg | k_brm;
++
++                const __m512i base7 = _mm512_and_epi32(base, v_7);
++                const __mmask16 k_none = _mm512_cmpeq_epi32_mask(hi, v_zero) & ~_mm512_cmpeq_epi32_mask(base7, v_5);
++                const __m512i hi_sext = _mm512_srai_epi32(_mm512_slli_epi32(hi, 24), 24);
++                const __mmask16 k_small = _mm512_cmpeq_epi32_mask(hi, hi_sext);
++                const __mmask16 k_no_disp = k_dir | k_none;
++
++                const __m512i mod_m = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(v_2, k_small, v_1), k_none, v_zero);
++                const __m512i mod = _mm512_mask_mov_epi32(mod_m, k_dir, v_3);
++                const __m512i disp_len = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(v_4, k_small, v_1), k_no_disp, v_zero);
++
++                const __m512i hdr_len0 = _mm512_mask_add_epi32(v_2, k_esc, v_2, v_1);
++                const __m512i hdr_len = _mm512_mask_add_epi32(hdr_len0, k_need, hdr_len0, v_1);
++                const __m512i fast_len = _mm512_add_epi32(hdr_len, disp_len);
++                const __m512i ctrl_len = _mm512_and_epi32(_mm512_srli_epi32(lo, 24), v_7);
++                const __m512i non_fast_len = _mm512_mask_mov_epi32(kind, k_ctrl, ctrl_len);
++                const __m512i len = _mm512_mask_mov_epi32(non_fast_len, k_fast, fast_len);
++
++                __m512i inc = len;
++                inc = _mm512_add_epi32(inc, _mm512_maskz_permutexvar_epi32(0xfffeu, p1, inc));
++                inc = _mm512_add_epi32(inc, _mm512_maskz_permutexvar_epi32(0xfffcu, p2, inc));
++                inc = _mm512_add_epi32(inc, _mm512_maskz_permutexvar_epi32(0xfff0u, p4, inc));
++                inc = _mm512_add_epi32(inc, _mm512_maskz_permutexvar_epi32(0xff00u, p8, inc));
++                const __m512i s = _mm512_maskz_permutexvar_epi32(0xfffeu, p1, inc);
++
++                const uint32_t cur_off = (uint32_t)(cur - text);
++                _mm512_storeu_si512(mop_offs + i, _mm512_add_epi32(_mm512_set1_epi32((int32_t)cur_off), s));
++
++                const __m512i modrm = _mm512_or_epi32(_mm512_or_epi32(_mm512_slli_epi32(mod, 6), _mm512_slli_epi32(_mm512_and_epi32(reg, v_7), 3)), base7);
++                __m512i hdr = _mm512_or_epi32(_mm512_and_epi32(lo, v_ff), _mm512_slli_epi32(modrm, 8));
++                hdr = _mm512_mask_or_epi32(hdr, k_esc, _mm512_slli_epi32(hdr, 8), v_0x0f);
++                hdr = _mm512_mask_or_epi32(hdr, k_need, _mm512_slli_epi32(hdr, 8), rex);
++                hdr = _mm512_mask_and_epi32(hdr, k_ctrl, lo, v_00ffffff);
++
++                const __m512i hi_eff = _mm512_maskz_mov_epi32(k_fast, hi);
++                const __m512i sh = _mm512_slli_epi32(hdr_len, 3);
++                __m512i w0 = _mm512_or_epi64(
++                    _mm512_cvtepu32_epi64(_mm512_castsi512_si256(hdr)),
++                    _mm512_sllv_epi64(_mm512_cvtepu32_epi64(_mm512_castsi512_si256(hi_eff)), _mm512_cvtepu32_epi64(_mm512_castsi512_si256(sh))));
++                __m512i w1 = _mm512_or_epi64(
++                    _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(hdr, 1)),
++                    _mm512_sllv_epi64(_mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(hi_eff, 1)), _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(sh, 1))));
++                w0 = _mm512_mask_rol_epi64(w0, (__mmask8)k_raw, m0, 32);
++                w1 = _mm512_mask_rol_epi64(w1, (__mmask8)((uint32_t)k_raw >> 8), m1, 32);
++
++                // 64-byte-aligned L1D stores to cc->mop_words guarantee zero-penalty STLF on Zen 5 without stack realignment.
++                _mm512_store_si512(words, w0);
++                _mm512_store_si512(words + 8u, w1);
++                _mm512_store_si512(offs, s);
++                offs[16] = (uint32_t)_mm_extract_epi32(_mm512_extracti32x4_epi32(inc, 3), 3);
++
++                // Branchless capture of forward patches (kind == 8) and call/reloc sites (kind == 9, 10),
++                // scheduled ahead of the scalar scatter to overlap the ZMM->GPR store-forwarding latency.
++                const __mmask16 k_ctrl_valid = k_ctrl & k_valid;
++                const __mmask16 k_patch = _mm512_mask_cmpeq_epi32_mask(k_ctrl_valid, kind, v_8);
++                const __mmask16 k_sym = k_ctrl_valid & ~k_patch;
++                const __m512i v_idx = _mm512_add_epi32(_mm512_set1_epi32((int32_t)i), v_iota);
++                _mm512_storeu_si512(patches + patch_count, _mm512_maskz_compress_epi32(k_patch, v_idx));
++                patch_count += (uint32_t)_mm_popcnt_u32((uint32_t)k_patch);
++                _mm512_storeu_si512(syms + sym_count, _mm512_maskz_compress_epi32(k_sym, v_idx));
++                sym_count += (uint32_t)_mm_popcnt_u32((uint32_t)k_sym);
++
++                // Unconditional 16-word scatter: for k >= n, offs[k] >= offs[n], so bytes in [0, offs[n]) are untouched
++                // and trailing bytes lie safely within BUSTER_TAPE_TEXT_MARGIN until overwritten by the next step.
++                #pragma clang loop unroll(full)
++                for (uint32_t k = 0; k < 16u; k += 1u)
++                {
++                    memcpy(cur + offs[k], words + k, 8);
++                }
++
++                cur += offs[n];
++            }
++
++            if (__builtin_expect(has_rare != 0u, 0))
++            {
++                const uint32_t ridx = i + n;
++                const uint64_t rmop = mops[ridx];
++                const uint32_t rlo = (uint32_t)rmop;
++                const uint32_t rkind = rlo >> 28;
++                const uint32_t rcur_off = (uint32_t)(cur - text);
++                mop_offs[ridx] = rcur_off;
++                if (rkind <= TAPE_MOP_JCC_BACK)
++                {
++                    const uint32_t target_mop = (uint32_t)(rmop >> 32);
++                    const uint32_t tgt_off = target_mop <= ridx ? mop_offs[target_mop] : rcur_off;
++                    const int64_t near = (int64_t)tgt_off - ((int64_t)rcur_off + 2);
++                    if (rkind == TAPE_MOP_JMP_BACK)
++                    {
++                        if (near >= -128)
++                        {
++                            cur[0] = 0xeb;
++                            cur[1] = (uint8_t)near;
++                            cur += 2;
++                        }
++                        else
++                        {
++                            const int32_t rel = (int32_t)(near - 3);
++                            cur[0] = 0xe9;
++                            memcpy(cur + 1, &rel, 4);
++                            cur += 5;
++                        }
++                    }
++                    else
++                    {
++                        const uint32_t cond = rlo & 15u;
++                        if (near >= -128)
++                        {
++                            cur[0] = (uint8_t)(0x70u | cond);
++                            cur[1] = (uint8_t)near;
++                            cur += 2;
++                        }
++                        else
++                        {
++                            const int32_t rel = (int32_t)(near - 4);
++                            cur[0] = 0x0f;
++                            cur[1] = (uint8_t)(0x80u | cond);
++                            memcpy(cur + 2, &rel, 4);
++                            cur += 6;
++                        }
++                    }
++                }
++                else if (rkind == TAPE_MOP_RELOC_RARE)
++                {
++                    const TapeMopReloc* const r = cc->mop_relocs + (uint32_t)(rmop >> 32);
++                    memcpy(cur, r->bytes, 16);
++                    syms[sym_count] = ridx;
++                    sym_count += 1u;
++                    cur += r->len;
++                }
++                else
++                {
++                    cur = tape_x_emit_switch(cc, ridx, rlo & 0x00ffffffu, cur);
++                }
++                i = ridx + 1u;
++            }
++            else
++            {
++                i += n;
++            }
++        }
++
++        const uint32_t end_off = (uint32_t)(cur - text);
++        mop_offs[end_idx] = end_off;
++        if (__builtin_expect(cur > text_limit, 0))
++        {
++            tape_cc_bail(cc, ".text is full");
++        }
++
++        // Unified zero-branch forward jump and label-address patch pass: rel32 is always the last 4 bytes of mop idx.
++        #pragma clang loop vectorize(disable) unroll(disable)
++        for (uint32_t p = 0; p < patch_count; p += 1u)
++        {
++            const uint32_t idx = patches[p];
++            const uint32_t target_mop = (uint32_t)(mops[idx] >> 32);
++            const uint32_t insn_end = mop_offs[idx + 1u];
++            const uint32_t tgt_off = target_mop <= end_idx ? mop_offs[target_mop] : insn_end;
++            const int32_t rel = (int32_t)(tgt_off - insn_end);
++            memcpy(text + insn_end - 4u, &rel, 4);
++        }
++
++        if (sym_count != 0u)
++        {
++            tape_x_emit_syms(cc, syms, sym_count);
++        }
++
++        if (__builtin_expect(cc->mop_asm_fixup_count != 0, 0))
++        {
++            const TapeMopAsmFixup* const afs = cc->mop_asm_fixups;
++            const uint32_t af_count = cc->mop_asm_fixup_count;
++            #pragma clang loop vectorize(disable) unroll(disable)
++            for (uint32_t k = 0; k < af_count; k += 1u)
++            {
++                const uint32_t field = mop_offs[afs[k].asm_start_mop] + afs[k].byte_offset;
++                const uint32_t stub = mop_offs[afs[k].stub_mop];
++                const int32_t rel = (int32_t)stub + afs[k].addend - (int32_t)field;
++                memcpy(text + field, &rel, 4);
++            }
++        }
++
++        if (cc->home_return_count <= BUSTER_TAPE_HOME_RETURNS)
++        {
++            const uint32_t hrc = cc->home_return_count;
++            #pragma clang loop vectorize(disable) unroll(disable)
++            for (uint32_t k = 0; k < hrc; k += 1u)
++            {
++                cc->home_returns[k] = mop_offs[cc->home_returns[k]];
++            }
++        }
++
++        if (__builtin_expect(cc->guard_site_count != 0, 0))
++        {
++            const uint32_t gsc = cc->guard_site_count;
++            #pragma clang loop vectorize(disable) unroll(disable)
++            for (uint32_t k = 0; k < gsc; k += 1u)
++            {
++                cc->guard_sites[k] = mop_offs[cc->guard_sites[k]];
++            }
++        }
++
++        if (__builtin_expect(cc->label_count != 0, 0))
++        {
++            TapeLabel* const labels = cc->labels;
++            const uint32_t lcount = cc->label_count;
++            #pragma clang loop vectorize(disable) unroll(disable)
++            for (uint32_t k = 0; k < lcount; k += 1u)
++            {
++                if (labels[k].offset != 0)
++                {
++                    labels[k].offset = mop_offs[labels[k].offset];
++                }
++            }
++        }
++
++        cc->cp = cur;
++        cc->in_mops = false;
++        cc->statement_limit = (uintptr_t)text_limit;
++        result = end_idx;
+     }
++    return result;
+ }
+ 
+ // ---------------------------------------------------------------------------------------------------------------------

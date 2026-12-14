@@ -1,0 +1,606 @@
+From 16921a993002cee0663ec63c9dd1dde3a525dc49 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 06:59:03 +0000
+Subject: [PATCH] Tape: vector literals of zeros or of one name filled whole
+ (#3817)
+
+The intrinsic headers write _mm512_setzero_si512 and _mm512_set1_epi32 as
+compound literals: a list of zeros, or one parameter listed once for each
+element. The path zeroed the literal's object and stored each element
+(_mm512_set1_epi32 was 41 instructions). tape_cc_vector_fill looks at a
+vector literal's list at its `{`: zeros fill the object by VEX's vpxor and
+one store (32 bytes with AVX, 64 with AVX-512F) or the zero stores, and a
+name of the element's type in its slot or a home's register is broadcast
+(vpbroadcastb/w/d/q: VEX from memory at 16 and 32 bytes with AVX2, EVEX at
+64 with AVX-512F and BW for bytes and words, EVEX's general-register form
+with VL, or vmovd/vmovq and VEX's form) and stored. Where the function's
+features have neither, the elements are stored as before. The names are
+read as elements' are (-Wall's uses), and the `}` then ends the literal
+through the operand state's slow path (tape_cc_compound_filled), so the
+expression loop is unchanged.
+
+tests/tape/selfhost/vector-fills.c runs every shape and the lists that
+aren't one name's at x86-64-v4, -v3 and -v2 against clang -O0's values.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLntsqyxSSuNxHgAUWS5
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/tape.md                     |  24 +++
+ src/buster/compiler/c_tape_cc.c           |  33 +++-
+ src/buster/compiler/c_tape_expr.c         |   5 +
+ src/buster/compiler/c_tape_test.c         |   6 +
+ src/buster/compiler/c_tape_test_cases.inc |   6 +
+ src/buster/compiler/c_tape_vector.c       | 129 ++++++++++++++
+ src/buster/compiler/c_tape_x86.c          |   1 +
+ tests/tape/selfhost/vector-fills.c        | 206 ++++++++++++++++++++++
+ tests/tape/vector-fills/windows.c         |  49 +++++
+ 9 files changed, 456 insertions(+), 3 deletions(-)
+ create mode 100644 tests/tape/selfhost/vector-fills.c
+ create mode 100644 tests/tape/vector-fills/windows.c
+
+diff --git a/docs/commands/tape.md b/docs/commands/tape.md
+index 5eb26f0a4..769de2924 100644
+--- a/docs/commands/tape.md
++++ b/docs/commands/tape.md
+@@ -3264,6 +3264,30 @@ an undefined function only there links, as clang's does:
+ `test-tape`'s `tape_test_unreached` compiles `tests/tape/unreached/dropped.c` (the shapes clang drops, after which code
+ a jump reaches runs) and `kept.c` (eight that clang keeps, each its own undefined name).
+ 
++## Vector literals filled whole (#3817)
++
++The intrinsic headers write `_mm512_setzero_si512` as `(__m512i)(__v8di){0, 0, 0, 0, 0, 0, 0, 0}` and
++`_mm512_set1_epi32` as a list of sixteen `__s`; the compiler's own sources call those sets about 5,650 times. A compound
++literal's object was zeroed and then given each element, a store each (`_mm512_set1_epi32` 41 instructions).
++`tape_cc_vector_fill` looks at a vector's list at its `{` first:
++
++- **Zeros**: every listed element a zero constant (`0`, `0LL`, `'\0'`, `0.0f`, `0.0`; fewer than the vector's elements
++  too). At 32 bytes with AVX, and at 64 with AVX-512F, VEX's `vpxor` of a register and one store fill it; otherwise
++  the zero stores as before. Either way no element is stored.
++- **One name**: the same name listed once for each element, an automatic object (in its slot, or a home's register,
++  #3820) of the element's own type, const or not; not volatile, static, global, another type's (whose elements
++  convert) or parenthesized. Its object is broadcast and stored: `vpbroadcastb`, `w`, `d` or `q` from memory with VEX at
++  16 and 32 bytes (AVX2) and EVEX at 64 (AVX-512F, and AVX-512BW for bytes and words); a home's register by EVEX's
++  form of a general register (with AVX-512VL below 64 bytes), or where only AVX2 is there by `vmovd` or `vmovq` and
++  VEX's broadcast of the vector register. Where the function's features have neither, its elements are stored.
++
++The list's names are read as its elements would be (`BUSTER_TAPE_WALL_NAME`: -Wall's uses, `-Wuninitialized`), and its
++`}` is then the operand state's next token: `tape_cc_operand_slow` hands it to `tape_cc_compound_filled`, which ends the
++literal as its elements' end does (its value, a vector clang may know). Any other list (a lane short, two names, a zero
++among names) is the elements' as before. `tests/tape/selfhost/vector-fills.c` runs by the driver at x86-64-v4, -v3 and
++-v2; `tests/tape/vector-fills/windows.c`, one of `test-tape`'s programs, has lists of 64 zeros and of 64 names read
++ahead across the windows' edges (without AVX: zero stores, and the names' elements stored).
++
+ ## Contraction (#4451)
+ 
+ Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index a64e2511a..ab61f54f8 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -6595,19 +6595,46 @@ static __attribute__((noinline, cold)) void tape_cc_compound_open(TapeCC* cc, ui
+         }
+         const int32_t at = base != 0 ? base : tape_cc_block_slot(cc, size, tape_cc_align(cc, object));
+         const TapeValue place = { .type = object, .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = at };
+-        tape_cc_zero(cc, &place, size);
+-        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .track = tape_cc_init_track(cc) };
++        // (A vector's list of zeros, or of one name, fills it whole: tape_cc_vector_fill, #3817.)
++        const uint32_t filled = base == 0 && !declaration && tape_cc_is_vector(cc, object) ? tape_cc_vector_fill(cc, object, &place) : 0u;
++        if (filled == 0)
++        {
++            tape_cc_zero(cc, &place, size);
++        }
++        cc->compounds[cc->compound_count] = (TapeCompound){ .type = object, .base = at, .frame_base = frame_base, .depth = 1, .declaration = (uint8_t)declaration, .filled = (uint8_t)(filled != 0), .track = tape_cc_init_track(cc) };
+         cc->compound_count += 1;
+         tape_cc_init_frame(cc, &cc->compound_frames[frame_base], listed, 0, true, true);
+         cc->pos += 1;
+         tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_LBRACE, .a = cc->compound_count - 1u });
+-        if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
++        if (filled != 0)
++        {
++            tape_cc_vector_fill_names(cc, filled);
++        }
++        else if (tape_cc_compound_elements(cc) != TAPE_EXPR_OPERAND && cc->bail == NULL)
+         {
+             tape_cc_bail(cc, "a compound literal without an expression in it");
+         }
+     }
+ }
+ 
++// `}` where an operand should be: a vector's compound literal tape_cc_vector_fill filled ends there, its value made
++// as its elements' end makes it (tape_cc_compound_elements). Anything else is a syntax error.
++static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_filled(TapeCC* cc)
++{
++    TapeExprState state = TAPE_EXPR_END;
++    const bool filled = cc->compound_count != 0 && cc->otop->kind == TAPE_OP_PAREN && cc->otop->token == TAPE_LBRACE && cc->otop->a == cc->compound_count - 1u &&
++                        cc->compounds[cc->compound_count - 1u].filled != 0;
++    if (filled)
++    {
++        state = tape_cc_compound_elements(cc);
++    }
++    else
++    {
++        tape_cc_bail(cc, "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
++    }
++    return state;
++}
++
+ // An element's expression ended at its `,` (taken) or `}` (the current token): its value is stored where the cursor is,
+ // gone into aggregates down to the scalar it is for (a record's value fills a whole record), and the elements go on.
+ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeCC* cc)
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index b75f96426..d165eefec 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -8294,6 +8294,8 @@ static inline uint32_t tape_cc_typeof_lead_qualified(const TapeCC* cc, uint32_t
+ }
+ static __attribute__((noinline, cold)) TapeExprState tape_cc_typeof_close(TapeCC* cc, uint32_t token);
+ 
++static TapeExprState tape_cc_compound_filled(TapeCC* cc);
++
+ // The operand at the current token, which is none of the loop's own: its value pushed, or its operator. The state after it.
+ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc, uint32_t kind)
+ {
+@@ -8591,6 +8593,9 @@ static __attribute__((noinline)) TapeExprState tape_cc_operand_slow(TapeCC* cc,
+             }
+             break;
+         }
++        case TAPE_RBRACE:
++            state = tape_cc_compound_filled(cc);
++            break;
+         default:
+             tape_cc_bail(cc, kind == TAPE_EOF ? "the unit ends inside an expression" : "an expression the path doesn't read (_Generic, a statement expression, a builtin's keyword) or a syntax error");
+             state = TAPE_EXPR_END;
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index a768026a1..fa075e25c 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -13137,6 +13137,12 @@ static bool tape_test_driver_programs(TapeTestPaths* paths, const char* tape_log
+         { "the same of another seed", "tests/tape/selfhost/bitint-calls.c", -7, INT64_C(-291720592438200845) },
+         { "monitorx and mwaitx in a function whose target has MWAITX, run where the machine has it", "tests/tape/selfhost/mwaitx.c", 1, INT64_C(1386) },
+         { "the same of another seed", "tests/tape/selfhost/mwaitx.c", -7, INT64_C(42) },
++        { "vector compound literals of zeros or of one name filled whole: a zeroed register's store, a broadcast's (#3817)",
++          "tests/tape/selfhost/vector-fills.c", 1, INT64_C(9054455920498528593) },
++        { "the same of another seed", "tests/tape/selfhost/vector-fills.c", -7, INT64_C(-5035564680279750126) },
++        { "the same where AVX2 is the widest: VEX's broadcasts, a home's by vmovd first", "tests/tape/selfhost/vector-fills.c", 1,
++          INT64_C(-2271027177097245031), "-march=x86-64-v3" },
++        { "the same without AVX: every element stored", "tests/tape/selfhost/vector-fills.c", 1, INT64_C(-2271027177097245031), "-march=x86-64-v2" },
+         { "the intrinsic headers' narrowing conversions, a conversion to fewer than 16 bytes widened by a shuffle with its zero",
+           "tests/tape/selfhost/narrowing.c", 1, INT64_C(-336049520587696292) },
+         { "the same of another seed", "tests/tape/selfhost/narrowing.c", -7, INT64_C(5008844954086590894) },
+diff --git a/src/buster/compiler/c_tape_test_cases.inc b/src/buster/compiler/c_tape_test_cases.inc
+index b468961f1..16426f11d 100644
+--- a/src/buster/compiler/c_tape_test_cases.inc
++++ b/src/buster/compiler/c_tape_test_cases.inc
+@@ -8050,3 +8050,9 @@
+         .expected = 45,
+         .source_path = "tests/tape/nested-macros/deep-id.c",
+     },
++    {
++        .name = "vector literals' lists of 64 zeros or names read ahead across the windows' edges, filled or stored by element (#3817)",
++        .argument = 5,
++        .expected = INT64_C(1735568019735171120),
++        .source_path = "tests/tape/vector-fills/windows.c",
++    },
+diff --git a/src/buster/compiler/c_tape_vector.c b/src/buster/compiler/c_tape_vector.c
+index 613685d66..6e6c3314e 100644
+--- a/src/buster/compiler/c_tape_vector.c
++++ b/src/buster/compiler/c_tape_vector.c
+@@ -509,6 +509,135 @@ static void tape_v_ones(TapeCC* cc, uint32_t reg, uint32_t bytes)
+     }
+ }
+ 
++// The function's features hold `needs` (BUSTER_C_TAPE_FEATURE_*): a choice between two forms of code, where
++// tape_cc_target_lacks would leave.
++static bool tape_cc_target_holds(TapeCC* cc, uint32_t needs)
++{
++    if ((cc->function_features & BUSTER_C_TAPE_FEATURE_READ) == 0)
++    {
++        cc->function_features = tape_cc_target_unit(cc);
++    }
++    return (needs & ~cc->function_features) == 0;
++}
++
++// Whether a token is a zero constant: an int's `0`, or a number's whose bits are a zero of its own type (0LL, 0.0f;
++// a long double's spelling is its consumer's).
++static bool tape_cc_token_zero(const TapeCC* cc, uint32_t kind, uint32_t data)
++{
++    const bool number = kind == TAPE_NUMBER && cc->tape->numbers[data].bits == 0 && cc->tape->numbers[data].type <= TAPE_NUMBER_DOUBLE;
++    return (BUSTER_TAPE_KIND_INT(kind) && data == 0) || number;
++}
++
++// A vector's compound literal at its `{` (#3817), as the intrinsic headers write _mm512_setzero_si512 and
++// _mm512_set1_epi32: every element listed `0` (and those not listed zeros), or one name, an automatic object of the
++// element's own type that isn't volatile, listed once for each element. Its object `place` is filled whole: a zeroed
++// register stored (VEX's vpxor, at 32 bytes with AVX, at 64 with AVX-512F; plain zero stores otherwise), or the
++// name's object broadcast from memory and stored (vpbroadcastb/w/d/q, VEX's at 16 and 32 bytes with AVX2, EVEX's at 64
++// with AVX-512F, and AVX-512BW for bytes and words). The offset of its `}` from the `{`, the list read; 0 where the
++// literal is none of these, or the broadcast's features are missing (its elements are stored one by one).
++static __attribute__((noinline, cold)) uint32_t tape_cc_vector_fill(TapeCC* cc, uint32_t type, const TapeValue* place)
++{
++    const uint32_t element = tape_cc_vector_element(cc, type);
++    const uint32_t element_bytes = tape_cc_size(cc, element);
++    const uint32_t bytes = tape_cc_size(cc, type);
++    const uint32_t lanes = element_bytes != 0 ? bytes / element_bytes : 0u;
++    const uint32_t first = tape_cc_peek(cc, 1);
++    const uint32_t name = first == TAPE_IDENT ? cc->data[cc->pos + 1u] : 0u;
++    const bool zeros = tape_cc_token_zero(cc, first, cc->data[cc->pos + 1u]);
++    uint32_t outer;
++    uint32_t start;
++    uint32_t count = 0;
++    uint32_t ahead = 1;
++    uint32_t close = 0;
++    bool reading = (zeros || first == TAPE_IDENT) && lanes != 0 && (bytes == 16u || bytes == 32u || bytes == 64u);
++    BUSTER_TAPE_HOLD_BEGIN(cc, start, outer);
++    while (reading)
++    {
++        // An element, then `,` or `}` (`, }` too).
++        const uint32_t kind = tape_cc_peek(cc, ahead);
++        const uint32_t data = cc->data[cc->pos + ahead];
++        const bool same = zeros ? tape_cc_token_zero(cc, kind, data) : kind == TAPE_IDENT && data == name;
++        const uint32_t after = same ? tape_cc_peek(cc, ahead + 1u) : TAPE_EOF;
++        const uint32_t ending = after == TAPE_COMMA ? tape_cc_peek(cc, ahead + 2u) : after;
++        count += 1;
++        close = ending == TAPE_RBRACE ? ahead + 1u + (uint32_t)(after == TAPE_COMMA) : 0u;
++        reading = same && count < lanes && after == TAPE_COMMA && ending != TAPE_RBRACE;
++        ahead += 2;
++    }
++    BUSTER_TAPE_HOLD_END(cc, start, outer);
++    const TapeValue* const binding = cc->bindings + name;
++    const bool splat = !zeros && close != 0 && count == lanes && binding->kind == TAPE_VALUE_LOCAL && (binding->type & ~BUSTER_TAPE_TYPE_CONST) == element;
++    // (A home's object is its register, #3820: EVEX broadcasts a general register; VEX's take a vector register's.)
++    const bool home = binding->reg != TAPE_RBP;
++    const uint32_t narrow = element_bytes <= 2u ? BUSTER_C_TAPE_FEATURE_AVX512BW : 0u;
++    const bool evex = splat && tape_cc_target_holds(cc, BUSTER_C_TAPE_FEATURE_AVX512F | narrow | (bytes != 64u ? BUSTER_C_TAPE_FEATURE_AVX512VL : 0u)) && (bytes == 64u || home);
++    const bool vex = splat && !evex && bytes != 64u && tape_cc_target_holds(cc, BUSTER_C_TAPE_FEATURE_AVX2);
++    if (zeros && close != 0)
++    {
++        if (bytes != 16u && tape_cc_target_holds(cc, bytes == 64u ? BUSTER_C_TAPE_FEATURE_AVX512F : BUSTER_C_TAPE_FEATURE_AVX))
++        {
++            const uint32_t reg = tape_cc_xmm_alloc(cc);
++            TapeValue to = *place;
++            tape_v_emit(cc, TAPE_V_OP(1, 1, 0, 0xef), TAPE_V_VEX, 16, reg, reg, reg, 0, false, TAPE_V_NO_IMM);
++            tape_v_move(cc, reg, bytes, true, &to);
++            cc->xmm_free |= 1u << reg;
++        }
++        else
++        {
++            tape_cc_zero(cc, place, bytes);
++        }
++    }
++    else if (evex || vex)
++    {
++        // vpbroadcastb, w, d and q (map 0F38, 66): of memory or a vector register 78, 79, 58 and 59 (EVEX's q W1), of
++        // a general register 7A, 7B and 7C (q W1), EVEX's alone. VEX's of a home take the register's bits by vmovd or
++        // vmovq first.
++        static const uint8_t vector_opcodes[9] = { [1] = 0x78, [2] = 0x79, [4] = 0x58, [8] = 0x59 };
++        static const uint8_t general_opcodes[9] = { [1] = 0x7a, [2] = 0x7b, [4] = 0x7c, [8] = 0x7c };
++        const uint32_t quad = (uint32_t)(element_bytes == 8u);
++        const uint32_t reg = tape_cc_xmm_alloc(cc);
++        TapeValue to = *place;
++        if (!home)
++        {
++            const uint32_t encoding = evex ? (uint32_t)TAPE_V_EVEX : (uint32_t)TAPE_V_VEX;
++            tape_v_emit(cc, TAPE_V_OP(2, 1, quad & (uint32_t)evex, vector_opcodes[element_bytes & 15u]), encoding, bytes, reg, 0, TAPE_V_MEMORY | 0x80u | TAPE_RBP, 0, false, TAPE_V_NO_IMM);
++            tape_x_imm32(cc, binding->disp);
++        }
++        else if (evex)
++        {
++            tape_v_emit(cc, TAPE_V_OP(2, 1, quad, general_opcodes[element_bytes & 15u]), TAPE_V_EVEX, bytes, reg, 0, binding->reg, 0, false, TAPE_V_NO_IMM);
++        }
++        else
++        {
++            tape_v_emit(cc, TAPE_V_OP(1, 1, quad, 0x6e), TAPE_V_VEX, 16, reg, 0, binding->reg, 0, false, TAPE_V_NO_IMM);
++            tape_v_emit(cc, TAPE_V_OP(2, 1, 0, vector_opcodes[element_bytes & 15u]), TAPE_V_VEX, bytes, reg, 0, reg, 0, false, TAPE_V_NO_IMM);
++        }
++        tape_v_move(cc, reg, bytes, true, &to);
++        cc->xmm_free |= 1u << reg;
++    }
++    else
++    {
++        close = 0;
++    }
++    return close;
++}
++
++// A literal tape_cc_vector_fill filled: its list's names are read, as its elements' would be (-Wall's counts of
++// uses), its `}` the current token, and its value is made there (tape_cc_compound_filled).
++static __attribute__((noinline, cold)) void tape_cc_vector_fill_names(TapeCC* cc, uint32_t close)
++{
++    const uint32_t brace = cc->pos - 1u;
++    for (uint32_t ahead = 1; ahead < close; ahead += 2)
++    {
++        if (cc->kinds[brace + ahead] == TAPE_IDENT)
++        {
++            BUSTER_TAPE_WALL_NAME(cc, cc->kinds + brace + ahead, cc->data + brace + ahead);
++        }
++    }
++    cc->last = 0;
++    cc->pos = brace + close;
++}
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Operators.
+ 
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 7ae796268..8f59ed7d7 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -275,6 +275,7 @@ struct TapeCompound
+     uint32_t frame_base;       // its first frame
+     uint32_t depth;            // its frames
+     uint8_t declaration;       // a statement expression's declaration's object: its end leaves no value
++    uint8_t filled;            // a vector's filled whole at its `{` (tape_cc_vector_fill): its list read, its `}` next
+     uint32_t entry_effects;    // tape_cc_init_effects where the current element's expression started (TapeCC.init_kept)
+     TapeInitTrack track;
+ };
+diff --git a/tests/tape/selfhost/vector-fills.c b/tests/tape/selfhost/vector-fills.c
+new file mode 100644
+index 000000000..fc8f90159
+--- /dev/null
++++ b/tests/tape/selfhost/vector-fills.c
+@@ -0,0 +1,206 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// #3817: vector compound literals filled whole at their `{`: every element `0` (or fewer listed, 0LL, 0.0f, 0.0, an
++// int's 0 in a floating vector), or one automatic object of the element's type listed once for each element, at 16,
++// 32 and 64 bytes and every element size, as the intrinsic headers' _mm512_setzero_si512 and _mm512_set1_epi32 write
++// them; and the lists that aren't (a lane short, another name, a wider type's object, a volatile one, a static one, a
++// zero among names), whose elements are stored one by one. Each literal is used as a value, an operand, an argument
++// and an object whose address is taken. run's value is clang -O0's at each -march (x86-64-v4's has the headers' sets).
++
++#include <stdint.h>
++#if defined(__AVX512F__) && defined(__AVX512BW__)
++#include <immintrin.h>
++#endif
++
++typedef int8_t v16qi __attribute__((vector_size(16)));
++typedef int16_t v8hi __attribute__((vector_size(16)));
++typedef int32_t v4si __attribute__((vector_size(16)));
++typedef int64_t v2di __attribute__((vector_size(16)));
++typedef float v4sf __attribute__((vector_size(16)));
++typedef double v2df __attribute__((vector_size(16)));
++typedef int8_t v32qi __attribute__((vector_size(32)));
++typedef int16_t v16hi __attribute__((vector_size(32)));
++typedef int32_t v8si __attribute__((vector_size(32)));
++typedef int64_t v4di __attribute__((vector_size(32)));
++typedef float v8sf __attribute__((vector_size(32)));
++typedef double v4df __attribute__((vector_size(32)));
++typedef int8_t v64qi __attribute__((vector_size(64)));
++typedef int16_t v32hi __attribute__((vector_size(64)));
++typedef int32_t v16si __attribute__((vector_size(64)));
++typedef int64_t v8di __attribute__((vector_size(64)));
++typedef float v16sf __attribute__((vector_size(64)));
++typedef double v8df __attribute__((vector_size(64)));
++
++static uint64_t hash = 1469598103934665603u;
++static int32_t global_word = 9;
++
++// The bytes of an object folded into the hash, with the place it was mixed at.
++static void mix(const void* p, uint32_t size, uint32_t place)
++{
++    const uint8_t* bytes = (const uint8_t*)p;
++    for (uint32_t i = 0; i < size; i += 1)
++    {
++        hash = (hash ^ bytes[i]) * 1099511628211u;
++    }
++    hash = (hash ^ place) * 1099511628211u;
++}
++
++static void zeros(void)
++{
++    v16qi a = (v16qi){ 0 };
++    v4si b = (v4si){ 0, 0, 0, 0 };
++    v2di c = (v2di){ 0LL, 0LL };
++    v4sf d = (v4sf){ 0.0f, 0.0f, 0.0f, 0.0f };
++    v8si e = (v8si){ 0, 0, 0, 0, 0, 0, 0, 0 };
++    v4df f = (v4df){ 0.0, 0.0, 0.0, 0.0, };
++    v8sf g = (v8sf){ 0, 0 };
++    v16si h = (v16si){ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
++    v8di i = (v8di){ 0LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL, 0LL };
++    v16sf j = (v16sf){ 0.0f };
++    v8df k = (v8df){ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
++    v64qi l = (v64qi){ '\0', 0 };
++    mix(&a, sizeof(a), 1);
++    mix(&b, sizeof(b), 2);
++    mix(&c, sizeof(c), 3);
++    mix(&d, sizeof(d), 4);
++    mix(&e, sizeof(e), 5);
++    mix(&f, sizeof(f), 6);
++    mix(&g, sizeof(g), 7);
++    mix(&h, sizeof(h), 8);
++    mix(&i, sizeof(i), 9);
++    mix(&j, sizeof(j), 10);
++    mix(&k, sizeof(k), 11);
++    mix(&l, sizeof(l), 12);
++}
++
++static void narrow(int8_t c, int16_t s, int32_t w, int64_t q, float f, double d)
++{
++    const int32_t kept = w * 3;
++    v16qi a = (v16qi){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c };
++    v8hi b = (v8hi){ s, s, s, s, s, s, s, s };
++    v4si e = (v4si){ w, w, w, w, };
++    v2di g = (v2di){ q, q };
++    v4sf h = (v4sf){ f, f, f, f };
++    v2df i = (v2df){ d, d };
++    v4si j = (v4si){ kept, kept, kept, kept };
++    mix(&a, sizeof(a), 20);
++    mix(&b, sizeof(b), 21);
++    mix(&e, sizeof(e), 22);
++    mix(&g, sizeof(g), 23);
++    mix(&h, sizeof(h), 24);
++    mix(&i, sizeof(i), 25);
++    mix(&j, sizeof(j), 26);
++}
++
++static void middle(int8_t c, int16_t s, int32_t w, int64_t q, float f, double d)
++{
++    v32qi a = (v32qi){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c };
++    v16hi b = (v16hi){ s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s };
++    v8si e = (v8si){ w, w, w, w, w, w, w, w };
++    v4di g = (v4di){ q, q, q, q };
++    v8sf h = (v8sf){ f, f, f, f, f, f, f, f };
++    v4df i = (v4df){ d, d, d, d };
++    mix(&a, sizeof(a), 30);
++    mix(&b, sizeof(b), 31);
++    mix(&e, sizeof(e), 32);
++    mix(&g, sizeof(g), 33);
++    mix(&h, sizeof(h), 34);
++    mix(&i, sizeof(i), 35);
++}
++
++static void wide(int8_t c, int16_t s, int32_t w, int64_t q, float f, double d)
++{
++    v64qi a = (v64qi){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c,
++                       c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c };
++    v32hi b = (v32hi){ s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s };
++    v16si e = (v16si){ w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w };
++    v8di g = (v8di){ q, q, q, q, q, q, q, q };
++    v16sf h = (v16sf){ f, f, f, f, f, f, f, f, f, f, f, f, f, f, f, f };
++    v8df i = (v8df){ d, d, d, d, d, d, d, d };
++    mix(&a, sizeof(a), 40);
++    mix(&b, sizeof(b), 41);
++    mix(&e, sizeof(e), 42);
++    mix(&g, sizeof(g), 43);
++    mix(&h, sizeof(h), 44);
++    mix(&i, sizeof(i), 45);
++}
++
++// Lists that aren't one name's, or whose name isn't one an element reads alone: their elements stored one by one.
++static void others(int32_t w, int32_t y, int64_t q)
++{
++    volatile int32_t moving = w + 1;
++    static int32_t kept = 5;
++    v4si a = (v4si){ w, w, w };
++    v4si b = (v4si){ w, y, w, w };
++    v4si c = (v4si){ (int32_t)q, (int32_t)q, (int32_t)q, (int32_t)q };
++    v4si d = (v4si){ moving, moving, moving, moving };
++    v4si e = (v4si){ kept, kept, kept, kept };
++    v4si f = (v4si){ global_word, global_word, global_word, global_word };
++    v4si g = (v4si){ 0, w, 0, 0 };
++    v4si h = (v4si){ w, w, w, (w) };
++    v4si i = (v4si){ 1, 1, 1, 1 };
++    mix(&a, sizeof(a), 50);
++    mix(&b, sizeof(b), 51);
++    mix(&c, sizeof(c), 52);
++    mix(&d, sizeof(d), 53);
++    mix(&e, sizeof(e), 54);
++    mix(&f, sizeof(f), 55);
++    mix(&g, sizeof(g), 56);
++    mix(&h, sizeof(h), 57);
++    mix(&i, sizeof(i), 58);
++}
++
++static int32_t lane_sum(const v4si* v)
++{
++    return (*v)[0] + (*v)[1] + (*v)[2] + (*v)[3];
++}
++
++// A literal as an operand, an argument, and an object written through its address.
++static void uses(int32_t w, int32_t y)
++{
++    int32_t* const p = (int32_t*)&(v4si){ w, w, w, w };
++    p[2] += 7;
++    mix(p, 16, 60);
++    const v4si sum = (v4si){ w, w, w, w } + (v4si){ y, y, y, y } * (v4si){ 0 };
++    mix(&sum, sizeof(sum), 61);
++    const int32_t lanes = lane_sum(&(v4si){ y, y, y, y });
++    mix(&lanes, sizeof(lanes), 62);
++    const int32_t size = (int32_t)sizeof((v8si){ w, w, w, w, w, w, w, w });
++    mix(&size, sizeof(size), 64);
++}
++
++#if defined(__AVX512F__) && defined(__AVX512BW__)
++// The headers' sets, with the operations of the compiler's own sources.
++static void intrinsics(int32_t w, int64_t q, int8_t c, int16_t s)
++{
++    uint8_t out[64];
++    const __m512i a = _mm512_add_epi32(_mm512_set1_epi32(w), _mm512_setzero_si512());
++    const __m512i b = _mm512_xor_si512(_mm512_set1_epi64(q), _mm512_set1_epi8(c));
++    const __m512i d = _mm512_sub_epi16(_mm512_set1_epi16(s), b);
++    _mm512_storeu_si512(out, a);
++    mix(out, 64, 70);
++    _mm512_storeu_si512(out, d);
++    mix(out, 64, 71);
++    const __mmask64 m = _mm512_cmpeq_epi8_mask(_mm512_set1_epi8(c), _mm512_setzero_si512());
++    mix(&m, sizeof(m), 72);
++    _mm256_storeu_si256((__m256i*)out, _mm256_setzero_si256());
++    _mm_storeu_si128((__m128i*)(out + 32), _mm_setzero_si128());
++    mix(out, 48, 73);
++}
++#endif
++
++long run(long x)
++{
++    const int32_t w = (int32_t)(x * 2654435761);
++    const int64_t q = x * INT64_C(-7046029254386353131);
++    zeros();
++    narrow((int8_t)(x * 37), (int16_t)(x * 4099), w, q, (float)x * 1.5f, (double)x / 3.0);
++    middle((int8_t)(x * 41), (int16_t)(x * 4111), w + 1, q + 1, (float)x * -2.25f, (double)x / 7.0);
++    wide((int8_t)(x * 43), (int16_t)(x * 4127), w + 2, q + 2, (float)x * 0.75f, (double)x / 11.0);
++    others(w, w ^ 5, q);
++    uses(w, (int32_t)x);
++#if defined(__AVX512F__) && defined(__AVX512BW__)
++    intrinsics(w, q, (int8_t)x, (int16_t)(x * 3));
++#endif
++    return (long)hash;
++}
+diff --git a/tests/tape/vector-fills/windows.c b/tests/tape/vector-fills/windows.c
+new file mode 100644
+index 000000000..a72a8db65
+--- /dev/null
++++ b/tests/tape/vector-fills/windows.c
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// #3817: vector literals whose lists tape_cc_vector_fill reads ahead, compiled by test-tape at its window sizes, piped
++// and by the -Wall variant, with no -march: lists of 64 zeros and of 64 names (129 tokens, across the windows' edges),
++// a list whose last name is another, and shorter ones. Without AVX the zeros are filled by zero stores and the names'
++// elements stored one by one (tests/tape/selfhost/vector-fills.c has the broadcasts, at x86-64-v4 and -v3). run's value
++// is clang -O0's.
++
++typedef signed char v64qi __attribute__((vector_size(64)));
++typedef int v16si __attribute__((vector_size(64)));
++typedef long long v4di __attribute__((vector_size(32)));
++typedef int v4si __attribute__((vector_size(16)));
++
++static unsigned long long hash = 1469598103934665603u;
++
++static void mix(const void* p, unsigned int size, unsigned int place)
++{
++    const unsigned char* bytes = (const unsigned char*)p;
++    for (unsigned int i = 0; i < size; i += 1)
++    {
++        hash = (hash ^ bytes[i]) * 1099511628211u;
++    }
++    hash = (hash ^ place) * 1099511628211u;
++}
++
++static void lists(signed char c, signed char d, int w)
++{
++    v64qi a = (v64qi){ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++                       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
++    v64qi b = (v64qi){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c,
++                       c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c };
++    v64qi e = (v64qi){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c,
++                       c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, d };
++    v16si f = (v16si){ 0 };
++    v4di g = (v4di){ 0LL, 0LL, 0LL, 0LL, };
++    v4si h = (v4si){ w, w, w, w };
++    mix(&a, sizeof(a), 1);
++    mix(&b, sizeof(b), 2);
++    mix(&e, sizeof(e), 3);
++    mix(&f, sizeof(f), 4);
++    mix(&g, sizeof(g), 5);
++    mix(&h, sizeof(h), 6);
++}
++
++long run(long x)
++{
++    lists((signed char)(x * 43), (signed char)(x * 7), (int)(x * 2654435761));
++    return (long)hash;
++}
+-- 
+2.43.0
+

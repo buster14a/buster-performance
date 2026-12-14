@@ -1,0 +1,1 @@
+void f(inline x);
