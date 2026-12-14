@@ -60,3 +60,19 @@ uploaded build/compiler, about 115 MB, and the compile commands on every run. Af
 and switches twice. At the runners' speed (about 1.8 times this container's on the full build), each switch should
 cost about one minute, so the job should take about 18 minutes of a runner where the three took about 45, and a passing
 run uploads only the campaigns' records. The live merge-queue run is the measurement; buster#4619 records it.
+
+## Live: buster#5078's merge-queue candidate
+
+Run [49297474084](https://github.com/buster14a/buster/actions/runs/49297474084) (2026-12-14, passed, 26.5 minutes in
+all) against the day's earlier candidate [49279099569](https://github.com/buster14a/buster/actions/runs/49279099569);
+every `libFuzzer` job that ran, from the jobs API's start and end times:
+
+| | 49279099569 (before) | 49297474084 (after) |
+| --- | ---: | ---: |
+| fuzz jobs run (draws, collectors, verdict) | 11 | 5 |
+| their runner time | 2,975 s | 873 s |
+| `libfuzzer-*` artifacts | 3: 145.5, 136.0, 135.8 MB | 1: 1.8 MB |
+
+The campaign job, draw 1's candidate 2, took 827 s: the frontend's build 664 s and its fuzzing 24 s; the ELF
+override's build 33 s and fuzzing 2 s; the crash-replay proof's build 31 s and proof 1 s. The other candidates ended
+as redraws in 8 and 18 s.
