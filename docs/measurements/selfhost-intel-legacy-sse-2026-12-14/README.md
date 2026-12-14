@@ -7,7 +7,7 @@ when the Clang-built stage 1 shows no such gap. Measured 2026-12-14 at buster `4
 2.1 GHz, kernel 6.18**, no hardware counters (perf `cpu-clock` sampling only). Not run on the 9700X: the Zen comparison is
 CI's (`ci/stage2-smoke.tsv`). Filed as [buster#5118](https://github.com/buster14a/buster/issues/5118).
 
-## Cause 1, generated code: legacy SSE while ymm/zmm0-15's upper halves are dirty
+## Cause: legacy SSE while ymm/zmm0-15's upper halves are dirty
 
 The tape path (the default C path, `c_tape*`) writes legacy (non-VEX) SSE between AVX-512 instructions, and nothing
 before them clears the upper state. On this CPU **each legacy SSE instruction then costs about 37 ns (~100 cycles)**,
@@ -42,7 +42,7 @@ the iteration doesn't help, because the zmm writes re-dirty the state before the
 It isn't `-march=native`'s feature choice. A stage 2 built with `-march=icelake-server` on this machine is as slow
 (`test-link` 2.16 s, against 2.24 s native). The same code just runs slowly on this microarchitecture.
 
-### What VEX-encoding the two sites recovers
+### What VEX-encoding the two sites recovers (stage 2 built with `-g`)
 
 `experimental-tape-vex-copies.diff` adds a VEX head to the tape's instruction writer (`BUSTER_TAPE_X_VEX`: a C5/C4
 prefix with vvvv unused, L=0) and uses it for those two `movdqu` sites only. It **isn't gated on the target having AVX**,
@@ -62,30 +62,44 @@ test-calling-convention and test-diagnostics (test-lanes prints timing ticks, wh
 | test-lexer | 59.4 s | 58.3 s | 7.0 s |
 | test-baked-tables | 20.3 s | 19.7 s | 0.6 s |
 
-## Cause 2, environment: lexer, baked-tables and diagnostics on Azure's Intel runners (open)
+## Correction: there is no environmental residual; the fix's qualification
 
-The same revision as merge-queue run 49324264206 (`72c4848f`), built here: `test-lexer` takes 70.1 s and
-`test-baked-tables` 20.8 s, against 276.7 s and 72.8 s on that run's 8573C, which is the same model (Emerald Rapids). Yet
-`test-link` agrees (2.42 s here, 1.99 s there). `test-diagnostics` takes 0.36 s here and on the 9V45, but 4.1 s on
-the 8573C and 3.6 s on the 6973P-C. VEX copies don't change lexer or baked-tables here. Their profiles hold no legacy SSE:
-lexer is `tokenize_chunks` (53%), dominated by `vmovdqu64` reloads, and baked-tables is `x86_decode_lanes` and
-`x86_decode_lengths` (72%), behind 64-byte reloads of vectors built by 16 or 64 single-byte stores, which are
-store-forwarding failures. On this CPU those cost only 6 ns over the stores (`harness/forwarding.c`,
-`harness/byte_built_vectors.c`), so they don't explain a 4x gap.
+This record first reported test-lexer, test-baked-tables and test-diagnostics as 3-11x slower on Azure's Intel runners
+than on this VM at the same revision, and so as an open cause beyond the generated code. That was wrong. The stage 2
+binaries above (`harness/stage2.sh`) were built with `build.sh print-compile-flags --config Release`'s default `-g`.
+`selfhost.yml` exports the flags without debug information, and `tools/ci/selfhost.c` refuses `-g`. Run exactly as CI
+runs it (`BUSTER_DEBUG_INFO=0 ./build.sh print-compile-flags --config Release`, `qualification/flags.txt`, then
+`selfhost STAGE1 sources.argv flags.argv DIR 900`), the base stage 2 on this VM reproduces the 8573C runner. The split-lock,
+SSBD and glibc checks of the first version stand as measured, but there was nothing left for them to explain.
 
-Ruled out here:
+Not investigated: why the `-g` build was so much faster on the base's lexer and baked-tables (59 s and 20 s, against
+303 s and 89 s without `-g`), and why VEX copies didn't change them there. `-g` is compiled by a separate tape unit
+(`c_tape_g.c`), and its code evidently passes those functions' vectors through fewer legacy copies.
 
-- **Split-lock or bus-lock traps:** no locked instruction in any function sampled in lexer or baked-tables. This VM
-  doesn't expose `split_lock_detect` anyway.
-- **SSBD:** `harness/ssbd.c` (prctl `PR_SPEC_STORE_BYPASS` disable, then exec) changes nothing. test-link went from 2.17
-  to 2.38 s and baked-tables from 20.7 to 21.2 s.
-- **glibc's SSE2 string variants under a dirty state:** `GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-AVX512F,-AVX512VL,-AVX512BW,-AVX,-ERMS,-FSRM`
-  changes nothing. libc is 0.2-1.7% of the samples.
-- **The revision:** see above.
+The fix ([buster#5118](https://github.com/buster14a/buster/issues/5118)'s pull request) VEX-encodes both 16-byte
+move sites where the function's target has AVX. Both runs PASS, with 45 units, 14 smokes, 5 probes and 10 byte comparisons
+(`qualification/base`, `qualification/fixed`):
 
-What differs from CI is the host. Here it is kernel 6.18 under this VM's hypervisor. The CI runners use the
-`7.0.0-1020-azure` kernel, under Hyper-V. The next step is `perf record` on stage 2's test-lexer on a drawn Azure Intel
-runner.
+| Smoke command | base | fixed | | 8573C runner (base) | 9V45 runner (base) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| test-baked-tables | 89.29 s | 9.41 s | 9.5x | 72.80 s | 7.82 s |
+| test-lexer | 302.63 s | 43.44 s | 7.0x | 276.67 s | 34.73 s |
+| test-x86-encoder | 81.34 s | 17.56 s | 4.6x | 66.46 s | 12.24 s |
+| test-branch-sizing | 82.66 s | 12.29 s | 6.7x | 70.24 s | 7.86 s |
+| test-dataflow | 5.05 s | 0.99 s | 5.1x | 4.27 s | 0.58 s |
+| test-link | 2.42 s | 0.36 s | 6.7x | 1.99 s | 0.26 s |
+| test-types | 3.02 s | 2.85 s | 1.1x | 2.17 s | 1.75 s |
+| test-refinement src | 113.60 s | 22.94 s | 5.0x | 100.50 s | 15.04 s |
+| test-lanes | 4.01 s | 3.60 s | 1.1x | 2.24 s | 2.30 s |
+| test-ir | 0.64 s | 0.62 s | 1.0x | 0.58 s | 0.51 s |
+| test-calling-convention | 1.44 s | 1.22 s | 1.2x | 1.17 s | 1.03 s |
+| test-diagnostics | 4.82 s | 0.28 s | 17.2x | 4.11 s | 0.36 s |
+| test-bindings | 0.58 s | 0.20 s | 2.9x | 0.54 s | 0.13 s |
+| test-x86-semantics | 12.24 s | 3.18 s | 3.8x | 9.77 s | 2.67 s |
+| **Stage 2 smoke** | **703.75 s** | **118.95 s** | **5.9x** | 613.5 s | 87.3 s |
+
+The CI columns are runs 49324264206 and 49315830366, at other revisions (`ci/stage2-smoke.tsv`). The base and fixed runs
+here are at buster `4e46189e`, without and with the fix, each with its own stage 1.
 
 ## CI data
 
@@ -102,5 +116,7 @@ commands that slow down are the ones whose hot code passes vector values through
 - `harness-results.txt`: the microbenchmarks' output.
 - `ab-long-commands.txt`: the A/B's output (exit status, seconds).
 - `experimental-tape-vex-copies.diff`: the experiment, against buster `4e46189e`.
-- `stage2-binaries.sha256`: the stage 2 binaries measured (native, VEX copies, icelake-server, revision `72c4848f`).
+- `qualification/`: `tools/ci/selfhost.c`'s summary and `timings.tsv` for the base and fixed stage 1, and the flags
+  both used.
+- `stage2-binaries.sha256` (built with `-g`; see the correction): the stage 2 binaries measured (native, VEX copies, icelake-server, revision `72c4848f`).
 - `local-cpuinfo.txt`: this VM's CPU.
