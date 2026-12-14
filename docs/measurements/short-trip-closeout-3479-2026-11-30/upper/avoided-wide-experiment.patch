@@ -1,0 +1,52 @@
+diff --git a/src/buster/compiler/tier1_cfg.c b/src/buster/compiler/tier1_cfg.c
+index bec52e1f..4a6947e6 100644
+--- a/src/buster/compiler/tier1_cfg.c
++++ b/src/buster/compiler/tier1_cfg.c
+@@ -196,6 +196,11 @@ struct Tier1CfgInput
+     // in layout spans: a leaf function's callee-saved registers, whose saves cost every call, where a range outside every
+     // loop spills at most once on each path through it.
+     uint32_t looped_general;
++    // Optional (#3479): vector registers that every range of a value of 32 or 64 bytes (its slot_widths') avoids, as one
++    // avoids a sequence's above: ymm0 to ymm15 where its function's vector values may take zmm16 to zmm31. A function whose
++    // code names no ymm or zmm register below 16 leaves the upper state clean and needs no vzeroupper (#2830,
++    // Tier1EmitResult.zero_upper), which a function with a vectorized loop otherwise puts before each of its calls.
++    uint32_t avoided_wide;
+     // Optional (#2611): the dominator tree of this CFG but its first `dominator_shift` blocks (0, or 1 where an entry was
+     // added before the tree's entry, which then dominates every block), block b's node b - dominator_shift, with its idom,
+     // preorder and subtree_end; tier1_cfg_anchors reads it rather than analyzing the CFG. Null analyzes it.
+@@ -3432,7 +3437,8 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+         // piece the builder started.
+         // And every general range avoids the problem's avoided_general registers (#2819).
+         // And a call's unhinted argument avoids the call's other argument registers (#2823).
+-        const bool avoids = input->sequence_count != 0 || input->avoided_general != 0 || argument_hints != 0;
++        const bool wide = input->avoided_wide != 0 && input->slot_widths != 0;
++        const bool avoids = input->sequence_count != 0 || input->avoided_general != 0 || wide || argument_hints != 0;
+         uint32_t* crossed = ready && avoids ? arena_push_array(output, (uint64_t)candidate.intervals.count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
+         if (crossed != 0 && input->sequence_count == 0)
+         {
+@@ -3443,6 +3449,11 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+         {
+             crossed[i] |= pieces.classes[i] == BUSTER_TIER1_ALLOCATE_GPR ? input->avoided_general : 0;
+         }
++        // And every range of a 32- or 64-byte vector value avoids the problem's avoided_wide registers (#3479).
++        for (uint32_t i = 0; ready && wide && i < candidate.intervals.count; i += 1)
++        {
++            crossed[i] |= pieces.classes[i] == BUSTER_TIER1_ALLOCATE_VECTOR && input->slot_widths[pieces.values[i]] >= 32 ? input->avoided_wide : 0;
++        }
+         ready = ready && (argument_hints == 0 || tier1_cfg_argument_avoidance(input, &pieces, argument_hints, candidate.intervals.count, scratch, crossed));
+         candidate.intervals.avoided_registers = crossed;
+         // Only a general range that starts in a loop, a block a backward edge in layout spans, takes a looped_general
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 9e21e2c8..de9acfab 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -1182,6 +1182,9 @@ static Tier1EmitError tier1_emit_cfg_problem(const Tier1SelectPlan* plan, const
+                 floats != 0 ? vector_registers : 0,
+                 masks != 0 ? BUSTER_TIER1_EMIT_MASK_REGISTERS : 0,
+             },
++            // Where vector values may take zmm16 to zmm31, a 32- or 64-byte value's ranges take ymm0 to ymm15 only where
++            // none of those is free (#3479): its code then leaves the upper state clean, and needs no vzeroupper.
++            .avoided_wide = floats != 0 && upper_transport ? 0xffffu : 0,
+             // xmm15, the vector class's scratch (#141), and k0, the opmask class's: it can't be a write mask.
+             .scratch_registers = {
+                 BUSTER_TIER1_SELECT_SCRATCH,

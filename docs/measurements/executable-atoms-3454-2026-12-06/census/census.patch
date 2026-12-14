@@ -1,0 +1,141 @@
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 4e2164328..9ce6ab9e1 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -1022,6 +1022,30 @@ static uint32_t executable_first_priority(const LinkPriorities* priorities, Atom
+     return low > priorities->count ? priorities->count : low;
+ }
+ 
++// CENSUS (#3454, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++static uint64_t executable_census_none[64];
++static uint64_t* executable_census = executable_census_none;
++static void executable_census_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL && executable_census == executable_census_none)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0 && ftruncate(fd, 512) == 0)
++        {
++            void* map = mmap(NULL, 512, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++            if (map != MAP_FAILED)
++            {
++                executable_census = map;
++            }
++        }
++    }
++}
++static void executable_census_add(uint32_t index, uint64_t value)
++{
++    __atomic_fetch_add(&executable_census[index], value, __ATOMIC_RELAXED);
++}
++
+ // The classes whose atoms the layout's vector passes take (executable_atom_block), the same in either kind of
+ // executable: those whose alignment is their atoms' own, or for TEXT a function's at least. EH_FRAME's and the C
+ // runtime's INIT and FINI keep id order, INIT_ARRAY's and FINI_ARRAY's atoms are entries, and a static executable has
+@@ -2301,6 +2325,42 @@ static uint32_t executable_eh_frame(const Link* link, AtomId atom, bool* walked)
+ {
+     const uint32_t vector = executable_eh_frame_fdes(link, atom);
+     *walked = vector == UINT32_MAX;
++    {
++        // CENSUS: atoms and FDEs by route; a walked atom by what keeps the vector path from it.
++        executable_census_open();
++        const uint32_t walk = executable_eh_frame_walk(link, atom, 0, 0, 0);
++        executable_census_add(44, 1);
++        executable_census_add(45, *walked ? 1 : 0);
++        executable_census_add(46, *walked ? 0 : vector);
++        executable_census_add(47, *walked && walk != UINT32_MAX ? walk : 0);
++        if (*walked)
++        {
++            const uint8_t* bytes = link->atoms.bytes[atom];
++            const uint64_t size = link->atoms.size[atom];
++            uint32_t cies = 0;
++            for (uint64_t offset = 0; bytes != 0 && size - offset >= 8;)
++            {
++                const uint32_t length = executable_load32(bytes + offset);
++                if (length == 0 || length > size - offset - 4)
++                {
++                    break;
++                }
++                cies += executable_load32(bytes + offset + 4) == 0 ? 1 : 0;
++                offset += 4 + (uint64_t)length;
++            }
++            uint32_t other_kinds = 0;
++            const FixupId first = link->atoms.fixup_begin[atom];
++            const uint32_t count = link->atoms.fixup_count[atom];
++            for (uint32_t i = 0; i < count; i += 1)
++            {
++                other_kinds += (link->fixups.kind[first + i] & BUSTER_LINK_FIXUP_KIND) != BUSTER_LINK_FIXUP_PC32 ? 1 : 0;
++            }
++            const uint32_t reason = walk == UINT32_MAX ? 52 : count == 0 ? 48 : other_kinds != 0 ? 49 : cies > 1 ? 50 : count != walk ? 53 : 51;
++            executable_census_add(reason, 1);
++            executable_census_add(54, size);
++            executable_census_add(55, count);
++        }
++    }
+     return vector != UINT32_MAX ? vector : executable_eh_frame_walk(link, atom, 0, 0, 0);
+ }
+ 
+@@ -3856,6 +3916,41 @@ static void executable_count(Link* link, ExecutableShared* shared, uint32_t lane
+     {
+         const AtomId block_end = atom_end - block > 16 ? block + 16 : atom_end;
+         const ExecutableAtomBlock taken = shared->positions == NULL ? executable_atom_block(atoms, shared->bound, block, executable_block_lanes(block, atom_end)) : (ExecutableAtomBlock){ 0 };
++        {
++            // CENSUS: the count's blocks and atoms by route; a block the vectors wouldn't take by why, and by its keys
++            // (class and alignment) and its lanes of a class no block takes.
++            executable_census_open();
++            const ExecutableAtomBlock probe = executable_atom_block(atoms, shared->bound, block, executable_block_lanes(block, atom_end));
++            const uint32_t n = block_end - block;
++            executable_census_add(0, 1);
++            executable_census_add(1, n);
++            executable_census_add(2, taken.taken ? 1 : 0);
++            executable_census_add(3, taken.taken ? n : 0);
++            executable_census_add(4, shared->positions != NULL ? 1 : 0);
++            executable_census_add(5, probe.taken ? 1 : 0);
++            if (!probe.taken)
++            {
++                uint64_t keys[4] = { 0 };
++                uint32_t ineligible = 0;
++                uint32_t marked = 0;
++                for (AtomId atom = block; atom < block_end; atom += 1)
++                {
++                    const uint8_t class = class_of[atom];
++                    const uint32_t log2 = executable_alignment_log2(class, alignment_of[atom], size_of[atom], shared->crt);
++                    const uint32_t key = ((uint32_t)class * 16 + (log2 < 15 ? log2 : 15)) & 255;
++                    keys[key / 64] |= 1ull << (key % 64);
++                    ineligible += (BUSTER_EXECUTABLE_BLOCK_CLASSES >> class & 1) == 0 ? 1 : 0;
++                    marked += bound_of != 0 && bound_of[atom] != 0 ? 1 : 0;
++                }
++                const uint32_t distinct = (uint32_t)(__builtin_popcountll(keys[0]) + __builtin_popcountll(keys[1]) + __builtin_popcountll(keys[2]) + __builtin_popcountll(keys[3]));
++                executable_census_add(6, n);
++                executable_census_add(7, ineligible);
++                executable_census_add(8 + (distinct > 16 ? 16 : distinct), 1);
++                executable_census_add(25 + (ineligible > 16 ? 16 : ineligible), 1);
++                executable_census_add(42, marked != 0 ? 1 : 0);
++                executable_census_add(43, ineligible == 0 && marked == 0 && distinct == 1 ? 1 : 0);
++            }
++        }
+         if (taken.taken)
+         {
+             if (taken.bucket != run)
+@@ -4968,6 +5063,8 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
+     const __m512i lane_ids = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
+     if (shared->positions != NULL)
+     {
++        executable_census_open();
++        executable_census_add(60, atom_end - 1);
+         for (AtomId atom = 1; atom < atom_end; atom += 1)
+         {
+             const ExecutablePosition position = shared->positions[atom];
+@@ -4999,6 +5096,11 @@ static void executable_place(Link* link, ExecutableShared* shared, const Executa
+         const __mmask16 lanes = executable_block_lanes(block, atom_end);
+         ExecutableAtomBlock taken = executable_atom_block(atoms, bound_of, block, lanes);
+         taken.taken = taken.taken && (taken.in_file == lanes || taken.in_file == 0);
++        executable_census_open();
++        executable_census_add(56, 1);
++        executable_census_add(57, block_end - block);
++        executable_census_add(58, taken.taken ? 1 : 0);
++        executable_census_add(59, taken.taken ? block_end - block : 0);
+         if (taken.taken)
+         {
+             if (taken.bucket != run)

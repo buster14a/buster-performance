@@ -1,0 +1,191 @@
+diff --git a/src/buster/compiler/foreign.c b/src/buster/compiler/foreign.c
+index ec1b2b1a3..932c09c3e 100644
+--- a/src/buster/compiler/foreign.c
++++ b/src/buster/compiler/foreign.c
+@@ -2213,6 +2213,10 @@ static const uint8_t foreign_lto_pattern_bytes[BUSTER_FOREIGN_LTO_PATTERNS] = {
+     sizeof(".gnu.lto_") - 1,
+     sizeof(".llvm.lto"),
+ };
++static const uint8_t foreign_lto_pattern_masks[BUSTER_FOREIGN_LTO_PATTERNS][BUSTER_IMPORT_PATTERN_BYTES] __attribute__((aligned(32))) = {
++    BUSTER_IMPORT_PATTERN_MASK(sizeof(".gnu.lto_") - 1),
++    BUSTER_IMPORT_PATTERN_MASK(sizeof(".llvm.lto")),
++};
+ 
+ // Whether a section's name is one only an LTO plugin can link.
+ static bool foreign_lto_name(String8 name)
+@@ -2319,15 +2323,6 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
+     const char* table = elf->bytes.pointer + elf->section_offset;
+     const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
+     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+-    __m512i lto_patterns[BUSTER_FOREIGN_LTO_PATTERNS];
+-    __m512i lto_significant[BUSTER_FOREIGN_LTO_PATTERNS];
+-    for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
+-    {
+-        lto_patterns[p] = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)foreign_lto_patterns[p]));
+-        lto_significant[p] = _mm512_broadcast_i32x4(_mm_maskz_set1_epi8((__mmask16)_bzhi_u32(0xffff, foreign_lto_pattern_bytes[p]), (char)0xff));
+-    }
+-    ImportNamePatterns patterns;
+-    import_name_patterns(&patterns);
+     const String8 section_names = elf->section_names;
+     // A name's last byte is its NUL only in a table that ends with one; without it, a name at the end has no NUL to
+     // compare, and the exact path reads the object again.
+@@ -2343,7 +2338,7 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
+         __m512i words[BUSTER_IMPORT_BATCH];
+         for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+         {
+-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
++            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+         }
+         link_transpose_words(rows, words);
+         // The names lie all over the string table, and each one's first read misses the caches: the names of the
+@@ -2359,13 +2354,15 @@ static bool foreign_headers_vector(ForeignObject* object, Arena* arena)
+         __m512i low;
+         __m512i high;
+         import_section_name_rows(section_names, rows, active, &low, &high);
+-        import_store16(name_matches + first, import_name_matches(low, high, &patterns), n);
++        import_store16(name_matches + first, import_name_matches(low, high), n);
+         if (object->lto_section == 0)
+         {
+             uint32_t matches = 0;
+             for (uint32_t p = 0; p < BUSTER_FOREIGN_LTO_PATTERNS; p += 1)
+             {
+-                matches |= import_match_names(low, high, lto_patterns[p], lto_significant[p]);
++                const __m512i pattern = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)foreign_lto_patterns[p]));
++                const __m512i significant = _mm512_broadcast_i32x4(_mm_load_si128((const __m128i*)foreign_lto_pattern_masks[p]));
++                matches |= import_match_names(low, high, pattern, significant);
+             }
+             matches &= active;
+             if (matches != 0)
+diff --git a/src/buster/compiler/import.c b/src/buster/compiler/import.c
+index 0f238cc3b..07ce18d0c 100644
+--- a/src/buster/compiler/import.c
++++ b/src/buster/compiler/import.c
+@@ -592,6 +592,48 @@ static const uint8_t import_section_pattern_bytes[IMPORT_PATTERNS] = {
+     [IMPORT_PATTERN_NOTE] = sizeof(".note") - 1,
+ };
+ 
++// 0xff in each of the first `bytes` of a pattern's 16 bytes: the bytes of a name the vector passes compare with it.
++#define BUSTER_IMPORT_PATTERN_MASK(bytes) \
++    { \
++        (uint8_t)-((bytes) > 0), \
++        (uint8_t)-((bytes) > 1), \
++        (uint8_t)-((bytes) > 2), \
++        (uint8_t)-((bytes) > 3), \
++        (uint8_t)-((bytes) > 4), \
++        (uint8_t)-((bytes) > 5), \
++        (uint8_t)-((bytes) > 6), \
++        (uint8_t)-((bytes) > 7), \
++        (uint8_t)-((bytes) > 8), \
++        (uint8_t)-((bytes) > 9), \
++        (uint8_t)-((bytes) > 10), \
++        (uint8_t)-((bytes) > 11), \
++        (uint8_t)-((bytes) > 12), \
++        (uint8_t)-((bytes) > 13), \
++        (uint8_t)-((bytes) > 14), \
++        (uint8_t)-((bytes) > 15), \
++    }
++
++// import_section_pattern_bytes as masks, which test-import checks. The vector passes read these and the patterns where
++// they compare, and build no copy of them: one built for each object, 2 KB of stores on the stack before its section
++// table is read, cost a link of 4,096 small objects more than the compares did (docs/object-writer-and-linker.md).
++static const uint8_t import_section_pattern_masks[IMPORT_PATTERNS][BUSTER_IMPORT_PATTERN_BYTES] __attribute__((aligned(64))) = {
++    [IMPORT_PATTERN_INIT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".init")),
++    [IMPORT_PATTERN_FINI] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".fini")),
++    [IMPORT_PATTERN_EH_FRAME] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".eh_frame")),
++    [IMPORT_PATTERN_SFRAME] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".sframe")),
++    [IMPORT_PATTERN_DATA_RELRO] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".data.rel.ro")),
++    [IMPORT_PATTERN_DATA_RELRO_DOT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".data.rel.ro.") - 1),
++    [IMPORT_PATTERN_INIT_ARRAY] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".init_array")),
++    [IMPORT_PATTERN_FINI_ARRAY] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".fini_array")),
++    [IMPORT_PATTERN_CTORS] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".ctors")),
++    [IMPORT_PATTERN_CTORS_DOT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".ctors.") - 1),
++    [IMPORT_PATTERN_DTORS] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".dtors")),
++    [IMPORT_PATTERN_DTORS_DOT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".dtors.") - 1),
++    [IMPORT_PATTERN_GNU_STACK] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".note.GNU-stack")),
++    [IMPORT_PATTERN_DOT] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".") - 1),
++    [IMPORT_PATTERN_NOTE] = BUSTER_IMPORT_PATTERN_MASK(sizeof(".note") - 1),
++};
++
+ // A section without an init or fini array's priority.
+ #define BUSTER_IMPORT_NO_PRIORITY UINT32_MAX
+ 
+@@ -1516,23 +1558,6 @@ static uint32_t import_match_names(__m512i low, __m512i high, __m512i pattern, _
+ typedef uint16_t ImportNameMatches;
+ _Static_assert(IMPORT_PATTERNS <= 8 * sizeof(ImportNameMatches), "a bit for each section name pattern");
+ 
+-// The patterns, each in every 128-bit chunk, and the bytes of each that a name must match.
+-typedef struct ImportNamePatterns ImportNamePatterns;
+-struct ImportNamePatterns
+-{
+-    __m512i patterns[IMPORT_PATTERNS];
+-    __m512i significant[IMPORT_PATTERNS];
+-};
+-
+-static void import_name_patterns(ImportNamePatterns* patterns)
+-{
+-    for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+-    {
+-        patterns->patterns[p] = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)import_section_patterns[p]));
+-        patterns->significant[p] = _mm512_broadcast_i32x4(_mm_maskz_set1_epi8((__mmask16)_bzhi_u32(0xffff, import_section_pattern_bytes[p]), (char)0xff));
+-    }
+-}
+-
+ // The first 16 bytes of the names of 8 sections, whose headers are `rows` (sh_name is a row's low 32 bits): names 0 to 3
+ // in `low` and 4 to 7 in `high`, none read past the table, and zeros for a lane that isn't `active` or whose name is
+ // outside the table.
+@@ -1561,12 +1586,14 @@ static void import_section_name_rows(String8 names, const __m512i* rows, uint32_
+ }
+ 
+ // The ImportNameMatches of 8 names (import_section_name_rows), one in each 64-bit lane.
+-static __m512i import_name_matches(__m512i low, __m512i high, const ImportNamePatterns* patterns)
++static __m512i import_name_matches(__m512i low, __m512i high)
+ {
+     __m512i result = _mm512_setzero_si512();
+     for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+     {
+-        const __mmask8 matched = (__mmask8)import_match_names(low, high, patterns->patterns[p], patterns->significant[p]);
++        const __m512i pattern = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)import_section_patterns[p]));
++        const __m512i significant = _mm512_broadcast_i32x4(_mm_load_si128((const __m128i*)import_section_pattern_masks[p]));
++        const __mmask8 matched = (__mmask8)import_match_names(low, high, pattern, significant);
+         result = _mm512_mask_or_epi64(result, matched, result, _mm512_set1_epi64(1ll << p));
+     }
+     return result;
+@@ -1602,11 +1629,6 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
+     const __m512i lane_index = _mm512_set_epi64(7, 6, 5, 4, 3, 2, 1, 0);
+     const __m512i file_bytes = _mm512_set1_epi64((long long)elf->bytes.length);
+     const __m512i file_base = _mm512_set1_epi64((long long)(uintptr_t)elf->bytes.pointer);
+-    ImportNamePatterns patterns;
+-    if (name_matches == 0)
+-    {
+-        import_name_patterns(&patterns);
+-    }
+     // An offset within the names' table starts a name when the table ends with a NUL.
+     bool result = names.length != 0 && names.pointer[names.length - 1] == 0;
+     for (uint32_t first = 0; result && first < count; first += BUSTER_IMPORT_BATCH)
+@@ -1618,7 +1640,7 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
+         __m512i words[BUSTER_IMPORT_BATCH];
+         for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+         {
+-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
++            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+         }
+         link_transpose_words(rows, words);
+         // What the names match: as an earlier pass found it, or from each name's first 16 bytes.
+@@ -1632,7 +1654,7 @@ static bool import_vector_sections(Link* link, const ImportElf* elf, uint32_t un
+             __m512i low;
+             __m512i high;
+             import_section_name_rows(names, rows, active, &low, &high);
+-            name_bits = import_name_matches(low, high, &patterns);
++            name_bits = import_name_matches(low, high);
+         }
+         uint32_t matches[IMPORT_PATTERNS];
+         for (uint32_t p = 0; p < IMPORT_PATTERNS; p += 1)
+@@ -3475,7 +3497,7 @@ static bool import_vector_library_sections(const ImportElf* elf, ImportLibrarySe
+         __m512i words[BUSTER_IMPORT_BATCH];
+         for (uint32_t r = 0; r < BUSTER_IMPORT_BATCH; r += 1)
+         {
+-            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + r) * sizeof(Elf64_Shdr));
++            rows[r] = _mm512_maskz_loadu_epi64(r < n ? 0xff : 0, table + (uint64_t)(first + (r < n ? r : 0)) * sizeof(Elf64_Shdr));
+         }
+         link_transpose_words(rows, words);
+         const __m512i type = _mm512_srli_epi64(words[0], 32);

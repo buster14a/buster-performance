@@ -1,0 +1,12 @@
+#include "g1.h"
+#include "g1.h"
+#include "g2.h"
+#include "g2.h"
+#include "g3.h"
+#include "g3.h"
+#define G4_H
+#include "g4.h"
+#undef G4_H
+#include "g4.h"
+#undef G1_H
+#include "g1.h"

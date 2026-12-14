@@ -1,0 +1,1048 @@
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index bb70577ec..ace395ef2 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -25,6 +25,7 @@
+ #define BUSTER_C_TAPE_CC_C
+ 
+ #include "buster/compiler/c_tape_expr.c"
++#include "buster/compiler/c_tape_shapes.c"
+ 
+ #define BUSTER_TAPE_TYPES_MAX (UINT32_C(1) << 21)
+ #define BUSTER_TAPE_MEMBERS_MAX (UINT32_C(1) << 21)
+@@ -83,11 +84,16 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CDirect
+     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
+     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+     cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+-    bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
++    cc->window_stmts = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
++    cc->stmt_ends = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD) * sizeof(uint32_t));
++    cc->shape_keys = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SHAPE_BUCKETS * BUSTER_TAPE_SHAPE_WAYS * (BUSTER_TAPE_SHAPE_KEY + 1u));
++    cc->shape_ids = cc->shape_keys != NULL ? cc->shape_keys + BUSTER_TAPE_SHAPE_BUCKETS * BUSTER_TAPE_SHAPE_WAYS * BUSTER_TAPE_SHAPE_KEY : NULL;
++    bool ok = cc->window_stmts != NULL && cc->stmt_ends != NULL && cc->shape_keys != NULL && cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
+               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL;
+     if (ok)
+     {
+         cc->tape = tape;
++        tape_cc_shapes_init(cc);
+         tape_cc_window(cc);
+         cc->pos = 0;
+         cc->hold = UINT32_MAX;
+@@ -1954,298 +1960,316 @@ static void tape_cc_function(TapeCC* cc, uint32_t sym, uint32_t type, uint32_t n
+         }
+         const uint32_t kind = tape_cc_peek(cc, 0);
+         bool ended = false;
+-        switch (kind)
++        // One jump: on the statement's shape where the path has code for it, on its first token's kind elsewhere. A
++        // shape's code that leaves its statement to the general way comes round once more, for the kind.
++        uint32_t which = cc->stmts[cc->pos];
++        while (which != BUSTER_TAPE_STMT_DONE)
+         {
+-            case TAPE_LPAREN:
++            const uint32_t now = which;
++            which = BUSTER_TAPE_STMT_DONE;
++            switch (now)
+             {
+-                // `( ( void ) ( N ) ) ;`, what assert expands to under NDEBUG (5,422 statements of sqlite3.c, 6.8% of
+-                // its tokens): the expression compiler would emit nothing for it. Its first eight kinds are one
+-                // 64-bit compare; past the window's end they are the padding's and the general way reads on.
+-                uint64_t shape;
+-                memcpy(&shape, cc->kinds + cc->pos, 8);
+-                if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI)
++                case TAPE_LPAREN:
+                 {
+-                    cc->pos += 9;
++                    // `( ( void ) ( N ) ) ;`, what assert expands to under NDEBUG (5,422 statements of sqlite3.c, 6.8% of
++                    // its tokens): the expression compiler would emit nothing for it. Its first eight kinds are one
++                    // 64-bit compare; past the window's end they are the padding's and the general way reads on.
++                    uint64_t shape;
++                    memcpy(&shape, cc->kinds + cc->pos, 8);
++                    if (shape == BUSTER_TAPE_SHAPE_VOID_CONSTANT && cc->kinds[cc->pos + 8u] == TAPE_SEMI)
++                    {
++                        cc->pos += 9;
++                    }
++                    else
++                    {
++                        tape_cc_expression_statement(cc);
++                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                    }
++                    ended = true;
++                    break;
+                 }
+-                else
++                case TAPE_LBRACE:
++                    (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
++                    cc->scope_depth += 1;
++                    cc->pos += 1;
++                    break;
++                case TAPE_RBRACE:
+                 {
+-                    tape_cc_expression_statement(cc);
+-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                    TapeControl* const control = cc->controls + cc->control_count - 1u;
++                    if (control->kind != TAPE_CONTROL_BLOCK && control->kind != TAPE_CONTROL_FUNCTION)
++                    {
++                        tape_cc_bail(cc, "a } where a statement is expected");
++                    }
++                    else
++                    {
++                        tape_cc_scope_close(cc, control->undo_mark);
++                        cc->locals = (int32_t)control->locals_mark;
++                        cc->scope_depth -= 1;
++                        cc->control_count -= 1;
++                        cc->pos += 1;
++                        running = control->kind != TAPE_CONTROL_FUNCTION;
++                        ended = running;
++                    }
++                    break;
+                 }
+-                ended = true;
+-                break;
+-            }
+-            case TAPE_LBRACE:
+-                (void)tape_cc_control_push(cc, TAPE_CONTROL_BLOCK);
+-                cc->scope_depth += 1;
+-                cc->pos += 1;
+-                break;
+-            case TAPE_RBRACE:
+-            {
+-                TapeControl* const control = cc->controls + cc->control_count - 1u;
+-                if (control->kind != TAPE_CONTROL_BLOCK && control->kind != TAPE_CONTROL_FUNCTION)
++                case TAPE_KW_IF:
+                 {
+-                    tape_cc_bail(cc, "a } where a statement is expected");
++                    cc->pos += 1;
++                    const uint32_t chain = tape_cc_condition(cc);
++                    TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_IF);
++                    control->a = chain;
++                    break;
+                 }
+-                else
++                case TAPE_KW_WHILE:
+                 {
+-                    tape_cc_scope_close(cc, control->undo_mark);
+-                    cc->locals = (int32_t)control->locals_mark;
+-                    cc->scope_depth -= 1;
+-                    cc->control_count -= 1;
+                     cc->pos += 1;
+-                    running = control->kind != TAPE_CONTROL_FUNCTION;
+-                    ended = running;
++                    const uint32_t top = tape_cc_here(cc);
++                    const uint32_t chain = tape_cc_condition(cc);
++                    TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_WHILE);
++                    control->top = top;
++                    control->break_list = chain;
++                    break;
+                 }
+-                break;
+-            }
+-            case TAPE_KW_IF:
+-            {
+-                cc->pos += 1;
+-                const uint32_t chain = tape_cc_condition(cc);
+-                TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_IF);
+-                control->a = chain;
+-                break;
+-            }
+-            case TAPE_KW_WHILE:
+-            {
+-                cc->pos += 1;
+-                const uint32_t top = tape_cc_here(cc);
+-                const uint32_t chain = tape_cc_condition(cc);
+-                TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_WHILE);
+-                control->top = top;
+-                control->break_list = chain;
+-                break;
+-            }
+-            case TAPE_KW_DO:
+-            {
+-                cc->pos += 1;
+-                TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_DO);
+-                control->top = tape_cc_here(cc);
+-                break;
+-            }
+-            case TAPE_KW_FOR:
+-                tape_cc_for_head(cc);
+-                break;
+-            case TAPE_KW_SWITCH:
+-            {
+-                cc->pos += 1;
+-                tape_cc_expect(cc, TAPE_LPAREN, "expected ( after switch");
+-                tape_cc_expr(cc, 0);
+-                TapeValue* const v = cc->vtop;
+-                const uint32_t cls = tape_cc_decay(cc, v);
+-                TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_SWITCH);
+-                if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
++                case TAPE_KW_DO:
+                 {
+-                    tape_cc_bail(cc, "a switch on a value that isn't an integer");
++                    cc->pos += 1;
++                    TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_DO);
++                    control->top = tape_cc_here(cc);
++                    break;
+                 }
+-                else
++                case TAPE_KW_FOR:
++                    tape_cc_for_head(cc);
++                    break;
++                case TAPE_KW_SWITCH:
+                 {
+-                    // The value waits in a slot of the frame for the dispatch after the body.
+-                    const uint32_t promoted = tape_class_promote(cls);
+-                    if (v->kind == TAPE_VALUE_FLAGS)
+-                    {
+-                        tape_cc_flags_to_reg(cc, v);
+-                    }
+-                    cc->locals = (int32_t)(((uint32_t)cc->locals + 8u + 7u) & ~7u);
+-                    if (cc->locals > cc->frame_max)
++                    cc->pos += 1;
++                    tape_cc_expect(cc, TAPE_LPAREN, "expected ( after switch");
++                    tape_cc_expr(cc, 0);
++                    TapeValue* const v = cc->vtop;
++                    const uint32_t cls = tape_cc_decay(cc, v);
++                    TapeControl* const control = tape_cc_control_push(cc, TAPE_CONTROL_SWITCH);
++                    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_INTEGER))
+                     {
+-                        cc->frame_max = cc->locals;
++                        tape_cc_bail(cc, "a switch on a value that isn't an integer");
+                     }
+-                    TapeValue slot = { .type = tape_class_types[promoted], .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = -cc->locals };
+-                    tape_cc_store(cc, &slot, v);
+-                    control->c = (uint32_t)cc->locals | ((uint32_t)tape_class_in(promoted, BUSTER_TAPE_CLASSES_WIDE) << 24);
+-                    if (cc->locals > 0xffffff)
++                    else
+                     {
+-                        tape_cc_bail(cc, "a frame too large for a switch");
++                        // The value waits in a slot of the frame for the dispatch after the body.
++                        const uint32_t promoted = tape_class_promote(cls);
++                        if (v->kind == TAPE_VALUE_FLAGS)
++                        {
++                            tape_cc_flags_to_reg(cc, v);
++                        }
++                        cc->locals = (int32_t)(((uint32_t)cc->locals + 8u + 7u) & ~7u);
++                        if (cc->locals > cc->frame_max)
++                        {
++                            cc->frame_max = cc->locals;
++                        }
++                        TapeValue slot = { .type = tape_class_types[promoted], .kind = TAPE_VALUE_LOCAL, .reg = TAPE_RBP, .disp = -cc->locals };
++                        tape_cc_store(cc, &slot, v);
++                        control->c = (uint32_t)cc->locals | ((uint32_t)tape_class_in(promoted, BUSTER_TAPE_CLASSES_WIDE) << 24);
++                        if (cc->locals > 0xffffff)
++                        {
++                            tape_cc_bail(cc, "a frame too large for a switch");
++                        }
+                     }
++                    cc->vtop -= 1;
++                    tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a switch's value");
++                    control->a = tape_cc_jump(cc, 0);
++                    control->b = cc->case_count;
++                    break;
+                 }
+-                cc->vtop -= 1;
+-                tape_cc_expect(cc, TAPE_RPAREN, "expected ) after a switch's value");
+-                control->a = tape_cc_jump(cc, 0);
+-                control->b = cc->case_count;
+-                break;
+-            }
+-            case TAPE_KW_CASE:
+-            case TAPE_KW_DEFAULT:
+-            {
+-                cc->pos += 1;
+-                TapeControl* control = NULL;
+-                for (uint32_t i = cc->control_count; i != 0 && control == NULL; i -= 1)
++                case TAPE_KW_CASE:
++                case TAPE_KW_DEFAULT:
+                 {
+-                    if (cc->controls[i - 1u].kind == TAPE_CONTROL_SWITCH)
++                    cc->pos += 1;
++                    TapeControl* control = NULL;
++                    for (uint32_t i = cc->control_count; i != 0 && control == NULL; i -= 1)
+                     {
+-                        control = cc->controls + i - 1u;
++                        if (cc->controls[i - 1u].kind == TAPE_CONTROL_SWITCH)
++                        {
++                            control = cc->controls + i - 1u;
++                        }
++                        else if (cc->controls[i - 1u].kind == TAPE_CONTROL_FUNCTION)
++                        {
++                            i = 1;
++                        }
+                     }
+-                    else if (cc->controls[i - 1u].kind == TAPE_CONTROL_FUNCTION)
++                    if (control == NULL)
+                     {
+-                        i = 1;
++                        tape_cc_bail(cc, "a case outside a switch");
+                     }
++                    else if (kind == TAPE_KW_DEFAULT)
++                    {
++                        control->top = tape_cc_here(cc) + 1u;
++                    }
++                    else
++                    {
++                        int64_t value = tape_cc_constant_int(cc);
++                        if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS)
++                        {
++                            tape_cc_bail(cc, "a case range");
++                        }
++                        if ((control->c >> 24) == 0)
++                        {
++                            value = (int32_t)value;
++                        }
++                        if (cc->case_count >= cc->case_capacity)
++                        {
++                            tape_cc_bail(cc, "a function with too many cases for the path");
++                        }
++                        else
++                        {
++                            cc->cases[cc->case_count] = (TapeCase){ .value = value, .offset = tape_cc_here(cc) };
++                            cc->case_count += 1;
++                        }
++                    }
++                    tape_cc_expect(cc, TAPE_COLON, "expected : after a case");
++                    break;
+                 }
+-                if (control == NULL)
+-                {
+-                    tape_cc_bail(cc, "a case outside a switch");
+-                }
+-                else if (kind == TAPE_KW_DEFAULT)
+-                {
+-                    control->top = tape_cc_here(cc) + 1u;
+-                }
+-                else
++                case TAPE_KW_BREAK:
++                case TAPE_KW_CONTINUE:
+                 {
+-                    int64_t value = tape_cc_constant_int(cc);
+-                    if (tape_cc_peek(cc, 0) == TAPE_ELLIPSIS)
++                    cc->pos += 1;
++                    TapeControl* const control = tape_cc_control_find(cc, kind == TAPE_KW_CONTINUE);
++                    if (control == NULL)
+                     {
+-                        tape_cc_bail(cc, "a case range");
++                        tape_cc_bail(cc, "a break or continue outside a loop");
+                     }
+-                    if ((control->c >> 24) == 0)
++                    else if (kind == TAPE_KW_BREAK)
+                     {
+-                        value = (int32_t)value;
++                        control->break_list = tape_cc_jump(cc, control->break_list);
+                     }
+-                    if (cc->case_count >= cc->case_capacity)
++                    else if (control->kind == TAPE_CONTROL_WHILE)
+                     {
+-                        tape_cc_bail(cc, "a function with too many cases for the path");
++                        tape_cc_jump_back(cc, control->top);
+                     }
+                     else
+                     {
+-                        cc->cases[cc->case_count] = (TapeCase){ .value = value, .offset = tape_cc_here(cc) };
+-                        cc->case_count += 1;
++                        control->continue_list = tape_cc_jump(cc, control->continue_list);
+                     }
++                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after break or continue");
++                    ended = true;
++                    break;
+                 }
+-                tape_cc_expect(cc, TAPE_COLON, "expected : after a case");
+-                break;
+-            }
+-            case TAPE_KW_BREAK:
+-            case TAPE_KW_CONTINUE:
+-            {
+-                cc->pos += 1;
+-                TapeControl* const control = tape_cc_control_find(cc, kind == TAPE_KW_CONTINUE);
+-                if (control == NULL)
+-                {
+-                    tape_cc_bail(cc, "a break or continue outside a loop");
+-                }
+-                else if (kind == TAPE_KW_BREAK)
+-                {
+-                    control->break_list = tape_cc_jump(cc, control->break_list);
+-                }
+-                else if (control->kind == TAPE_CONTROL_WHILE)
+-                {
+-                    tape_cc_jump_back(cc, control->top);
+-                }
+-                else
+-                {
+-                    control->continue_list = tape_cc_jump(cc, control->continue_list);
+-                }
+-                tape_cc_expect(cc, TAPE_SEMI, "expected ; after break or continue");
+-                ended = true;
+-                break;
+-            }
+-            case TAPE_KW_RETURN:
+-                tape_cc_return(cc);
+-                ended = true;
+-                break;
+-            case TAPE_KW_GOTO:
+-            {
+-                cc->pos += 1;
+-                if (tape_cc_peek(cc, 0) != TAPE_IDENT)
+-                {
+-                    tape_cc_bail(cc, "a goto without a label's name (a computed goto?)");
+-                }
+-                else
++                case TAPE_KW_RETURN:
++                    tape_cc_return(cc);
++                    ended = true;
++                    break;
++                case TAPE_KW_GOTO:
+                 {
+-                    TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos]);
+                     cc->pos += 1;
+-                    if (label->offset != 0)
++                    if (tape_cc_peek(cc, 0) != TAPE_IDENT)
+                     {
+-                        tape_cc_jump_back(cc, label->offset);
++                        tape_cc_bail(cc, "a goto without a label's name (a computed goto?)");
+                     }
+                     else
+                     {
+-                        label->fixups = tape_cc_jump(cc, label->fixups);
++                        TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos]);
++                        cc->pos += 1;
++                        if (label->offset != 0)
++                        {
++                            tape_cc_jump_back(cc, label->offset);
++                        }
++                        else
++                        {
++                            label->fixups = tape_cc_jump(cc, label->fixups);
++                        }
+                     }
++                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after goto");
++                    ended = true;
++                    break;
+                 }
+-                tape_cc_expect(cc, TAPE_SEMI, "expected ; after goto");
+-                ended = true;
+-                break;
+-            }
+-            case TAPE_SEMI:
+-                cc->pos += 1;
+-                ended = true;
+-                break;
+-            case TAPE_IDENT:
+-                if (tape_cc_peek(cc, 1) == TAPE_COLON)
+-                {
+-                    TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos]);
+-                    if (label->offset != 0)
++                case TAPE_SEMI:
++                    cc->pos += 1;
++                    ended = true;
++                    break;
++                case TAPE_IDENT:
++                    if (tape_cc_peek(cc, 1) == TAPE_COLON)
++                    {
++                        TapeLabel* const label = tape_cc_label(cc, cc->data[cc->pos]);
++                        if (label->offset != 0)
++                        {
++                            tape_cc_bail(cc, "a label defined twice");
++                        }
++                        label->offset = tape_cc_here(cc);
++                        tape_cc_patch_chain(cc, label->fixups, label->offset);
++                        label->fixups = 0;
++                        cc->pos += 2;
++                    }
++                    else if (cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
+                     {
+-                        tape_cc_bail(cc, "a label defined twice");
++                        (void)tape_cc_declaration(cc);
++                        ended = true;
+                     }
+-                    label->offset = tape_cc_here(cc);
+-                    tape_cc_patch_chain(cc, label->fixups, label->offset);
+-                    label->fixups = 0;
+-                    cc->pos += 2;
+-                }
+-                else if (cc->bindings[cc->data[cc->pos]].kind == TAPE_VALUE_TYPEDEF)
++                    else
++                    {
++                        tape_cc_expression_statement(cc);
++                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                        ended = true;
++                    }
++                    break;
++                case TAPE_KW_ATTRIBUTE:
+                 {
+-                    (void)tape_cc_declaration(cc);
++                    // A statement attribute (fallthrough) with its semicolon, or a declaration's.
++                    TapeAttributes attributes = { 0 };
++                    const uint32_t hold = cc->hold;
++                    if (tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN && tape_cc_peek(cc, 3) == TAPE_IDENT &&
++                        (cc->data[cc->pos + 3u] == cc->attribute_ids[14] || cc->data[cc->pos + 3u] == cc->attribute_ids[15]))
++                    {
++                        tape_cc_attributes(cc, &attributes);
++                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after a statement attribute");
++                    }
++                    else
++                    {
++                        (void)tape_cc_declaration(cc);
++                    }
++                    (void)hold;
+                     ended = true;
++                    break;
+                 }
+-                else
+-                {
+-                    tape_cc_expression_statement(cc);
+-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                case TAPE_KW_EXTENSION:
++                    // Before a declaration or an expression: what follows says which.
++                    if (tape_cc_starts_type_at(cc, 1) || (tape_cc_peek(cc, 1) >= TAPE_KW_TYPEDEF && tape_cc_peek(cc, 1) <= TAPE_KW_STATIC_ASSERT))
++                    {
++                        (void)tape_cc_declaration(cc);
++                    }
++                    else
++                    {
++                        tape_cc_expression_statement(cc);
++                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                    }
+                     ended = true;
++                    break;
++                case TAPE_KW_ASM:
++                    tape_cc_bail(cc, "inline assembly");
++                    break;
++                case TAPE_EOF:
++                    tape_cc_bail(cc, "the unit ends inside a function");
++                    break;
++                default:
++                    if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_ALIGNAS) || kind == TAPE_KW_STATIC_ASSERT)
++                    {
++                        (void)tape_cc_declaration(cc);
++                    }
++                    else
++                    {
++                        tape_cc_expression_statement(cc);
++                        tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
++                    }
++                    ended = true;
++                    break;
++#define BUSTER_TAPE_SHAPE_CASE(name, spelling, call) \
++                case BUSTER_TAPE_STMT_SHAPES + TAPE_SHAPE_##name: \
++                { \
++                    const uint32_t taken = call; \
++                    ended = taken == 1u; \
++                    which = taken != 0 ? BUSTER_TAPE_STMT_DONE : kind; \
++                    break; \
+                 }
+-                break;
+-            case TAPE_KW_ATTRIBUTE:
+-            {
+-                // A statement attribute (fallthrough) with its semicolon, or a declaration's.
+-                TapeAttributes attributes = { 0 };
+-                const uint32_t hold = cc->hold;
+-                if (tape_cc_peek(cc, 1) == TAPE_LPAREN && tape_cc_peek(cc, 2) == TAPE_LPAREN && tape_cc_peek(cc, 3) == TAPE_IDENT &&
+-                    (cc->data[cc->pos + 3u] == cc->attribute_ids[14] || cc->data[cc->pos + 3u] == cc->attribute_ids[15]))
+-                {
+-                    tape_cc_attributes(cc, &attributes);
+-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after a statement attribute");
+-                }
+-                else
+-                {
+-                    (void)tape_cc_declaration(cc);
+-                }
+-                (void)hold;
+-                ended = true;
+-                break;
++                BUSTER_TAPE_SHAPE_LIST(BUSTER_TAPE_SHAPE_CASE)
++#undef BUSTER_TAPE_SHAPE_CASE
+             }
+-            case TAPE_KW_EXTENSION:
+-                // Before a declaration or an expression: what follows says which.
+-                if (tape_cc_starts_type_at(cc, 1) || (tape_cc_peek(cc, 1) >= TAPE_KW_TYPEDEF && tape_cc_peek(cc, 1) <= TAPE_KW_STATIC_ASSERT))
+-                {
+-                    (void)tape_cc_declaration(cc);
+-                }
+-                else
+-                {
+-                    tape_cc_expression_statement(cc);
+-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+-                }
+-                ended = true;
+-                break;
+-            case TAPE_KW_ASM:
+-                tape_cc_bail(cc, "inline assembly");
+-                break;
+-            case TAPE_EOF:
+-                tape_cc_bail(cc, "the unit ends inside a function");
+-                break;
+-            default:
+-                if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_ALIGNAS) || kind == TAPE_KW_STATIC_ASSERT)
+-                {
+-                    (void)tape_cc_declaration(cc);
+-                }
+-                else
+-                {
+-                    tape_cc_expression_statement(cc);
+-                    tape_cc_expect(cc, TAPE_SEMI, "expected ; after an expression");
+-                }
+-                ended = true;
+-                break;
+         }
+         if (ended)
+         {
+diff --git a/src/buster/compiler/c_tape_shapes.c b/src/buster/compiler/c_tape_shapes.c
+new file mode 100644
+index 000000000..eee7c4ce1
+--- /dev/null
++++ b/src/buster/compiler/c_tape_shapes.c
+@@ -0,0 +1,410 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++//
++// The tape generator's statement shapes (#3743). Included by c_tape_cc.c, before the statement loop.
++//
++// Layout:
++//   BUSTER_TAPE_SHAPE_LIST                     the shapes: a name, a spelling, the call that compiles one
++//   tape_cc_shapes_init                        the spellings as keys in a table
++//   tape_cc_stmts_of                           a window's statements looked up, at each refill
++//   tape_shape_*                               what compiles a shape's statement
++//
++// The statement loop and the expression loop decide at each token what to do, and a token is news: the three jumps
++// that decide (on a statement's first token, on an operand with its follower, on an operator) took 32% of the
++// compile's mispredicted branches on the 9700X, and neither a history that names the statement nor compare trees made
++// them predictable (docs/tape-path.md, "The generator's round"). What is left is to decide less often. A statement's
++// SHAPE is the kinds of its tokens, to its first `;`, `{` or `}`; sqlite3.c's function bodies are 79,621 such pieces
++// of 10,864 shapes, and the commonest few dozen are a third of the pieces. For those the statement loop jumps once,
++// on the shape, to code that knows every token of the statement: it pushes the operands and calls what the
++// expression loop would have called, in the order it would have, without the jumps between.
++//
++// A shape's code is a second way through the same primitives, not a second code generator: tape_cc_member,
++// tape_cc_assign, tape_cc_binary and the rest emit what they emit. It checks first, before it changes anything, that
++// every name is one the expression loop pushes whole (a constant, a local, a global); where one isn't (a typedef's
++// name, a builtin, a name not declared) it answers 0 and the loop compiles the statement the general way.
++//
++// The lookup costs the statement loop nothing: tape_cc_stmts_of looks every piece of a window up when the window
++// arrives (its `;`, `{` and `}` by a compare and a compress, a piece's kinds as a 16-byte key in a two-way table)
++// and writes the answer beside the token that starts the piece, so the loop's jump still follows one byte's load.
++
++#ifndef BUSTER_C_TAPE_SHAPES_C
++#define BUSTER_C_TAPE_SHAPES_C
++
++#include "buster/compiler/c_tape_expr.c"
++
++// What the statement loop jumps on: a token's kind (all below TAPE_FRONT_FIRST), or a shape.
++#define BUSTER_TAPE_STMT_SHAPES 128u
++#define BUSTER_TAPE_STMT_DONE 255u
++
++// An operand a shape's code pushes: a small constant or a name, the name's members, an operator before it.
++#define BUSTER_TAPE_FORM_INT 0u                                         // n
++#define BUSTER_TAPE_FORM_NAME 1u                                        // i
++#define BUSTER_TAPE_FORM_MEMBERS(count, arrows) (1u | ((count) << 2) | ((arrows) << 4))
++#define BUSTER_TAPE_FORM_ARROW BUSTER_TAPE_FORM_MEMBERS(1u, 1u)         // i -> i
++#define BUSTER_TAPE_FORM_DOT BUSTER_TAPE_FORM_MEMBERS(1u, 0u)           // i . i
++#define BUSTER_TAPE_FORM_ARROW_DOT BUSTER_TAPE_FORM_MEMBERS(2u, 1u)     // i -> i . i
++#define BUSTER_TAPE_FORM_ARROW_ARROW BUSTER_TAPE_FORM_MEMBERS(2u, 3u)   // i -> i -> i
++#define BUSTER_TAPE_FORM_NEGATIVE (BUSTER_TAPE_FORM_INT | (1u << 6))    // - n
++#define BUSTER_TAPE_FORM_DEREF (BUSTER_TAPE_FORM_NAME | (2u << 6))      // * i
++
++// The shapes. A spelling's letters are kinds (tape_shape_letters): `i` a name, `n` a small constant, `>` the arrow,
++// `o` any compound assignment, `p` ++ or --; the rest are themselves. A statement's operator of a class is read from
++// the statement when its code runs.
++#define BUSTER_TAPE_SHAPE_LIST(X) \
++    X(ASSIGN_NAME_INT, "i=n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_INT)) \
++    X(ASSIGN_NAME_NAME, "i=i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_NAME)) \
++    X(ASSIGN_NAME_ARROW, "i=i>i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_ARROW)) \
++    X(ASSIGN_NAME_DOT, "i=i.i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_DOT)) \
++    X(ASSIGN_NAME_ARROW_DOT, "i=i>i.i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_ARROW_DOT)) \
++    X(ASSIGN_NAME_ARROW_ARROW, "i=i>i>i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_ARROW_ARROW)) \
++    X(ASSIGN_NAME_NEGATIVE, "i=-n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_NEGATIVE)) \
++    X(ASSIGN_NAME_DEREF, "i=*i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_DEREF)) \
++    X(ASSIGN_ARROW_INT, "i>i=n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_INT)) \
++    X(ASSIGN_ARROW_NAME, "i>i=i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_NAME)) \
++    X(ASSIGN_ARROW_ARROW, "i>i=i>i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_ARROW)) \
++    X(ASSIGN_ARROW_NEGATIVE, "i>i=-n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_NEGATIVE)) \
++    X(ASSIGN_DOT_INT, "i.i=n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_DOT, BUSTER_TAPE_FORM_INT)) \
++    X(ASSIGN_DOT_NAME, "i.i=i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_DOT, BUSTER_TAPE_FORM_NAME)) \
++    X(ASSIGN_DOT_ARROW, "i.i=i>i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_DOT, BUSTER_TAPE_FORM_ARROW)) \
++    X(ASSIGN_ARROW_DOT_INT, "i>i.i=n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW_DOT, BUSTER_TAPE_FORM_INT)) \
++    X(ASSIGN_ARROW_DOT_NAME, "i>i.i=i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW_DOT, BUSTER_TAPE_FORM_NAME)) \
++    X(ASSIGN_DEREF_INT, "*i=n;", tape_shape_assign(cc, BUSTER_TAPE_FORM_DEREF, BUSTER_TAPE_FORM_INT)) \
++    X(ASSIGN_DEREF_NAME, "*i=i;", tape_shape_assign(cc, BUSTER_TAPE_FORM_DEREF, BUSTER_TAPE_FORM_NAME)) \
++    X(COMPOUND_NAME_INT, "ion;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_INT)) \
++    X(COMPOUND_NAME_NAME, "ioi;", tape_shape_assign(cc, BUSTER_TAPE_FORM_NAME, BUSTER_TAPE_FORM_NAME)) \
++    X(COMPOUND_ARROW_INT, "i>ion;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_INT)) \
++    X(COMPOUND_ARROW_NAME, "i>ioi;", tape_shape_assign(cc, BUSTER_TAPE_FORM_ARROW, BUSTER_TAPE_FORM_NAME)) \
++    X(STEP_NAME, "ip;", tape_shape_step(cc, BUSTER_TAPE_FORM_NAME)) \
++    X(STEP_ARROW, "i>ip;", tape_shape_step(cc, BUSTER_TAPE_FORM_ARROW))
++
++typedef enum TapeShape
++{
++    TAPE_SHAPE_NONE,
++#define BUSTER_TAPE_SHAPE_NAME(name, spelling, call) TAPE_SHAPE_##name,
++    BUSTER_TAPE_SHAPE_LIST(BUSTER_TAPE_SHAPE_NAME)
++#undef BUSTER_TAPE_SHAPE_NAME
++    TAPE_SHAPE_COUNT
++} TapeShape;
++_Static_assert(BUSTER_TAPE_STMT_SHAPES + TAPE_SHAPE_COUNT <= BUSTER_TAPE_STMT_DONE, "a shape's number fits the byte beside a token's kind");
++_Static_assert(TAPE_FRONT_FIRST <= BUSTER_TAPE_STMT_SHAPES, "a window's kinds are below the shapes' numbers");
++
++static const char* const tape_shape_spellings[TAPE_SHAPE_COUNT] = {
++#define BUSTER_TAPE_SHAPE_SPELLING(name, spelling, call) [TAPE_SHAPE_##name] = spelling,
++    BUSTER_TAPE_SHAPE_LIST(BUSTER_TAPE_SHAPE_SPELLING)
++#undef BUSTER_TAPE_SHAPE_SPELLING
++};
++
++// A spelling's letter as the kind it stands for.
++static const uint8_t tape_shape_letters[128] = {
++    ['i'] = TAPE_IDENT,
++    ['n'] = TAPE_INT,
++    ['='] = TAPE_ASSIGN,
++    [';'] = TAPE_SEMI,
++    ['>'] = TAPE_ARROW,
++    ['.'] = TAPE_DOT,
++    ['('] = TAPE_LPAREN,
++    [')'] = TAPE_RPAREN,
++    ['{'] = TAPE_LBRACE,
++    ['}'] = TAPE_RBRACE,
++    [','] = TAPE_COMMA,
++    ['*'] = TAPE_STAR,
++    ['-'] = TAPE_MINUS,
++    ['o'] = TAPE_PLUS_ASSIGN,
++    ['p'] = TAPE_INC,
++};
++
++// A kind as a key holds it: the kinds a shape's code tells apart by itself are one.
++static const uint8_t tape_shape_classes[128] = {
++#define BUSTER_TAPE_SHAPE_SELF(kind) [kind] = kind
++    BUSTER_TAPE_SHAPE_SELF(TAPE_IDENT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_INT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_NUMBER),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_STRING),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_LPAREN),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_RPAREN),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_LBRACKET),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_RBRACKET),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_LBRACE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_RBRACE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_SEMI),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_COMMA),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_COLON),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_QUESTION),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_ELLIPSIS),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_DOT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_ARROW),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_TILDE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_BANG),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_INC),
++    [TAPE_DEC] = TAPE_INC,
++    BUSTER_TAPE_SHAPE_SELF(TAPE_STAR),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_SLASH),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_PERCENT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_PLUS),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_MINUS),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_SHL),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_SHR),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_AMP),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_CARET),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_PIPE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_LT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_GT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_LE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_GE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_EQ),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_NE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_AMPAMP),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_PIPEPIPE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_ASSIGN),
++    [TAPE_STAR_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_SLASH_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_PERCENT_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_PLUS_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_MINUS_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_SHL_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_SHR_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_AMP_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_CARET_ASSIGN] = TAPE_PLUS_ASSIGN,
++    [TAPE_PIPE_ASSIGN] = TAPE_PLUS_ASSIGN,
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_VOID),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_CHAR),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_SHORT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_INT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_LONG),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_FLOAT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_DOUBLE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_SIGNED),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_UNSIGNED),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_BOOL),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_COMPLEX),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_INT128),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_FLOAT128),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_STRUCT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_UNION),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ENUM),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_TYPEOF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_AUTO_TYPE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_CONST),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_VOLATILE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_RESTRICT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ATOMIC),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_TYPEDEF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_EXTERN),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_STATIC),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_AUTO),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_REGISTER),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_INLINE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_NORETURN),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_THREAD_LOCAL),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ALIGNAS),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ATTRIBUTE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_EXTENSION),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ASM),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_STATIC_ASSERT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_IF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ELSE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_WHILE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_DO),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_FOR),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_SWITCH),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_CASE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_DEFAULT),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_BREAK),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_CONTINUE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_RETURN),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_GOTO),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_LABEL),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_SIZEOF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_ALIGNOF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_GENERIC),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_VA_ARG),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_OFFSETOF),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_TYPES_COMPATIBLE),
++    BUSTER_TAPE_SHAPE_SELF(TAPE_KW_CHOOSE_EXPR),
++#undef BUSTER_TAPE_SHAPE_SELF
++};
++
++// A statement's kinds as a key: sixteen bytes, the kinds' classes to the statement's end and zeros after.
++#define BUSTER_TAPE_SHAPE_KEY 16u
++#define BUSTER_TAPE_SHAPE_BUCKETS 256u
++#define BUSTER_TAPE_SHAPE_WAYS 2u
++
++static inline uint32_t tape_shape_bucket(__m128i key)
++{
++    const uint64_t low = (uint64_t)_mm_cvtsi128_si64(key);
++    const uint64_t high = (uint64_t)_mm_extract_epi64(key, 1);
++    return (uint32_t)_mm_crc32_u64(_mm_crc32_u64(0, low), high) & (BUSTER_TAPE_SHAPE_BUCKETS - 1u);
++}
++
++// The shapes' spellings as keys in the table: two ways a bucket. A shape that finds its bucket full leaves the unit
++// to the other paths, which test-tape sees for every unit.
++static void tape_cc_shapes_init(TapeCC* cc)
++{
++    for (uint32_t shape = TAPE_SHAPE_NONE + 1u; shape < TAPE_SHAPE_COUNT; shape += 1)
++    {
++        const char* const spelling = tape_shape_spellings[shape];
++        uint8_t kinds[BUSTER_TAPE_SHAPE_KEY] = { 0 };
++        uint32_t length = 0;
++        while (length < BUSTER_TAPE_SHAPE_KEY && spelling[length] != 0)
++        {
++            kinds[length] = tape_shape_letters[(uint8_t)spelling[length] & 127u];
++            length += 1;
++        }
++        const __m128i key = _mm_loadu_si128((const __m128i*)kinds);
++        const uint32_t bucket = tape_shape_bucket(key);
++        uint8_t* const ids = cc->shape_ids + bucket * BUSTER_TAPE_SHAPE_WAYS;
++        const uint32_t way = ids[0] == 0 ? 0u : 1u;
++        if (spelling[length] != 0 || length == 0 || kinds[length - 1u] == 0 || ids[way] != 0)
++        {
++            tape_cc_bail(cc, "a statement shape the table doesn't take");
++        }
++        else
++        {
++            _mm_storeu_si128((__m128i*)(cc->shape_keys + (bucket * BUSTER_TAPE_SHAPE_WAYS + way) * BUSTER_TAPE_SHAPE_KEY), key);
++            ids[way] = (uint8_t)shape;
++        }
++    }
++}
++
++// A window's statements: `stmts` is `kinds`, but where a piece the table has (from after a `;`, `{` or `}`, or from the
++// window's first token, to the next of the three) starts, it is BUSTER_TAPE_STMT_SHAPES plus the shape. A byte is
++// right for the token it is beside wherever the statement loop reads it: a shape is written only where the kinds from
++// that token on are the shape's, all of them inside the window. `kinds` has BUSTER_TAPE_WINDOW_PAD bytes of TAPE_END
++// after its `count` tokens; `stmts` has room for 64 bytes past them and the ends' positions for sixteen past theirs.
++static void tape_cc_stmts_of(TapeCC* cc, const uint8_t* kinds, uint8_t* stmts, uint32_t count)
++{
++    uint32_t* const ends = cc->stmt_ends;
++    const __m512i first_end = _mm512_set1_epi8(TAPE_LBRACE);
++    const __m512i end_kinds = _mm512_set1_epi8(3);
++    const __m512i sixteen = _mm512_set1_epi32(16);
++    __m512i at = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
++    // The token before the window's first ends a piece too, as far as the lookup goes.
++    ends[0] = UINT32_MAX;
++    uint32_t end_count = 1;
++    for (uint32_t i = 0; i < count; i += 64)
++    {
++        const __m512i block = _mm512_loadu_si512(kinds + i);
++        _mm512_storeu_si512(stmts + i, block);
++        uint64_t mask = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(block, first_end), end_kinds);
++        for (uint32_t quarter = 0; quarter < 4; quarter += 1)
++        {
++            const __mmask16 part = (__mmask16)mask;
++            _mm512_storeu_si512(ends + end_count, _mm512_maskz_compress_epi32(part, at));
++            end_count += (uint32_t)__builtin_popcount(part);
++            at = _mm512_add_epi32(at, sixteen);
++            mask >>= 16;
++        }
++    }
++    stmts[count] = TAPE_END;
++
++    const __m512i classes_low = _mm512_loadu_si512(tape_shape_classes);
++    const __m512i classes_high = _mm512_loadu_si512(tape_shape_classes + 64);
++    const uint8_t* const keys = cc->shape_keys;
++    const uint8_t* const ids = cc->shape_ids;
++    for (uint32_t piece = 0; piece + 1u < end_count; piece += 1)
++    {
++        // A piece longer than a key has no `;`, `{` or `}` in its first sixteen kinds, and every shape's key ends
++        // with one: it finds nothing.
++        const uint32_t start = ends[piece] + 1u;
++        const uint32_t length = ends[piece + 1u] - ends[piece];
++        const __m128i raw = _mm_maskz_loadu_epi8((__mmask16)_bzhi_u32(0xffffu, length), kinds + start);
++        const __m128i key = _mm512_castsi512_si128(_mm512_permutex2var_epi8(classes_low, _mm512_zextsi128_si512(raw), classes_high));
++        const uint32_t entry = tape_shape_bucket(key) * BUSTER_TAPE_SHAPE_WAYS;
++        // Both ways compared and both numbers loaded whatever the compares say, and the byte written through a mask:
++        // a piece in the table is one in ten, and a jump on it would be guessed wrong about as often. (A compare's
++        // sixteen bits are all set where the keys are the same, and one more carries out of them.) Two keys of a
++        // bucket are never the same.
++        const uint32_t first = ((uint32_t)_mm_cmpeq_epi8_mask(key, _mm_loadu_si128((const __m128i*)(keys + entry * BUSTER_TAPE_SHAPE_KEY))) + 1u) >> 16;
++        const uint32_t second = ((uint32_t)_mm_cmpeq_epi8_mask(key, _mm_loadu_si128((const __m128i*)(keys + (entry + 1u) * BUSTER_TAPE_SHAPE_KEY))) + 1u) >> 16;
++        const uint32_t shape = (ids[entry] & (0u - first)) | (ids[entry + 1u] & (0u - second));
++        _mm_mask_storeu_epi8(stmts + start, (__mmask16)((0u - shape) >> 31), _mm_cvtsi32_si128((int)(BUSTER_TAPE_STMT_SHAPES + shape)));
++    }
++}
++_Static_assert(TAPE_RBRACE == TAPE_LBRACE + 1 && TAPE_SEMI == TAPE_LBRACE + 2, "a statement's three ends are one range of kinds");
++
++// ---------------------------------------------------------------------------------------------------------------------
++// What compiles a shape's statement. Each answers 0 where it leaves the statement, untouched, to the general way,
++// and 1 where it compiled it to its end.
++
++static inline __attribute__((always_inline)) uint32_t tape_shape_tokens(uint32_t form)
++{
++    return ((form >> 6) != 0) + ((form & 1u) == 0 ? 1u : 1u + 2u * ((form >> 2) & 3u));
++}
++
++// Whether the operand's name, if it has one, is pushed whole.
++static inline __attribute__((always_inline)) bool tape_shape_named(const TapeCC* cc, const uint32_t* data, uint32_t at, uint32_t form)
++{
++    return (form & 1u) == 0 || ((BUSTER_TAPE_KINDS_PUSHABLE >> cc->bindings[data[at + ((form >> 6) != 0)]].kind) & 1u) != 0;
++}
++
++// The operand at token `at` pushed, as the expression loop pushes it: the name or the constant, the members left to
++// right, then the operator before it (which waits on the operator stack there until whatever follows the operand
++// binds less tightly, and everything that can follow does).
++static inline __attribute__((always_inline)) void tape_shape_operand(TapeCC* cc, const uint32_t* data, uint32_t at, uint32_t form)
++{
++    const uint32_t before = form >> 6;
++    const uint32_t first = at + (before != 0);
++    if ((form & 1u) == 0)
++    {
++        tape_expr_push_int(cc, data[first]);
++    }
++    else
++    {
++        tape_expr_push_ident(cc, data[first]);
++        const uint32_t members = (form >> 2) & 3u;
++        for (uint32_t member = 0; member < members; member += 1)
++        {
++            tape_cc_member(cc, cc->vtop, data[first + 2u + 2u * member], ((form >> (4u + member)) & 1u) != 0);
++        }
++    }
++    if (before == 1u)
++    {
++        tape_cc_unary(cc, TAPE_MINUS, cc->vtop);
++    }
++    else if (before == 2u)
++    {
++        tape_cc_deref(cc, cc->vtop);
++    }
++}
++
++// `left = right ;` and the compound assignments.
++static inline __attribute__((always_inline)) uint32_t tape_shape_assign(TapeCC* cc, uint32_t left, uint32_t right)
++{
++    const uint32_t* const data = cc->data;
++    const uint32_t pos = cc->pos;
++    const uint32_t operator_at = pos + tape_shape_tokens(left);
++    const uint32_t right_at = operator_at + 1u;
++    const bool taken = tape_shape_named(cc, data, pos, left) && tape_shape_named(cc, data, right_at, right);
++    if (taken)
++    {
++        const uint32_t token = cc->kinds[operator_at];
++        tape_shape_operand(cc, data, pos, left);
++        tape_shape_operand(cc, data, right_at, right);
++        tape_cc_assign(cc, token);
++        tape_cc_discard(cc, cc->vtop);
++        cc->vtop -= 1;
++        cc->pos = right_at + tape_shape_tokens(right) + 1u;
++    }
++    return taken;
++}
++
++// `place ++ ;` and `place -- ;`: nobody uses the old value.
++static inline __attribute__((always_inline)) uint32_t tape_shape_step(TapeCC* cc, uint32_t form)
++{
++    const uint32_t* const data = cc->data;
++    const uint32_t pos = cc->pos;
++    const uint32_t operator_at = pos + tape_shape_tokens(form);
++    const bool taken = tape_shape_named(cc, data, pos, form);
++    if (taken)
++    {
++        const uint32_t token = cc->kinds[operator_at];
++        tape_shape_operand(cc, data, pos, form);
++        tape_cc_incdec(cc, token, true, false);
++        tape_cc_discard(cc, cc->vtop);
++        cc->vtop -= 1;
++        cc->pos = operator_at + 2u;
++    }
++    return taken;
++}
++
++#endif
+diff --git a/src/buster/compiler/c_tape_types.c b/src/buster/compiler/c_tape_types.c
+index 4beeaa9bb..893cd84d4 100644
+--- a/src/buster/compiler/c_tape_types.c
++++ b/src/buster/compiler/c_tape_types.c
+@@ -30,6 +30,7 @@
+ #define BUSTER_TAPE_WINDOW_PAIRS_MAX (UINT32_C(1) << 24)
+ 
+ static void tape_cc_pairs_of(const uint8_t* kinds, uint8_t* pairs, uint32_t count);
++static void tape_cc_stmts_of(TapeCC* cc, const uint8_t* kinds, uint8_t* stmts, uint32_t count);
+ 
+ // The window's pointers after the tape's window changed, with its tokens' pairs.
+ static void tape_cc_window(TapeCC* cc)
+@@ -38,6 +39,7 @@ static void tape_cc_window(TapeCC* cc)
+     cc->kinds = tape->kinds;
+     cc->data = tape->data;
+     cc->pairs = cc->window_pairs;
++    cc->stmts = cc->window_stmts;
+     if (tape->count >= BUSTER_TAPE_WINDOW_PAIRS_MAX)
+     {
+         tape_cc_bail(cc, "a window of more tokens than the path's pairs hold");
+@@ -45,6 +47,7 @@ static void tape_cc_window(TapeCC* cc)
+     else
+     {
+         tape_cc_pairs_of(tape->kinds, cc->window_pairs, tape->count);
++        tape_cc_stmts_of(cc, tape->kinds, cc->window_stmts, tape->count);
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 7a802b4bc..fc4d815a1 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -385,6 +385,12 @@ struct TapeCC
+     uint32_t hold;             // UINT32_MAX, or the oldest token a reader still needs across refills
+     uint8_t* window_pairs;     // the tape's window's pairs, made at each refill
+     uint8_t* replay_pairs;     // the set-aside tokens' pairs
++    const uint8_t* stmts;      // beside the window's kinds: a statement's shape where one the path has code for starts,
++                               // the token's kind elsewhere (tape_cc_stmts_of); the statement loop's alone
++    uint8_t* window_stmts;
++    uint32_t* stmt_ends;       // the window's `;`, `{` and `}`, for tape_cc_stmts_of
++    uint8_t* shape_keys;       // the shapes' table: BUSTER_TAPE_SHAPE_BUCKETS buckets of two keys,
++    uint8_t* shape_ids;        // and each key's shape
+ 
+     // Code.
+     uint8_t* cp;               // the next byte of code

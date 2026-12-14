@@ -1,0 +1,5 @@
+# Length-specialized scalar int-to-float conversion
+
+Two machine-code diagnostics handle zero to three elements individually before entering the existing vectorized conversion code. Individual conversions and stores remain in source order. One form tests zero first and the other checks the three-element cutoff first. The controls are the compiler’s vectorized function and the original scalar function. The four entry residues match across all variants.
+
+All 2,000 timed outputs and 400 separate verification outputs matched the frozen Clang results. Testing zero first beat scalar by 12.4–12.6% at zero elements but slowed three elements by around 11% at three of the four placements. Testing size first brought one element down by 11.1% at three placements, yet also slowed three elements by around 11% there. Larger lengths pay the extra dispatch. Both forms miss the no-regression criterion, so the compiler keeps its current conversion path. The table includes all 25 lengths against both controls. Reproduce it with `python3 summarize.py receipts expected.tsv summary.tsv` after extracting the receipts.

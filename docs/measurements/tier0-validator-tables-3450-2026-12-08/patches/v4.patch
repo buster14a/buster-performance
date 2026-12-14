@@ -1,0 +1,1099 @@
+diff --git a/src/buster/compiler/tier0_validate_test.c b/src/buster/compiler/tier0_validate_test.c
+index 243bac53d..314566f1e 100644
+--- a/src/buster/compiler/tier0_validate_test.c
++++ b/src/buster/compiler/tier0_validate_test.c
+@@ -1235,6 +1235,40 @@ static void tier0_test_scan_asm(Tier0TestTally* tally, Tier0TestStream* stream,
+         tier0_test_stream_judge(tally, "a volatile local without its address taken", stream, function, false, false, edge, taken);
+         local_flags[3] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_VOLATILE;
+         tier0_test_stream_judge(tally, "asm rows and a volatile local, restored", stream, function, true, false, edge, taken);
++        // With the aggregates' sizes among the tables (#3450), which the arguments' own loop reads: the rows as they are,
++        // the callee's argument an aggregate of 8 bytes in rdi (its class its address's), and an asm row's, which no
++        // body takes.
++        uint32_t argument_sizes[3] = { 0, 0, 0 };
++        function->argument_sizes = argument_sizes;
++        tier0_test_stream_judge(tally, "asm rows beside the aggregates' sizes", stream, function, true, false, edge, taken);
++        argument_sizes[2] = 8;
++        argument_classes[2] = BUSTER_TYPED_CLASS_U64;
++        stream->classes[row + 1] = BUSTER_TYPED_CLASS_U64;
++        tier0_test_stream_judge(tally, "a callee's aggregate argument beside asm rows", stream, function, true, false, edge, taken);
++        argument_sizes[2] = 0;
++        argument_classes[2] = BUSTER_TYPED_CLASS_I32;
++        stream->classes[row + 1] = BUSTER_TYPED_CLASS_I32;
++        argument_sizes[1] = 8;
++        tier0_test_stream_judge(tally, "an asm row's aggregate argument", stream, function, false, false, edge, taken);
++        argument_sizes[1] = 0;
++        // In an asm row's registers an aggregate argument's second register counts as taken only for an aggregate.
++        argument_locations[1].registers[1] = X86_REGISTER_RAX;
++        tier0_test_stream_judge(tally, "an asm row's value with a second register, its first argument's", stream, function, true, false, edge, taken);
++        argument_locations[1].registers[1] = BUSTER_ABI_REGISTER_NONE;
++        // The AVX-512 OpenCL convention's calls: a callee's row, one of the function's conventions; no asm body's row.
++        uint32_t conventions[3] = { 0, 1, 0 };
++        function->call_avx512_ocl = conventions;
++        function->call_avx512_ocl_count = 1;
++        tier0_test_stream_judge(tally, "a callee's row by the AVX-512 OpenCL convention", stream, function, true, false, edge, taken);
++        conventions[1] = 2;
++        tier0_test_stream_judge(tally, "a row by a convention past the function's", stream, function, false, false, edge, taken);
++        conventions[1] = 0;
++        conventions[0] = 1;
++        tier0_test_stream_judge(tally, "an asm row by the AVX-512 OpenCL convention", stream, function, false, false, edge, taken);
++        function->call_avx512_ocl = 0;
++        function->call_avx512_ocl_count = 0;
++        function->argument_sizes = 0;
++        tier0_test_stream_judge(tally, "asm rows and a volatile local, restored again", stream, function, true, false, edge, taken);
+     }
+ }
+ 
+@@ -1253,7 +1287,9 @@ struct Tier0TestMeta
+     AbiCall calls[BUSTER_TIER0_TEST_SCAN_CALLS];
+     AbiLocation argument_locations[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
+     uint8_t argument_classes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
++    uint32_t argument_sizes[BUSTER_TIER0_TEST_SCAN_ARGUMENTS];
+     AbiLocation parameters[2];
++    AbiCall incoming;
+     uint8_t kinds[64];
+     uint8_t classes[64];
+     uint64_t values[64];
+@@ -1351,7 +1387,16 @@ static void tier0_test_meta_stream(Tier0TestMeta* meta)
+             tier0_test_stream_add(&stream, BUSTER_TYPED_DISCARD, result, 0);
+         }
+     }
+-    tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
++    // A function returning an aggregate leaves rax an address at its RETURN.
++    if (function->result_size != 0 || function->result.kind == BUSTER_ABI_RESULT_MEMORY)
++    {
++        tier0_test_stream_add(&stream, BUSTER_TYPED_CONST, BUSTER_TYPED_CLASS_U64, 0);
++        tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_U64, 0);
++    }
++    else
++    {
++        tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
++    }
+     meta->function.count = stream.count;
+ }
+ 
+@@ -1385,7 +1430,15 @@ static bool tier0_test_meta_check(Tier0TestTally* tally, bool objects, uint32_t
+     case 19: meta.function.result.registers[0] = (uint8_t)value; break;
+     case 20: meta.function.parameter_count = (uint32_t)value; break;
+     case 21: meta.function.x87_constant_count = (uint32_t)value; meta.function.x87_constants = at != 0 ? tier0_test_scan_x87_constants : 0; break;
+-    default: meta.calls[at].result.part_bytes = (uint8_t)value; break;
++    case 22: meta.calls[at].result.part_bytes = (uint8_t)value; break;
++    case 23: meta.function.stack_protector = (uint8_t)value; meta.function.stack_check_fail = at; break;
++    case 24: meta.function.context_call_registers = (uint16_t)value; break;
++    case 25: meta.function.preserve_general = (uint16_t)value; break;
++    case 26: meta.function.vector_bytes = (uint8_t)value; break;
++    case 27: meta.argument_locations[at].flags = (uint8_t)value; break;
++    case 28: meta.argument_locations[at].registers[1] = (uint8_t)value; break;
++    case 29: meta.parameters[at].flags = (uint8_t)value; break;
++    default: meta.parameters[at].registers[1] = (uint8_t)value; break;
+     }
+     tier0_test_meta_stream(&meta);
+     const bool vector = tier0_validate_accepts(&meta.function);
+@@ -1509,6 +1562,456 @@ static void tier0_test_scan_metadata(Tier0TestTally* tally, uint64_t* taken)
+         {
+             tier0_test_meta_check(tally, objects != 0, 19, 0, registers[v], taken);
+         }
++        // The frame's own fields: a guard with and without its report's symbol, the registers a call keeps and the
++        // ones the frame preserves, the vectors' transport.
++        for (uint64_t v = 0; v < 4; v += 1)
++        {
++            tier0_test_meta_check(tally, objects != 0, 23, 0, v, taken);
++            tier0_test_meta_check(tally, objects != 0, 23, 5, v, taken);
++        }
++        static const uint64_t kept[] = { 0, 1u << X86_REGISTER_R12, 1u << X86_REGISTER_R13, 1u << X86_REGISTER_R14, 1u << X86_REGISTER_R15, 1u << X86_REGISTER_RDI, 0x7000 };
++        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(kept); v += 1)
++        {
++            tier0_test_meta_check(tally, objects != 0, 24, 0, kept[v], taken);
++            tier0_test_meta_check(tally, objects != 0, 25, 0, kept[v], taken);
++        }
++        static const uint64_t transports[] = { 0, 8, 16, 24, 32, 64, 128 };
++        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(transports); v += 1)
++        {
++            tier0_test_meta_check(tally, objects != 0, 26, 0, transports[v], taken);
++        }
++        // A location's flags and its second register, of each argument and parameter.
++        static const uint64_t flags[] = { 0, 1, 2, 3, 4, 8, 0x10, 0x20, 0x40, 0x80, 0x84, 0x88, 0x90, 0xff };
++        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(flags); v += 1)
++        {
++            for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
++            {
++                tier0_test_meta_check(tally, objects != 0, 27, a, flags[v], taken);
++            }
++            tier0_test_meta_check(tally, objects != 0, 29, 0, flags[v], taken);
++            tier0_test_meta_check(tally, objects != 0, 29, 1, flags[v], taken);
++        }
++        for (uint32_t v = 0; v < BUSTER_ARRAY_LENGTH(registers); v += 1)
++        {
++            for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
++            {
++                tier0_test_meta_check(tally, objects != 0, 28, a, registers[v], taken);
++            }
++            tier0_test_meta_check(tally, objects != 0, 30, 0, registers[v], taken);
++            tier0_test_meta_check(tally, objects != 0, 30, 1, registers[v], taken);
++        }
++    }
++}
++
++// The twins on prepared tables: the vector path takes nothing the scalar validator refuses, and where the tables are of
++// what the vector tables decide (`decided`: every table but an aggregate's location with flags or of a kind past the
++// stack's, and a result object's parts in registers with flags or of other bytes than eightbytes', long doubles' and
++// vectors'), it takes what the scalar validator takes. Returns whether the scalar validator took them.
++static bool tier0_test_meta_judge(Tier0TestTally* tally, Tier0TestMeta* meta, bool decided, uint64_t* taken, const char* what, uint64_t first, uint64_t second)
++{
++    tier0_test_meta_stream(meta);
++    const bool vector = tier0_validate_accepts(&meta->function);
++    const Tier0Check scalar = tier0_validate_scalar(&meta->function);
++    const bool valid = scalar.error == TIER0_OK;
++    taken[0] += vector ? 1 : 0;
++    taken[1] += valid ? 1 : 0;
++    tier0_test_expect(tally, !vector || valid, "validation", "records: %s (%#" PRIx64 ", %#" PRIx64 "): the vector path takes what the scalar validator refuses (%s at %u)", what, first, second,
++                      scalar.rule != 0 ? scalar.rule : "", scalar.node);
++    tier0_test_expect(tally, !decided || vector || !valid, "validation", "records: %s (%#" PRIx64 ", %#" PRIx64 "): the vector path leaves what the scalar validator takes", what, first, second);
++    return valid;
++}
++
++// A location's qword, for a failure's line.
++static uint64_t tier0_test_location_bits(AbiLocation location)
++{
++    uint64_t bits = 0;
++    memcpy(&bits, &location, sizeof(bits));
++    return bits;
++}
++
++// The aggregates' tables (#3450), which the vector tables decide 8 places and 16 calls at a time: the base tables with
++// one argument or one parameter an aggregate of each size at each location, one call's result into an object by each
++// result, the incoming variadic area's fields and the locals' roles in it, the function's own aggregate result, and
++// the frame's Swift parts.
++static void tier0_test_scan_records(Tier0TestTally* tally, uint64_t* taken)
++{
++    static const uint32_t sizes[] = { 1, 7, 8, 9, 16, 17, 24, 32, 64, 65, 1u << 16, (1u << 16) + 1 };
++    static const uint8_t firsts[] = { BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, BUSTER_ABI_RAX, 13, 16, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1,
++                                      BUSTER_ABI_REGISTER_VECTOR | 8, BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE };
++    static const uint8_t seconds[] = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, 13, 17, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1,
++                                       BUSTER_ABI_REGISTER_X87 | 1 };
++    static const uint8_t flags[] = { 0, BUSTER_ABI_FLAG_SWIFT_PAIR, BUSTER_ABI_FLAG_HIGH, BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_LOW, BUSTER_ABI_FLAG_PAYLOAD, BUSTER_ABI_FLAG_FIRST,
++                                     BUSTER_ABI_FLAG_PREFIX | 8, BUSTER_ABI_FLAG_PREFIX | 16 };
++    static const uint32_t offsets[] = { 0, 4, 8, 16, 24 };
++    uint64_t shapes[2] = { 0, 0 };
++    // An argument's aggregate: call 0's first and second (beside a value in rsi, or in rdi), and call 3's only one.
++    for (uint32_t a = 0; a < BUSTER_TIER0_TEST_SCAN_ARGUMENTS; a += 1)
++    {
++        for (uint32_t s = 0; a != 2 && s < BUSTER_ARRAY_LENGTH(sizes); s += 1)
++        {
++            for (uint32_t k = 0; k <= BUSTER_ABI_LOCATION_STACK_PARTS + 1; k += 1)
++            {
++                for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(flags); f += 1)
++                {
++                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(firsts) * BUSTER_ARRAY_LENGTH(seconds); r += 1)
++                    {
++                        for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(offsets); o += 1)
++                        {
++                            // The offsets matter on the stack alone, and the registers off it: one of each elsewhere.
++                            const bool stacked = k == BUSTER_ABI_LOCATION_STACK || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
++                            const bool registered = k == BUSTER_ABI_LOCATION_REGISTERS || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
++                            // A fifth of the registers' pairs at the kinds past the stack's, which the vector tables leave.
++                            if ((stacked || o == 0) && (registered || r == 0 || r == 9) && (k <= BUSTER_ABI_LOCATION_STACK || r % 5 == 0))
++                            {
++                                Tier0TestMeta meta;
++                                tier0_test_meta_base(&meta, true);
++                                memset(meta.argument_sizes, 0, sizeof(meta.argument_sizes));
++                                meta.function.argument_sizes = meta.argument_sizes;
++                                meta.argument_sizes[a] = sizes[s];
++                                meta.argument_classes[a] = BUSTER_TYPED_CLASS_U64;
++                                meta.argument_locations[a] = (AbiLocation){
++                                    .stack_offset = offsets[o],
++                                    .registers = { firsts[r % BUSTER_ARRAY_LENGTH(firsts)], seconds[r / BUSTER_ARRAY_LENGTH(firsts)] },
++                                    .kind = (uint8_t)k,
++                                    .flags = flags[f],
++                                };
++                                // Call 0's area holds two 16-byte slots, call 3's one; a third of the cases have more.
++                                meta.calls[a < 2 ? 0 : 3].stack_bytes += (s % 3) * 16;
++                                const bool decided = flags[f] == 0 && k <= BUSTER_ABI_LOCATION_STACK;
++                                const bool valid = tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument's size and location",
++                                                                         (uint64_t)sizes[s] << 8 | a, tier0_test_location_bits(meta.argument_locations[a]));
++                                shapes[0] += decided && valid ? 1 : 0;
++                                // The context registers the call keeps take an aggregate of 8 bytes too.
++                                meta.function.context_call_registers = BUSTER_TIER0_CONTEXT_REGISTERS;
++                                tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument's size and location, the context registers kept", (uint64_t)sizes[s] << 8 | a,
++                                                      tier0_test_location_bits(meta.argument_locations[a]));
++                                // An aggregate's class is its address's, U64.
++                                meta.function.context_call_registers = 0;
++                                meta.argument_classes[a] = BUSTER_TYPED_CLASS_I64;
++                                tier0_test_expect(tally, !tier0_test_meta_judge(tally, &meta, decided, taken, "an aggregate argument of class I64", (uint64_t)sizes[s] << 8 | a,
++                                                                                tier0_test_location_bits(meta.argument_locations[a])),
++                                                  "validation", "records: an aggregate argument of class I64 is taken");
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    tier0_test_expect(tally, shapes[0] != 0, "validation", "records: no aggregate argument's shape is valid");
++    // A parameter's object: parameter 0's and parameter 1's (beside a value in rdi, or on the stack), in a function
++    // with and without an incoming variadic area of 32 bytes.
++    for (uint32_t p = 0; p < 2; p += 1)
++    {
++        for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(sizes); s += 1)
++        {
++            for (uint32_t k = 0; k <= BUSTER_ABI_LOCATION_STACK_PARTS + 1; k += 1)
++            {
++                for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(flags); f += 1)
++                {
++                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(firsts) * BUSTER_ARRAY_LENGTH(seconds); r += 1)
++                    {
++                        for (uint32_t o = 0; o < BUSTER_ARRAY_LENGTH(offsets); o += 1)
++                        {
++                            const bool stacked = k == BUSTER_ABI_LOCATION_STACK || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
++                            const bool registered = k == BUSTER_ABI_LOCATION_REGISTERS || k == BUSTER_ABI_LOCATION_SPLIT || k == BUSTER_ABI_LOCATION_STACK_PARTS;
++                            // A fifth of the registers' pairs at the kinds past the stack's, which the vector tables leave.
++                            if ((stacked || o == 0) && (registered || r == 0 || r == 9) && (k <= BUSTER_ABI_LOCATION_STACK || r % 5 == 0))
++                            {
++                                Tier0TestMeta meta;
++                                tier0_test_meta_base(&meta, (s & 1) != 0);
++                                meta.local_classes[p] = BUSTER_TYPED_CLASS_VOID;
++                                meta.local_flags[p] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
++                                meta.local_sizes[p] = sizes[s];
++                                meta.local_alignments[p] = 3;
++                                meta.parameters[p] = (AbiLocation){
++                                    .stack_offset = offsets[o],
++                                    .registers = { firsts[r % BUSTER_ARRAY_LENGTH(firsts)], seconds[r / BUSTER_ARRAY_LENGTH(firsts)] },
++                                    .kind = (uint8_t)k,
++                                    .flags = flags[f],
++                                };
++                                const bool decided = flags[f] == 0 && k <= BUSTER_ABI_LOCATION_STACK;
++                                const bool valid = tier0_test_meta_judge(tally, &meta, decided, taken, "a parameter's object's size and location", (uint64_t)sizes[s] << 8 | p,
++                                                                         tier0_test_location_bits(meta.parameters[p]));
++                                shapes[1] += decided && valid ? 1 : 0;
++                                meta.incoming = (AbiCall){ .stack_bytes = 32, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .integer_registers = 1 };
++                                meta.function.incoming_variadic = &meta.incoming;
++                                tier0_test_meta_judge(tally, &meta, decided, taken, "a parameter's object's size and location, in a variadic function", (uint64_t)sizes[s] << 8 | p,
++                                                      tier0_test_location_bits(meta.parameters[p]));
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    tier0_test_expect(tally, shapes[1] != 0, "validation", "records: no parameter's object's shape is valid");
++    // A call's result into an object: call 4's (no arguments) and call 0's (arguments in rdi and rsi, the first where a
++    // hidden pointer goes), into local 3 of each size, into a local that isn't an object, past the locals, and through
++    // the function's own hidden pointer.
++    static const uint8_t result_flags[] = { 0, BUSTER_ABI_FLAG_SWIFT_PAIR, BUSTER_ABI_FLAG_HIGH, BUSTER_ABI_RESULT_SWIFT_INDIRECT };
++    static const uint8_t result_parts[] = { 0, 4, 8, 16, 24, 32, 64 };
++    static const uint8_t result_firsts[] = { BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1, BUSTER_ABI_REGISTER_VECTOR | 2,
++                                             BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE };
++    static const uint8_t result_seconds[] = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_RAX, BUSTER_ABI_RDX, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1, BUSTER_ABI_REGISTER_X87 | 1 };
++    static const uint8_t result_rest[][2] = {
++        { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE },
++        { BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_NONE },
++        { BUSTER_ABI_REGISTER_X87, BUSTER_ABI_REGISTER_NONE },
++        { BUSTER_ABI_REGISTER_VECTOR | 2, BUSTER_ABI_REGISTER_VECTOR | 3 },
++        { BUSTER_ABI_REGISTER_VECTOR | 2, BUSTER_ABI_REGISTER_NONE },
++    };
++    static const uint32_t object_sizes[] = { 1, 8, 9, 16, 17, 24, 25, 32, 33, 64, 128, 129, 256 };
++    static const uint32_t objects[] = { 1 + 3, 1 + 0, 1 + BUSTER_TIER0_TEST_SCAN_LOCALS, BUSTER_TIER0_RESULT_HIDDEN };
++    uint64_t results = 0;
++    for (uint32_t c = 0; c < 5; c += 4)
++    {
++        for (uint32_t k = 0; k < 4; k += 1)
++        {
++            for (uint32_t f = 0; f < BUSTER_ARRAY_LENGTH(result_flags); f += 1)
++            {
++                for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(result_parts); b += 1)
++                {
++                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds) * BUSTER_ARRAY_LENGTH(result_rest); r += 1)
++                    {
++                        for (uint32_t z = 0; z < BUSTER_ARRAY_LENGTH(object_sizes) + BUSTER_ARRAY_LENGTH(objects) - 1; z += 1)
++                        {
++                            // The registers and the parts matter to a result in registers alone: one of each elsewhere.
++                            if (k == BUSTER_ABI_RESULT_REGISTERS || (r == 0 && b == 0))
++                            {
++                                const uint32_t rest = r / (BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds));
++                                Tier0TestMeta meta;
++                                tier0_test_meta_base(&meta, true);
++                                // The function's own result through a hidden pointer, for the calls that pass it on: parameter 0 a U64 in rdi.
++                                meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
++                                meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
++                                meta.function.hidden_size = 16;
++                                meta.function.hidden_alignment = 3;
++                                meta.call_objects[4] = 0;
++                                meta.calls[4].result.kind = BUSTER_ABI_RESULT_IGNORE;
++                                meta.calls[c].result = (AbiReturn){
++                                    .kind = (uint8_t)k,
++                                    .flags = result_flags[f],
++                                    .part_bytes = result_parts[b],
++                                    .registers = { result_firsts[r % BUSTER_ARRAY_LENGTH(result_firsts)],
++                                                   result_seconds[r / BUSTER_ARRAY_LENGTH(result_firsts) % BUSTER_ARRAY_LENGTH(result_seconds)], result_rest[rest][0], result_rest[rest][1] },
++                                };
++                                const bool sized = z < BUSTER_ARRAY_LENGTH(object_sizes);
++                                meta.call_objects[c] = sized ? objects[0] : objects[z - BUSTER_ARRAY_LENGTH(object_sizes) + 1];
++                                meta.local_sizes[3] = sized ? object_sizes[z] : 16;
++                                const AbiReturn result = meta.calls[c].result;
++                                const bool two = result.registers[2] == BUSTER_ABI_REGISTER_NONE && result.registers[3] == BUSTER_ABI_REGISTER_NONE;
++                                const bool decided = k != BUSTER_ABI_RESULT_REGISTERS || (result.flags == 0 && ((result.part_bytes == 8 && two) || tier0_vector_bytes_valid(result.part_bytes)));
++                                uint64_t bits = 0;
++                                memcpy(&bits, &result, sizeof(bits));
++                                results += tier0_test_meta_judge(tally, &meta, decided, taken, "a call's result into an object", (uint64_t)meta.local_sizes[3] << 32 | meta.call_objects[c] << 4 | c, bits) && decided ? 1 : 0;
++                                // And in a function whose own result isn't through a hidden pointer, which has none to pass on.
++                                meta.function.result.kind = BUSTER_ABI_RESULT_IGNORE;
++                                tier0_test_meta_judge(tally, &meta, decided, taken, "a call's result into an object, the function's own in no object",
++                                                      (uint64_t)meta.local_sizes[3] << 32 | meta.call_objects[c] << 4 | c, bits);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    tier0_test_expect(tally, results != 0, "validation", "records: no call's result into an object is valid");
++    // The hidden pointer's target's size and alignment, of a call that passes the function's own on.
++    for (uint32_t v = 0; v < 8; v += 1)
++    {
++        Tier0TestMeta meta;
++        tier0_test_meta_base(&meta, true);
++        meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
++        meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
++        meta.function.hidden_size = (v & 1) != 0 ? 16 : 0;
++        meta.function.hidden_alignment = (v & 2) != 0 ? 31 : 4;
++        meta.function.result_size = (v & 4) != 0 ? 16 : 0;
++        meta.call_objects[4] = BUSTER_TIER0_RESULT_HIDDEN;
++        tier0_test_expect(tally, tier0_test_meta_judge(tally, &meta, true, taken, "the hidden pointer's target", v, 0) == (v == 1), "validation",
++                          "records: a call through the function's own hidden pointer, case %u, is %s", v, v == 1 ? "refused" : "taken");
++    }
++    // The incoming variadic area: its counts, alignment and bytes, the locals' roles in it and the stack parameter inside it.
++    static const uint8_t roles[] = { 0, BUSTER_TYPED_LOCAL_VA_LIST, BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA, BUSTER_TYPED_LOCAL_OVERFLOW_ARG_AREA,
++                                     BUSTER_TYPED_LOCAL_VA_LIST | BUSTER_TYPED_LOCAL_REGISTER_SAVE_AREA, BUSTER_TYPED_LOCAL_ADDRESS_ONLY };
++    static const uint32_t areas[] = { 0, 8, 12, 16, 32, 1u << 31 };
++    static const uint8_t area_alignments[] = { 3, 4, 5, 30, 31 };
++    for (uint32_t v = 0; v < 2 * BUSTER_ARRAY_LENGTH(roles) * BUSTER_ARRAY_LENGTH(areas) * BUSTER_ARRAY_LENGTH(area_alignments) * 9; v += 1)
++    {
++        uint32_t rest = v;
++        const bool variadic = rest % 2 != 0;
++        rest /= 2;
++        const uint8_t role = roles[rest % BUSTER_ARRAY_LENGTH(roles)];
++        rest /= BUSTER_ARRAY_LENGTH(roles);
++        const uint32_t area = areas[rest % BUSTER_ARRAY_LENGTH(areas)];
++        rest /= BUSTER_ARRAY_LENGTH(areas);
++        const uint8_t alignment = area_alignments[rest % BUSTER_ARRAY_LENGTH(area_alignments)];
++        rest /= BUSTER_ARRAY_LENGTH(area_alignments);
++        Tier0TestMeta meta;
++        tier0_test_meta_base(&meta, (v & 4) != 0);
++        meta.incoming = (AbiCall){
++            .stack_bytes = area,
++            .stack_alignment_log2 = alignment,
++            .integer_registers = (uint8_t)(4 + rest % 3),
++            .vector_registers = (uint8_t)(7 + rest / 3),
++        };
++        meta.function.incoming_variadic = variadic ? &meta.incoming : 0;
++        // Local 6 is a U64 past the parameters, its address taken.
++        meta.local_flags[6] = (uint8_t)(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | role);
++        tier0_test_meta_judge(tally, &meta, true, taken, "the incoming variadic area and a local's role", v, 0);
++    }
++    // The function's own aggregate result: in registers by each result, and through a hidden pointer that parameter 0
++    // brings; and what a Swift asynchronous function pops, its Swift error parameter and its indirect result's rax.
++    for (uint32_t k = 0; k < 4; k += 1)
++    {
++        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(result_parts); b += 1)
++        {
++            for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(result_firsts) * BUSTER_ARRAY_LENGTH(result_seconds); r += 1)
++            {
++                for (uint32_t z = 0; z < 5; z += 1)
++                {
++                    Tier0TestMeta meta;
++                    tier0_test_meta_base(&meta, (r & 1) != 0);
++                    meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
++                    meta.function.result = (AbiReturn){
++                        .kind = (uint8_t)k,
++                        .part_bytes = result_parts[b],
++                        .registers = { result_firsts[r % BUSTER_ARRAY_LENGTH(result_firsts)], result_seconds[r / BUSTER_ARRAY_LENGTH(result_firsts)], BUSTER_ABI_REGISTER_NONE,
++                                       BUSTER_ABI_REGISTER_NONE },
++                    };
++                    meta.function.result_size = z * 8;
++                    uint64_t bits = 0;
++                    memcpy(&bits, &meta.function.result, sizeof(bits));
++                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result", z * 8, bits);
++                    // The hidden pointer's parameter anywhere but in its register, or not a U64.
++                    meta.parameters[0].registers[0] = BUSTER_ABI_RSI;
++                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, parameter 0 in rsi", z * 8, bits);
++                    meta.parameters[0].registers[0] = BUSTER_ABI_RDI;
++                    meta.local_classes[0] = BUSTER_TYPED_CLASS_I64;
++                    tier0_test_meta_judge(tally, &meta, true, taken, "the function's own result, parameter 0 an I64", z * 8, bits);
++                }
++            }
++        }
++    }
++    for (uint32_t v = 0; v < 4 * 5 * 4 * 2; v += 1)
++    {
++        Tier0TestMeta meta;
++        tier0_test_meta_base(&meta, (v & 1) != 0);
++        // What the function pops, with its stack parameter at each slot.
++        meta.function.result.callee_pop_slots = (uint8_t)(v % 4);
++        meta.parameters[1].stack_offset = 8 * (v / 4 % 5);
++        // The Swift error parameter: none, parameter 1 (on the stack: not in r12), parameter 2 (in r12 below), past them.
++        meta.function.swift_error_parameter = v / 20 % 4;
++        meta.function.parameter_count = 3;
++        meta.local_classes[2] = BUSTER_TYPED_CLASS_U64;
++        meta.local_flags[2] = BUSTER_TYPED_LOCAL_ADDRESS_TAKEN;
++        AbiLocation parameters[3] = {
++            meta.parameters[0],
++            meta.parameters[1],
++            { .registers = { (uint8_t)(v / 80 != 0 ? BUSTER_ABI_R12 : BUSTER_ABI_RSI), BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS },
++        };
++        meta.function.parameters = parameters;
++        tier0_test_meta_judge(tally, &meta, true, taken, "a Swift function's pops and error parameter", v, 0);
++        // A Swift indirect result's pointer, parameter 0's, in rax.
++        meta.function.swift_error_parameter = 0;
++        meta.function.result.callee_pop_slots = 0;
++        meta.function.result.kind = BUSTER_ABI_RESULT_MEMORY;
++        meta.function.result.flags = (v & 2) != 0 ? BUSTER_ABI_RESULT_SWIFT_INDIRECT : 0;
++        meta.local_classes[0] = BUSTER_TYPED_CLASS_U64;
++        parameters[0].registers[0] = (v & 4) != 0 ? BUSTER_ABI_RAX : BUSTER_ABI_RDI;
++        parameters[2].registers[0] = (v & 8) != 0 ? BUSTER_ABI_RAX : BUSTER_ABI_RSI;
++        tier0_test_meta_judge(tally, &meta, true, taken, "a Swift indirect result's pointer in rax", v, 0);
++    }
++    // A packed i32's 4-byte slot, and a prefix's flags, which are its bytes: a value's 8-byte slot. In an area of 8
++    // bytes at offset 4 the first fits, the second doesn't.
++    for (uint32_t v = 0; v < 2 * 4 * 3; v += 1)
++    {
++        static const uint8_t slot_flags[] = { 0, BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_PREFIX | BUSTER_ABI_FLAG_PACKED_I32, BUSTER_ABI_FLAG_PREFIX | 4 };
++        Tier0TestMeta meta;
++        tier0_test_meta_base(&meta, (v & 1) != 0);
++        meta.calls[3].stack_bytes = 8;
++        meta.argument_locations[3] = (AbiLocation){ .stack_offset = 4 * (v / 8), .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK, .flags = slot_flags[v / 2 % 4] };
++        meta.argument_classes[3] = BUSTER_TYPED_CLASS_I32;
++        tier0_test_meta_judge(tally, &meta, true, taken, "a value's slot by its flags", v, 0);
++        meta.parameters[1] = meta.argument_locations[3];
++        meta.incoming = (AbiCall){ .stack_bytes = 8, .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2 };
++        meta.function.incoming_variadic = &meta.incoming;
++        tier0_test_meta_judge(tally, &meta, true, taken, "a parameter's slot by its flags", v, 0);
++    }
++    printf("records: valid and decided by the vector tables, %" PRIu64 " aggregate arguments' shapes, %" PRIu64 " parameters' objects' and %" PRIu64 " results into objects\n", shapes[0], shapes[1],
++           results);
++}
++
++// A call of 20 arguments, more than one vector of the places' lanes: values in registers and on the stack, and with
++// `records` aggregates among them, each pair of them in one register (which no call may have) across the vectors.
++static void tier0_test_scan_wide_call(Tier0TestTally* tally, uint64_t* taken)
++{
++    enum { ARGUMENTS = 20 };
++    static const uint8_t wide_registers[] = { BUSTER_ABI_RDI, BUSTER_ABI_RSI, BUSTER_ABI_RDX, BUSTER_ABI_RCX, BUSTER_ABI_REGISTER_VECTOR | 0, BUSTER_ABI_REGISTER_VECTOR | 1 };
++    for (uint32_t records = 0; records < 2; records += 1)
++    {
++        for (uint32_t i = 0; i < ARGUMENTS; i += 1)
++        {
++            for (uint32_t j = 0; j < ARGUMENTS; j += 1)
++            {
++                for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(wide_registers) * BUSTER_ARRAY_LENGTH(wide_registers); r += 1)
++                {
++                    Tier0TestMeta meta;
++                    tier0_test_meta_base(&meta, false);
++                    AbiLocation locations[ARGUMENTS];
++                    uint8_t classes[ARGUMENTS];
++                    uint32_t sizes[ARGUMENTS];
++                    static const uint32_t first[BUSTER_TIER0_TEST_SCAN_CALLS] = { 0, 0, 0, 0, 0, 0 };
++                    uint32_t counts[BUSTER_TIER0_TEST_SCAN_CALLS] = { ARGUMENTS, 0, 0, 0, 0, 0 };
++                    for (uint32_t a = 0; a < ARGUMENTS; a += 1)
++                    {
++                        locations[a] = (AbiLocation){ .stack_offset = 8 * a, .registers = { BUSTER_ABI_REGISTER_NONE, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_STACK };
++                        classes[a] = BUSTER_TYPED_CLASS_U64;
++                        sizes[a] = 0;
++                    }
++                    // Argument i in one register (an aggregate of 8 bytes, or a value), argument j in two (an aggregate of 16), or as i is.
++                    const uint8_t one = wide_registers[r % BUSTER_ARRAY_LENGTH(wide_registers)];
++                    const uint8_t other = wide_registers[r / BUSTER_ARRAY_LENGTH(wide_registers)];
++                    const bool floating = (one & BUSTER_ABI_REGISTER_VECTOR) != 0;
++                    locations[i] = (AbiLocation){ .registers = { one, BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
++                    sizes[i] = records != 0 && (i & 1) != 0 ? 8 : 0;
++                    classes[i] = sizes[i] == 0 && floating ? BUSTER_TYPED_CLASS_F64 : BUSTER_TYPED_CLASS_U64;
++                    if (j != i)
++                    {
++                        const bool pair = records != 0 && (j & 1) == 0;
++                        locations[j] = (AbiLocation){ .registers = { other, pair ? BUSTER_ABI_R8 : BUSTER_ABI_REGISTER_NONE }, .kind = BUSTER_ABI_LOCATION_REGISTERS };
++                        sizes[j] = pair ? 16 : 0;
++                        classes[j] = !pair && (other & BUSTER_ABI_REGISTER_VECTOR) != 0 ? BUSTER_TYPED_CLASS_F64 : BUSTER_TYPED_CLASS_U64;
++                    }
++                    meta.calls[0].stack_bytes = 8 * ARGUMENTS;
++                    Tier0Function* function = &meta.function;
++                    function->call_first = first;
++                    function->call_argument_counts = counts;
++                    function->argument_locations = locations;
++                    function->argument_classes = classes;
++                    function->argument_sizes = records != 0 ? sizes : 0;
++                    function->argument_count = ARGUMENTS;
++                    // The stream: the arguments' values, the call, its result discarded, the return.
++                    Tier0TestStream stream = { .kinds = meta.kinds, .classes = meta.classes, .values = meta.values, .count = 0, .capacity = 64 };
++                    for (uint32_t a = 0; a < ARGUMENTS; a += 1)
++                    {
++                        tier0_test_stream_add(&stream, BUSTER_TYPED_CONST, classes[a], 0);
++                    }
++                    tier0_test_stream_add(&stream, BUSTER_TYPED_CALL, BUSTER_TYPED_CLASS_I64, 0);
++                    tier0_test_stream_add(&stream, BUSTER_TYPED_DISCARD, BUSTER_TYPED_CLASS_I64, 0);
++                    tier0_test_stream_add(&stream, BUSTER_TYPED_RETURN, BUSTER_TYPED_CLASS_VOID, 0);
++                    function->count = stream.count;
++                    const bool vector = tier0_validate_accepts(function);
++                    const bool valid = tier0_validate_scalar(function).error == TIER0_OK;
++                    taken[0] += vector ? 1 : 0;
++                    taken[1] += valid ? 1 : 0;
++                    tier0_test_expect(tally, vector == valid, "validation", "a call of %u arguments (%s), arguments %u and %u in registers %#x and %#x: the vector path %s, the scalar validator %s",
++                                      (uint32_t)ARGUMENTS, records != 0 ? "aggregates among them" : "values", i, j, one, other, vector ? "takes it" : "leaves it", valid ? "takes it" : "refuses it");
++                    tier0_test_expect(tally, valid == (i == j || one != other), "validation", "a call of %u arguments (%s), arguments %u and %u in registers %#x and %#x: %s",
++                                      (uint32_t)ARGUMENTS, records != 0 ? "aggregates among them" : "values", i, j, one, other, valid ? "taken" : "refused");
++                }
++            }
++        }
+     }
+ }
+ 
+@@ -1544,6 +2047,8 @@ static void tier0_test_validation(Tier0TestTally* tally)
+         tier0_test_scan_large(tally, &stream, &arena, 200, 200, taken);
+         tier0_test_scan_large(tally, &stream, &arena, 100, 100, taken);
+         tier0_test_scan_metadata(tally, taken);
++        tier0_test_scan_records(tally, taken);
++        tier0_test_scan_wide_call(tally, taken);
+         tier0_test_scan_asm(tally, &stream, guard, taken);
+     }
+     if (pages != MAP_FAILED)
+diff --git a/src/buster/compiler/typed_stream.c b/src/buster/compiler/typed_stream.c
+index fea26e85e..0ca3964bc 100644
+--- a/src/buster/compiler/typed_stream.c
++++ b/src/buster/compiler/typed_stream.c
+@@ -3148,11 +3148,85 @@ struct Tier0ScanCallQuarter
+     __m512i firsts;
+     __m512i counts;
+     // The calls that break their own rules (tier0_calls_valid's): more arguments than BUSTER_TIER0_MAX_CALL_ARGUMENTS, an
+-    // area aligned past 2^30, or a result through a hidden pointer (no object to take it).
++    // area aligned past 2^30, a result through a hidden pointer with no object to take it, a result object's rules
++    // (tier0_scan_result_objects) or the AVX-512 OpenCL convention's.
+     __mmask16 refused;
+     __mmask16 lanes;
+ };
+ 
++// The calls among 16 with a result object (`taken`) that break its rules (tier0_call_valid's), or whose result the
++// lanes don't decide, which leaves the function to the scalar validator. The object is a local with bytes (its size by
++// a gather of the calls that name a local), or the function's own hidden pointer's target (BUSTER_TIER0_RESULT_HIDDEN,
++// #2684) for a result through a hidden pointer in a function whose own goes through one. A result in registers stores
++// its parts' bytes into the object, which has room for them: eightbytes in one or two of the result registers (8 or 16
++// bytes), long doubles in st0, or st0 and st1 (16 or 32), or a vector of 16, 32 or 64 bytes whole in xmm0 or xmm1, or
++// split across xmm0 and xmm1 or xmm0 to xmm3 (tier0_vector_result_parts), each part its bytes. `results` are the calls'
++// AbiReturn qwords.
++static __attribute__((noinline)) __mmask16 tier0_scan_result_objects(const Tier0Function* function, __m512i objects, __mmask16 taken, const __m512i* results)
++{
++    _Static_assert(offsetof(AbiReturn, kind) == 0 && offsetof(AbiReturn, flags) == 1 && offsetof(AbiReturn, part_bytes) == 2 && offsetof(AbiReturn, registers) == 3 &&
++                       BUSTER_ABI_RESULT_PARTS == 4,
++                   "a result's fields in its qword");
++    const __m512i zero = _mm512_setzero_si512();
++    const __m512i one = _mm512_set1_epi32(1);
++    const __m512i byte = _mm512_set1_epi32(0xff);
++    const __m512i none = _mm512_set1_epi32(BUSTER_ABI_REGISTER_NONE);
++    const __m512i vector_bit = _mm512_set1_epi32(BUSTER_ABI_REGISTER_VECTOR);
++    // Each result's kind, flags, part bytes and first register, and its other registers (and what its callee pops).
++    const __m512i low = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(results[0])), _mm512_cvtepi64_epi32(results[1]), 1);
++    const __m512i high = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_srli_epi64(results[0], 32))), _mm512_cvtepi64_epi32(_mm512_srli_epi64(results[1], 32)), 1);
++    const __m512i kinds = _mm512_and_si512(low, byte);
++    const __mmask16 hidden = _mm512_cmpeq_epi32_mask(objects, _mm512_set1_epi32((int)BUSTER_TIER0_RESULT_HIDDEN));
++    const __m512i locals = _mm512_sub_epi32(objects, one);
++    const __mmask16 named = taken & ~hidden & _mm512_cmplt_epu32_mask(locals, _mm512_set1_epi32((int)function->local_count));
++    const __m512i sizes = function->local_sizes != 0 ? _mm512_mask_i32gather_epi32(zero, named, locals, (const void*)function->local_sizes, sizeof(uint32_t)) : zero;
++    const __mmask16 object = named & _mm512_test_epi32_mask(sizes, sizes);
++    const __mmask16 memory = _mm512_cmpeq_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_ABI_RESULT_MEMORY));
++    const __mmask16 ignored = _mm512_cmpeq_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_ABI_RESULT_IGNORE));
++    const __mmask16 in_registers = _mm512_cmpeq_epi32_mask(kinds, _mm512_set1_epi32(BUSTER_ABI_RESULT_REGISTERS));
++    const __m512i first = _mm512_srli_epi32(low, 24);
++    const __m512i second = _mm512_and_si512(high, byte);
++    const __mmask16 alone = _mm512_cmpeq_epi32_mask(second, none);
++    const __mmask16 two_at_most = _mm512_cmpeq_epi32_mask(_mm512_and_si512(high, _mm512_set1_epi32(0x00ffff00)), _mm512_set1_epi32(0x00ffff00));
++    // Each register's bit among the result registers (tier0_register_bit).
++    const __mmask16 first_vector = _mm512_test_epi32_mask(first, vector_bit);
++    const __mmask16 second_vector = _mm512_test_epi32_mask(second, vector_bit);
++    const __m512i first_number = _mm512_mask_add_epi32(first, first_vector, _mm512_and_si512(first, _mm512_set1_epi32(0x1f)), _mm512_set1_epi32(BUSTER_TIER0_XMM(0)));
++    const __m512i second_number = _mm512_mask_add_epi32(second, second_vector, _mm512_and_si512(second, _mm512_set1_epi32(0x1f)), _mm512_set1_epi32(BUSTER_TIER0_XMM(0)));
++    const __m512i allowed = _mm512_set1_epi32((int)BUSTER_TIER0_RESULT_REGISTERS);
++    const __m512i first_bit = _mm512_maskz_and_epi32(_mm512_cmplt_epu32_mask(_mm512_andnot_si512(vector_bit, first), _mm512_set1_epi32(16)), _mm512_sllv_epi32(one, first_number), allowed);
++    const __m512i second_bit = _mm512_maskz_and_epi32(_mm512_cmplt_epu32_mask(_mm512_andnot_si512(vector_bit, second), _mm512_set1_epi32(16)), _mm512_sllv_epi32(one, second_number), allowed);
++    // Eightbytes: no flags, parts of 8 bytes, in a result register, or in two of them.
++    const __mmask16 eightbytes = _mm512_cmpeq_epi32_mask(_mm512_and_si512(low, _mm512_set1_epi32(0x00ffff00)), _mm512_set1_epi32(8 << 16)) & two_at_most &
++                                 _mm512_test_epi32_mask(first_bit, first_bit) & (alone | (_mm512_test_epi32_mask(second_bit, second_bit) & _mm512_cmpneq_epi32_mask(first_bit, second_bit)));
++    // Long doubles: no flags, parts of 16 bytes, in st0, or in st0 and st1.
++    const __mmask16 x87 = _mm512_cmpeq_epi32_mask(_mm512_and_si512(low, _mm512_set1_epi32((int)0xffffff00)), _mm512_set1_epi32((BUSTER_ABI_REGISTER_X87 << 24) | (16 << 16))) & two_at_most &
++                          (alone | _mm512_cmpeq_epi32_mask(second, _mm512_set1_epi32(BUSTER_ABI_REGISTER_X87 | 1)));
++    // A vector: no flags, parts of 16, 32 or 64 bytes, in a vector result register whole, or split across xmm0 and
++    // xmm1, or xmm0 to xmm3.
++    const __m512i part_bytes = _mm512_and_si512(_mm512_srli_epi32(low, 16), byte);
++    const __mmask16 vector_parts = _mm512_testn_epi32_mask(low, _mm512_set1_epi32(0xff00)) &
++                                   (_mm512_cmpeq_epi32_mask(part_bytes, _mm512_set1_epi32(16)) | _mm512_cmpeq_epi32_mask(part_bytes, _mm512_set1_epi32(32)) |
++                                    _mm512_cmpeq_epi32_mask(part_bytes, _mm512_set1_epi32(64)));
++    const __m512i others = _mm512_and_si512(high, _mm512_set1_epi32(0x00ffffff));
++    const __mmask16 from_xmm0 = _mm512_cmpeq_epi32_mask(first, vector_bit);
++    const __mmask16 whole = vector_parts & two_at_most & alone & first_vector & _mm512_test_epi32_mask(first_bit, first_bit);
++    const __mmask16 halves = vector_parts & from_xmm0 &
++                             _mm512_cmpeq_epi32_mask(others, _mm512_set1_epi32((BUSTER_ABI_REGISTER_VECTOR | 1) | BUSTER_ABI_REGISTER_NONE << 8 | BUSTER_ABI_REGISTER_NONE << 16));
++    const __mmask16 quarters = vector_parts & from_xmm0 &
++                               _mm512_cmpeq_epi32_mask(others, _mm512_set1_epi32((BUSTER_ABI_REGISTER_VECTOR | 1) | (BUSTER_ABI_REGISTER_VECTOR | 2) << 8 | (BUSTER_ABI_REGISTER_VECTOR | 3) << 16));
++    // The bytes the call stores (tier0_result_extent), within the object's rounded up to 8: more than the extent less 8.
++    const __m512i parts = _mm512_mask_blend_epi32(alone, _mm512_set1_epi32(16), _mm512_set1_epi32(8));
++    __m512i extent = _mm512_mask_slli_epi32(parts, x87, parts, 1);
++    extent = _mm512_mask_mov_epi32(extent, whole, part_bytes);
++    extent = _mm512_mask_slli_epi32(extent, halves, part_bytes, 1);
++    extent = _mm512_mask_slli_epi32(extent, quarters, part_bytes, 2);
++    const __mmask16 stored = in_registers & (eightbytes | x87 | whole | halves | quarters) & _mm512_cmpgt_epu32_mask(sizes, _mm512_sub_epi32(extent, _mm512_set1_epi32(8)));
++    const bool own = function->result.kind == BUSTER_ABI_RESULT_MEMORY && function->result_size == 0 && function->parameter_count != 0 && function->hidden_size != 0 &&
++                     function->hidden_alignment <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2;
++    return taken & (__mmask16)~((object & (memory | ignored | stored)) | (hidden & memory & (own ? 0xffffu : 0u)));
++}
++
+ // The words of the 16 calls from `first` (below the count), by dword lane (zero past the calls): each call's operands
+ // (its arguments, and an indirect call's callee) in bits 0 to 7, the classes a CALL of it may have in bits 8 to 23
+ // (VOID alone where an object takes its result, tier0_scan_results' otherwise) and whether it is indirect in bit 24; its
+@@ -3173,10 +3247,13 @@ static Tier0ScanCallQuarter tier0_scan_call_words(const Tier0Function* function,
+     __m512i halves[2];
+     tier0_scan_call_qwords(function->calls, first, lanes, areas, halves);
+     __m512i results = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(tier0_scan_results(halves[0]))), _mm512_cvtepi64_epi32(tier0_scan_results(halves[1])), 1);
++    __m512i objects = _mm512_setzero_si512();
++    __mmask16 taken = 0;
+     if (function->call_result_objects != 0)
+     {
+-        const __m512i objects = _mm512_maskz_loadu_epi32(lanes, (const void*)((uintptr_t)function->call_result_objects + (uintptr_t)first * sizeof(uint32_t)));
+-        results = _mm512_mask_mov_epi32(results, _mm512_test_epi32_mask(objects, objects), _mm512_set1_epi32(BUSTER_TIER0_CLASS(BUSTER_TYPED_CLASS_VOID)));
++        objects = _mm512_maskz_loadu_epi32(lanes, (const void*)((uintptr_t)function->call_result_objects + (uintptr_t)first * sizeof(uint32_t)));
++        taken = _mm512_test_epi32_mask(objects, objects);
++        results = _mm512_mask_mov_epi32(results, taken, _mm512_set1_epi32(BUSTER_TIER0_CLASS(BUSTER_TYPED_CLASS_VOID)));
+     }
+     // Each call's alignment and result kind, from its two qwords' low bytes (the alignment's byte shifted down first).
+     const __m512i alignments = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_srli_epi64(areas[0], 32))), _mm512_cvtepi64_epi32(_mm512_srli_epi64(areas[1], 32)), 1);
+@@ -3184,7 +3261,19 @@ static Tier0ScanCallQuarter tier0_scan_call_words(const Tier0Function* function,
+     const __m512i byte = _mm512_set1_epi32(0xff);
+     quarter.refused = lanes & (_mm512_cmpgt_epu32_mask(counts, _mm512_set1_epi32(BUSTER_TIER0_MAX_CALL_ARGUMENTS)) |
+                                _mm512_cmpgt_epu32_mask(_mm512_and_si512(alignments, byte), _mm512_set1_epi32(BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2)) |
+-                               _mm512_cmpeq_epi32_mask(_mm512_and_si512(kinds, byte), _mm512_set1_epi32(BUSTER_ABI_RESULT_MEMORY)));
++                               (_mm512_cmpeq_epi32_mask(_mm512_and_si512(kinds, byte), _mm512_set1_epi32(BUSTER_ABI_RESULT_MEMORY)) & ~taken));
++    if (taken != 0)
++    {
++        quarter.refused |= tier0_scan_result_objects(function, objects, taken, halves);
++    }
++    // A call by the AVX-512 OpenCL convention (#3880's): one of the function's, of a callee, not an asm body's row.
++    if (__builtin_expect(function->call_avx512_ocl != 0, 0))
++    {
++        const __m512i conventions = _mm512_maskz_loadu_epi32(lanes, (const void*)((uintptr_t)function->call_avx512_ocl + (uintptr_t)first * sizeof(uint32_t)));
++        const __m512i bodies = function->call_asm != 0 ? _mm512_maskz_loadu_epi32(lanes, (const void*)((uintptr_t)function->call_asm + (uintptr_t)first * sizeof(uint32_t))) : _mm512_setzero_si512();
++        quarter.refused |= _mm512_test_epi32_mask(conventions, conventions) &
++                           (_mm512_test_epi32_mask(bodies, bodies) | _mm512_cmpgt_epu32_mask(conventions, _mm512_set1_epi32((int)function->call_avx512_ocl_count)));
++    }
+     const __m512i popped = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_srli_epi64(halves[0], 56))),
+                                             _mm512_cvtepi64_epi32(_mm512_srli_epi64(halves[1], 56)), 1);
+     const __mmask16 asynchronous = lanes & _mm512_test_epi32_mask(popped, popped);
+@@ -3258,14 +3347,16 @@ static __m512i tier0_scan_call_operands(const Tier0Function* function, uint32_t
+     return _mm512_mask_blend_epi8(indirect ? ~(__mmask64)0 : 0, given, tier0_shift_back(given, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64), 1));
+ }
+ 
+-// The locals' rules of tier0_frame_input_valid and tier0_validate_tables for a function without an incoming variadic
+-// area, 64 at a time: flags of the roles alone, a volatile one's address taken (#3310), an address-only local a va_list
+-// U64 past the parameters with its address taken; an object an address-taken VOID one aligned to 2^30 at most, the
+-// objects' bytes (each one's rounded up to 16 and, aligned past 16, its alignment less 16) within
+-// BUSTER_TIER0_MAX_OBJECT_BYTES; any other one of a value's class but a memory class's or a vector's.
++// The locals' rules of tier0_frame_input_valid and tier0_validate_tables, 64 at a time: flags of the roles alone, a
++// volatile one's address taken (#3310), an address-only local a U64 past the parameters with its address taken and one
++// role, a va_list's or, in a function with an incoming variadic area, its register save area's or its overflow area's;
++// an object an address-taken VOID one aligned to 2^30 at most, the objects' bytes (each one's rounded up to 16 and,
++// aligned past 16, its alignment less 16) within BUSTER_TIER0_MAX_OBJECT_BYTES; any other one of a value's class but a
++// memory class's or a vector's.
+ static bool tier0_scan_locals_valid(const Tier0Function* function)
+ {
+     const uint32_t count = function->local_count;
++    const bool incoming = function->incoming_variadic != 0;
+     bool valid = !(function->local_sizes != 0 && function->local_alignments == 0);
+     __m512i object_bytes = _mm512_setzero_si512();
+     for (uint32_t first = 0; valid && first < count; first += 64)
+@@ -3279,8 +3370,10 @@ static bool tier0_scan_locals_valid(const Tier0Function* function)
+         const __mmask64 volatiles = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_VOLATILE));
+         __mmask64 refused = _mm512_test_epi8_mask(flags, _mm512_set1_epi8((char)~(BUSTER_TYPED_LOCAL_ADDRESS_TAKEN | BUSTER_TYPED_LOCAL_ADDRESS_ONLY | BUSTER_TYPED_LOCAL_VOLATILE))) |
+                             (volatiles & ~taken);
+-        refused |= roles & (_mm512_cmpneq_epi8_mask(_mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_ONLY)), _mm512_set1_epi8(BUSTER_TYPED_LOCAL_VA_LIST)) |
+-                            _mm512_cmpneq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64)) | ~taken | parameters);
++        // One role: a role's bits and the same less one share none.
++        const __m512i role = _mm512_and_si512(flags, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_ADDRESS_ONLY));
++        const __mmask64 other_role = incoming ? _mm512_test_epi8_mask(role, _mm512_sub_epi8(role, _mm512_set1_epi8(1))) : _mm512_cmpneq_epi8_mask(role, _mm512_set1_epi8(BUSTER_TYPED_LOCAL_VA_LIST));
++        refused |= roles & (other_role | _mm512_cmpneq_epi8_mask(classes, _mm512_set1_epi8(BUSTER_TYPED_CLASS_U64)) | ~taken | parameters);
+         // The objects, and their bytes, in 64-bit lanes.
+         __mmask64 objects = 0;
+         const __m512i alignments = function->local_alignments != 0 ? tier0_bytes_at(function->local_alignments, first, count) : _mm512_setzero_si512();
+@@ -3307,9 +3400,8 @@ static bool tier0_scan_locals_valid(const Tier0Function* function)
+ 
+ // The calls in their order, 16 at a time: their words and bases (tier0_scan_call_words) into `words` and `bases` where
+ // they are given (room for call_count + 16 each), and for vpermi2b into `tables` (each half of 64) where there are 128
+-// calls or fewer; and where `check`, the calls' own rules (tier0_scan_call_words' `refused`) and their arguments within
+-// the column.
+-static bool tier0_scan_call_pass(const Tier0Function* function, bool check, Tier0ScanCalls* tables, uint32_t* words, uint32_t* bases)
++// calls or fewer; and the calls' own rules (tier0_scan_call_words' `refused`) and their arguments within the column.
++static bool tier0_scan_call_pass(const Tier0Function* function, Tier0ScanCalls* tables, uint32_t* words, uint32_t* bases)
+ {
+     const uint32_t call_count = function->call_count;
+     const __m512i zero = _mm512_setzero_si512();
+@@ -3331,7 +3423,7 @@ static bool tier0_scan_call_pass(const Tier0Function* function, bool check, Tier
+     {
+         const Tier0ScanCallQuarter quarter = tier0_scan_call_words(function, c);
+         const __mmask16 within = _mm512_cmple_epu32_mask(quarter.firsts, arguments) & _mm512_cmple_epu32_mask(quarter.counts, _mm512_sub_epi32(arguments, quarter.firsts));
+-        valid = !check || (quarter.refused | (quarter.lanes & ~within)) == 0;
++        valid = (quarter.refused | (quarter.lanes & ~within)) == 0;
+         if (words != 0)
+         {
+             _mm512_storeu_si512((void*)(words + c), quarter.words);
+@@ -3352,71 +3444,175 @@ static bool tier0_scan_call_pass(const Tier0Function* function, bool check, Tier
+     return valid;
+ }
+ 
+-// One call's arguments by tier0_scan_arguments' rules, 8 at a time, each register one of `allowed`.
+-static inline __attribute__((always_inline)) bool tier0_scan_call_arguments(const Tier0Function* function, uint32_t c, uint32_t allowed)
++// A call's arguments or a function's parameters, 8 at a time, by tier0_place_valid's rules and tier0_validate_tables':
++// `count` locations at `locations_at`, their classes' bytes at `classes_at` and, with `records`, their aggregates'
++// sizes at `sizes_at` (dwords, 0 for a value; no column, values alone), inside `area` bytes of stack, each register
++// one of `allowed` that no other place takes, nor `taken` before them.
++//
++// A value is ignored (an argument alone), in a register of its kind, or in an 8-byte slot (a packed i32's 4), an
++// argument of long double's class in a 16-byte one at a multiple of 16; an argument's class is a value's (not VOID, not
++// a 128-bit integer's or a vector's). An aggregate, with no flags, is ignored, on the stack whole at a multiple of 8,
++// its bytes rounded up to 8, or in registers as eightbytes (tier0_parts_valid): one of the argument registers (for 8
++// bytes, a context register the call keeps too), and past 8 bytes a second one, or of 17 to 64 bytes in one vector
++// register whole; an argument's is of 64 KB at most, its class U64 (its address), and no asm body's row passes one. An
++// aggregate with flags, or of any other kind (an eightbyte alone, a split one, a prefix, a payload, Swift's), is not
++// decided here: it is refused, which leaves the function to the scalar validator.
++//
++// With `parameters`, `reach` gets the end of the last stack slot they take (tier0_incoming_bytes).
++static inline __attribute__((always_inline)) bool tier0_scan_places(uintptr_t locations_at, uintptr_t classes_at, uintptr_t sizes_at, uint32_t count, uint64_t area, uint32_t allowed,
++                                                                   uint64_t taken, bool body, bool records, bool parameters, uint64_t* reach)
+ {
+     const __m512i zero = _mm512_setzero_si512();
+     const __m512i low_dwords = _mm512_set1_epi64(0xffffffffll);
+     const __m512i byte = _mm512_set1_epi64(0xff);
+-    const uint32_t first = function->call_first[c];
+-    const uint32_t count = function->call_argument_counts[c];
+-    const __m512i stack_bytes = _mm512_set1_epi64((int64_t)function->calls[c].stack_bytes);
+-    // The argument registers the call's arguments took in its vectors before (past 8 arguments).
+-    uint64_t taken = 0;
++    const __m512i stack_bytes = _mm512_set1_epi64((int64_t)area);
++    __m512i reached = zero;
+     bool valid = true;
+     for (uint32_t a = 0; valid && a < count; a += 8)
+     {
+         const __mmask8 lanes = (__mmask8)_bzhi_u32(0xff, count - a);
+-        const __m512i locations = _mm512_maskz_loadu_epi64(lanes, (const void*)((uintptr_t)function->argument_locations + ((uintptr_t)first + a) * sizeof(AbiLocation)));
+-        const __m512i classes = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8((__mmask16)lanes, (const void*)((uintptr_t)function->argument_classes + first + a)));
+-        _Static_assert(sizeof(AbiLocation) == 8 && offsetof(AbiLocation, registers) == 4 && offsetof(AbiLocation, kind) == 6, "a location's fields in its qword");
++        const __m512i locations = _mm512_maskz_loadu_epi64(lanes, (const void*)(locations_at + (uintptr_t)a * sizeof(AbiLocation)));
++        const __m512i classes = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8((__mmask16)lanes, (const void*)(classes_at + a)));
++        _Static_assert(sizeof(AbiLocation) == 8 && offsetof(AbiLocation, registers) == 4 && offsetof(AbiLocation, kind) == 6 && offsetof(AbiLocation, flags) == 7,
++                       "a location's fields in its qword");
+         const __m512i offset = _mm512_and_si512(locations, low_dwords);
+         const __m512i reg = _mm512_and_si512(_mm512_srli_epi64(locations, 32), byte);
+         const __m512i kind = _mm512_and_si512(_mm512_srli_epi64(locations, 48), byte);
+         const __mmask8 registers = lanes & _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_REGISTERS));
+         const __mmask8 stack = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_STACK));
++        const __mmask8 ignored = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_IGNORE));
+         // A register's bit (tier0_register_bit): a vector one's from BUSTER_TIER0_XMM(0), of the registers allowed.
++        const __m512i permitted = _mm512_set1_epi64(allowed);
+         const __mmask8 vector = _mm512_test_epi64_mask(reg, _mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR));
+         const __m512i number = _mm512_mask_add_epi64(reg, vector, _mm512_and_si512(reg, _mm512_set1_epi64(0x1f)), _mm512_set1_epi64(BUSTER_TIER0_XMM(0)));
+-        const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), _mm512_set1_epi64(allowed));
++        const __m512i bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), number), permitted);
+         const __mmask8 argument_register = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), reg), _mm512_set1_epi64(16)) &
+                                            _mm512_test_epi64_mask(bit, bit);
+-        const __mmask8 packed = _mm512_test_epi64_mask(locations, _mm512_set1_epi64((uint64_t)BUSTER_ABI_FLAG_PACKED_I32 << 56));
++        // A packed i32's slot is 4 bytes; a prefix's flags are its bytes, not flags (abi_location_flags).
++        const __m512i packing = _mm512_set1_epi64((int64_t)((uint64_t)(BUSTER_ABI_FLAG_PACKED_I32 | BUSTER_ABI_FLAG_PREFIX) << 56));
++        const __mmask8 packed = _mm512_cmpeq_epi64_mask(_mm512_and_si512(locations, packing), _mm512_set1_epi64((int64_t)((uint64_t)BUSTER_ABI_FLAG_PACKED_I32 << 56)));
+         const __m512i bytes = _mm512_mask_blend_epi64(packed, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES), _mm512_set1_epi64(4));
+         const __mmask8 slot = _mm512_testn_epi64_mask(offset, _mm512_sub_epi64(bytes, _mm512_set1_epi64(1))) &
+                               _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, bytes), stack_bytes);
+-        const __mmask8 placed = _mm512_cmpeq_epi64_mask(kind, _mm512_set1_epi64(BUSTER_ABI_LOCATION_IGNORE)) | (registers & argument_register) | (stack & slot);
++        const __mmask8 placed = (parameters ? 0 : ignored) | (registers & argument_register) | (stack & slot);
+         const __mmask8 floating = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F32)) | _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F64));
+-        const __mmask8 x87 = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
+-        const __mmask8 x87_placed = stack & _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(15)) &
+-                                    _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, _mm512_set1_epi64(16)), stack_bytes);
+-        // No register two arguments of the call take: no two of these lanes with one (vpconflictq of the registers'
+-        // numbers, the other lanes' distinct and past them), and none an earlier vector's took (`taken`).
+-        const __m512i keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(64, 65, 66, 67, 68, 69, 70, 71), registers, number);
+-        const __m512i conflicts = _mm512_conflict_epi64(keys);
+-        __mmask8 refused = ~placed | (registers & ((floating ^ vector) | _mm512_test_epi64_mask(conflicts, conflicts) | _mm512_test_epi64_mask(bit, _mm512_set1_epi64((int64_t)taken)))) |
+-                           (x87 & ~x87_placed);
+-        refused |= _mm512_cmpeq_epi64_mask(classes, zero) | _mm512_cmpgt_epu64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
++        __mmask8 refused = ~placed | (registers & (floating ^ vector));
++        if (!parameters)
++        {
++            const __mmask8 x87 = _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
++            const __mmask8 x87_placed = stack & _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(15)) &
++                                        _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, _mm512_set1_epi64(16)), stack_bytes);
++            refused |= (x87 & ~x87_placed) | _mm512_cmpeq_epi64_mask(classes, zero) | _mm512_cmpgt_epu64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_F80));
++        }
++        __m512i end = _mm512_add_epi64(offset, bytes);
++        if (records)
++        {
++            const __m512i sizes = sizes_at != 0 ? _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(lanes, (const void*)(sizes_at + (uintptr_t)a * sizeof(uint32_t)))) : zero;
++            const __mmask8 aggregate = _mm512_test_epi64_mask(sizes, sizes);
++            const __mmask8 no_flags = _mm512_testn_epi64_mask(locations, _mm512_set1_epi64((int64_t)(UINT64_C(0xff) << 56)));
++            // The second register, as the first.
++            const __m512i other = _mm512_and_si512(_mm512_srli_epi64(locations, 40), byte);
++            const __mmask8 alone = _mm512_cmpeq_epi64_mask(other, _mm512_set1_epi64(BUSTER_ABI_REGISTER_NONE));
++            const __mmask8 other_vector = _mm512_test_epi64_mask(other, _mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR));
++            const __m512i other_number = _mm512_mask_add_epi64(other, other_vector, _mm512_and_si512(other, _mm512_set1_epi64(0x1f)), _mm512_set1_epi64(BUSTER_TIER0_XMM(0)));
++            const __m512i other_bit = _mm512_and_si512(_mm512_sllv_epi64(_mm512_set1_epi64(1), other_number), permitted);
++            // An aggregate's registers: the argument registers, and for one of 8 bytes the context registers allowed.
++            const __m512i eight = _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES);
++            const __m512i argument_registers = _mm512_set1_epi64(BUSTER_TIER0_ARGUMENT_REGISTERS);
++            const __m512i parts = _mm512_mask_or_epi64(argument_registers, _mm512_cmpeq_epi64_mask(sizes, eight), argument_registers, _mm512_set1_epi64(allowed & BUSTER_TIER0_CONTEXT_REGISTERS));
++            const __mmask8 first_part = argument_register & _mm512_test_epi64_mask(bit, parts);
++            const __mmask8 second_part = _mm512_cmplt_epu64_mask(_mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_REGISTER_VECTOR), other), _mm512_set1_epi64(16)) &
++                                         _mm512_test_epi64_mask(other_bit, parts) & _mm512_cmpgt_epu64_mask(sizes, eight) & _mm512_cmpneq_epi64_mask(bit, other_bit);
++            const __mmask8 wide = _mm512_cmple_epu64_mask(sizes, _mm512_set1_epi64(64)) & vector & alone;
++            const __mmask8 parted = registers & first_part & (_mm512_cmple_epu64_mask(sizes, _mm512_set1_epi64(BUSTER_ABI_REGISTER_BYTES)) | wide) & (alone | second_part);
++            const __m512i rounded = _mm512_andnot_si512(_mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES - 1), _mm512_add_epi64(sizes, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES - 1)));
++            const __mmask8 whole = stack & _mm512_testn_epi64_mask(offset, _mm512_set1_epi64(BUSTER_ABI_SLOT_BYTES - 1)) & _mm512_cmple_epu64_mask(_mm512_add_epi64(offset, rounded), stack_bytes);
++            __mmask8 passed = no_flags & (ignored | parted | whole);
++            if (!parameters)
++            {
++                passed &= _mm512_cmple_epu64_mask(sizes, _mm512_set1_epi64(BUSTER_TIER0_MAX_ARGUMENT_BYTES)) & _mm512_cmpeq_epi64_mask(classes, _mm512_set1_epi64(BUSTER_TYPED_CLASS_U64));
++                passed = body ? 0 : passed;
++            }
++            refused = (__mmask8)((refused & ~aggregate) | (aggregate & ~passed));
++            // No register two places take: no two of these lanes' registers, two a lane (vpconflictd of their numbers by
++            // dword, the lanes without one distinct and past them), and none an earlier vector's took (`taken`).
++            const __mmask8 pair = aggregate & registers & ~alone;
++            const __m512i bits = _mm512_or_si512(_mm512_maskz_mov_epi64(registers, bit), _mm512_maskz_mov_epi64(pair, other_bit));
++            const __m512i first_keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(64, 66, 68, 70, 72, 74, 76, 78), registers, number);
++            const __m512i second_keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(65, 67, 69, 71, 73, 75, 77, 79), pair, other_number);
++            const __m512i conflicts = _mm512_conflict_epi32(_mm512_or_si512(first_keys, _mm512_slli_epi64(second_keys, 32)));
++            refused |= registers & (_mm512_test_epi64_mask(conflicts, conflicts) | _mm512_test_epi64_mask(bits, _mm512_set1_epi64((int64_t)taken)));
++            taken |= (uint64_t)_mm512_reduce_or_epi64(bits);
++            end = _mm512_mask_add_epi64(end, aggregate, offset, rounded);
++        }
++        else
++        {
++            // No register two places take: no two of these lanes with one (vpconflictq of the registers' numbers, the
++            // other lanes' distinct and past them), and none an earlier vector's took (`taken`).
++            const __m512i keys = _mm512_mask_mov_epi64(_mm512_setr_epi64(64, 65, 66, 67, 68, 69, 70, 71), registers, number);
++            const __m512i conflicts = _mm512_conflict_epi64(keys);
++            refused |= registers & (_mm512_test_epi64_mask(conflicts, conflicts) | _mm512_test_epi64_mask(bit, _mm512_set1_epi64((int64_t)taken)));
++            taken |= count > 8 ? (uint64_t)_mm512_mask_reduce_or_epi64(registers, bit) : 0;
++        }
++        if (parameters)
++        {
++            reached = _mm512_mask_max_epu64(reached, stack & lanes, reached, end);
++        }
+         valid = (refused & lanes) == 0;
+-        taken |= count > 8 ? (uint64_t)_mm512_mask_reduce_or_epi64(registers, bit) : 0;
++    }
++    if (parameters)
++    {
++        *reach = (uint64_t)_mm512_reduce_max_epu64(reached);
++    }
++    return valid;
++}
++
++// One call's arguments, values alone (a function without aggregates' sizes or result objects), each register one of
++// `allowed`.
++static inline __attribute__((always_inline)) bool tier0_scan_call_arguments(const Tier0Function* function, uint32_t c, uint32_t allowed)
++{
++    const uint32_t first = function->call_first[c];
++    return tier0_scan_places((uintptr_t)function->argument_locations + (uintptr_t)first * sizeof(AbiLocation), (uintptr_t)function->argument_classes + first, 0,
++                             function->call_argument_counts[c], function->calls[c].stack_bytes, allowed, 0, false, false, false, 0);
++}
++
++// The arguments of a function with aggregates' sizes or result objects, a call at a time: as tier0_scan_places has them
++// with the sizes, and no argument in the register of a result's hidden pointer (rdi, or Swift's rax), which the call
++// takes for its object's address.
++static __attribute__((noinline)) bool tier0_scan_record_arguments(const Tier0Function* function, uint32_t callee_registers, uint32_t body_registers)
++{
++    const uint32_t* bodies = function->call_asm;
++    const uintptr_t sizes = (uintptr_t)function->argument_sizes;
++    bool valid = true;
++    for (uint32_t c = 0; valid && c < function->call_count; c += 1)
++    {
++        const bool body = bodies != 0 && bodies[c] != 0;
++        const uint32_t first = function->call_first[c];
++        const AbiReturn result = function->calls[c].result;
++        const uint64_t hidden = result.kind == BUSTER_ABI_RESULT_MEMORY ? UINT64_C(1) << abi_hidden_register(result) : 0;
++        valid = tier0_scan_places((uintptr_t)function->argument_locations + (uintptr_t)first * sizeof(AbiLocation), (uintptr_t)function->argument_classes + first,
++                                  sizes != 0 ? sizes + (uintptr_t)first * sizeof(uint32_t) : 0, function->call_argument_counts[c], function->calls[c].stack_bytes,
++                                  body ? body_registers : callee_registers, hidden, body, true, false, 0);
+     }
+     return valid;
+ }
+ 
+-// The arguments' rules (tier0_calls_valid's and tier0_validate_tables'), a call at a time and its arguments 8 at a time,
+-// of calls within the column (tier0_scan_call_pass): each argument of a value's class (not VOID, not a 128-bit integer's
+-// or a vector's) ignored, in an argument register of its kind that no other argument of the call takes, or in an 8-byte
+-// slot inside the call's area, a long double's a 16-byte one at a multiple of 16. An asm body's row (#1839,
++// The arguments' rules (tier0_calls_valid's and tier0_validate_tables'), a call at a time and its arguments 8 at a time
++// (tier0_scan_places), of calls within the column (tier0_scan_call_pass). An asm body's row (#1839,
+ // Tier0Function.call_asm) has its arguments in the registers its template finds them in: any general register but rsp,
+ // and xmm0 to xmm15, as tier0_call_valid has them. A function without asm bodies, as nearly every one is, has its own
+-// loop, which reads no row's body.
++// loop, which reads no row's body; one with aggregates among its calls has its own too (tier0_scan_record_arguments).
+ static bool tier0_scan_arguments(const Tier0Function* function)
+ {
+     const uint32_t callee_registers = BUSTER_TIER0_ARGUMENT_REGISTERS | (function->context_call_registers & BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS);
+     const uint32_t body_registers = (0xffffu & ~(1u << X86_REGISTER_RSP)) | BUSTER_TIER0_XMM_ALL;
+     const uint32_t* bodies = function->call_asm;
+     bool valid = true;
+-    if (bodies == 0)
++    if (function->argument_sizes != 0 || function->call_result_objects != 0)
++    {
++        valid = tier0_scan_record_arguments(function, callee_registers, body_registers);
++    }
++    else if (bodies == 0)
+     {
+         for (uint32_t c = 0; valid && c < function->call_count; c += 1)
+         {
+@@ -3433,6 +3629,101 @@ static bool tier0_scan_arguments(const Tier0Function* function)
+     return valid;
+ }
+ 
++// The parameters' places (tier0_parameters_valid's and tier0_validate_tables' rules), 8 at a time (tier0_scan_places):
++// each inside the incoming area (a variadic function's, else all of int32) in its own register, a value in one of its
++// kind or in a slot, an object as an aggregate is placed; a Swift indirect result's pointer in rax.
++// `reach` gets where the highest slot ends. Out of line: a function without parameters doesn't come here.
++static __attribute__((noinline)) bool tier0_scan_parameter_places(const Tier0Function* function, uint64_t* reach)
++{
++    const AbiCall* incoming = function->incoming_variadic;
++    const uint64_t area = incoming != 0 ? incoming->stack_bytes : INT32_MAX;
++    // rax too where a Swift indirect result's pointer arrives in it: parameter 0's then (tier0_scan_frame_valid), so no
++    // other parameter's, each register being one parameter's.
++    const uint32_t hidden = abi_hidden_register(function->result) == BUSTER_ABI_RAX ? 1u << BUSTER_ABI_RAX : 0;
++    const uint32_t allowed = BUSTER_TIER0_ARGUMENT_REGISTERS | BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS | hidden;
++    bool valid = false;
++    if (function->local_sizes != 0)
++    {
++        valid = tier0_scan_places((uintptr_t)function->parameters, (uintptr_t)function->local_classes, (uintptr_t)function->local_sizes, function->parameter_count, area, allowed, 0, false,
++                                  true, true, reach);
++    }
++    else
++    {
++        valid = tier0_scan_places((uintptr_t)function->parameters, (uintptr_t)function->local_classes, 0, function->parameter_count, area, allowed, 0, false, false, true, reach);
++    }
++    return valid;
++}
++
++// The parameters' rules: their places (tier0_scan_parameter_places); the Swift error parameter an address-taken U64 in
++// r12; and what a Swift asynchronous function pops, its parameters' slots.
++static inline __attribute__((always_inline)) bool tier0_scan_parameters(const Tier0Function* function)
++{
++    const AbiReturn result = function->result;
++    const uint32_t error = function->swift_error_parameter;
++    uint64_t reach = 0;
++    bool valid = function->parameter_count == 0 || tier0_scan_parameter_places(function, &reach);
++    if (valid && error != 0)
++    {
++        valid = error <= function->parameter_count && function->local_classes[error - 1] == BUSTER_TYPED_CLASS_U64 &&
++                (function->local_flags[error - 1] & BUSTER_TYPED_LOCAL_ADDRESS_TAKEN) != 0 && function->parameters[error - 1].kind == BUSTER_ABI_LOCATION_REGISTERS &&
++                function->parameters[error - 1].registers[0] == BUSTER_ABI_R12;
++    }
++    return valid && (result.callee_pop_slots == 0 || (function->incoming_variadic == 0 && result.callee_pop_slots == abi_swift_callee_pop_slots(reach)));
++}
++
++// The frame's own fields, a function's once (tier0_frame_input_valid's, tier0_aggregates_valid's and
++// tier0_validate_tables'): the registers its calls keep, its guard and its report's symbol, the incoming variadic
++// area's counts and alignment, the registers it preserves, its vectors' transport, its own aggregate result (in
++// registers, or through a hidden pointer that parameter 0 brings: a U64 in the pointer's register) and long double's
++// (one in st0, in a function with x87), and long double's constants. A function with vectors' constants, operations'
++// rows or calls by the AVX-512 OpenCL convention among its tables is the scalar validator's.
++static bool tier0_scan_frame_valid(const Tier0Function* function)
++{
++    const AbiCall* incoming = function->incoming_variadic;
++    const AbiReturn result = function->result;
++    const uint32_t parts = tier0_x87_parts(result);
++    // A frame that preserves nothing and serves no interrupt has no preserving metadata to check.
++    const uint32_t keeps = function->preserve_general | function->preserve_vectors | function->preserve_vector_bytes | function->preserve_mask_bytes | function->interrupt;
++    bool valid = (function->context_call_registers & ~BUSTER_TIER0_FIXED_ARGUMENT_REGISTERS) == 0 && function->stack_protector <= BUSTER_TIER0_GUARD_EXEMPT &&
++                 (function->stack_protector != BUSTER_TIER0_GUARD_ON || function->stack_check_fail != 0) &&
++                 (function->vector_bytes == 0 || tier0_vector_bytes_valid(function->vector_bytes)) && function->vector_constant_count == 0 && function->operation_count == 0 &&
++                 (keeps == 0 || tier0_preserve_valid(function));
++    if (incoming != 0)
++    {
++        valid = valid && incoming->integer_registers <= BUSTER_ABI_INTEGER_ARGUMENTS && incoming->vector_registers <= BUSTER_ABI_VECTOR_ARGUMENTS &&
++                incoming->stack_alignment_log2 >= BUSTER_ABI_STACK_ALIGNMENT_LOG2 && incoming->stack_alignment_log2 <= BUSTER_TIER0_MAX_OBJECT_ALIGNMENT_LOG2 &&
++                incoming->stack_bytes % BUSTER_ABI_SLOT_BYTES == 0 && incoming->stack_bytes <= INT32_MAX;
++    }
++    if (function->result_size != 0)
++    {
++        valid = valid && tier0_aggregate_result_valid(result, function->result_size);
++    }
++    else if (result.kind == BUSTER_ABI_RESULT_MEMORY)
++    {
++        valid = valid && function->parameter_count != 0 && !tier0_is_object(function, 0) && function->local_classes[0] == BUSTER_TYPED_CLASS_U64 &&
++                function->parameters[0].kind == BUSTER_ABI_LOCATION_REGISTERS && function->parameters[0].registers[0] == abi_hidden_register(result);
++    }
++    else
++    {
++        valid = valid && (parts == 0 || (parts == 1 && tier0_x87_result_valid(result, 0))) && (parts == 0 || function->x87);
++    }
++    return valid && (function->x87_constant_count == 0 || function->x87_constants != 0);
++}
++
++// tier0_validate_scalar's checks of the frame and the tables (tier0_frame_input_valid, tier0_calls_valid,
++// tier0_parameters_valid and tier0_validate_tables): the frame's own fields (tier0_scan_frame_valid), the locals 64 at a
++// time (tier0_scan_locals_valid), the calls 16 at a time (tier0_scan_call_pass), each one's arguments and the
++// parameters 8 at a time (tier0_scan_arguments, tier0_scan_parameters), and the asm bodies' own check where it has
++// them (tier0_asm_bodies_valid); and the calls' tables for the blocks (tier0_scan_call_pass: `tables`, or `call_words`
++// and `call_bases`). What these don't decide (an aggregate's location with flags, a result object's parts but
++// eightbytes' and long doubles', vectors' constants and operations) they refuse, which leaves the function to the
++// scalar validator.
++static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tables, uint32_t* call_words, uint32_t* call_bases)
++{
++    return function->local_count <= BUSTER_TIER0_MAX_LOCALS && function->parameter_count <= function->local_count && tier0_scan_frame_valid(function) && tier0_scan_locals_valid(function) &&
++           tier0_scan_call_pass(function, tables, call_words, call_bases) && tier0_scan_arguments(function) && tier0_scan_parameters(function) && tier0_asm_bodies_valid(function);
++}
++
+ // The 64 dwords of `words` (four quarters of 16) at byte positions `positions` below 64, for the 16 lanes of quarter
+ // `q`: a permute of the four quarters by each position's bit 5.
+ static __m512i tier0_scan_dwords_at(const __m512i* words, __m512i positions, uint32_t q)
+@@ -3466,50 +3757,6 @@ static uint32_t tier0_scan_lane(__m512i bytes, uint32_t lane)
+     return (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(_mm512_permutexvar_epi8(_mm512_set1_epi8((char)lane), bytes)));
+ }
+ 
+-// tier0_validate_scalar's checks of the frame and the tables (tier0_frame_input_valid, tier0_calls_valid,
+-// tier0_parameters_valid and tier0_validate_tables): for a function without the optional parts that only those take
+-// (aggregates' metadata, an incoming variadic area, vectors' constants and operations), the locals 64 at a time, the
+-// calls 16 at a time and each one's arguments 8 at a time (tier0_scan_call_pass, tier0_scan_arguments), the asm bodies'
+-// own check where it has them (tier0_asm_bodies_valid), and the scalar helpers' for the parameters and the rest; the
+-// scalar helpers' alone for a function with them. Either way the calls' tables for the blocks (tier0_scan_call_pass:
+-// `tables`, or `call_words` and `call_bases`).
+-static bool tier0_scan_tables(const Tier0Function* function, Tier0ScanCalls* tables, uint32_t* call_words, uint32_t* call_bases)
+-{
+-    const bool plain = function->argument_sizes == 0 && function->call_result_objects == 0 && function->incoming_variadic == 0 && function->result_size == 0 &&
+-                       function->result.kind != BUSTER_ABI_RESULT_MEMORY && function->vector_constant_count == 0 && function->operation_count == 0;
+-    bool valid = function->local_count <= BUSTER_TIER0_MAX_LOCALS && function->parameter_count <= function->local_count;
+-    if (valid && !plain)
+-    {
+-        valid = tier0_frame_input_valid(function) && tier0_calls_valid(function) && tier0_parameters_valid(function);
+-        Tier0Validator scalar_tables;
+-        memset(&scalar_tables, 0, sizeof(scalar_tables));
+-        if (valid)
+-        {
+-            tier0_validate_tables(function, &scalar_tables);
+-        }
+-        valid = valid && scalar_tables.check.error == TIER0_OK && tier0_scan_call_pass(function, false, tables, call_words, call_bases);
+-    }
+-    else if (valid)
+-    {
+-        valid = tier0_scan_locals_valid(function) && tier0_scan_call_pass(function, true, tables, call_words, call_bases) && tier0_scan_arguments(function) &&
+-                tier0_parameters_valid(function) && tier0_asm_bodies_valid(function);
+-        // Each parameter that isn't an object in a register of its kind or on the stack (tier0_parameters_valid checks the
+-        // registers and the slots).
+-        for (uint32_t p = 0; valid && p < function->parameter_count; p += 1)
+-        {
+-            const AbiLocation location = function->parameters[p];
+-            const bool floating = tier0_class_floating(function->local_classes[p]);
+-            const bool vector = (location.registers[0] & BUSTER_ABI_REGISTER_VECTOR) != 0;
+-            valid = tier0_is_object(function, p) || location.kind == BUSTER_ABI_LOCATION_STACK || (location.kind == BUSTER_ABI_LOCATION_REGISTERS && floating == vector);
+-        }
+-        // Long double's constants, and its result: one long double in st0, in a function with x87.
+-        const uint32_t parts = tier0_x87_parts(function->result);
+-        valid = valid && (function->x87_constant_count == 0 || function->x87_constants != 0) && (parts == 0 || (parts == 1 && tier0_x87_result_valid(function->result, 0))) &&
+-                !(tier0_x87_returns(function) && !function->x87);
+-    }
+-    return valid;
+-}
+-
+ // A block's first pass (tier0_validate_accepts), which its second reads: what needs nothing of the blocks before it.
+ #define BUSTER_TIER0_SCAN_GROUP 16
+ typedef struct Tier0ScanBlock Tier0ScanBlock;

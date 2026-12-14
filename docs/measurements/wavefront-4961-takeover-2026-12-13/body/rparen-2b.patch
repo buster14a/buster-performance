@@ -1,0 +1,48 @@
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 75215ea8f..51abea75c 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -491,21 +491,33 @@ static uint32_t wf_find_rparen_depth_slow(
+     }
+ }
+ 
++// The first `)` in [from, end) whose paren depth is below pd, or end. One 64-byte compare of the depths against pd,
++// masked to the window and ANDed with the `)` bits, finds it without walking the `)` candidates one by one: that
++// walk's exit mispredicted on every nested call (#4961). Past the window, the word loop takes over.
+ static inline __attribute__((always_inline)) uint32_t wf_find_rparen_depth(
+     const uint64_t* rparen_mask, const uint8_t* pdepths, uint32_t from, uint32_t end, uint8_t pd)
+ {
+-    if (__builtin_expect(from >= end, 0)) return end;
+-    uint64_t bits;
+-    memcpy(&bits, ((const uint8_t*)rparen_mask) + (from >> 3), 8u);
+-    bits >>= (from & 7u);
+-    while (bits != 0u)
++    uint32_t r = end;
++    if (__builtin_expect(from < end, 1))
+     {
+-        const uint32_t idx = from + (uint32_t)__builtin_ctzll(bits);
+-        if (idx >= end) return end;
+-        if (pdepths[idx] < pd) return idx;
+-        bits &= bits - 1u;
++        uint64_t bits;
++        memcpy(&bits, ((const uint8_t*)rparen_mask) + (from >> 3), 8u);
++        bits >>= (from & 7u);
++        const uint32_t avail = end - from;
++        const __mmask64 in_range = (__mmask64)_bzhi_u64(~UINT64_C(0), avail < 64u ? avail : 64u);
++        const __m512i depths = _mm512_maskz_loadu_epi8(in_range, pdepths + from);
++        const uint64_t below = (uint64_t)_mm512_mask_cmplt_epu8_mask(in_range, depths, _mm512_set1_epi8((char)pd));
++        const uint64_t hit = bits & below;
++        if (__builtin_expect(hit != 0u, 1))
++        {
++            r = from + (uint32_t)__builtin_ctzll(hit);
++        }
++        else if (avail > 64u - (from & 7u))
++        {
++            r = wf_find_rparen_depth_slow(rparen_mask, pdepths, (from >> 6) + 1u, end, pd);
++        }
+     }
+-    return wf_find_rparen_depth_slow(rparen_mask, pdepths, (from >> 6) + 1u, end, pd);
++    return r;
+ }
+ 
+ static inline __attribute__((always_inline)) bool wf_can_start_type(const WfEngine* eng, uint8_t k, uint32_t data)

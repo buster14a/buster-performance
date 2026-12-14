@@ -1,0 +1,183 @@
+diff --git a/src/buster/compiler/ir_optimize.c b/src/buster/compiler/ir_optimize.c
+index ac2818b3..382a11c5 100644
+--- a/src/buster/compiler/ir_optimize.c
++++ b/src/buster/compiler/ir_optimize.c
+@@ -1958,6 +1958,24 @@ static __attribute__((aligned(64))) IrError ir_optimize_rewrite(IrOptimizeWork*
+             }
+         }
+     }
++#if defined(BUSTER_X3894)
++    // #3894's experiment: each laid-out function's pre-layout block count and instructions, then each old block's new id
++    // (or -1), to BUSTER_X3894_DUMP.
++    if (error == IR_OK && order != NULL && getenv("BUSTER_X3894_DUMP") != NULL)
++    {
++        FILE* stream = fopen(getenv("BUSTER_X3894_DUMP"), "a");
++        if (stream != NULL)
++        {
++            fprintf(stream, "N %u %u %u", f->block_count, f->instruction_count, (uint32_t)sizes.block_count);
++            for (uint32_t block = 0; block < f->block_count; block += 1)
++            {
++                fprintf(stream, " %d", blocks[block] != BUSTER_IR_NONE ? (int)blocks[block] : -1);
++            }
++            fputc('\n', stream);
++            fclose(stream);
++        }
++    }
++#endif
+     // What each operand reads: its value's new index, or an identity's operand's (#2554), which the identity's users read.
+     const uint32_t* operands = values;
+     if (error == IR_OK && work->forward != 0)
+diff --git a/src/buster/compiler/ir_optimize_layout.c b/src/buster/compiler/ir_optimize_layout.c
+index 9c71bd77..bebfe474 100644
+--- a/src/buster/compiler/ir_optimize_layout.c
++++ b/src/buster/compiler/ir_optimize_layout.c
+@@ -172,6 +172,69 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+             }
+         }
+     }
++#if defined(BUSTER_X3894)
++    // #3894's experiment, not a heuristic: a profile's hot blocks (BUSTER_X3894_HOT: "match BLOCKS INSTRUCTIONS", then
++    // "BLOCK COUNT" lines, this function's pre-layout ids) form their own chains, placed before every cold one. A link
++    // between a hot and a cold block is cut; a hot conditional branch left without a successor takes its hot target.
++    uint8_t* hot = NULL;
++    {
++        const char* path = getenv("BUSTER_X3894_HOT");
++        const char* minimum_text = getenv("BUSTER_X3894_MIN");
++        const uint64_t minimum = minimum_text != NULL ? strtoull(minimum_text, NULL, 10) : 1;
++        FILE* stream = path != NULL ? fopen(path, "r") : NULL;
++        uint32_t match_blocks = 0;
++        uint32_t match_instructions = 0;
++        if (stream != NULL && fscanf(stream, "match %u %u", &match_blocks, &match_instructions) == 2 && match_blocks == blocks &&
++            match_instructions == function->instruction_count)
++        {
++            hot = ir_allocate(scratch, blocks, 1, &ok);
++            if (hot != NULL)
++            {
++                memset(hot, 0, blocks);
++                uint32_t block = 0;
++                unsigned long long count = 0;
++                while (fscanf(stream, "%u %llu", &block, &count) == 2)
++                {
++                    if (block < blocks && count >= minimum)
++                    {
++                        hot[block] = 1;
++                    }
++                }
++            }
++        }
++        if (stream != NULL)
++        {
++            fclose(stream);
++        }
++    }
++    for (uint32_t block = 0; hot != NULL && block < blocks; block += 1)
++    {
++        const uint32_t target = next[block];
++        if (target != BUSTER_IR_NONE && hot[block] != hot[target])
++        {
++            previous[target] = BUSTER_IR_NONE;
++            next[block] = BUSTER_IR_NONE;
++        }
++    }
++    for (uint32_t block = 0; hot != NULL && block < blocks; block += 1)
++    {
++        const uint32_t last = offsets[block + 1] - 1;
++        const uint32_t first_edge = successor_offsets[block];
++        if (hot[block] != 0 && reachable[block] != 0 && threads[block] == block && next[block] == BUSTER_IR_NONE && operations[last] == IR_CBR &&
++            successor_offsets[block + 1] - first_edge == 2 && edges[first_edge] != 0 && edges[first_edge + 1] != 0)
++        {
++            const uint32_t t = threads[true_targets[last]];
++            const uint32_t f = threads[false_targets[last]];
++            const uint32_t target = hot[t] != 0 && previous[t] == BUSTER_IR_NONE ? t : hot[f] != 0 && previous[f] == BUSTER_IR_NONE ? f : BUSTER_IR_NONE;
++            if (target != BUSTER_IR_NONE && target != 0 && target != block && reachable[target] != 0 && threads[target] == target)
++            {
++                next[block] = target;
++                previous[target] = block;
++                priority[block] = 1;
++            }
++        }
++    }
++#endif
+     // With at most one incoming edge there are only disjoint chains and cycles. A walk either reaches NONE/an earlier
+     // walk, or returns to its own start. Cut the least valuable edge; equal ranks start at the lowest target id.
+     for (uint32_t block = 0; error == IR_OK && block < blocks; block += 1)
+@@ -199,6 +262,23 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+         }
+     }
+     uint32_t placed = 0;
++#if defined(BUSTER_X3894)
++    // With a profile: the entry's chain, every hot-headed chain, then the cold ones, each group in id order.
++    for (uint32_t pass = 0; error == IR_OK && pass < (hot != NULL ? 3u : 1u); pass += 1)
++    {
++        for (uint32_t block = 0; error == IR_OK && block < blocks; block += 1)
++        {
++            const bool group = hot == NULL || (pass == 0 ? block == 0 : block != 0 && (pass == 1) == (hot[block] != 0));
++            if (group && reachable[block] != 0 && threads[block] == block && previous[block] == BUSTER_IR_NONE)
++            {
++                for (uint32_t current = block; current != BUSTER_IR_NONE; current = next[current])
++                {
++                    order[placed++] = current;
++                }
++            }
++        }
++    }
++#else
+     for (uint32_t block = 0; error == IR_OK && block < blocks; block += 1)
+     {
+         if (reachable[block] != 0 && threads[block] == block && previous[block] == BUSTER_IR_NONE)
+@@ -209,6 +289,7 @@ static IrError ir_optimize_layout_order(const IrOptimizeWork* work, const uint32
+             }
+         }
+     }
++#endif
+     error = error == IR_OK && placed != kept ? IR_ERROR_STRUCTURE : error;
+     if (error == IR_OK)
+     {
+diff --git a/src/buster/compiler/tier1_cfg.c b/src/buster/compiler/tier1_cfg.c
+index b486c0db..c3eb85f0 100644
+--- a/src/buster/compiler/tier1_cfg.c
++++ b/src/buster/compiler/tier1_cfg.c
+@@ -3215,6 +3215,15 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+         for (uint32_t b = 0; ready && b < blocks; b += 1)
+         {
+             merges[b] = b != 0 && input->phi_offsets[b] == input->phi_offsets[b + 1] && live.continues[b] != 0;
++#if defined(BUSTER_X3894)
++            // #3824's unmerge.patch, behind BUSTER_X3894_UNMERGE for #3894's experiment: a dispatch's successors don't merge.
++            const bool unmerge = getenv("BUSTER_X3894_UNMERGE") != NULL;
++            for (uint32_t p = merges[b] ? input->predecessor_offsets[b] : 0; unmerge && merges[b] && p < input->predecessor_offsets[b + 1]; p += 1)
++            {
++                const uint32_t q = input->predecessors[p];
++                merges[b] = q <= b || input->successor_offsets[q + 1] - input->successor_offsets[q] < BUSTER_TIER1_CFG_MULTIWAY;
++            }
++#endif
+             entering[b] = input->phi_offsets[b + 1] - input->phi_offsets[b] + live.in_offsets[b + 1] - live.in_offsets[b];
+         }
+         // Each block's first successor in layout; and, for a block no earlier block reaches (a dispatch loop's handler,
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 91c829fc..54bc3e89 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -5391,6 +5391,23 @@ static inline __attribute__((always_inline)) Tier1EmitError tier1_emit_cfg_recor
+             code->unknown_costs += code->cost_ids[r] == 0;
+         }
+     }
++#if defined(BUSTER_X3894)
++    // #3894's experiment: the block count, the records and each block's first record, to BUSTER_X3894_DUMP.
++    if (error == TIER1_EMIT_OK && getenv("BUSTER_X3894_DUMP") != NULL)
++    {
++        FILE* stream = fopen(getenv("BUSTER_X3894_DUMP"), "a");
++        if (stream != NULL)
++        {
++            fprintf(stream, "E %u %u", blocks, buffer.count);
++            for (uint32_t block = 0; block < blocks; block += 1)
++            {
++                fprintf(stream, " %u", block_first[block]);
++            }
++            fputc('\n', stream);
++            fclose(stream);
++        }
++    }
++#endif
+     if (error == TIER1_EMIT_OK)
+     {
+         code->count = buffer.count;

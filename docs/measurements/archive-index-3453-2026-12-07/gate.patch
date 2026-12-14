@@ -1,0 +1,126 @@
+diff --git a/src/buster/compiler/import_test.c b/src/buster/compiler/import_test.c
+index febc3c5..af5793d 100644
+--- a/src/buster/compiler/import_test.c
++++ b/src/buster/compiler/import_test.c
+@@ -4061,6 +4061,110 @@ static bool import_test_static_runtime(RuntimeKind kind, bool cross_check, Arena
+ #define BUSTER_IMPORT_TEST_READ_BYTES (64ull << 10)
+ #define BUSTER_IMPORT_TEST_COMMAND_BYTES 8192
+ 
++// GATE (#3453, not for merge): import_archive_lazy's ticks a call (the least of 15 runs) on archives that are an index
++// of `n` symbols and a member's header, by pattern: 0 each symbol in its own member, in archive order; 1 three symbols a
++// member, in order; 2 descending; 3 in order but for the last two; 4 in order but for the first two; 5 at random from
++// n / 5 + 1 members; 6 at random from 4 n members; and with n 0: 7 the magic alone (glibc's libdl.a), 8 an index of no
++// symbols, 9 a member and no index.
++static void import_index_gate(Arena* arena)
++{
++    static const uint32_t sizes[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 31, 32, 33, 64, 128, 256, 1024, 4096 };
++    const uint64_t magic = sizeof(BUSTER_IMPORT_ARCHIVE_MAGIC) - 1;
++    uint64_t* offsets = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, 4096);
++    uint8_t* bytes = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, 1 << 20);
++    uint64_t sink = 0;
++    uint64_t state = 0x9e3779b97f4a7c15ull;
++    for (uint32_t s = 0; offsets != 0 && bytes != 0 && s <= BUSTER_ARRAY_LENGTH(sizes); s += 1)
++    {
++        const uint32_t n = s < BUSTER_ARRAY_LENGTH(sizes) ? sizes[s] : 0;
++        for (uint32_t pattern = n != 0 ? 0 : 7; pattern < (n != 0 ? 7u : 10u); pattern += 1)
++        {
++            for (uint32_t i = 0; i < n; i += 1)
++            {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                const uint64_t random = state >> 16;
++                const uint64_t member = pattern == 0 ? i : pattern == 1 ? i / 3 : pattern == 2 ? n - 1 - i : pattern == 3 ? (i + 2 == n ? i + 1 : i + 1 == n && n > 1 ? i - 1 : i) :
++                                        pattern == 4 ? (i == 0 && n > 1 ? 1 : i == 1 ? 0 : i) : pattern == 5 ? random % (n / 5 + 1) : random % (4ull * n);
++                offsets[i] = 100 + 62 * member;
++            }
++            uint64_t names = 0;
++            for (uint32_t i = 0; i < n; i += 1)
++            {
++                names += (uint64_t)snprintf(0, 0, "s%u", i) + 1;
++            }
++            const bool indexed = pattern != 7 && pattern != 9;
++            const uint64_t size = 4 + 4ull * n + names;
++            uint64_t length = magic;
++            memset(bytes, '\n', 1 << 20);
++            memcpy(bytes, BUSTER_IMPORT_ARCHIVE_MAGIC, magic);
++            if (indexed)
++            {
++                import_test_archive_header(bytes + length, "/", size);
++                uint8_t* at = bytes + length + BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
++                for (uint32_t i = 0; i <= n; i += 1)
++                {
++                    const uint64_t value = i == 0 ? n : offsets[i - 1];
++                    for (uint32_t b = 0; b < 4; b += 1)
++                    {
++                        at[4ull * i + b] = (uint8_t)(value >> (8 * (3 - b)));
++                    }
++                }
++                uint64_t name = 4 + 4ull * n;
++                for (uint32_t i = 0; i < n; i += 1)
++                {
++                    name += (uint64_t)snprintf((char*)at + name, 16, "s%u", i) + 1;
++                }
++                length += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES + size + (size & 1);
++            }
++            if (pattern != 7)
++            {
++                import_test_archive_header(bytes + length, "m.o/", 0);
++                length += BUSTER_IMPORT_ARCHIVE_HEADER_BYTES;
++            }
++            const String8 archive = {
++                .pointer = (char*)bytes,
++                .length = length,
++            };
++            const uint64_t calls = 40000 / (n + 1) + 1;
++            const uint64_t position = arena->length;
++            uint64_t best = UINT64_MAX;
++            ImportResult result = { 0 };
++            ImportArchiveIndex index = { 0 };
++            uint64_t check = 0;
++            for (uint32_t run = 0; run < 15; run += 1)
++            {
++                const uint64_t start = __rdtsc();
++                for (uint64_t call = 0; call < calls; call += 1)
++                {
++                    result = import_archive_lazy(&index, archive, arena);
++                    sink += result.error + index.member_count;
++                    __asm__ volatile("" : : "r"(&archive) : "memory");
++                    arena_pop_to(arena, position);
++                }
++                const uint64_t ticks = __rdtsc() - start;
++                best = ticks < best ? ticks : best;
++            }
++            result = import_archive_lazy(&index, archive, arena);
++            for (uint32_t i = 0; i < index.symbol_count; i += 1)
++            {
++                check = check * 1000003 + index.symbols[i].member + index.symbols[i].name.length + (uint64_t)(index.symbols[i].name.pointer - archive.pointer);
++            }
++            for (uint32_t i = 0; i < index.member_count; i += 1)
++            {
++                check = check * 1000003 + index.member_offsets[i];
++            }
++            arena_pop_to(arena, position);
++            printf("gate\t%u\t%u\t%.2f\t%u\t%u\t%u\t%u%u\t%llx\n", n, pattern, (double)best / (double)calls, (uint32_t)result.error, index.member_count, index.symbol_count,
++                   (uint32_t)index.indexed, (uint32_t)index.members, (unsigned long long)check);
++        }
++    }
++    printf("gate: sink %llu\n", (unsigned long long)sink);
++    fflush(stdout);
++    exit(0);
++}
++
+ // A shell command's output, pushed from `arena` with a NUL after it; empty, with a null pointer, if it couldn't run or
+ // exited with a status other than 0.
+ static String8 import_test_run(const char* command, Arena* arena)
+@@ -4643,6 +4747,10 @@ static int run_import_tests(int argc, char** argv)
+     {
+         Arena arena = arena_reserve(1ull << 34);
+         bool passed = arena.base != 0;
++        if (getenv("BUSTER_INDEX_GATE") != 0)
++        {
++            import_index_gate(&arena);
++        }
+         passed = import_test_round_trips(seed, &arena) && passed;
+         passed = import_test_objects(&arena) && passed;
+         passed = import_test_excluded(&arena) && passed;

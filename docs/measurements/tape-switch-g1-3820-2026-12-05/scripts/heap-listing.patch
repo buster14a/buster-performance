@@ -1,0 +1,123 @@
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index 3ede1bfd..304c7392 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -815,8 +815,11 @@ static inline TapeSlot* tape_intern_slot(TapeIdents* idents, const uint8_t* text
+ }
+ 
+ // A name's id (0 when the tables are full), from text that need not be padded: a copy on the stack is.
++static uint64_t probe_intern_calls;
++static uint64_t probe_ticks[8];
+ static uint32_t tape_intern(TapeIdents* idents, const char* text, uint32_t length)
+ {
++    probe_intern_calls += 1;
+     uint32_t id = 0;
+     if (length <= BUSTER_TAPE_IDENT_LENGTH_MAX)
+     {
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 22b96bb9..637b6144 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -169,6 +169,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
+         cc->type_count = TAPE_BASIC_COUNT;
+ 
+         TapeIdents* const idents = &tape->idents;
++        const uint64_t probe_t3 = __rdtsc();
+         cc->id_va_list = tape_intern(idents, "__builtin_va_list", 17);
+         cc->id_main = tape_intern(idents, "main", 4);
+         cc->id_c11_alignof = tape_intern(idents, "_Alignof", 8);
+@@ -225,6 +226,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
+             cc->mode_ids[i * 2u + 1u] = tape_intern(idents, wrapped, length + 4u);
+             ok = cc->mode_ids[i * 2u] != 0 && cc->mode_ids[i * 2u + 1u] != 0;
+         }
++        probe_ticks[3] += __rdtsc() - probe_t3;
+     }
+     return ok;
+ }
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 88ae0713..9896a870 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -660,6 +660,10 @@ static void* front_heap(TapeFront* F, uint64_t bytes, uint64_t align)
+ {
+     const uint64_t start = (F->heap_used + align - 1u) & ~(align - 1u);
+     void* result = NULL;
++    if (bytes >= 4096u && getenv("BUSTER_PROBE_HEAP") != NULL)
++    {
++        fprintf(stderr, "front_heap %llu at %llu from %p\n", (unsigned long long)bytes, (unsigned long long)start, __builtin_return_address(0));
++    }
+     if (bytes <= F->heap_limit && start <= F->heap_limit - bytes)
+     {
+         result = F->text + start;
+@@ -10170,6 +10174,13 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+     // slots, and the compile had 2.4 M more cycles and 35 K more mispredictions of its 74 M and 820 K (the 9700X).
+     // Four and eight times as many slots take no more cycles off and add huge pages to clear.
+     uint32_t slots = 8192;
++    const char* const probe_knob = getenv("BUSTER_PROBE_TAPE_HEAP");
++    const int probe_heap = probe_knob != NULL ? probe_knob[0] - '0' : 0;
++    const bool probe_tiny = probe_heap != 0 && main_size < 65536u;
++    if (probe_tiny && probe_heap == 2)
++    {
++        slots = 2048;
++    }
+     while ((uint64_t)slots * 160u < main_size)
+     {
+         slots *= 2u;
+@@ -10184,7 +10195,7 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
+         const uint64_t main_offset = BUSTER_TAPE_PAGE;
+         const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
+-        ok = tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, arena->huge_way);
++        ok = tape_huge_span(span + heap_start, BUSTER_FRONT_SPAN_BYTES - heap_start, probe_tiny ? BUSTER_TAPE_HUGE_NONE : arena->huge_way);
+         if (ok && main_size != 0)
+         {
+             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+@@ -10210,7 +10221,12 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+     // write took (tape_idents_init).
+     const uint32_t first_capacity = slots < BUSTER_TAPE_IDENT_SLOTS_MAX ? slots : BUSTER_TAPE_IDENT_SLOTS_MAX;
+     TapeSlot* const first_slots = ok ? (TapeSlot*)front_heap(F, (uint64_t)first_capacity * sizeof(TapeSlot), BUSTER_TAPE_PAGE) : NULL;
+-    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots) && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
++    uint64_t probe_t0 = __rdtsc();
++    ok = ok && first_slots != NULL && tape_idents_init(&tape->idents, arena, first_capacity, first_slots);
++    uint64_t probe_t1 = __rdtsc();
++    ok = ok && tape_idents_keywords(&tape->idents, !request->no_gnu_keywords, request->c23);
++    probe_ticks[0] += probe_t1 - probe_t0;
++    probe_ticks[1] += __rdtsc() - probe_t1;
+     if (ok)
+     {
+         front_tables(F);
+@@ -10375,7 +10391,9 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+     }
+     else if (ok && request->predefines_text != NULL && request->predefines_length != 0)
+     {
++        const uint64_t probe_t2 = __rdtsc();
+         ok = front_synthetic(F, "<built-in>", request->predefines_text, request->predefines_length);
++        probe_ticks[2] += __rdtsc() - probe_t2;
+     }
+     if (ok && F->collecting)
+     {
+@@ -10412,6 +10430,24 @@ static const CTapeDependency* tape_front_dependencies(Tape* tape, uint32_t* coun
+ static void tape_front_close(Tape* tape)
+ {
+     TapeFront* const F = tape_front_of(tape);
++    if (F != NULL && getenv("BUSTER_PROBE_HEAP") != NULL)
++    {
++        fprintf(stderr, "ticks init %llu keywords %llu predefines %llu cc %llu interns %llu\n", (unsigned long long)probe_ticks[0], (unsigned long long)probe_ticks[1], (unsigned long long)probe_ticks[2], (unsigned long long)probe_ticks[3], (unsigned long long)probe_intern_calls);
++        fprintf(stderr, "heap %llu idents %u/%u files %u\n", (unsigned long long)(F->heap_used - (uint64_t)((uint8_t*)F - F->text)), tape->idents.count, tape->idents.capacity, F->info_count);
++        const uint64_t from = ((uint64_t)((uint8_t*)F - F->text)) & ~UINT64_C(4095);
++        const uint64_t pages = (F->heap_used - from + 4095u) / 4096u;
++        unsigned char vec[4096];
++        if (pages <= sizeof(vec) && mincore(F->text + from, pages * 4096u, vec) == 0)
++        {
++            for (uint64_t i = 0; i < pages; i += 1)
++            {
++                if (vec[i] & 1)
++                {
++                    fprintf(stderr, "resident %llu\n", (unsigned long long)(from + i * 4096u));
++                }
++            }
++        }
++    }
+     if (F != NULL)
+     {
+         for (uint32_t i = 0; i < F->directory_count; i += 1)

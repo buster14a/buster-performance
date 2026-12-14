@@ -1,0 +1,410 @@
+diff --git a/src/buster/compiler/assembler.c b/src/buster/compiler/assembler.c
+index 56afb23f7..027e6ee13 100644
+--- a/src/buster/compiler/assembler.c
++++ b/src/buster/compiler/assembler.c
+@@ -4540,50 +4540,48 @@ static uint32_t asm_leb_fragment_size(AsmParser* parser, const AsmFragment* frag
+ #define ASM_RELAX_LEB 2
+ #define ASM_RELAX_BRANCH 3
+ 
+-typedef struct AsmRelaxEvent AsmRelaxEvent;
+-struct AsmRelaxEvent
+-{
+-    // A branch: its target's distance past its anchor's end, with the addend. An alignment: its alignment.
+-    int64_t local;
+-    uint32_t offset;
+-    uint32_t size;
+-    // The bytes between the previous event's end (or the section's start) and this event.
+-    uint32_t gap;
+-    uint32_t fragment;
+-    // A branch: its target's anchor, an event's index plus one, or 0 for the section's start. An alignment: its most
+-    // padding.
+-    uint32_t anchor;
+-    // The alignments before the event in its section, above its role's two bits; a branch that grew is plain.
+-    uint32_t region;
+-};
++// A short branch whose target the pass reaches after it with no alignment between them: the stretch moves both.
++#define ASM_RELAX_NEAR 4
+ 
++// A section's events, a column each, in the section's order.
+ typedef struct AsmRelax AsmRelax;
+ struct AsmRelax
+ {
+     // The short branches that may grow, a bit by fragment id, which asm_layout marks from the instruction records.
+     uint64_t* branches;
+-    AsmRelaxEvent* events;
+-    // Each section's first event, and its bytes after its last.
++    // Each event's role, with ASM_RELAX_NEAR; a branch that grew is plain.
++    uint8_t* roles;
++    // Where the last pass put the event's end, and its size.
++    uint32_t* ends;
++    uint32_t* sizes;
++    uint32_t* fragments;
++    // A branch: its target's anchor, an event's index plus one, or 0 for the section's start. An alignment: its most
++    // padding.
++    uint32_t* anchors;
++    // A branch: its target's distance past its anchor's end, with the addend, kept within a section's reach either way
++    // (asm_relax_targets). An alignment: its alignment less one.
++    int32_t* locals;
++    // The alignments before the event in its section, which asm_relax_targets reads.
++    uint32_t* regions;
++    // Each section's first event.
+     uint32_t* event_begin;
+-    uint32_t* tails;
+     uint32_t event_count;
+     uint64_t limit;
+     bool lebs;
+ };
+ 
+-static void asm_relax_add(AsmRelax* relax, const AsmFragment* fragment, uint32_t id, uint32_t region, uint32_t* end)
+-{
+-    const bool align = (region & 3) == ASM_RELAX_ALIGN;
+-    relax->events[relax->event_count++] = (AsmRelaxEvent){
+-        .local = align ? fragment->alignment : 0,
+-        .offset = fragment->offset,
+-        .size = fragment->size,
+-        .gap = fragment->offset - *end,
+-        .fragment = id,
+-        .anchor = align ? fragment->maximum : 0,
+-        .region = region,
+-    };
+-    *end = fragment->offset + fragment->size;
++static void asm_relax_add(AsmRelax* relax, const AsmFragment* fragment, uint32_t id, uint32_t region, uint32_t role)
++{
++    const bool align = role == ASM_RELAX_ALIGN;
++    const uint32_t e = relax->event_count;
++    relax->roles[e] = (uint8_t)role;
++    relax->ends[e] = fragment->offset + fragment->size;
++    relax->sizes[e] = fragment->size;
++    relax->fragments[e] = id;
++    relax->anchors[e] = align ? fragment->maximum : 0;
++    relax->locals[e] = align ? (int32_t)(fragment->alignment - 1) : 0;
++    relax->regions[e] = region;
++    relax->event_count = e + 1;
+ }
+ 
+ static uint32_t asm_relax_role(const AsmRelax* relax, const AsmFragment* fragment, uint32_t id)
+@@ -4595,8 +4593,7 @@ static uint32_t asm_relax_role(const AsmRelax* relax, const AsmFragment* fragmen
+ 
+ // GNU as's first addresses, every branch short and every LEB128 one byte, recording the section's events. The offsets
+ // are a plain running sum: sixteen at a time by a prefix network made layout 0.1% to 3.8% slower on every input
+-// (#2924), as each fragment's size and role are reached through `fragment_order` either way. #3429 asks for a
+-// vectorized form that wins.
++// (#2924), as each fragment's size and role are reached through `fragment_order` either way.
+ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section)
+ {
+     const uint32_t* order = parser->fragment_order;
+@@ -4604,7 +4601,6 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
+     uint32_t at = parser->fragment_begin[section];
+     uint32_t offset = 0;
+     uint32_t region = 0;
+-    uint32_t event_end = 0;
+     relax->event_begin[section] = relax->event_count;
+     while (at < end && parser->result.error == 0)
+     {
+@@ -4615,7 +4611,7 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
+             const uint32_t padding = -offset & (fragment->alignment - 1);
+             fragment->size = padding <= fragment->maximum ? padding : 0;
+             fragment->offset = offset;
+-            asm_relax_add(relax, fragment, id, region << 2 | ASM_RELAX_ALIGN, &event_end);
++            asm_relax_add(relax, fragment, id, region, ASM_RELAX_ALIGN);
+             region += 1;
+             offset += fragment->size;
+             at += 1;
+@@ -4626,7 +4622,7 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
+             const uint32_t role = asm_relax_role(relax, fragment, id);
+             if (role != ASM_RELAX_PLAIN)
+             {
+-                asm_relax_add(relax, fragment, id, region << 2 | role, &event_end);
++                asm_relax_add(relax, fragment, id, region, role);
+             }
+             offset += fragment->size;
+             at += 1;
+@@ -4636,7 +4632,6 @@ static void asm_relax_first(AsmParser* parser, AsmRelax* relax, uint32_t section
+             asm_fail(parser, fragment->location, "section exceeds the 256 MiB layout limit");
+         }
+     }
+-    relax->tails[section] = offset - event_end;
+     parser->sections[section].size = offset;
+ }
+ 
+@@ -4652,12 +4647,11 @@ static void asm_relax_targets(AsmParser* parser, AsmRelax* relax)
+         const uint32_t last = relax->event_begin[section + 1];
+         for (uint32_t e = first; e < last; e += 1)
+         {
+-            AsmRelaxEvent* event = &relax->events[e];
+-            if ((event->region & 3) == ASM_RELAX_BRANCH)
++            if (relax->roles[e] == ASM_RELAX_BRANCH)
+             {
+-                const AsmInstruction* instruction = &parser->instructions[parser->fragments[event->fragment].instruction];
++                const AsmInstruction* instruction = &parser->instructions[parser->fragments[relax->fragments[e]].instruction];
+                 const AsmSymbol* symbol = &parser->symbols[instruction->expressions[0].plus];
+-                const bool ahead = event->fragment < symbol->fragment;
++                const bool ahead = relax->fragments[e] < symbol->fragment;
+                 uint32_t low = ahead ? e + 1 : first;
+                 uint32_t high = ahead ? last : e;
+                 uint32_t step = 1;
+@@ -4665,7 +4659,7 @@ static void asm_relax_targets(AsmParser* parser, AsmRelax* relax)
+                 while (!bracketed)
+                 {
+                     const uint32_t probe = ahead ? (high - low > step ? low + step : high) : (high - low > step ? high - step : low);
+-                    const bool before = probe < last && relax->events[probe].fragment < symbol->fragment;
++                    const bool before = probe < last && relax->fragments[probe] < symbol->fragment;
+                     bracketed = ahead ? (probe == high || !before) : (probe == low || before);
+                     low = ahead ? (bracketed ? low : probe + 1) : (bracketed && before ? probe + 1 : low);
+                     high = ahead ? (bracketed && probe < high ? probe : high) : (bracketed ? high : probe);
+@@ -4674,98 +4668,130 @@ static void asm_relax_targets(AsmParser* parser, AsmRelax* relax)
+                 while (low < high)
+                 {
+                     const uint32_t middle = low + (high - low) / 2;
+-                    const bool before = relax->events[middle].fragment < symbol->fragment;
++                    const bool before = relax->fragments[middle] < symbol->fragment;
+                     low = before ? middle + 1 : low;
+                     high = before ? high : middle;
+                 }
+-                const AsmRelaxEvent* anchor = low == first ? 0 : &relax->events[low - 1];
+-                const __int128 base = anchor == 0 ? 0 : (__int128)anchor->offset + anchor->size;
++                const __int128 base = low == first ? 0 : relax->ends[low - 1];
+                 const __int128 local = asm_symbol_position(parser, symbol) + instruction->expressions[0].value - base;
+-                // A distance past a signed 64-bit one is out of range either way, and the final check names it.
+-                event->local = local > INT64_MAX ? INT64_MAX : local < INT64_MIN ? INT64_MIN : (int64_t)local;
+-                event->anchor = low == first ? 0 : low;
++                // A distance past a section's most bytes four times over is out of range wherever a pass puts the
++                // branch and its anchor, on the same side, and the final check names it.
++                const int32_t reach = 1 << 30;
++                relax->locals[e] = local > reach ? reach : local < -reach ? -reach : (int32_t)local;
++                relax->anchors[e] = low == first ? 0 : low;
++                // An anchor the pass reaches after the branch, or the branch itself, with no alignment up to it.
++                const bool near = low > e && relax->regions[low - 1] + (relax->roles[low - 1] == ASM_RELAX_ALIGN) == relax->regions[e];
++                relax->roles[e] = (uint8_t)(ASM_RELAX_BRANCH | (near ? ASM_RELAX_NEAR : 0));
+             }
+         }
+     }
+ }
+ 
+-// relax_frag's choice for the short branch event `e`, now at `offset`, `stretch` bytes from where the last pass put
+-// it. The event still has the last pass's offset, which a target just after it is anchored to. A branch that grows
+-// takes its rel32 form.
+-static void asm_relax_branch(AsmParser* parser, AsmRelax* relax, uint32_t e, uint32_t offset, int64_t stretch)
+-{
+-    AsmRelaxEvent* event = &relax->events[e];
+-    const AsmRelaxEvent* anchor = event->anchor == 0 ? 0 : &relax->events[event->anchor - 1];
+-    __int128 target = (anchor == 0 ? 0 : (__int128)anchor->offset + anchor->size) + event->local;
+-    bool hold = false;
+-    // An anchor this pass hasn't reached, or this branch itself, holds a target the pass hasn't reached.
+-    if (stretch != 0 && event->anchor > e)
+-    {
+-        const uint32_t region = (anchor->region >> 2) + ((anchor->region & 3) == ASM_RELAX_ALIGN);
+-        if (stretch < 0 || region == event->region >> 2)
+-        {
+-            target += stretch;
+-        }
+-        else
+-        {
+-            // GNU as's address is the rel8's, the branch's last byte.
+-            hold = target < (__int128)offset + event->size - 1;
+-        }
+-    }
+-    const __int128 distance = target - offset - event->size;
+-    if (!hold && (distance < -128 || distance > 127))
+-    {
+-        AsmFragment* fragment = &parser->fragments[event->fragment];
+-        AsmInstruction* instruction = &parser->instructions[fragment->instruction];
+-        const uint32_t growth = branch_sizing_growth(instruction->record.form);
+-        instruction->record.form += 1;
+-        fragment->size += growth;
+-        event->size += growth;
+-        event->region &= ~(uint32_t)3;
+-    }
+-}
+-
+-// One pass over a section's events in order; returns whether a size changed.
++// One pass over a section's events in order; returns whether a size changed. Sixteen events at a time take relax_frag's
++// choices for the stretch they enter with, the bytes the pass has moved them from where the last pass put them: an
++// alignment pads to where it now starts, and a short branch measures its target. A target the pass has passed is where
++// the pass put it; one of these sixteen moves by the stretch too. A target the pass hasn't reached yet (the branch's
++// own end is one) is where the last pass put it, moved by the stretch when the stretch is negative or no alignment lies
++// between them; otherwise the alignment may absorb the stretch, so a branch whose target then appears behind its rel8
++// (the branch's last byte, GNU as's address) waits for the next pass. The events before the first that changes size
++// move by the stretch, which is one store, and none when the stretch is zero. That event takes its new size, which
++// changes the stretch, and the pass goes on from the event after it. A LEB128 always does: its size is its value's.
+ static bool asm_relax_pass(AsmParser* parser, AsmRelax* relax, uint32_t section)
+ {
+-    uint64_t running = 0;
++    const uint32_t last = relax->event_begin[section + 1];
++    const __m512i lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
++    uint32_t e = relax->event_begin[section];
++    int32_t stretch = 0;
+     bool stretched = false;
+-    for (uint32_t e = relax->event_begin[section]; e < relax->event_begin[section + 1] && parser->result.error == 0; e += 1)
+-    {
+-        AsmRelaxEvent* event = &relax->events[e];
+-        const uint64_t offset = running + event->gap;
+-        const uint32_t size = event->size;
+-        const uint32_t role = event->region & 3;
+-        if (offset + size > BUSTER_ASM_MAX_SECTION)
+-        {
+-            asm_fail(parser, parser->fragments[event->fragment].location, "section exceeds the 256 MiB layout limit");
+-        }
+-        else if (role == ASM_RELAX_ALIGN)
+-        {
+-            const uint32_t padding = -(uint32_t)offset & ((uint32_t)event->local - 1);
+-            event->size = padding <= event->anchor ? padding : 0;
+-        }
+-        else if (role == ASM_RELAX_LEB)
+-        {
+-            // Its labels are where the last pass put them.
+-            AsmFragment* fragment = &parser->fragments[event->fragment];
+-            fragment->size = asm_leb_fragment_size(parser, fragment);
+-            event->size = fragment->size;
+-        }
+-        else if (role == ASM_RELAX_BRANCH)
+-        {
+-            asm_relax_branch(parser, relax, e, (uint32_t)offset, (int64_t)offset - event->offset);
++    while (e < last && parser->result.error == 0)
++    {
++        const uint32_t count = last - e < 16 ? last - e : 16;
++        const __mmask16 live = (__mmask16)_bzhi_u32(0xffff, count);
++        const __m128i roles = _mm_maskz_loadu_epi8(live, relax->roles + e);
++        const __m128i role = _mm_and_si128(roles, _mm_set1_epi8(3));
++        const __mmask16 branch = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_BRANCH));
++        const __mmask16 align = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_ALIGN));
++        const __mmask16 leb = _mm_cmpeq_epi8_mask(role, _mm_set1_epi8(ASM_RELAX_LEB));
++        const __mmask16 near = _mm_test_epi8_mask(roles, _mm_set1_epi8(ASM_RELAX_NEAR));
++        const __m512i sizes = _mm512_maskz_loadu_epi32(live, relax->sizes + e);
++        const __m512i anchors = _mm512_maskz_loadu_epi32(live, relax->anchors + e);
++        const __m512i locals = _mm512_maskz_loadu_epi32(live, relax->locals + e);
++        const __m512i moved = _mm512_add_epi32(_mm512_maskz_loadu_epi32(live, relax->ends + e), _mm512_set1_epi32(stretch));
++        const __m512i offsets = _mm512_sub_epi32(moved, sizes);
++        // The branches' targets.
++        const __m512i index = _mm512_sub_epi32(anchors, _mm512_set1_epi32(1));
++        const __mmask16 anchored = _mm512_mask_test_epi32_mask(branch, anchors, anchors);
++        const __m512i bases = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), anchored, index, relax->ends, 4);
++        const __mmask16 ahead = _mm512_mask_cmpge_epu32_mask(anchored, index, _mm512_add_epi32(_mm512_set1_epi32((int32_t)e), lanes));
++        const __mmask16 among = _mm512_mask_cmpge_epu32_mask((__mmask16)(anchored & ~ahead), index, _mm512_set1_epi32((int32_t)e));
++        const __mmask16 follow = (__mmask16)(among | (ahead & (stretch < 0 ? 0xffff : near)));
++        const __m512i still = _mm512_add_epi32(bases, locals);
++        const __m512i targets = _mm512_mask_add_epi32(still, follow, still, _mm512_set1_epi32(stretch));
++        const __mmask16 behind = _mm512_cmplt_epi32_mask(targets, _mm512_sub_epi32(moved, _mm512_set1_epi32(1)));
++        const __mmask16 waits = (__mmask16)(stretch > 0 ? ahead & ~near & behind : 0);
++        const __m512i distances = _mm512_sub_epi32(targets, moved);
++        const __mmask16 far = _mm512_cmpgt_epu32_mask(_mm512_add_epi32(distances, _mm512_set1_epi32(128)), _mm512_set1_epi32(255));
++        const __mmask16 grows = (__mmask16)(branch & ~waits & far);
++        // The alignments' padding.
++        const __m512i padding = _mm512_and_si512(_mm512_sub_epi32(_mm512_setzero_si512(), offsets), locals);
++        const __m512i padded = _mm512_maskz_mov_epi32(_mm512_cmple_epu32_mask(padding, anchors), padding);
++        const __mmask16 pads = _mm512_mask_cmpneq_epi32_mask(align, padded, sizes);
++        const __mmask16 over = _mm512_mask_cmpgt_epu32_mask(live, moved, _mm512_set1_epi32((int32_t)BUSTER_ASM_MAX_SECTION));
++        const uint32_t changes = (uint32_t)(grows | pads | leb | over);
++        const uint32_t steady = (uint32_t)_tzcnt_u32(changes | 1u << count);
++        if (stretch != 0)
++        {
++            _mm512_mask_storeu_epi32(relax->ends + e, (__mmask16)_bzhi_u32(0xffff, steady), moved);
++        }
++        e += steady;
++        // The event that changes, then the LEB128s right after it, which take their sizes whatever the stretch is.
++        uint32_t lane = steady;
++        bool changing = steady < count;
++        while (changing)
++        {
++            AsmFragment* fragment = &parser->fragments[relax->fragments[e]];
++            const uint32_t size = relax->sizes[e];
++            const uint32_t end = relax->ends[e] + (uint32_t)stretch;
++            uint32_t sized = size;
++            if (end > BUSTER_ASM_MAX_SECTION)
++            {
++                asm_fail(parser, fragment->location, "section exceeds the 256 MiB layout limit");
++            }
++            else if ((leb >> lane & 1) != 0)
++            {
++                // Its labels are where the last pass put them.
++                fragment->size = asm_leb_fragment_size(parser, fragment);
++                sized = fragment->size;
++            }
++            else if ((align >> lane & 1) != 0)
++            {
++                sized = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(_mm512_maskz_compress_epi32((__mmask16)(1u << lane), padded)));
++            }
++            else
++            {
++                // A branch that grows takes its rel32 form.
++                AsmInstruction* instruction = &parser->instructions[fragment->instruction];
++                const uint32_t growth = branch_sizing_growth(instruction->record.form);
++                instruction->record.form += 1;
++                fragment->size += growth;
++                sized = size + growth;
++                relax->roles[e] = ASM_RELAX_PLAIN;
++            }
++            relax->sizes[e] = sized;
++            relax->ends[e] = end + sized - size;
++            stretch += (int32_t)(sized - size);
++            stretched |= sized != size;
++            e += 1;
++            lane += 1;
++            changing = lane < count && (leb >> lane & 1) != 0 && parser->result.error == 0;
+         }
+-        event->offset = (uint32_t)offset;
+-        stretched |= event->size != size;
+-        running = offset + event->size;
+     }
+-    running += relax->tails[section];
+-    if (running > BUSTER_ASM_MAX_SECTION && parser->result.error == 0)
++    const uint64_t size = (uint64_t)((int64_t)parser->sections[section].size + stretch);
++    if (size > BUSTER_ASM_MAX_SECTION && parser->result.error == 0)
+     {
+         asm_fail(parser, 0, "section exceeds the 256 MiB layout limit");
+     }
+-    parser->sections[section].size = (uint32_t)running;
++    parser->sections[section].size = (uint32_t)size;
+     return stretched;
+ }
+ 
+@@ -4775,7 +4801,7 @@ static void asm_relax_place(AsmParser* parser, const AsmRelax* relax, uint32_t s
+ {
+     for (uint32_t e = relax->event_begin[section]; e < relax->event_begin[section + 1]; e += 1)
+     {
+-        parser->fragments[relax->events[e].fragment].size = relax->events[e].size;
++        parser->fragments[relax->fragments[e]].size = relax->sizes[e];
+     }
+     const uint32_t* order = parser->fragment_order;
+     const uint32_t end = parser->fragment_begin[section + 1];
+@@ -4801,12 +4827,18 @@ static void asm_layout(AsmParser* parser)
+         const uint64_t count = (uint64_t)parser->fragment_count + 1;
+         AsmRelax relax = {
+             .branches = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, count / 64 + 1),
+-            .events = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, AsmRelaxEvent, count),
++            .roles = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, count),
++            .ends = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count),
++            .sizes = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count),
++            .fragments = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count),
++            .anchors = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count),
++            .locals = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, int32_t, count),
++            .regions = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, count),
+             .event_begin = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, parser->section_count + 1),
+-            .tails = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, parser->section_count + 1),
+             .limit = 2,
+         };
+-        if (relax.branches == 0 || relax.events == 0 || relax.event_begin == 0 || relax.tails == 0)
++        const bool columns = relax.roles != 0 && relax.ends != 0 && relax.sizes != 0 && relax.fragments != 0 && relax.anchors != 0 && relax.locals != 0 && relax.regions != 0;
++        if (relax.branches == 0 || !columns || relax.event_begin == 0)
+         {
+             asm_fail(parser, 0, "arena exhausted laying out fragments");
+         }
+@@ -4829,7 +4861,7 @@ static void asm_layout(AsmParser* parser)
+             relax.event_begin[parser->section_count] = relax.event_count;
+             for (uint32_t e = 0; e < relax.event_count; e += 1)
+             {
+-                const bool leb = (relax.events[e].region & 3) == ASM_RELAX_LEB;
++                const bool leb = relax.roles[e] == ASM_RELAX_LEB;
+                 relax.lebs |= leb;
+                 relax.limit += leb ? 9 : 0;
+             }
+@@ -4897,7 +4929,8 @@ static void asm_layout(AsmParser* parser)
+             // The F3 form is encoded as TZCNT/LZCNT, but the source asked for the baseline bit-scan instruction.
+             target_record.form -= asm_rep_scan_delta(instruction);
+         }
+-        if (x86_target_validate(parser->index->allowed, &target_record, 1) != 1 || x86_validate(&instruction->record, 1) != 1)
++        // x86_target_validate validates the record it is given, which is the instruction's own but for a scan's.
++        if (x86_target_validate(parser->index->allowed, &target_record, 1) != 1 || (instruction->rep_scan && x86_validate(&instruction->record, 1) != 1))
+         {
+             asm_fail(parser, instruction->location, "resolved instruction is invalid for the target");
+         }

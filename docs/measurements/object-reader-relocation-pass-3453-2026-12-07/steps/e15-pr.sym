@@ -1,0 +1,137 @@
+   4406     0 
+      2  2053 LinkNames* link_names = &link->names;
+      7  2059 // Per symbol, its atom (first its section index), the atom's class and size, and its name's offset if it gets one.
+      6  2060 // The sections and the names' offsets are stored a whole batch at a time (import_store32_batch).
+      6  2061 AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, (uint64_t)count + BUSTER_IMPORT_BATCH);
+      4  2062 uint8_t* classes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
+     12  2063 uint64_t* sizes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, count);
+      6  2065 const bool pushed = atoms != 0 && classes != 0 && sizes != 0 && name_offsets != 0;
+      1  2070 // Every batch is looked at with care (import_vector_symbol_refusals) for such a source, or without room for a
+      1  2071 // record of every symbol: each batch then counts its own.
+     57  2072 const SymbolId base = table->count;
+      1  2074 const uint32_t wary = sourceless != 0 || count > capacity - base ? 0xff : 0;
+      5  2075 // What the batches read, kept from their stores.
+      2  2080 // The symbols the loops read: all of them, until one is refused, then the ones before it. Symbol 0 is the null
+      2  2082 uint32_t limit = pushed ? count : 0;
+    287  2088 uint32_t checked = 0;
+    285  2091 {
+    171  2092 const uint32_t first = checked;
+    587  2095 __m512i words[3];
+    285  2096 uint32_t indirect = 0;
+     57  2097 import_load_records3(entries + (uint64_t)first * sizeof(Elf64_Sym), n, words);
+    114  2098 const __m512i section = import_vector_symbol_sections(words[0], symbols, first, n, &indirect);
+    228  2099 const __m512i name = _mm512_and_si512(words[0], low32);
+    171  2100 const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
+    171  2101 const uint32_t ordinary = ~reserved & _mm512_test_epi64_mask(section, section);
+    228  2102 const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, section_count);
+    285  2103 const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, names_limit);
+     57  2104 malformed = active & ((indirect & unindexed) | outside | unnamed);
+      2  2106 checked += BUSTER_IMPORT_BATCH;
+      1  2113 }
+      1  2114 // Each one's atom, and the atom's class and size: atom 0, record 0, has class NONE and size 0.
+      1  2115 const AtomId* section_atoms = object->section_atoms;
+    203  2116 const uint8_t* atom_classes = link->atoms.class;
+    910  2118 for (uint32_t s = 0; s < limit; s += 1)
+    455  2119 {
+    910  2120 const AtomId atom = section_atoms[atoms[s]];
+    910  2121 atoms[s] = atom;
+      1  2124 }
+    231  2138 const __m512i sources_in_atoms = _mm512_set1_epi64(source);
+    342  2140 for (uint32_t first = 0; first < limit; first += BUSTER_IMPORT_BATCH)
+    171  2141 {
+    757  2145 __m512i words[3];
+    285  2147 import_load_records3(entries + (uint64_t)first * sizeof(Elf64_Sym), n, words);
+    114  2151 const __m512i info = _mm512_and_si512(_mm512_srli_epi64(words[0], 32), _mm512_set1_epi64(0xff));
+    114  2155 const __m512i value = words[1];
+    114  2156 const __m512i size = words[2];
+     57  2157 const __m512i atom = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, atoms + first));
+    171  2158 const __m512i class = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, classes + first));
+    114  2159 const __m512i atom_size = _mm512_maskz_loadu_epi64(loaded, sizes + first);
+    114  2160 const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
+    114  2161 const uint32_t undefined = _mm512_testn_epi64_mask(section, section);
+    114  2162 const uint32_t ordinary = ~reserved & ~undefined;
+    342  2164 const uint32_t local = import_lanes_equal(binding, STB_LOCAL);
+    114  2166 const uint32_t dropped_globals = active & ordinary & ~has_atom & ~local;
+    399  2174 // import_object_symbols' order: FILE symbols and those of dropped sections are skipped, a section's symbol is a
+    114  2175 // local at its atom's start, and the others are records or unsupported.
+    171  2176 const uint32_t skipped = excluded | import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
+     57  2177 uint32_t section_symbols = active & section_type & ~skipped;
+    114  2178 uint32_t regular = active & ~skipped & ~section_type;
+    285  2179 const uint32_t tls_type = import_lanes_equal(type, STT_TLS);
+    171  2184 // common one (SHN_COMMON) is told from the other reserved indices where a batch has one
+    741  2185 // (import_vector_symbol_refusals).
+    228  2186 const uint32_t absolute = reserved & import_lanes_equal(section, SHN_ABS);
+    399  2188 const uint32_t tls_atom = import_lanes_equal(class, BUSTER_LINK_CLASS_TDATA) | import_lanes_equal(class, BUSTER_LINK_CLASS_TBSS);
+     57  2191 // What isn't a record as it stands: an object's symbols have none, but for its common symbols.
+    114  2193 const SymbolId at = base + added;
+     57  2216 }
+    171  2217 }
+    114  2218 const uint32_t defined = regular & has_atom;
+     57  2219 const uint32_t valued = defined | (regular & absolute);
+    399  2221 uint32_t record_count = (uint32_t)__builtin_popcount(records);
+     57  2222 const __mmask8 kept = (__mmask8)records;
+     57  2223 const __m512i flags = _mm512_mask_mov_epi64(_mm512_or_si512(_mm512_or_si512(type, _mm512_slli_epi64(binding, 4)), _mm512_slli_epi64(visibility, BUSTER
+    342  2224 (__mmask8)section_symbols, _mm512_maskz_mov_epi64((__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
+    228  2225 const uint32_t in_atom = defined | section_symbols;
+    285  2226 import_store32(object_symbols + first, _mm512_maskz_expand_epi64(kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+    228  2227 import_store32(record_names + at, zero, record_count);
+    228  2228 import_store32(record_atoms + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)in_atom, atom)), record_count);
+    285  2229 import_store64(record_values + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, value)), record_count);
+    228  2230 import_store64(record_sizes + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, size)), record_count);
+    228  2231 import_store8(record_flags + at, _mm512_maskz_compress_epi64(kept, flags), record_count);
+     57  2232 const __m512i sources = _mm512_mask_mov_epi64(_mm512_maskz_mov_epi64((__mmask8)in_atom, sources_in_atoms), (__mmask8)(regular & absolute), _mm512_set1
+    228  2233 import_store8(record_sources + at, _mm512_maskz_compress_epi64(kept, sources), record_count);
+     57  2234 import_store32(record_got_slots + at, zero, record_count);
+     57  2235 import_store32(record_dynamic_indices + at, zero, record_count);
+    342  2236 import_store16(record_versions + at, zero, record_count);
+    114  2237 import_store32(record_references + at, zero, record_count);
+     57  2249 }
+      3  2251 added += record_count;
+      6  2259 // don't take (`nameless`) ends them: the loops carry what would refuse one, and which one is told between them, so
+      1  2260 // that a name pays no test of its own.
+      2  2262 uint32_t named = name_lengths_scratch != 0 ? added : 0;
+   1363  2264 error = name_lengths_scratch != 0 ? error : IMPORT_ERROR_MEMORY;
+    906  2266 for (uint32_t i = 0; i < named; i += 1)
+   7188  2267 {
+    453  2268 const uint32_t offset = name_offsets[i];
+    906  2269 const uint64_t length = offset != 0 ? import_name_length(names, offset) : 0;
+      2  2271 oversized |= length >> 32;
+     58  2285 __m512i name_counts = zero;
+    185  2287 for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+    243  2288 {
+     57  2289 const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
+    114  2290 const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), name_lengths_scratch + first));
+     57  2291 const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+      7  2293 copy_bytes = _mm512_add_epi64(copy_bytes, length);
+      1  2294 }
+      2  2295 const uint64_t name_total = (uint64_t)_mm512_reduce_add_epi64(name_counts);
+      2  2296 Arena* name_arena = link->name_arena;
+     16  2297 const NameId name_base = link_names->count;
+      3  2298 const uint32_t name_room = link_names->capacity - name_base;
+    345  2307 uint64_t* name_hashes = link_names->hash;
+    798  2309 for (uint32_t first = 0; first < named; first += BUSTER_IMPORT_BATCH)
+    114  2310 {
+     57  2311 const uint32_t n = named - first < BUSTER_IMPORT_BATCH ? named - first : BUSTER_IMPORT_BATCH;
+   8770  2314 __m512i rows[BUSTER_IMPORT_BATCH];
+    285  2315 uint64_t hashes[BUSTER_IMPORT_BATCH];
+     57  2316 const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
+   4838  2317 const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), lengths));
+    513  2318 const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+   1359  2320 import_store32(record_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+    906  2322 for (uint32_t lane = 0; lane < n; lane += 1)
+    906  2323 {
+    453  2324 const uint32_t name_length = lengths[lane];
+   1351  2326 const bool long_name = (long_names >> lane & 1) != 0;
+    906  2330 hashes[lane] = link_hash((const uint8_t*)name_source, name_length);
+    898  2332 if (name_length != 0 && !borrow_names)
+   3592  2339 {
+    449  2342 }
+    898  2346 if (name_length != 0)
+   1347  2347 {
+    898  2348 name_bytes[at + rank] = kept;
+    449  2349 name_lengths[at + rank] = name_length;
+     57  2352 }
+      1  2354 at += rank;
+      2  2355 }
+      2  2362 error = IMPORT_ERROR_LINK;
+62658 total

@@ -1,0 +1,167 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 16c81867c..b5274ad2d 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -423,6 +423,11 @@ struct TapeFront
+     uint32_t cache_count;
+     uint32_t cache_capacity;
+     uint32_t epoch;            // counts definitions and undefinitions, from 1
++    uint32_t* cached_names;    // the names flagged BUSTER_FRONT_SLOT_CACHED in this epoch, each once
++    uint32_t kept_wanted[4];   // object-like macros the engine substituted with no expansion kept this epoch, to keep
++    uint32_t kept_wanted_count;
++    uint32_t cached_count;
++    uint32_t cached_capacity;
+     uint32_t trial_barrier;    // a trial expansion's barrier: its context's index + 1
+     uint64_t trial_met;        // the macros a trial has met
+     bool trial;                // an expansion is being tried on its own: a failure is the trial's, not the unit's
+@@ -2726,6 +2731,40 @@ static inline TapeSlot* front_slot(TapeFront* F, uint32_t id)
+     return idents->slots + idents->slot_of[id];
+ }
+ 
++// A name a kept expansion met (as a macro, or among its tokens): defining or undefining it ends the epoch. Each such
++// name is listed once an epoch, so that the epoch's end clears the flags it set and no other. (Where the list can't
++// grow the unit has left: a name flagged and not listed would only end a later epoch for nothing.)
++static void front_cache_name(TapeFront* F, uint32_t id)
++{
++    TapeSlot* const slot = front_slot(F, id);
++    if ((slot->flags & BUSTER_FRONT_SLOT_CACHED) == 0)
++    {
++        slot->flags |= BUSTER_FRONT_SLOT_CACHED;
++        if (front_reserve(F, &F->cached_names, &F->cached_capacity, F->cached_count, (uint64_t)F->cached_count + 1u, 4, 64))
++        {
++            F->cached_names[F->cached_count] = id;
++            F->cached_count += 1;
++        }
++    }
++}
++
++// The name of `slot` is defined or undefined: where an expansion kept in this epoch met it, the epoch ends. Every
++// expansion and plan kept in it is then out of date, so no name is met by one any more: the flags are cleared. (They
++// stayed: once the RAD Debugger's X-macro helpers had been met, each of their hundreds of definitions ended an epoch,
++// and each kept expansion was made again, #3743.)
++static void front_epoch_touch(TapeFront* F, TapeSlot* slot)
++{
++    if ((slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0)
++    {
++        F->epoch += 1;
++        for (uint32_t i = 0; i < F->cached_count; i += 1)
++        {
++            front_slot(F, F->cached_names[i])->flags &= (uint8_t)~BUSTER_FRONT_SLOT_CACHED;
++        }
++        F->cached_count = 0;
++    }
++}
++
+ static bool front_body_reserve(TapeFront* F, uint32_t extra)
+ {
+     const uint64_t wanted = (uint64_t)F->body_count + extra;
+@@ -2763,7 +2802,7 @@ static uint32_t front_macro_add(TapeFront* F, uint32_t id, const FrontMacro* mac
+         TapeSlot* const slot = front_slot(F, id);
+         F->macros[index].saved_kind = slot->kind;
+         F->macro_of[id] = index;
+-        F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
++        front_epoch_touch(F, slot);
+         slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+         slot->kind = TAPE_FRONT_MACRO;
+         slot->data = id;
+@@ -2858,7 +2897,7 @@ static void front_macro_pop(TapeFront* F, uint32_t id)
+         {
+             TapeSlot* const slot = front_slot(F, id);
+             F->macro_of[id] = m;
+-            F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
++            front_epoch_touch(F, slot);
+             slot->flags |= BUSTER_FRONT_SLOT_MACRO;
+             slot->kind = TAPE_FRONT_MACRO;
+             slot->data = id;
+@@ -3409,7 +3448,7 @@ static void front_undefine(TapeFront* F, uint32_t id)
+         slot->data = id;
+         slot->flags &= (uint8_t)~BUSTER_FRONT_SLOT_MACRO;
+         F->macro_of[id] = 0;
+-        F->epoch += (slot->flags & BUSTER_FRONT_SLOT_CACHED) != 0 ? 1u : 0u;
++        front_epoch_touch(F, slot);
+     }
+ }
+ 
+@@ -4338,7 +4377,23 @@ static bool front_engine_kept(TapeFront* F, uint32_t m)
+             done = true;
+         }
+     }
+-    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch == F->epoch && macro->cache_count != UINT32_MAX)
++    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_epoch != F->epoch)
++    {
++        // None kept this epoch: the engine substitutes it now, and its expansion is kept once the engine is done with
++        // the text's use it is part of (front_expand_hit). A macro used only inside other macros, as the RAD
++        // Debugger's rd_regs_lit_init_top is inside rd_cmd (55 uses of rd_regs() each), was substituted every time.
++        bool listed = false;
++        for (uint32_t i = 0; i < F->kept_wanted_count; i += 1)
++        {
++            listed = listed || F->kept_wanted[i] == m;
++        }
++        if (!listed && F->kept_wanted_count < sizeof(F->kept_wanted) / sizeof(F->kept_wanted[0]))
++        {
++            F->kept_wanted[F->kept_wanted_count] = m;
++            F->kept_wanted_count += 1;
++        }
++    }
++    else if ((macro->flags & (BUSTER_FRONT_MACRO_FUNCTION | BUSTER_FRONT_MACRO_BUILTIN)) == 0 && macro->cache_count != UINT32_MAX)
+     {
+         uint64_t active = 0;
+         for (uint32_t c = 0; c < F->context_count; c += 1)
+@@ -4366,7 +4421,7 @@ static void front_engine_name(TapeFront* F, FrontTok* tok, uint32_t m)
+     F->trial_met |= UINT64_C(1) << (m & 63u);
+     if (F->trial)
+     {
+-        front_slot(F, macro->ident)->flags |= BUSTER_FRONT_SLOT_CACHED;
++        front_cache_name(F, macro->ident);
+     }
+ #ifdef BUSTER_FRONT_CENSUS
+     front_census[m < 65536u ? m : 0] += 1;
+@@ -4598,7 +4653,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
+                             if (F->trial && front_kind_is_name(tok->kind))
+                             {
+                                 // The argument is its own expansion while this name is no macro.
+-                                front_slot(F, tok->data)->flags |= BUSTER_FRONT_SLOT_CACHED;
++                                front_cache_name(F, tok->data);
+                             }
+                         }
+                     }
+@@ -4684,7 +4739,7 @@ static FrontEngineStatus front_engine(TapeFront* F)
+                     {
+                         // What the trial gives holds while the name is no macro, whether or not the name is among
+                         // its tokens (a ## may take it): its definition ends the epoch.
+-                        front_slot(F, tok.data)->flags |= BUSTER_FRONT_SLOT_CACHED;
++                        front_cache_name(F, tok.data);
+                     }
+                     front_emit(F, &tok);
+                 }
+@@ -7441,7 +7496,7 @@ static __attribute__((noinline)) bool front_macro_isolated(TapeFront* F, uint32_
+                     F->cache_data[F->cache_count + i] = F->obuf[start + i].data;
+                     if (front_kind_is_name(F->obuf[start + i].kind))
+                     {
+-                        front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
++                        front_cache_name(F, F->obuf[start + i].data);
+                     }
+                 }
+                 F->macros[m].cache_start = F->cache_count;
+@@ -7550,7 +7605,7 @@ static __attribute__((noinline)) bool front_macro_planned(TapeFront* F, uint32_t
+                 F->cache_data[at + i] = F->obuf[start + i].data;
+                 if (front_kind_is_name(F->obuf[start + i].kind))
+                 {
+-                    front_slot(F, F->obuf[start + i].data)->flags |= BUSTER_FRONT_SLOT_CACHED;
++                    front_cache_name(F, F->obuf[start + i].data);
+                 }
+             }
+             F->macros[m].cache_start = F->cache_count;
+@@ -7932,6 +7987,12 @@ static void front_expand_hit(TapeFront* F)
+         F->xbuf_count = 0;
+         F->obuf_count = 0;
+         F->range_count = 0;
++        // The object-like macros the engine met with no expansion kept: kept now, for their next uses this epoch.
++        for (uint32_t i = 0; i < F->kept_wanted_count && !F->bailed; i += 1)
++        {
++            (void)front_macro_isolated(F, F->kept_wanted[i]);
++        }
++        F->kept_wanted_count = 0;
+     }
+ }
+ 

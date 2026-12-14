@@ -1,0 +1,177 @@
+diff --git a/src/buster/compiler/tier1_certificate_emitted.c b/src/buster/compiler/tier1_certificate_emitted.c
+index c97e9d8da..c4eccc93c 100644
+--- a/src/buster/compiler/tier1_certificate_emitted.c
++++ b/src/buster/compiler/tier1_certificate_emitted.c
+@@ -1550,7 +1550,7 @@ static bool tier1_cert_emitted_kernel(Tier1CertEmittedBuild* build, uint32_t nod
+             kernel->count = tier1_select_fixed(&holes, kernel->records);
+             valid = kernel->count != 0;
+         }
+-        else if (valid && pattern->rule == TIER1_RULE_VECTOR && pattern->scale == BUSTER_TIER1_VECTOR_CONSTANT)
++        else if (valid && pattern->rule == TIER1_RULE_VECTOR && (pattern->scale == BUSTER_TIER1_VECTOR_CONSTANT || pattern->scale == BUSTER_TIER1_VECTOR_LITERAL_OR))
+         {
+             // A vector constant of no simpler kind (#141, #1284): its quadword broadcast from the scratch register, or its
+             // literal's load, rip-relative (#2744, tier1_emit_cfg_vector_constant). The literal is the one the emission's
+diff --git a/src/buster/compiler/tier1_code_certificate_test.c b/src/buster/compiler/tier1_code_certificate_test.c
+index ba5f0b00c..38fac6460 100644
+--- a/src/buster/compiler/tier1_code_certificate_test.c
++++ b/src/buster/compiler/tier1_code_certificate_test.c
+@@ -1919,8 +1919,11 @@ static void tier1_code_certificate_copy_targets(Tier1EmitTest* test)
+ // these is refused, one at a time, everything put back after: a literal's bytes changed, its width, a load's reference's
+ // addend, its target the other literal (whose bytes aren't its constant's), and the emission's index naming the other
+ // literal for a constant. The literal's bytes, not its index, are what the certificate checks.
+-static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refused)
++static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refused, bool folded)
+ {
++    const uint8_t type = folded ? IR_V16I32 : IR_V4I32;
++    const uint32_t width = folded ? 64 : 16;
++    const uint32_t width_class = folded ? 2 : 0;
+     const IrSizes sizes = { .instruction_count = 6, .block_count = 1, .parameter_count = 1, .vector_constant_count = 2 };
+     IrFunction function;
+     const bool created = ir_create(&test->input, &sizes, &function) == IR_OK;
+@@ -1930,17 +1933,17 @@ static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refus
+         function.parameter_types[0] = IR_PTR;
+         function.incoming = (AbiCall){ .stack_alignment_log2 = BUSTER_ABI_STACK_ALIGNMENT_LOG2, .integer_registers = 1 };
+         function.block_offsets[1] = 6;
+-        for (uint32_t lane = 0; lane < 4; lane += 1)
++        for (uint32_t lane = 0; lane < width / 4; lane += 1)
+         {
+             ir_simd_lane_write(&function.vector_constants[0], 32, lane, lane + 1);
+             ir_simd_lane_write(&function.vector_constants[1], 32, lane, 16 * (lane + 1));
+         }
+         tier1_select_test_node(&function, 0, IR_PARAM, IR_PTR, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+-        tier1_select_test_node(&function, 1, IR_VCONST, IR_V4I32, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
+-        tier1_select_test_node(&function, 2, IR_VCONST, IR_V4I32, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
+-        tier1_select_test_node(&function, 3, IR_ADD, IR_V4I32, 1, 2, BUSTER_IR_NONE);
++        tier1_select_test_node(&function, 1, IR_VCONST, type, 0, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        tier1_select_test_node(&function, 2, IR_VCONST, type, 1, BUSTER_IR_NONE, BUSTER_IR_NONE);
++        tier1_select_test_node(&function, 3, folded ? IR_OR : IR_ADD, type, 1, 2, BUSTER_IR_NONE);
+         tier1_select_test_node(&function, 4, IR_STORE, IR_VOID, 0, 3, BUSTER_IR_NONE);
+-        function.alignment_log2[4] = 4;
++        function.alignment_log2[4] = folded ? 6 : 4;
+         tier1_select_test_node(&function, 5, IR_RET, IR_VOID, BUSTER_IR_NONE, BUSTER_IR_NONE, BUSTER_IR_NONE);
+     }
+     const bool valid = created && ir_verify(&function, &test->scratch, 0).error == IR_OK;
+@@ -1955,7 +1958,14 @@ static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refus
+     Tier1EmitDiagnostic diagnostic = {0};
+     const Tier1EmitOptions options = { .register_mask = tier1_liveness_register_mask(), .certify = true, .diagnostic = &diagnostic };
+     Tier1EmitResult emitted = {0};
+-    const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
++    uint8_t wide_forms[X86_FORM_COUNT];
++    if (folded)
++    {
++        X86Target wide = { 0 };
++        x86_target_parse("x86-64-v4", sizeof("x86-64-v4") - 1, &wide);
++        x86_target_forms(&wide, wide_forms);
++    }
++    const Tier1EmitError error = planned ? tier1_emit_function(&plan, &options, folded ? wide_forms : test->allowed, &test->output, &test->scratch, &emitted, &node) : TIER1_EMIT_INVALID;
+     const bool certified = error == TIER1_EMIT_OK && emitted.general && emitted.code_checked && emitted.code_reason == TIER1_CERT_EMITTED_OK;
+     if (!certified)
+     {
+@@ -1973,10 +1983,13 @@ static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refus
+         const bool literal = reference.target >= BUSTER_TIER1_EMIT_LITERAL && reference.kind == BUSTER_LINK_FIXUP_PC32 && reference.field == X86_FIXUP_DISPLACEMENT &&
+                              reference.addend == 0 && (record.mode & BUSTER_X86_MEMORY_RIP) == BUSTER_X86_MEMORY_RIP;
+         loads += literal;
+-        first = literal && first == UINT32_MAX ? i : first;
++        if (literal && first == UINT32_MAX && (!folded || (record.form & ~BUSTER_X86_FORM_FIXUP) == X86_FORM_VPORQ_Z_Z_ZM512))
++        {
++            first = i;
++        }
+     }
+-    const bool shaped = certified && emitted.literal_count == 2 && loads == 2 && emitted.literal_widths[0] == 16 && emitted.literal_widths[1] == 16;
+-    tier1_emit_test_expect(test, shaped, "the literal fixture's two constants are two 16-byte literals, each one rip-relative load's");
++    const bool shaped = certified && emitted.literal_count == 2 && loads == 2 && first != UINT32_MAX && emitted.literal_widths[0] == width && emitted.literal_widths[1] == width;
++    tier1_emit_test_expect(test, shaped, "both literals have the requested width and the selected consumer has its own RIP reference");
+     for (uint32_t mutation = 0; shaped && mutation < 5; mutation += 1)
+     {
+         LinkReference* reference = &emitted.references[first];
+@@ -1984,8 +1997,8 @@ static void tier1_code_certificate_literals(Tier1EmitTest* test, uint32_t* refus
+         const uint32_t literal = reference->target - BUSTER_TIER1_EMIT_LITERAL;
+         const IrSimdValue kept_bytes = emitted.literals[literal];
+         const uint8_t kept_width = emitted.literal_widths[literal];
+-        // The constant's entry of the emission's index (16-byte literals: each constant's first of three).
+-        uint32_t* index = &emitted.literal_of[literal == emitted.literal_of[0] - 1 ? 0 : 3];
++        // Each constant has one slot per width, indexed by its position in the IR constant table.
++        uint32_t* index = &emitted.literal_of[(literal == emitted.literal_of[width_class] - 1 ? 0 : 3) + width_class];
+         const uint32_t kept_index = *index;
+         if (mutation == 0)
+         {
+@@ -3395,8 +3408,9 @@ static void tier1_code_certificate_tests(Tier1EmitTest* test)
+     printf("tier1 code certificate: barriers in asm bodies %u of 2 certified, aimed at %u rows: writes that keep the row %u of %u certified, writes that change it %u of %u refused\n", counts.barrier,
+            counts.barrier_rows, counts.barrier_kept_certified, counts.barrier_kept, counts.barrier_changed_refused, counts.barrier_changed);
+     uint32_t literals_refused = 0;
+-    tier1_code_certificate_literals(test, &literals_refused);
+-    tier1_emit_test_expect(test, literals_refused == 5, "every corrupted literal of the compile is refused");
++    tier1_code_certificate_literals(test, &literals_refused, false);
++    tier1_code_certificate_literals(test, &literals_refused, true);
++    tier1_emit_test_expect(test, literals_refused == 10, "every corrupted literal of the compile is refused");
+     uint32_t forwarded_refused = 0;
+     for (uint32_t shape = 0; shape < 4; shape += 1)
+     {
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 11455be3e..805794157 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -2562,9 +2562,12 @@ static Tier1EmitError tier1_emit_cfg_vector_constant(const IrFunction* function,
+     else if (error == TIER1_EMIT_OK)
+     {
+         error = literal != UINT32_MAX ? error : TIER1_EMIT_UNSUPPORTED;
++        const bool folded = holes->scale == BUSTER_TIER1_VECTOR_LITERAL_OR;
++        const uint32_t form = folded ? X86_FORM_VPORQ_Z_Z_ZM512 : tier1_select_class_forms(width, tier1_select_holes_encoding(holes))->load;
+         const X86Instruction load = {
+-            .form = (uint16_t)(tier1_select_class_forms(width, tier1_select_holes_encoding(holes))->load | BUSTER_X86_FORM_FIXUP),
++            .form = (uint16_t)(form | BUSTER_X86_FORM_FIXUP),
+             .reg = (uint8_t)(holes->destination & 31),
++            .vvvv = folded ? tier1_select_vector_register(holes->left) : 0,
+             .mode = BUSTER_X86_MEMORY_RIP,
+         };
+         *reference = (LinkReference){
+@@ -4645,7 +4648,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+                 asm_range_count += 1;
+                 tier1_emit_fixed_rows(&saves, tier1_select_node_fixed(function, &plan->patterns[node]));
+             }
+-            else if (error == TIER1_EMIT_OK && selected && plan->patterns[node].rule == TIER1_RULE_VECTOR && plan->patterns[node].scale == BUSTER_TIER1_VECTOR_CONSTANT)
++            else if (error == TIER1_EMIT_OK && selected && plan->patterns[node].rule == TIER1_RULE_VECTOR && (plan->patterns[node].scale == BUSTER_TIER1_VECTOR_CONSTANT || plan->patterns[node].scale == BUSTER_TIER1_VECTOR_LITERAL_OR))
+             {
+                 // A literal's load names it (#2744): its reference, by its index among the code's records.
+                 const uint32_t literal = tier1_emit_cfg_vector_uniform(function, &holes) ? UINT32_MAX : tier1_emit_cfg_literal(emitted, function, (uint32_t)holes.immediate, holes.width);
+diff --git a/src/buster/compiler/tier1_select.c b/src/buster/compiler/tier1_select.c
+index 5842075f4..12762c3fa 100644
+--- a/src/buster/compiler/tier1_select.c
++++ b/src/buster/compiler/tier1_select.c
+@@ -429,6 +429,8 @@ typedef enum Tier1SelectRule
+ // bytes, whose comparison the select alone reads, as vpblendvb, vblendvps or vblendvpd; `source_width` the lanes
+ // (IrSimdLane), values[0] a (vvvv), values[1] b (rm), values[2] s (the immediate's bits 7 to 4).
+ #define BUSTER_TIER1_VECTOR_BLENDV 36
++// A single-use, nonuniform ZMM literal is the RIP-relative operand of VPORQ. values[0] is its register input.
++#define BUSTER_TIER1_VECTOR_LITERAL_OR 37
+ // A floating operation at its own rounding of values[0] and values[1] (#1840): `immediate` the IR's flags, one record of
+ // ir_simd_fround_forms' with the rounding in its decorations.
+ #define BUSTER_TIER1_VECTOR_FROUND 26
+@@ -6557,6 +6559,27 @@ static inline __attribute__((always_inline)) Tier1SelectCandidates tier1_select_
+             base.intrinsic_cost = 1;
+             if (tier1_select_lane_form(operation, lane, vector_width, false) != X86_FORM_NONE)
+             {
++                if (op == IR_OR && vector_width == 64)
++                {
++                    const uint32_t literal = function->op[b] == IR_VCONST ? b : a;
++                    if (function->op[literal] == IR_VCONST && tier1_select_tree_child(forest, node, literal))
++                    {
++                        const uint32_t index = function->a[literal];
++                        if (index < function->vector_constant_count)
++                        {
++                            const IrSimdValue* value = &function->vector_constants[index];
++                            // Equal quadwords use the register broadcast. A nonuniform ZMM already needs the pool.
++                            if (memcmp(value->words, value->words + 1, 7 * sizeof(value->words[0])) != 0)
++                            {
++                                base.scale = BUSTER_TIER1_VECTOR_LITERAL_OR;
++                                base.immediate = index;
++                                base.values[0] = literal == b ? a : b;
++                                base.values[1] = BUSTER_IR_NONE;
++                                tier1_select_fold(forest, node, literal, &base);
++                            }
++                        }
++                    }
++                }
+                 tier1_select_add_candidate(forest, node, &candidates, base);
+             }
+         }

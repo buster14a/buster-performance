@@ -1,0 +1,175 @@
+diff --git a/src/buster/compiler/ir_optimize_memory.c b/src/buster/compiler/ir_optimize_memory.c
+index 0da40da4..a9afe3fb 100644
+--- a/src/buster/compiler/ir_optimize_memory.c
++++ b/src/buster/compiler/ir_optimize_memory.c
+@@ -174,6 +174,7 @@ struct IrMemoryWork
+     // private: no path from its immediate dominator's end to its start writes that memory).
+     uint8_t* dirty;
+     uint8_t* clear;
++    uint8_t* gained;
+ };
+ 
+ // Scratch columns that are written whole before they're read: unlike ir_allocate, not zeroed.
+@@ -969,6 +970,105 @@ static uint32_t ir_memory_narrow_load(const IrMemoryWork* m, uint32_t load, uint
+     return value;
+ }
+ 
++static bool ir_memory_pure(uint8_t op)
++{
++    return (op >= IR_COPY && op <= IR_PTRTOINT) || op == IR_ADDRESS || op == IR_LOAD;
++}
++
++// EXPERIMENT (#2826): whether `w` reaches an instruction that isn't pure (a store, a call, a branch) within a few
++// levels of users, as dead-code removal would keep it; past the bound it is taken as kept.
++static bool ir_memory_kept_value(const IrOptimizeWork* work, uint32_t w)
++{
++    const IrUses* u = &work->uses;
++    uint32_t stack[16];
++    uint32_t depth[16];
++    uint32_t count = 1;
++    bool kept = false;
++    stack[0] = w;
++    depth[0] = 0;
++    while (!kept && count != 0)
++    {
++        count -= 1;
++        const uint32_t v = stack[count];
++        const uint32_t level = depth[count];
++        if (!ir_memory_pure(work->function->op[v]) || level >= 4)
++        {
++            kept = true;
++        }
++        for (uint32_t k = u->offsets[v]; !kept && k < u->offsets[(uint64_t)v + 1]; k += 1)
++        {
++            if (count == 16)
++            {
++                kept = true;
++            }
++            else
++            {
++                stack[count] = u->uses[k].instruction;
++                depth[count] = level + 1;
++                count += 1;
++            }
++        }
++    }
++    return kept;
++}
++
++// EXPERIMENT (#2826): the one user of `v` that dead-code removal and the identities leave, or BUSTER_IR_NONE.
++static uint32_t ir_memory_one_user(const IrOptimizeWork* work, uint32_t v)
++{
++    const IrUses* u = &work->uses;
++    uint32_t user = BUSTER_IR_NONE;
++    uint32_t count = 0;
++    for (uint32_t k = u->offsets[v]; k < u->offsets[(uint64_t)v + 1]; k += 1)
++    {
++        const uint32_t w = u->uses[k].instruction;
++        if ((work->forward == NULL || work->forward[w] == BUSTER_IR_NONE) && ir_memory_kept_value(work, w))
++        {
++            count += user != w ? 1u : 0u;
++            user = w;
++        }
++    }
++    return count == 1 ? user : BUSTER_IR_NONE;
++}
++
++// EXPERIMENT (#2826): whether Tier 1 would fold load `s` into its one consumer in its block: a comparison or a binary
++// operation, or a comparison through one extension of one use.
++static bool ir_memory_folded(const IrOptimizeWork* work, uint32_t s)
++{
++    const IrFunction* f = work->function;
++    bool folded = false;
++    if (work->uses.offsets != NULL)
++    {
++        const uint32_t block = work->cfg.instruction_blocks[s];
++        uint32_t user = ir_memory_one_user(work, s);
++        uint32_t op = user != BUSTER_IR_NONE ? f->op[user] : IR_INVALID;
++        if (op == IR_ZEXT || op == IR_SEXT)
++        {
++            // movzx or movsx: the extension is the load.
++            folded = true;
++        }
++        else
++        {
++            folded = op == IR_ICMP || op == IR_ADD || op == IR_SUB || op == IR_AND || op == IR_OR || op == IR_XOR || op == IR_MUL || op == IR_FADD ||
++                     op == IR_FSUB || op == IR_FMUL || op == IR_FDIV || op == IR_FCMP;
++        }
++        folded = folded && work->cfg.instruction_blocks[user] == block;
++    }
++    return folded;
++}
++
++static uint32_t ir_memory_policy(void)
++{
++    static int read = 0;
++    static uint32_t policy = 0;
++    if (!read)
++    {
++        const char* text = getenv("BUSTER_MEMORY_POLICY");
++        policy = text != NULL ? (uint32_t)strtoul(text, NULL, 0) : 0;
++        read = 1;
++    }
++    return policy;
++}
++
+ // The decision: the dominator tree in preorder, each block's events in order (`access_first[b]` the first of block b's
+ // accesses among them). A write adds to general memory's
+ // count, a marker to its slot's class's (or general memory's), a store to its class's and its family's and enters its
+@@ -986,6 +1086,9 @@ static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t
+     IrOptimizeWork* work = m->ir;
+     const IrFunction* f = work->function;
+     const Dominators* d = &work->dominators;
++    const uint32_t policy = ir_memory_policy();
++    uint8_t* gained = m->gained;
++
+     // These columns and their sizes are fixed during the walk. Only the entries, counts and optimizer forwards change.
+     const uint32_t* const tree_offsets = d->tree_offsets;
+     const uint32_t* const tree_children = d->tree_children;
+@@ -1060,7 +1163,38 @@ static uint32_t ir_memory_walk(IrMemoryWork* m, IrMemoryEntry* entries, uint32_t
+                         const uint32_t writes = class_counts[class] - entry.class_count;
+                         taken = key_overlapped[key] != 0 ? writes == 0 : writes == family_counts[family] - entry.family_count;
+                     }
++                    if (taken && (policy & 4) != 0)
++                    {
++                        const uint32_t sv = entry.value;
++                        const uint32_t uc = work->uses.offsets != NULL ? work->uses.offsets[sv + 1] - work->uses.offsets[sv] : 99;
++                        fprintf(stderr, "fwd load %u <- %u op %u uses %u blocks %u %u fw %u %u %u %u", i, sv, f->op[sv], uc, work->cfg.instruction_blocks[sv], block, work->forward ? work->forward[12] : 7, work->forward ? work->forward[15] : 7, work->forward ? work->forward[20] : 7, work->forward ? work->forward[23] : 7);
++                        for (uint32_t q = 0; uc != 99 && q < uc; q += 1)
++                        {
++                            const uint32_t us = work->uses.uses[work->uses.offsets[sv] + q].instruction;
++                            fprintf(stderr, " [user %u op %u blk %u", us, f->op[us], work->cfg.instruction_blocks[us]);
++                            const uint32_t uc2 = work->uses.offsets[us + 1] - work->uses.offsets[us];
++                            for (uint32_t q2 = 0; q2 < uc2; q2 += 1)
++                            {
++                                const uint32_t us2 = work->uses.uses[work->uses.offsets[us] + q2].instruction;
++                                fprintf(stderr, " {user %u op %u blk %u a %u b %u}", us2, f->op[us2], work->cfg.instruction_blocks[us2], f->a[us2], f->b[us2]);
++                            }
++                            fprintf(stderr, "]");
++                        }
++                        fprintf(stderr, " folded %d\n", ir_memory_folded(work, sv));
++                    }
++                    if (taken && (policy & 1) != 0 && f->op[entry.value] == IR_LOAD && gained[entry.value] == 0 && ir_memory_folded(work, entry.value))
++                    {
++                        taken = false;
++                    }
++                    if (taken && (policy & 2) != 0 && f->op[entry.value] == IR_LOAD && ir_memory_folded(work, i))
++                    {
++                        taken = false;
++                    }
+                     uint32_t value = taken ? entry.value : i;
++                    if (taken)
++                    {
++                        gained[value] = 1;
++                    }
+                     if (!taken)
+                     {
+                         if (kind == BUSTER_IR_MEMORY_STORE)
+@@ -1171,6 +1305,7 @@ static bool ir_optimize_memory(IrOptimizeWork* work, Arena* scratch, uint32_t* f
+     m.slot_volatile = ir_memory_push(scratch, f->slot_count, sizeof(uint32_t), &ok);
+     m.dirty = ir_allocate(scratch, f->block_count, sizeof(uint8_t), &ok);
+     m.clear = ir_memory_push(scratch, f->block_count, sizeof(uint8_t), &ok);
++    m.gained = ir_allocate(scratch, n, sizeof(uint8_t), &ok);
+     for (uint32_t s = 0; ok && s < f->slot_count; s += 1)
+     {
+         m.slot_first[s] = BUSTER_IR_NONE;

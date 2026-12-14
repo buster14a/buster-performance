@@ -1,0 +1,99 @@
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -384,6 +384,9 @@
+ 
+ #define BUSTER_TAPE_PAGE UINT64_C(4096)
+ 
++#include <stdio.h>
++#include <sys/resource.h>
++static long census_minflt;
+ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
+ {
+     void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+@@ -393,15 +396,20 @@
+     arena->used = 0;
+     if (ok)
+     {
++        struct rusage usage;
++        getrusage(RUSAGE_SELF, &usage);
++        census_minflt = usage.ru_minflt;
+         (void)madvise(base, bytes, MADV_NOHUGEPAGE);
+     }
+     return ok;
+ }
+ 
++static void tape_arena_census(TapeArena* arena);
+ static void tape_arena_destroy(TapeArena* arena)
+ {
+     if (arena->base != NULL)
+     {
++        tape_arena_census(arena);
+         (void)munmap(arena->base, arena->size);
+     }
+     arena->base = NULL;
+@@ -409,9 +417,64 @@
+     arena->used = 0;
+ }
+ 
++static struct { uint64_t offset; uint64_t bytes; const char* file; uint32_t line; } census_spans[512];
++static uint32_t census_count;
++static void* tape_arena_span_from(TapeArena* arena, uint64_t bytes, const char* file, uint32_t line);
++#define tape_arena_span(arena, bytes) tape_arena_span_from(arena, bytes, __FILE__, __LINE__)
++static void tape_arena_census(TapeArena* arena)
++{
++    static unsigned char vec[1 << 22];
++    uint64_t total = 0;
++    for (uint32_t i = 0; i < census_count; i += 1)
++    {
++        const uint64_t pages = (census_spans[i].bytes + 4095u) / 4096u;
++        uint64_t resident = 0;
++        for (uint64_t at = 0; at < pages; at += sizeof(vec))
++        {
++            const uint64_t n = pages - at < sizeof(vec) ? pages - at : sizeof(vec);
++            if (mincore(arena->base + census_spans[i].offset + at * 4096u, n * 4096u, vec) == 0) { for (uint64_t k = 0; k < n; k += 1) { resident += vec[k] & 1u; } }
++        }
++        total += resident;
++        const char* base = strrchr(census_spans[i].file, '/');
++        if (resident != 0) { fprintf(stderr, "span %3u %-22s:%-5u reserved %10llu KB resident %6llu pages (%llu KB)\n", i, base ? base + 1 : census_spans[i].file, census_spans[i].line, (unsigned long long)(census_spans[i].bytes >> 10), (unsigned long long)resident, (unsigned long long)(resident * 4u)); }
++    }
++    fprintf(stderr, "spans %u, resident %llu pages (%llu KB)\n", census_count, (unsigned long long)total, (unsigned long long)(total * 4u));
++    FILE* const maps = fopen("/proc/self/smaps", "r");
++    if (maps != NULL)
++    {
++        char line[512];
++        unsigned long long lo = 0, hi = 0, rss = 0, huge = 0, base_faults = 0, huge_faults = 0;
++        bool inside = false;
++        while (fgets(line, sizeof(line), maps) != NULL)
++        {
++            unsigned long long a, b;
++            if (sscanf(line, "%llx-%llx ", &a, &b) == 2 && strchr(line, ':') != NULL && line[0] != 'S' && line[0] != 'R' && line[0] != 'A' && line[0] != 'P')
++            {
++                inside = a >= (unsigned long long)(uintptr_t)arena->base && b <= (unsigned long long)(uintptr_t)arena->base + arena->size;
++                lo = a; hi = b; rss = 0; huge = 0;
++            }
++            else if (inside && sscanf(line, "Rss: %llu kB", &a) == 1) { rss = a; }
++            else if (inside && sscanf(line, "AnonHugePages: %llu kB", &a) == 1)
++            {
++                huge = a;
++                if (rss != 0)
++                {
++                    fprintf(stderr, "vma +%llu MB size %llu KB rss %llu KB huge %llu KB\n", (lo - (unsigned long long)(uintptr_t)arena->base) >> 20, (hi - lo) >> 10, rss, huge);
++                    base_faults += (rss - huge) / 4u; huge_faults += huge / 2048u;
++                }
++            }
++        }
++        fclose(maps);
++        struct rusage usage;
++        getrusage(RUSAGE_SELF, &usage);
++        fprintf(stderr, "arena pages: %llu base, %llu huge; the process's minor faults so far %ld (at the arena's start %ld)\n", base_faults, huge_faults, usage.ru_minflt, census_minflt);
++    }
++    census_count = 0;
++}
+ // A span of the reservation, page aligned (so that two tables never share a page), NULL when it is spent.
+-static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
++static void* tape_arena_span_from(TapeArena* arena, uint64_t bytes, const char* file, uint32_t line)
+ {
++    if (census_count < 512u) { census_spans[census_count].offset = arena->used; census_spans[census_count].bytes = bytes; census_spans[census_count].file = file; census_spans[census_count].line = line; census_count += 1; }
+     const uint64_t rounded = (bytes + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+     void* result = NULL;
+     if (rounded >= bytes && rounded <= arena->size - arena->used)

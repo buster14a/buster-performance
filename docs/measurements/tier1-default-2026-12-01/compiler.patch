@@ -1,0 +1,509 @@
+diff --git a/src/buster/compiler/c_check_program_emit.c b/src/buster/compiler/c_check_program_emit.c
+index f3e6d55ee..59ec1dd42 100644
+--- a/src/buster/compiler/c_check_program_emit.c
++++ b/src/buster/compiler/c_check_program_emit.c
+@@ -490,10 +490,9 @@ struct CheckEmitGrowth
+ // explicitly unsupported bodies by Tier 0; resource/internal failures stop emission. The lane owns each step's
+ // output and the steps' scratch, reserved at the
+ // lane's first body and emptied for each, and the forms the lane's last target allows (X86_FORM_COUNT entries). Every
+-// lane reserves the first BUSTER_CHECK_TIER1_STEPS_ALWAYS steps; the others are the optional passes' outputs, reserved
+-// only where an option runs the pass: step 7 #866's solver's (--tier1-gvn), 8 SROA's, 9 LICM's, 10 the loop vectorizer's
+-// and 11 the unroller's (--tier1-passes=). #2781's passes on vector and mask values take steps 7 and 9 too, reserved at
+-// the lane's first function that has such values (check_tier1_lane_reserve), so that a unit without any maps neither.
++// lane reserves the first BUSTER_CHECK_TIER1_STEPS_ALWAYS steps. Steps 7 through 11 hold the solver, SROA, LICM,
++// vectorizer and unroller outputs. The default pipeline reserves steps 7 and 9 when a function has SIMD values,
++// and step 10 when a function has a candidate loop (check_tier1_lane_reserve).
+ #define BUSTER_CHECK_TIER1_STEPS 12
+ #define BUSTER_CHECK_TIER1_STEPS_ALWAYS 7
+ // --tier1-schedule's variants (#172): none, each block's records after allocation (c_check_tier1_schedule.c), or each
+@@ -515,7 +514,7 @@ struct CheckEmitGrowth
+ #define BUSTER_CHECK_TIER1_PASS_LICM 8u
+ #define BUSTER_CHECK_TIER1_PASS_SROA 16u
+ #define BUSTER_CHECK_TIER1_PASS_MERGE 32u
+-// The loop vectorizer (#2743, ir_vectorize_loops.c), a measurement option.
++// The loop vectorizer (#2743, ir_vectorize_loops.c), enabled for eligible array loops.
+ #define BUSTER_CHECK_TIER1_PASS_VECTORIZE 64u
+ // #2755's loop unroller (ir_optimize_unroll.c), off by default.
+ #define BUSTER_CHECK_TIER1_PASS_UNROLL 128u
+@@ -523,10 +522,10 @@ struct CheckEmitGrowth
+ // Value numbering with memory (#2718, ir_optimize_memory.c), off by default; past the driver's own bits
+ // (c_checker_driver.c's BUSTER_CHECK_DRIVER_PASS_GVN and INLINE).
+ #define BUSTER_CHECK_TIER1_PASS_MEMORY 2048u
+-#define BUSTER_CHECK_TIER1_PASSES_DEFAULT (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS)
+-#define BUSTER_CHECK_TIER1_PASSES_ALL                                                                                                                                  \
+-    (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_VECTORIZE | BUSTER_CHECK_TIER1_PASS_UNROLL | \
+-     BUSTER_CHECK_TIER1_PASS_MEMORY)
++#define BUSTER_CHECK_TIER1_PASSES_DEFAULT \
++    (BUSTER_CHECK_TIER1_PASS_SCCP | BUSTER_CHECK_TIER1_PASS_DCE | BUSTER_CHECK_TIER1_PASS_CFG | BUSTER_CHECK_TIER1_PASS_MERGE | BUSTER_CHECK_TIER1_PASS_VECTORS | BUSTER_CHECK_TIER1_PASS_VECTORIZE)
++#define BUSTER_CHECK_TIER1_PASSES_ALL \
++    (BUSTER_CHECK_TIER1_PASSES_DEFAULT | BUSTER_CHECK_TIER1_PASS_LICM | BUSTER_CHECK_TIER1_PASS_SROA | BUSTER_CHECK_TIER1_PASS_UNROLL | BUSTER_CHECK_TIER1_PASS_MEMORY)
+ // The loop vectorizer's counts (--tier1-report), IrVectorizeResult's: the innermost loops examined, those vectorized,
+ // by their widest vector (16, 32 and 64 bytes), their reductions and run-time overlap tests, then the refused loops by
+ // IrVectorizeRefusal.
+diff --git a/src/buster/compiler/c_check_tier1.c b/src/buster/compiler/c_check_tier1.c
+index bb9f4d113..0fb11b6a4 100644
+--- a/src/buster/compiler/c_check_tier1.c
++++ b/src/buster/compiler/c_check_tier1.c
+@@ -194,13 +194,9 @@ static uint32_t check_tier1_passes_on(const CheckTier1Lane* lane)
+     return (BUSTER_CHECK_TIER1_PASSES_DEFAULT ^ lane->passes) & BUSTER_CHECK_TIER1_PASSES_ALL;
+ }
+ 
+-// The lane's arenas, reserved at its first body and emptied for each, and the forms `target` allows, built again only
+-// for a target other than the last one's, with the vector operations it selects (ir_vectorize_target.c). The optional
+-// passes' arenas (#866's solver's, step 7, and SROA's, LICM's and the loop vectorizer's from --tier1-passes=, steps 8,
+-// 9 and 10) are reserved only where `optional` asks for them (bit k for step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k), so
+-// that --tier1 alone maps no address space it never uses; one a body reserved for itself (check_tier1_lane_reserve)
+-// stays for the lane's later bodies. Returns false if one can't be reserved.
+-static bool check_tier1_lane_prepare(CheckTier1Lane* lane, const X86Target* target, uint8_t optional)
++// Reserve the lane's required arenas and the passes requested by `optional` (bit k for step
++// BUSTER_CHECK_TIER1_STEPS_ALWAYS + k). A body can reserve more on demand. Empty them all between bodies.
++static bool check_tier1_lane_prepare(CheckTier1Lane* lane, uint8_t optional)
+ {
+     if (!lane->reserved || (lane->optional_reserved & optional) != optional)
+     {
+@@ -233,16 +229,22 @@ static bool check_tier1_lane_prepare(CheckTier1Lane* lane, const X86Target* targ
+         arena_pop_to(&lane->steps[k], 0);
+     }
+     arena_pop_to(&lane->scratch, 0);
++    return valid;
++}
++
++// A lane can build a callee's inline summary while compiling a caller with different target attributes.
++// Select the function's own forms at both consumers of the cache.
++static void check_tier1_lane_target(CheckTier1Lane* lane, const X86Target* target)
++{
+     const bool same = lane->targeted && lane->target.features == target->features && lane->target.extensions == target->extensions &&
+                       lane->target.architecture == target->architecture && lane->target.native_znver5 == target->native_znver5;
+-    if (valid && !same)
++    if (!same)
+     {
+         x86_target_forms(target, lane->allowed);
+         ir_vectorize_target_tier1(lane->allowed, lane->vectorize);
+         lane->target = *target;
+         lane->targeted = true;
+     }
+-    return valid;
+ }
+ 
+ // Optional step BUSTER_CHECK_TIER1_STEPS_ALWAYS + k's arena, reserved where a body first needs it: #2781's passes run
+@@ -550,12 +552,18 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         }
+         stage = outcome.stage;
+     }
+-    // --tier1-passes=+vectorize (#2743's measurement): the loop vectorizer, in steps[10], after LICM and before the
+-    // optimizer, whose SCCP, dead-code removal, CFG cleanup and final verification take its result (its scalar loops
+-    // and its vector ones alike). A function without a loop it takes goes on as it was, borrowed.
+-    if (stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0)
++    // Reserve the vectorizer's output only when this lane first sees a candidate loop.
++    if (stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 && lane->steps[10].base == 0 &&
++        wide.function.label_count == 0 && ir_vectorize_candidate(&wide.function) && !check_tier1_lane_reserve(lane, 3))
++    {
++        outcome = check_tier1_step(CHECK_TIER1_RESOURCE, CHECK_TIER1_CAUSE_ARENA, BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, NULL);
++        stage = outcome.stage;
++    }
++    if (stage == CHECK_TIER1_COMPILED && (on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 && lane->steps[10].base != 0 &&
++        wide.function.block_count > 1 && wide.function.label_count == 0)
+     {
+         IrVectorizeResult vectorized = { 0 };
++        check_tier1_lane_target(lane, target);
+         const IrVectorizeOptions options = { .target = lane->vectorize };
+         const IrCheck check = ir_vectorize_loops(&wide.function, &options, &lane->steps[10], scratch, &vectorized);
+         outcome = check_tier1_step(CHECK_TIER1_OPTIMIZATION, CHECK_TIER1_CAUSE_IR, check.error, check.instruction, check.detail, NULL);
+@@ -659,13 +667,13 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+ {
+     *code = (EmittedCode){ 0 };
+     *counts = (CheckTier1Counts){ 0 };
+-    // --tier1-passes='s SROA on every body, LICM and the loop vectorizer, each with an arena of its own.
++    // The passes requested on every body reserve their arenas up front.
+     const uint32_t on = check_tier1_passes_on(lane);
+     const bool sroa = (on & BUSTER_CHECK_TIER1_PASS_SROA) != 0;
+     const uint8_t optional = (uint8_t)((gvn ? 1u : 0) | (sroa ? 2u : 0) | ((on & BUSTER_CHECK_TIER1_PASS_LICM) != 0 ? 4u : 0) |
+-                                       ((on & BUSTER_CHECK_TIER1_PASS_VECTORIZE) != 0 ? 8u : 0) | ((on & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0 ? 16u : 0));
++                                       ((on & BUSTER_CHECK_TIER1_PASS_UNROLL) != 0 ? 16u : 0));
+     CheckTier1Outcome outcome = check_tier1_step(CHECK_TIER1_RESOURCE, CHECK_TIER1_CAUSE_ARENA,
+-                                                check_tier1_lane_prepare(lane, target, optional) ? 0 : BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, fault);
++                                                check_tier1_lane_prepare(lane, optional) ? 0 : BUSTER_CHECK_TIER1_ARENA_RESERVE, BUSTER_IR_NONE, 0, fault);
+     CheckTier1Stage stage = outcome.stage;
+     Arena* scratch = &lane->scratch;
+     const IrType result_type = result_class == UINT8_MAX ? IR_VOID : (IrType)ir_typed_types[result_class];
+@@ -850,6 +858,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             .sources = sources,
+         };
+         uint32_t node = BUSTER_IR_NONE;
++        check_tier1_lane_target(lane, target);
+         Tier1EmitError error = tier1_emit_function(&plan, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+         bool forced_nested = false;
+         if (error == TIER1_EMIT_OK && fault != NULL && fault->stage == CHECK_TIER1_EMISSION && fault->cause != CHECK_TIER1_CAUSE_EMISSION)
+diff --git a/src/buster/compiler/c_check_tier1_driver_test.c b/src/buster/compiler/c_check_tier1_driver_test.c
+index 27d959c5f..e132864e1 100644
+--- a/src/buster/compiler/c_check_tier1_driver_test.c
++++ b/src/buster/compiler/c_check_tier1_driver_test.c
+@@ -6053,6 +6053,19 @@ static bool check_test_tier1_vectorize_field(const char* text, const char* name,
+     return found;
+ }
+ 
++static bool check_test_tier1_upper_cleanup(const char* object, const char* name, bool expected)
++{
++    X86Decoded records[256];
++    uint32_t offsets[256], types[256], relocations = 0;
++    const uint32_t count = check_test_tier1_function(object, name, records, BUSTER_ARRAY_LENGTH(records), offsets, types, &relocations);
++    bool clears = false;
++    for (uint32_t r = 0; r < count; r += 1)
++    {
++        clears |= (records[r].instruction.form & BUSTER_X86_FORM_NUMBER) == X86_FORM_VZEROUPPER;
++    }
++    return count != 0 && clears == expected;
++}
++
+ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang, const char* executable, const char* directory)
+ {
+     static const char* const targets[4] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4" };
+@@ -6087,7 +6100,7 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
+             char program[512];
+             snprintf(program, sizeof(program), "%s/tier1-vectorize-%u-%u", directory, t, path);
+             snprintf(objects[path], sizeof(objects[path]), "%s/tier1-vectorize-%u-%u.o", directory, t, path);
+-            char* arguments[12] = { (char*)executable, "--tier1", "--tier1-passes=+vectorize", "--tier1-report", "--verify", march, "-o", program, unit, path != 0 ? "--scalar" : NULL, NULL };
++            char* arguments[] = { (char*)executable, "--tier1", "--tier1-report", "--verify", march, "-o", program, unit, path != 0 ? "--scalar" : NULL, NULL };
+             text = NULL;
+             const bool built = check_test_driver_spawn(arguments, &text) == 0;
+             uint64_t internal = UINT64_MAX;
+@@ -6097,7 +6110,7 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
+                                check_test_tier1_vectorize_field(text, "vectorized", &loops);
+             free(text);
+             char message[256];
+-            snprintf(message, sizeof(message), "--tier1-passes=+vectorize compiles the fixture without a fallback and vectorizes %llu loops at %s, %llu expected (%s path)", (unsigned long long)loops,
++            snprintf(message, sizeof(message), "--tier1 compiles the fixture without a fallback and vectorizes %llu loops at %s, %llu expected (%s path)", (unsigned long long)loops,
+                      targets[t], (unsigned long long)vectorized[t], path != 0 ? "scalar" : "vector");
+             check_test_expect(test, clean && loops == vectorized[t], message);
+             char actual[256] = { 0 };
+@@ -6113,9 +6126,45 @@ static void check_test_driver_tier1_vectorize(CheckTest* test, const char* clang
+         char message[256];
+         snprintf(message, sizeof(message), "the loop vectorizer's fixture's object by the vector path is the scalar path's (%s)", targets[t]);
+         check_test_expect(test, check_test_driver_same_files(objects[0], objects[1]), message);
++        check_test_expect(test, check_test_tier1_upper_cleanup(objects[0], "add_i32", t >= 2), "only a wide vector loop clears upper lanes on return");
+         unlink(objects[0]);
+         unlink(objects[1]);
+     }
++    char program[512];
++    snprintf(program, sizeof(program), "%s/tier1-vectorize-off", directory);
++    char* disabled[] = { (char*)executable, "--tier1", "--tier1-passes=-vectorize", "--tier1-strict", "--tier1-report", "-march=x86-64", "-o", program, unit, NULL };
++    text = NULL;
++    const bool disabled_ok = written && check_test_driver_spawn(disabled, &text) == 0 && text != NULL && strstr(text, "tier1-vectorize\t") == NULL;
++    char actual[256] = { 0 };
++    check_test_expect(test, disabled_ok && ran && check_test_driver_capture(program, actual, sizeof(actual)) && strcmp(actual, expected) == 0,
++                      "disabling loop vectorization produces the scalar result");
++    free(text);
++    unlink(program);
++
++    // The wider caller can be the first to request sum's inline summary. Its address also requires baseline code.
++    static const char targets_source[] =
++        "static unsigned sum(const unsigned *, unsigned long);\n"
++        "__attribute__((target(\"avx512f,avx512bw,avx512vl\"))) unsigned wide(const unsigned *p, unsigned long n) { return sum(p, n); }\n"
++        "unsigned (*keep_sum)(const unsigned *, unsigned long) = sum;\n"
++        "static unsigned sum(const unsigned *p, unsigned long n) { unsigned v = 0; for (unsigned long i = 0; i < n; i++) v += p[i]; return v; }\n"
++        "typedef unsigned v16 __attribute__((vector_size(64)));\n"
++        "__attribute__((target(\"avx512f,avx512bw,avx512vl\"))) v16 wide_result(v16 x, unsigned *out, const unsigned *in, unsigned long n) {\n"
++        "  for (unsigned long i = 0; i < n; i++) out[i] = in[i] + 7; return x + x; }\n";
++    const bool targets_written = parse_test_write(unit, targets_source, sizeof(targets_source) - 1);
++    char objects[2][512];
++    bool compiled = targets_written;
++    for (uint32_t k = 0; k < 2; k += 1)
++    {
++        snprintf(objects[k], sizeof(objects[k]), "%s/tier1-mixed-target-%u.o", directory, k);
++        char* arguments[] = { (char*)executable, "--tier1", "--tier1-strict", "--lanes", k == 0 ? "1" : "8", "-march=x86-64", "-c", "-o", objects[k], unit, NULL };
++        text = NULL;
++        compiled = targets_written && check_test_driver_spawn(arguments, &text) == 0 && compiled;
++        free(text);
++    }
++    check_test_expect(test, compiled && check_test_driver_same_files(objects[0], objects[1]), "inline summaries use each function's own SIMD target on one and eight lanes");
++    check_test_expect(test, compiled && check_test_tier1_upper_cleanup(objects[0], "wide_result", false), "a wide vector return preserves its upper lanes");
++    unlink(objects[0]);
++    unlink(objects[1]);
+     unlink(reference);
+     unlink(unit);
+ }
+diff --git a/src/buster/compiler/c_check_tier1_inline.c b/src/buster/compiler/c_check_tier1_inline.c
+index 023643334..4ce5e92fb 100644
+--- a/src/buster/compiler/c_check_tier1_inline.c
++++ b/src/buster/compiler/c_check_tier1_inline.c
+@@ -580,27 +580,34 @@ static bool check_tier1_inline_expand(CheckTier1Lane* lane, const CheckTier1Inli
+     bool changed = false;
+     Arena* scratch = &lane->scratch;
+     const uint64_t mark = scratch->length;
+-    // The callees, each once (a byte a body marks the ones taken, cleared after), as keys of their symbol in the high half
+-    // and their body in the low, and the caller's own last.
++    // Allocate the unit's keys and marks at its first candidate. Functions with only external calls need neither.
++    // Each key holds the callee's symbol in the high half and its body in the low half.
+     const uint64_t room = (uint64_t)lowered->call_count + 1;
+-    uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
+-    uint64_t* sorting = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
+-    uint8_t* taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)inlining->body_count + 1);
+-    const bool fits = keys != 0 && sorting != 0 && taken != 0;
+-    if (taken != 0)
+-    {
+-        memset(taken, 0, (uint64_t)inlining->body_count + 1);
+-    }
++    uint64_t* keys = NULL;
++    uint64_t* sorting = NULL;
++    uint8_t* taken = NULL;
++    bool fits = true;
+     // A callee is taken (1) where it is offered and every call of it matches its signature, which the inliner checks at
+     // each call and refuses the whole unit for (ir_inline_signature): a call that doesn't match leaves it out (2), and its
+     // calls stay calls.
+     uint32_t taken_count = 0;
+-    for (uint32_t node = 0; fits && node < lowered->instruction_count; node += 1)
++    for (uint32_t node = 0; fits && lowered->call_count != 0 && node < lowered->instruction_count; node += 1)
+     {
+         const bool direct = lowered->op[node] == IR_CALL && lowered->calls[lowered->b[node]].row == 0 && lowered->calls[lowered->b[node]].body == 0 && lowered->a[node] < inlining->symbol_count;
+         const uint32_t candidate = direct ? inlining->candidates[lowered->a[node]] : 0;
+         const uint32_t b = candidate - 1;
+-        if (candidate != 0 && b != caller && taken[b] != 2)
++        if (candidate != 0 && b != caller && taken == NULL)
++        {
++            keys = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
++            sorting = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, room);
++            taken = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, inlining->body_count);
++            fits = keys != NULL && sorting != NULL && taken != NULL;
++            if (fits)
++            {
++                memset(taken, 0, inlining->body_count);
++            }
++        }
++        if (candidate != 0 && b != caller && fits && taken[b] != 2)
+         {
+             const bool first = taken[b] == 0;
+             const bool offered = !first || (inlining->cyclic[b] == 0 && check_tier1_inline_offered(inlining, b, target));
+@@ -808,18 +815,23 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
+     {
+         Arena* scratch = &lane->scratch;
+         const uint64_t mark = scratch->length;
+-        uint32_t* stack = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, (uint64_t)count + 1);
+-        uint8_t* claimed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, (uint64_t)count + 1);
+-        uint32_t depth = stack != 0 && claimed != 0 ? 1 : 0;
++        typedef struct
++        {
++            uint32_t body;
++            uint32_t next_call;
++            bool claimed;
++        } Frame;
++        Frame* stack = BUSTER_ARENA_PUSH_ARRAY(scratch, Frame, count);
++        uint32_t depth = stack != 0 ? 1 : 0;
+         if (depth != 0)
+         {
+-            stack[0] = b;
+-            claimed[0] = 0;
++            stack[0] = (Frame){ .body = b };
+         }
+         while (depth != 0)
+         {
+-            const uint32_t top = stack[depth - 1];
+-            if (claimed[depth - 1] == 0)
++            Frame* frame = &stack[depth - 1];
++            const uint32_t top = frame->body;
++            if (!frame->claimed)
+             {
+                 uint32_t current = __atomic_load_n(&inlining->states[top], __ATOMIC_ACQUIRE);
+                 uint32_t expected = BUSTER_CHECK_TIER1_INLINE_NONE;
+@@ -830,7 +842,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
+                 else if (current == BUSTER_CHECK_TIER1_INLINE_NONE &&
+                          __atomic_compare_exchange_n(&inlining->states[top], &expected, BUSTER_CHECK_TIER1_INLINE_BUILDING, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                 {
+-                    claimed[depth - 1] = 1;
++                    frame->claimed = true;
+                 }
+                 else if (current == BUSTER_CHECK_TIER1_INLINE_BUILDING)
+                 {
+@@ -839,12 +851,12 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
+             }
+             else
+             {
+-                // A claimed body's first callee whose summary isn't final yet goes on the stack; with none, the body's
+-                // summary is built.
++                // A child is final when it pops. Resume at the following call so each edge is visited once.
+                 const Tier0Function* function = &inlining->lowered->functions[top];
+                 uint32_t pending = BUSTER_IR_NONE;
+-                for (uint32_t c = 0; pending == BUSTER_IR_NONE && c < function->call_count; c += 1)
++                while (pending == BUSTER_IR_NONE && frame->next_call < function->call_count)
+                 {
++                    const uint32_t c = frame->next_call++;
+                     const uint32_t candidate = check_tier1_inline_callee(inlining, function, c, top);
+                     const uint32_t callee = candidate != 0 && inlining->cyclic[candidate - 1] == 0 ? candidate - 1 : BUSTER_IR_NONE;
+                     const uint32_t callee_state = callee != BUSTER_IR_NONE ? __atomic_load_n(&inlining->states[callee], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_READY;
+@@ -852,8 +864,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
+                 }
+                 if (pending != BUSTER_IR_NONE && depth < count)
+                 {
+-                    stack[depth] = pending;
+-                    claimed[depth] = 0;
++                    stack[depth] = (Frame){ .body = pending };
+                     depth += 1;
+                 }
+                 else
+@@ -864,7 +875,7 @@ static bool check_tier1_inline_summary(CheckTier1Lane* lane, const CheckTier1Inl
+             }
+         }
+         arena_pop_to(scratch, mark);
+-        state = stack != 0 && claimed != 0 ? __atomic_load_n(&inlining->states[b], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_REFUSED;
++        state = stack != 0 ? __atomic_load_n(&inlining->states[b], __ATOMIC_ACQUIRE) : BUSTER_CHECK_TIER1_INLINE_REFUSED;
+     }
+     return ready && state == BUSTER_CHECK_TIER1_INLINE_READY;
+ }
+diff --git a/src/buster/compiler/ir.c b/src/buster/compiler/ir.c
+index 8b38f7df1..6d5f5338f 100644
+--- a/src/buster/compiler/ir.c
++++ b/src/buster/compiler/ir.c
+@@ -3254,8 +3254,8 @@ static __mmask16 ir_dominance_earlier(const IrCfg* cfg, const IrDominance* domin
+     return bad;
+ }
+ 
+-// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, a call's and a
+-// ternary intrinsic's, whose operands are in extra; a use at or after its instruction, an error within the block; and,
++// The lanes of 16 instructions, from `first`, whose operands the exact check must decide: a phi's, a call's, a
++// scatter's and a ternary intrinsic's, whose operands are in extra; a use at or after its instruction; and,
+ // with a dominator tree, a use of an earlier block's value whose block doesn't dominate the use's. Any other use is of
+ // an earlier value of its own block, which needs nothing more (#786).
+ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const IrDominance* dominance, uint32_t first, uint32_t count)
+@@ -3276,7 +3276,8 @@ static __mmask16 ir_dominance_batch(const IrFunction* f, const IrCfg* cfg, const
+     const __mmask16 ternary = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_INTRINSIC)) &
+                              _mm512_cmpge_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY)) &
+                              _mm512_cmplt_epu32_mask(kind, _mm512_set1_epi32(BUSTER_IR_INTRINSIC_TERNARY_END));
+-    const __mmask16 extra = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) | ternary;
++    const __mmask16 extra = _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_PHI)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL)) |
++                            _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_CALL_INDIRECT)) | _mm_mask_cmpeq_epi8_mask(active, op, _mm_set1_epi8(IR_SCATTER)) | ternary;
+     const __mmask16 direct = active & ~extra;
+     const __mmask16 use_a = direct & (_mm512_test_epi32_mask(operands, one) | (_mm512_test_epi32_mask(optional, one) & _mm512_cmpneq_epi32_mask(a, none)));
+     const __mmask16 use_b = direct & (_mm512_test_epi32_mask(operands, two) | (_mm512_test_epi32_mask(optional, two) & _mm512_cmpneq_epi32_mask(b, none)));
+diff --git a/src/buster/compiler/ssa_ir.c b/src/buster/compiler/ssa_ir.c
+index 3f2a39b3e..6d5b965da 100644
+--- a/src/buster/compiler/ssa_ir.c
++++ b/src/buster/compiler/ssa_ir.c
+@@ -217,7 +217,8 @@ static IrError ssa_ir_classify(SsaIrWork* work)
+     return error;
+ }
+ 
+-static IrCheck ssa_ir_check_dominance(SsaIrWork* work)
++// Promotion discards unreachable predecessors, so their operands need no dominance check.
++static IrCheck ssa_ir_check_live_dominance(SsaIrWork* work)
+ {
+     const IrFunction* f = work->input;
+     IrCheck check = ir_check(IR_OK, BUSTER_IR_NONE, 0);
+@@ -872,9 +873,13 @@ static IrCheck ssa_ir_promote_path(const IrFunction* input, Arena* output, Arena
+         // exposing READ/WRITE. Their types and operand ordering were already checked by the full IR verifier.
+         check.error = ssa_ir_error(ssa_prepare_path(&work.work, &work.source, scratch, BUSTER_VECTOR_PATH(vector), dense));
+     }
+-    if (check.error == IR_OK)
++    if (check.error == IR_OK && input->block_count > 1)
+     {
+-        check = ssa_ir_check_dominance(&work);
++        // Same-block ordering was verified on input. With every block live, the IR verifier can check the
++        // remaining uses in batches against the tree we just built.
++        const Dominators* tree = &work.work.dominators;
++        const IrDominance dominance = { .enter = tree->preorder, .leave = tree->subtree_end, .block_count = tree->block_count };
++        check = tree->reachable_count == input->block_count ? ir_check_dominance(input, &work.cfg, &dominance) : ssa_ir_check_live_dominance(&work);
+     }
+     if (check.error == IR_OK)
+     {
+diff --git a/src/buster/compiler/ssa_ir_test.c b/src/buster/compiler/ssa_ir_test.c
+index d33da302a..044ae3755 100644
+--- a/src/buster/compiler/ssa_ir_test.c
++++ b/src/buster/compiler/ssa_ir_test.c
+@@ -1709,6 +1709,26 @@ static void ssa_ir_test_failures(SsaIrTestTally* tally)
+                 ssa_ir_test_expect(tally, check.error == IR_ERROR_DOMINANCE && check.instruction == 5 && output.length == output_mark && scratch.length == scratch_mark && memcmp(&result, &sentinel, sizeof(result)) == 0, "hidden non-dominating value use is rejected transactionally");
+             }
+         }
++        // A scatter keeps its stored vector and mask outside the direct operand columns.
++        static char scatter_source[] =
++            "function (ptr, v4i32, m8, i1) -> void {\n"
++            "b0:\n  %0 = param.ptr 0\n  %1 = param.v4i32 1\n  %2 = param.m8 2\n  %3 = param.i1 3\n  %4 = cbr.void %3, b1, b2\n"
++            "b1:\n  %5 = copy.v4i32 %1\n  %6 = copy.m8 %2\n  %7 = br.void b2\n"
++            "b2:\n  %8 = scatter.void %0, %1, %1, %2 scale=4 lanes=i32\n  %9 = ret.void\n}\n";
++        IrFunction scatter = { 0 };
++        if (ssa_ir_test_expect(tally, ir_parse((String8){ .pointer = scatter_source, .length = sizeof(scatter_source) - 1 }, &input, &scratch, &scatter).error == IR_PARSE_OK,
++                               "parse scatter dominance fixture"))
++        {
++            for (uint32_t operand = 0; operand < 2; operand += 1)
++            {
++                scatter.extra[0] = operand == 0 ? 5 : 1;
++                scatter.extra[1] = operand == 0 ? 2 : 6;
++                IrFunction result = sentinel;
++                const IrCheck check = ssa_ir_promote(&scatter, &output, &scratch, &result);
++                ssa_ir_test_expect(tally, check.error == IR_ERROR_DOMINANCE && check.instruction == 8 && check.detail == 3 + operand,
++                                   "promotion rejects a non-dominating scatter value or mask at its operand position");
++            }
++        }
+         // Tier 0's frame roles (incoming variadic anchors, va_list objects) never reach promotion: ir_lower_typed
+         // refuses them, and a slot flag outside IR's three must fail the adapter's input verification rather than
+         // be promoted as an ordinary scalar.
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index 74c24107a..d0137cada 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -3121,6 +3121,10 @@ static Tier1SelectHoles tier1_emit_cfg_holes(const Tier1SelectPlan* plan, const
+     holes.vex = emitted->prepared.vex;
+     holes.avx2 = emitted->prepared.avx2;
+     holes.sse = emitted->prepared.sse;
++    // Legacy SSE in the caller can stall after wide AVX. Preserve return values that use the upper lanes,
++    // including vectors returned in registers through the aggregate ABI.
++    holes.clear_upper = plan->function->op[node] == IR_RET && emitted->prepared.vector_bytes > 16 && !holes.sse &&
++                        plan->function->result_size == 0 && !ir_vector_type(plan->function->result_type);
+     return holes;
+ }
+ 
+diff --git a/src/buster/compiler/tier1_select.c b/src/buster/compiler/tier1_select.c
+index 481026639..7346c4ae4 100644
+--- a/src/buster/compiler/tier1_select.c
++++ b/src/buster/compiler/tier1_select.c
+@@ -517,6 +517,15 @@ static void tier1_select_append(Tier1SelectRecords* result, X86Instruction recor
+     result->overflowed |= !room;
+ }
+ 
++static void tier1_select_return_records(Tier1SelectRecords* result, bool clear_upper)
++{
++    if (clear_upper)
++    {
++        tier1_select_append(result, (X86Instruction){ .form = X86_FORM_VZEROUPPER });
++    }
++    tier1_select_append(result, (X86Instruction){ .form = X86_FORM_RET });
++}
++
+ // A record whose operation, on the destination register, has an immediate, as a request. The semantics module owns sign
+ // extension, zero idioms, immediate widths and the flags proof for each alternate form. An operation without a row
+ // leaves the record empty, which validation refuses. The target's allow-list is checked on the final records,
+@@ -785,6 +794,8 @@ struct Tier1SelectHoles
+     bool compare_immediate;
+     bool compare_memory;
+     bool sign_result;
++    // At a scalar return from a function using YMM or ZMM registers.
++    bool clear_upper;
+     // The pattern's no-ops (Tier1SelectPattern.nops).
+     uint8_t nops;
+     // A load's or a store's segment override (#1447, BUSTER_IR_SEGMENT's FS, GS or SS), which its access's record takes
+@@ -2412,7 +2423,7 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
+         {
+             tier1_select_append(&result, tier1_select_move(width, X86_REGISTER_RAX, holes->left));
+         }
+-        tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_RET });
++        tier1_select_return_records(&result, holes->clear_upper);
+         break;
+     case TIER1_RULE_UNREACHABLE:
+         tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_UD2 });
+@@ -3097,7 +3108,7 @@ static Tier1SelectRecords tier1_select_expand(const Tier1SelectHoles* holes)
+         {
+             tier1_select_append(&result, tier1_select_float_move(0, holes->left & 15));
+         }
+-        tier1_select_append(&result, (X86Instruction){ .form = X86_FORM_RET });
++        tier1_select_return_records(&result, holes->clear_upper);
+         break;
+     default:
+         tier1_select_append(&result, (X86Instruction){0});
+diff --git a/src/buster/compiler/x86_zen5_rows.c b/src/buster/compiler/x86_zen5_rows.c
+index 00490983c..ecf056321 100644
+--- a/src/buster/compiler/x86_zen5_rows.c
++++ b/src/buster/compiler/x86_zen5_rows.c
+@@ -2011,4 +2011,5 @@
+     X(VSUBPD_Z_Z_ZM512, MASKED, 768, 128, 256, U, U, 256, 544, 0x67, 0x00, 0x18) \
+     X(VSUBPS_X_X_XM128_EVEX, MASKED, 768, 128, 256, U, U, 256, 800, 0x67, 0x00, 0x18) \
+     X(VSUBPS_Y_Y_YM256_EVEX, MASKED, 768, 128, 256, U, U, 256, 800, 0x67, 0x00, 0x18) \
+-    X(VSUBPS_Z_Z_ZM512, MASKED, 768, 128, 256, U, U, 256, 800, 0x67, 0x00, 0x18)
++    X(VSUBPS_Z_Z_ZM512, MASKED, 768, 128, 256, U, U, 256, 800, 0x67, 0x00, 0x18) \
++    X(VZEROUPPER, REGISTER, U, 256, 256, U, U, 256, 0, 0x66, 0x00, 0x19)

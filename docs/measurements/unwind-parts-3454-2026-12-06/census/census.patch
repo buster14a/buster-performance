@@ -1,0 +1,76 @@
+diff --git a/src/buster/compiler/unwind.c b/src/buster/compiler/unwind.c
+index 220fa8923..645357795 100644
+--- a/src/buster/compiler/unwind.c
++++ b/src/buster/compiler/unwind.c
+@@ -1252,6 +1252,34 @@ static void unwind_function_vector(uint8_t* output, const UnwindFunction* functi
+     memset(output + written, 0, size - written);
+ }
+ 
++// CENSUS (#3454, not for merge): counters in a shared mapping of the file BUSTER_CENSUS names.
++#include <stdlib.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/mman.h>
++static uint64_t unwind_census_local[64];
++static uint64_t* unwind_census = unwind_census_local;
++__attribute__((constructor)) static void unwind_census_open(void)
++{
++    const char* path = getenv("BUSTER_CENSUS");
++    if (path != NULL)
++    {
++        const int fd = open(path, O_RDWR | O_CREAT, 0644);
++        if (fd >= 0)
++        {
++            if (ftruncate(fd, (off_t)sizeof(unwind_census_local)) == 0)
++            {
++                void* mapping = mmap(NULL, sizeof(unwind_census_local), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++                if (mapping != MAP_FAILED)
++                {
++                    unwind_census = (uint64_t*)mapping;
++                }
++            }
++            close(fd);
++        }
++    }
++}
++
+ // Descriptors satisfy unwind_check, and tables are initialized. Only limits and output capacities are checked here;
+ // the producer's per-event proof is not repeated. A size query is a normal CAPACITY result when storage is absent.
+ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count, UnwindOutput* output)
+@@ -1289,6 +1317,8 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
+             .bytes = output->bytes,
+         };
+         uint64_t cie = 0;
++        unwind_census[32] += 1;
++        unwind_census[33 + (count <= 1 ? 0 : count <= 8 ? 1 : count <= 64 ? 2 : 3)] += 1;
+         if (shared && count != 0)
+         {
+             memcpy(writer.bytes, unwind_cie, BUSTER_UNWIND_CIE_BYTES);
+@@ -1308,6 +1338,27 @@ static UnwindError unwind_write(const UnwindFunction* functions, uint32_t count,
+                     writer.size += BUSTER_UNWIND_CIE_BYTES;
+                 }
+                 output->locations[first + lane] = (uint32_t)(writer.size + BUSTER_UNWIND_FDE_LOCATION);
++                {
++                    const UnwindFunction* f = &functions[first + lane];
++                    const uint32_t kind = f->open == BUSTER_UNWIND_ROWS ? 5 : f->pointer != 0 ? 2 : f->tail_count != 0 ? 3 : f->open != 0 ? 4 : 1;
++                    unwind_census[0] += 1;
++                    unwind_census[kind] += 1;
++                    unwind_census[5 + kind] += batch.sizes[lane];
++                    unwind_census[11] += f->open == BUSTER_UNWIND_ROWS ? f->row_count : 0;
++                    unwind_census[12] += f->open != BUSTER_UNWIND_ROWS ? f->tail_count : 0;
++                    unwind_census[13] += f->open != BUSTER_UNWIND_ROWS && f->pointer != 0 && f->tail_count != 0;
++                    unwind_census[14] += f->open == 1;
++                    if (f->open == BUSTER_UNWIND_ROWS)
++                    {
++                        const uint32_t n = f->row_count;
++                        unwind_census[16 + (n <= 4 ? 0 : n <= 8 ? 1 : n <= 16 ? 2 : n <= 32 ? 3 : n <= 64 ? 4 : n <= 128 ? 5 : 6)] += 1;
++                    }
++                    else if (kind != 1)
++                    {
++                        const uint32_t n = f->tail_count;
++                        unwind_census[24 + (n <= 3 ? n : n <= 8 ? 4 : n <= 16 ? 5 : 6)] += 1;
++                    }
++                }
+                 if (batch.shapes[lane] == BUSTER_UNWIND_SHAPE_POINTER)
+                 {
+                     unwind_fde_scalar(&writer, &functions[first + lane], cie);

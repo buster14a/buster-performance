@@ -1,0 +1,413 @@
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 0aa3b1dbc..9332a4ae4 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -2116,38 +2116,149 @@ struct FrontRun
+     uint32_t record_count;
+     uint32_t name_count;    // places in F->name_places
+     uint32_t number_count;  // places in F->number_places
++    uint64_t line_comment;  // FrontCarry's: a line comment is open at the block's start
++    uint32_t end;           // the text's end, which a plain block doesn't reach
+ };
+ 
++// The state of a run of plain blocks: where the records and places go (pointers, not counts: the loop keeps its state
++// in registers), and FrontRun's carry.
++typedef struct FrontPlain FrontPlain;
++struct FrontPlain
++{
++    FrontRecord* record_out;
++    uint32_t* name_out;
++    uint32_t* number_out;
++    uint64_t word;
++    uint64_t number;
++    uint64_t letter;
++    uint64_t fresh;
++    uint64_t line_comment;
++    uint32_t cover;
++    uint32_t at;
++    uint32_t count;
++};
++
++// One plain block of a run (front_lex_plain), whose comments' bytes are `line_comment`: the tokens and places the
++// general loop writes for it, and the carry. False, with nothing taken, for a block that isn't plain after all.
++// front_lex_plain has it twice: for a block with no comment (`line_comment` 0, every mask of it gone, as most blocks of
++// Zydis's tables are) and for one with comments.
++static inline __attribute__((always_inline)) bool front_plain_block(FrontPlain* s, uint8_t* kinds, const __m512i tables[2], const uint8_t* p, __m512i v, __m512i v1, __m512i code, uint64_t line_comment)
++{
++    const uint32_t at = s->at;
++    // The words and the numbers' places first, written where they go now and taken back below if the block isn't
++    // plain after all (the general way writes them again): the masks they need are done with early.
++    const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~line_comment;
++    const uint64_t digit = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT));
++    const uint64_t before_ident = (ident_all << 1) | s->word;
++    const uint64_t word_starts = ident_all & ~before_ident;
++    const uint64_t word_ends = ~ident_all & before_ident;
++    const uint64_t number_starts = word_starts & digit;
++    unsigned long long number_sum = 0;
++    const uint64_t number_carry = _addcarry_u64(0, ident_all, number_starts | (s->number & ident_all), &number_sum);
++    const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (s->number & ~ident_all);
++    const uint32_t names_new = front_places_append32(s->name_out, (word_starts & ~digit) | (word_ends & ~number_ends), at);
++    const uint32_t numbers_new = front_places_append32(s->number_out, number_starts | number_ends, at);
++    // The punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
++    const uint64_t punct_all = ~(ident_all | _mm512_testn_epi8_mask(code, code) | line_comment);
++    const __m512i v2 = _mm512_loadu_si512(p + 2);
++    const __m512i kind_assign = _mm512_permutexvar_epi8(code, tables[0]);
++    const __m512i kind_doubled = _mm512_permutexvar_epi8(code, tables[1]);
++    const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
++    const uint64_t pair_doubled = punct_all & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
++    const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('=')) &
++                                  (_mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_LT)) | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_GT)));
++    const uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
++    const uint64_t minus = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_MINUS));
++    const uint64_t next_greater = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('>'));
++    const uint64_t arrow = punct_all & minus & next_greater;
++    const uint64_t dot = punct_all & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_DOT));
++    const uint64_t ellipsis = dot & same & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
++    const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
++    const uint64_t triples = shift_assign | ellipsis;
++    const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << s->cover) - 1u);
++    __m512i kind = code;
++    kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
++    kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
++    kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
++    kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
++    kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
++    const uint64_t starts = word_starts | (punct_all & ~covered);
++    _mm512_storeu_si512(kinds + s->count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
++    // What the block may not hold: a number that is more than its word (a point or an exponent's sign right after it,
++    // or a point before its first digit), pairs that overlap, a digraph (front_digraph's test at a ':' or a '%': a '<'
++    // before it, a '>' after it, a ':' after a '%'; with no call, which would put every vector register on the stack).
++    const uint64_t letter = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER)) & ~line_comment;
++    const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PLUS)));
++    const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
++    const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | s->letter)))) | (dot & next_digit);
++    const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
++    const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
++    const uint64_t candidates = punct_all & (colon | percent);
++    uint64_t digraphs = 0;
++    if (candidates != 0)
++    {
++        // (The byte before the block is read only for a ':' or a '%' at its first byte, as front_digraph reads it.)
++        const uint64_t before_less = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')) << 1) | (uint64_t)((candidates & 1u) != 0 && p[-1] == '<');
++        digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
++    }
++    const bool plain = (number_more | (pairs & covered) | digraphs) == 0;
++    if (plain)
++    {
++        *s->record_out = (FrontRecord){ .starts = starts, .text = at, .first = s->count };
++        s->record_out += starts != 0;
++        s->count += (uint32_t)_mm_popcnt_u64(starts);
++        s->name_out += names_new;
++        s->number_out += numbers_new;
++        BUSTER_FRONT_COUNT(0, 1);
++        BUSTER_FRONT_COUNT(2, (uint64_t)_mm_popcnt_u64(starts));
++        // A line's first token: a carry from each line's start runs through the white space and the comments after it
++        // (no `#` is here, but the next block's may be its line's first token).
++        const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
++        unsigned long long fresh_sum = 0;
++        const uint64_t fresh_out = _addcarry_u64((unsigned char)s->fresh, (_mm512_testn_epi8_mask(code, code) | line_comment) & ~line_ends, line_ends << 1, &fresh_sum);
++        s->word = ident_all >> 63;
++        s->number = number_carry;
++        s->letter = letter >> 63;
++        s->cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
++        s->fresh = fresh_out | (line_ends >> 63);
++        s->line_comment = line_comment >> 63;
++        s->at = at + 64u;
++    }
++    return plain;
++}
++
+ // Plain blocks from `run->at`, as many as follow each other until the sink has `budget` tokens: no comment open at the
+ // block's start (the caller's to know), no `/`, no event, no digraph, no number that is more than its word, no pairs of
+ // punctuators that overlap. Such a block is words, punctuators and white space alone, as most of the RAD Debugger's are
+ // (its embedded files, Zydis's tables), and it takes far fewer steps than the general loop's: there the state of the
+ // comments and the events went to the stack and back at every block, 334 instructions a block, 95 of them the stack's
+ // (#3743). A function of its own, so that its loop has the registers. It stops at the first block that isn't plain,
+-// which the caller takes the general way; the tokens and places it writes are the general loop's for the same blocks.
++// which the caller takes the general way (or front_lex_plain_comments, for one with a `//`); the tokens and places it
++// writes are the general loop's for the same blocks.
+ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
+ {
+     const uint8_t* const text = F->text;
+     uint8_t* const kinds = sink->kinds;
+-    // (Pointers where the block's records and places go, not counts: the loop keeps its state in registers.)
+-    FrontRecord* record_out = sink->records + run->record_count;
+-    uint32_t* name_out = F->name_places + run->name_count;
+-    uint32_t* number_out = F->number_places + run->number_count;
+     const __m512i table_low = F->normal_low;
+     const __m512i table_high = F->normal_high;
+-    const __m512i table_assign = F->with_assign;
+-    const __m512i table_doubled = F->doubled;
+-    uint32_t at = run->at;
+-    uint32_t count = run->count;
+-    uint64_t word = run->word;
+-    uint64_t number = run->number;
+-    uint64_t letter_carry = run->letter;
+-    uint64_t fresh = run->fresh;
+-    uint32_t cover = run->cover;
++    const __m512i tables[2] = { F->with_assign, F->doubled };
++    FrontPlain s = {
++        .record_out = sink->records + run->record_count,
++        .name_out = F->name_places + run->name_count,
++        .number_out = F->number_places + run->number_count,
++        .word = run->word,
++        .number = run->number,
++        .letter = run->letter,
++        .fresh = run->fresh,
++        .line_comment = 0,
++        .cover = run->cover,
++        .at = run->at,
++        .count = run->count,
++    };
+     bool plain = true;
+-    while (plain && count < budget)
++    while (plain && s.count < budget)
+     {
+-        const uint8_t* const p = text + at;
++        const uint8_t* const p = text + s.at;
+         // (The text is read once, a block after another: its lines a kilobyte ahead are fetched now. A block's first
+         // use of its bytes waited on its line: 18% of the function's cycles in raddbg_main.c.)
+         _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
+@@ -2157,98 +2268,95 @@ static __attribute__((noinline)) void front_lex_plain(const TapeFront* F, FrontS
+         plain = ((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'))) == 0;
+         if (plain)
+         {
+-            // The words and the numbers' places first, written where they go now and taken back below if the block
+-            // isn't plain after all (the general way writes them again): the masks they need are done with early.
+-            const uint64_t ident_all = _mm512_test_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER));
+-            const uint64_t digit = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_DIGIT));
+-            const uint64_t before_ident = (ident_all << 1) | word;
+-            const uint64_t word_starts = ident_all & ~before_ident;
+-            const uint64_t word_ends = ~ident_all & before_ident;
+-            const uint64_t number_starts = word_starts & digit;
+-            unsigned long long number_sum = 0;
+-            const uint64_t number_carry = _addcarry_u64(0, ident_all, number_starts | (number & ident_all), &number_sum);
+-            const uint64_t number_ends = ((uint64_t)number_sum & ~ident_all) | (number & ~ident_all);
+-            const uint32_t names_new = front_places_append32(name_out, (word_starts & ~digit) | (word_ends & ~number_ends), at);
+-            const uint32_t numbers_new = front_places_append32(number_out, number_starts | number_ends, at);
+-            // The punctuators: a byte's code is its kind alone; the tables give its kind with '=' after it and doubled.
+-            const uint64_t punct_all = ~(ident_all | _mm512_testn_epi8_mask(code, code));
+-            const __m512i v1 = _mm512_loadu_si512(p + 1);
+-            const __m512i v2 = _mm512_loadu_si512(p + 2);
+-            const __m512i kind_assign = _mm512_permutexvar_epi8(code, table_assign);
+-            const __m512i kind_doubled = _mm512_permutexvar_epi8(code, table_doubled);
+-            const uint64_t same = _mm512_cmpeq_epi8_mask(v, v1);
+-            const uint64_t pair_doubled = punct_all & same & _mm512_test_epi8_mask(kind_doubled, kind_doubled);
+-            const uint64_t shift_assign = pair_doubled & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('=')) &
+-                                          (_mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_LT)) | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_GT)));
+-            const uint64_t pair_assign = punct_all & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('=')) & _mm512_test_epi8_mask(kind_assign, kind_assign) & ~(shift_assign << 1);
+-            const uint64_t minus = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_MINUS));
+-            const uint64_t next_greater = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('>'));
+-            const uint64_t arrow = punct_all & minus & next_greater;
+-            const uint64_t dot = punct_all & _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_DOT));
+-            const uint64_t ellipsis = dot & same & _mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8('.'));
+-            const uint64_t pairs = pair_assign | pair_doubled | arrow | ellipsis;
+-            const uint64_t triples = shift_assign | ellipsis;
+-            const uint64_t covered = (pairs << 1) | (triples << 2) | ((UINT64_C(1) << cover) - 1u);
+-            __m512i kind = code;
+-            kind = _mm512_mask_mov_epi8(kind, pair_assign, kind_assign);
+-            kind = _mm512_mask_mov_epi8(kind, pair_doubled, kind_doubled);
+-            kind = _mm512_mask_mov_epi8(kind, arrow, _mm512_set1_epi8(TAPE_ARROW));
+-            kind = _mm512_mask_add_epi8(kind, shift_assign, kind, _mm512_set1_epi8(TAPE_SHL_ASSIGN - TAPE_SHL));
+-            kind = _mm512_mask_mov_epi8(kind, ellipsis, _mm512_set1_epi8(TAPE_ELLIPSIS));
+-            const uint64_t starts = word_starts | (punct_all & ~covered);
+-            _mm512_storeu_si512(kinds + count, _mm512_maskz_compress_epi8((__mmask64)starts, kind));
+-            // What the block may not hold: a number that is more than its word (a point or an exponent's sign right
+-            // after it, or a point before its first digit), pairs that overlap, a digraph (front_digraph's test at a
+-            // ':' or a '%': a '<' before it, a '>' after it, a ':' after a '%'; with no call, which would put every
+-            // vector register on the stack).
+-            const uint64_t letter = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(BUSTER_FRONT_CODE_LETTER));
+-            const uint64_t sign = punct_all & (minus | _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PLUS)));
+-            const uint64_t next_digit = _mm512_cmple_epu8_mask(_mm512_sub_epi8(v1, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+-            const uint64_t number_more = (number_ends & (dot | (sign & ((letter << 1) | letter_carry)))) | (dot & next_digit);
+-            const uint64_t colon = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_COLON));
+-            const uint64_t percent = _mm512_cmpeq_epi8_mask(code, _mm512_set1_epi8(TAPE_PERCENT));
+-            const uint64_t candidates = punct_all & (colon | percent);
+-            uint64_t digraphs = 0;
+-            if (candidates != 0)
+-            {
+-                // (The byte before the block is read only for a ':' or a '%' at its first byte, as front_digraph reads it.)
+-                const uint64_t before_less = (_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('<')) << 1) | (uint64_t)((candidates & 1u) != 0 && p[-1] == '<');
+-                digraphs = candidates & (before_less | next_greater | (percent & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8(':'))));
+-            }
+-            plain = (number_more | (pairs & covered) | digraphs) == 0;
+-            if (plain)
+-            {
+-                *record_out = (FrontRecord){ .starts = starts, .text = at, .first = count };
+-                record_out += starts != 0;
+-                count += (uint32_t)_mm_popcnt_u64(starts);
+-                name_out += names_new;
+-                number_out += numbers_new;
+-                BUSTER_FRONT_COUNT(0, 1);
+-                BUSTER_FRONT_COUNT(2, (uint64_t)_mm_popcnt_u64(starts));
+-                // A line's first token: a carry from each line's start runs through the white space after it (no `#`
+-                // is here, but the next block's may be its line's first token).
+-                const uint64_t line_ends = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+-                unsigned long long fresh_sum = 0;
+-                const uint64_t fresh_out = _addcarry_u64((unsigned char)fresh, _mm512_testn_epi8_mask(code, code) & ~line_ends, line_ends << 1, &fresh_sum);
+-                word = ident_all >> 63;
+-                number = number_carry;
+-                letter_carry = letter >> 63;
+-                cover = (uint32_t)((pairs >> 63) | ((triples >> 62) & 1u)) + (uint32_t)(triples >> 63);
+-                fresh = fresh_out | (line_ends >> 63);
+-                at += 64;
+-            }
++            plain = front_plain_block(&s, kinds, tables, p, v, _mm512_loadu_si512(p + 1), code, 0);
+         }
+     }
+-    run->at = at;
+-    run->count = count;
+-    run->record_count = (uint32_t)(record_out - sink->records);
+-    run->name_count = (uint32_t)(name_out - F->name_places);
+-    run->number_count = (uint32_t)(number_out - F->number_places);
+-    run->word = word;
+-    run->number = number;
+-    run->letter = letter_carry;
+-    run->fresh = fresh;
+-    run->cover = cover;
++    run->at = s.at;
++    run->count = s.count;
++    run->record_count = (uint32_t)(s.record_out - sink->records);
++    run->name_count = (uint32_t)(s.name_out - F->name_places);
++    run->number_count = (uint32_t)(s.number_out - F->number_places);
++    run->word = s.word;
++    run->number = s.number;
++    run->letter = s.letter;
++    run->fresh = s.fresh;
++    run->cover = s.cover;
++}
++
++// front_lex_plain's blocks and blocks with line comments, from a block with a `//` or a comment open at its start: a
++// run of RAD's code, where comment lines come every few lines. A comment is masked as the general loop masks it: from
++// each line's first `//` to its newline, and from the block's start where one is open. A `/*` or a `*/` outside the
++// comments, a `/*` in one, a splice (a backslash with only white space before its newline, or one the block's end may
++// hide) are the general loop's, and so is the text's end (the zeros past it are events, which a comment would hide). A
++// function of its own: front_lex_plain's blocks, Zydis's tables, would pay some 7 instructions each for the comments'
++// masks, and two kinds of block in one loop put its state on the stack.
++static __attribute__((noinline)) void front_lex_plain_comments(const TapeFront* F, FrontSink* sink, FrontRun* run, uint32_t budget)
++{
++    const uint8_t* const text = F->text;
++    uint8_t* const kinds = sink->kinds;
++    const __m512i table_low = F->normal_low;
++    const __m512i table_high = F->normal_high;
++    const __m512i tables[2] = { F->with_assign, F->doubled };
++    const uint32_t end = run->end;
++    FrontPlain s = {
++        .record_out = sink->records + run->record_count,
++        .name_out = F->name_places + run->name_count,
++        .number_out = F->number_places + run->number_count,
++        .word = run->word,
++        .number = run->number,
++        .letter = run->letter,
++        .fresh = run->fresh,
++        .line_comment = run->line_comment,
++        .cover = run->cover,
++        .at = run->at,
++        .count = run->count,
++    };
++    bool plain = true;
++    while (plain && s.count < budget)
++    {
++        const uint8_t* const p = text + s.at;
++        _mm_prefetch((const char*)(p + 1024), _MM_HINT_T0);
++        const __m512i v = _mm512_loadu_si512(p);
++        const __m512i v1 = _mm512_loadu_si512(p + 1);
++        const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
++        const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
++        uint64_t line_comment = 0;
++        bool comments_plain = true;
++        if ((slash | s.line_comment) != 0)
++        {
++            const uint64_t next_slash = _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('/'));
++            const uint64_t newlines = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
++            const uint64_t line_starts = (slash & next_slash) | s.line_comment;
++            const uint64_t line_events = line_starts | newlines;
++            const uint64_t line_firsts = line_events & ~(line_events - ((newlines << 1) | 1u)) & line_starts;
++            line_comment = (newlines - line_firsts) & ~newlines;
++            const uint64_t blanks = _mm512_testn_epi8_mask(code, code) & ~newlines;
++            const uint64_t backslashes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) & line_comment;
++            unsigned long long landings = 0;
++            const unsigned char run_out = _addcarry_u64(0, backslashes << 1, blanks, &landings);
++            const uint64_t splices = (uint64_t)landings & ~blanks & newlines;
++            const uint64_t opens = slash & _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8('*'));
++            const uint64_t closes = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & next_slash & ~line_comment;
++            comments_plain = (opens | closes | splices | (backslashes >> 63) | run_out) == 0 && end - s.at > 64u;
++        }
++        // (An event's code has bit 7, as a byte past ASCII has; in a comment it is none.)
++        plain = comments_plain && ((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) & ~line_comment) == 0;
++        if (plain)
++        {
++            plain = front_plain_block(&s, kinds, tables, p, v, v1, code, line_comment);
++        }
++    }
++    run->at = s.at;
++    run->count = s.count;
++    run->record_count = (uint32_t)(s.record_out - sink->records);
++    run->name_count = (uint32_t)(s.name_out - F->name_places);
++    run->number_count = (uint32_t)(s.number_out - F->number_places);
++    run->word = s.word;
++    run->number = s.number;
++    run->letter = s.letter;
++    run->fresh = s.fresh;
++    run->cover = s.cover;
++    run->line_comment = s.line_comment;
+ }
+ 
+ #define BUSTER_FRONT_MARK_NAME BUSTER_FRONT_CODE_LETTER   // a name's token before its lookup
+@@ -2298,12 +2406,19 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+     BUSTER_FRONT_COUNT(line_mode ? 16 : 15, 1);
+     while (running)
+     {
+-        if (!line_mode && count < budget && !F->bailed && (carry.in_comment | carry.comment_off | carry.comment_edge | carry.line_comment) == 0)
++        if (!line_mode && count < budget && !F->bailed && (carry.in_comment | carry.comment_off | carry.comment_edge) == 0)
+         {
+-            // A run of plain blocks from here, if this one is (the test front_lex_plain starts with, as cheap as a call).
++            // A run of plain blocks from here, if this one is: front_lex_plain's if it has no `/` and no comment is
++            // open at its start, front_lex_plain_comments's if no event comes before its first `/`, which may start a
++            // line comment, and it has no `/*` (each function's own test is the whole one; a call it returns from at
++            // once costs some 250 instructions: one for each `/*` of sqlite3.c's comments, 10,500, cost it 1.3%).
+             const __m512i v = _mm512_loadu_si512(p);
+             const __m512i code = _mm512_permutex2var_epi8(table_low, v, table_high);
+-            if (((uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v)) | _mm512_cmpeq_epi8_mask(v, byte_slash)) == 0)
++            const uint64_t events = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(code, v));
++            const uint64_t slashes = _mm512_cmpeq_epi8_mask(v, byte_slash);
++            const bool plain = (events | slashes | carry.line_comment) == 0;
++            bool comments = !plain && (events & _blsmsk_u64(slashes)) == 0 && (slashes == 0 || _mm512_mask_cmpeq_epi8_mask(slashes, _mm512_loadu_si512(p + 1), byte_star) == 0);
++            if (plain || comments)
+             {
+                 FrontRun run = {
+                     .word = carry.word,
+@@ -2316,8 +2431,24 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+                     .record_count = record_count,
+                     .name_count = name_count,
+                     .number_count = number_count,
++                    .line_comment = carry.line_comment,
++                    .end = (uint32_t)(end - text),
+                 };
+-                front_lex_plain(F, sink, &run, budget);
++                if (plain)
++                {
++                    front_lex_plain(F, sink, &run, budget);
++                    // Where it stopped, a block whose first `/` may start a run of comments' blocks (the same test).
++                    const __m512i w = _mm512_loadu_si512(text + run.at);
++                    const __m512i w_code = _mm512_permutex2var_epi8(table_low, w, table_high);
++                    const uint64_t w_events = (uint64_t)_mm512_movepi8_mask(_mm512_or_si512(w_code, w));
++                    const uint64_t w_slashes = _mm512_cmpeq_epi8_mask(w, byte_slash);
++                    comments = run.count < budget && w_slashes != 0 && (w_events & _blsmsk_u64(w_slashes)) == 0 &&
++                               _mm512_mask_cmpeq_epi8_mask(w_slashes, _mm512_loadu_si512(text + run.at + 1), byte_star) == 0;
++                }
++                if (comments)
++                {
++                    front_lex_plain_comments(F, sink, &run, budget);
++                }
+                 if (run.at != (uint32_t)(p - text))
+                 {
+                     masked = true;
+@@ -2332,6 +2463,7 @@ static inline __attribute__((always_inline)) FrontStop front_lex_core(TapeFront*
+                 carry.letter = run.letter;
+                 carry.fresh = run.fresh;
+                 carry.cover = run.cover;
++                carry.line_comment = run.line_comment;
+             }
+         }
+         if (count >= budget || F->bailed)

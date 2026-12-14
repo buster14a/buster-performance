@@ -1,0 +1,953 @@
+From 1351a6b0b84b8741ef3ef9e8697979433b6f65d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 11:51:25 +0000
+Subject: [PATCH] Tape: while, do and for inside statement expressions (#4243)
+
+A statement expression's while, do and for, with break and continue that
+stay inside it, compiled by the engine of the tape path's statement
+expressions (c_tape_stmt_loops.c). A for's step is placed after its
+condition behind a jump around it, so no token is read twice. A jump out of
+the statement expression, a loop whose condition is the constant false,
+goto, labels, switch, return and asm inside one still leave. The sequence
+check reads the loops' full expressions each alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLntsqyxSSuNxHgAUWS5
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/tape.md                     |  40 ++++
+ src/buster/compiler/c_tape_cc.c           |  63 +++++-
+ src/buster/compiler/c_tape_expr.c         |   6 +-
+ src/buster/compiler/c_tape_sequence.c     |  43 +++-
+ src/buster/compiler/c_tape_stmt_loops.c   | 235 +++++++++++++++++++
+ src/buster/compiler/c_tape_test.c         |  48 +++-
+ src/buster/compiler/c_tape_test_cases.inc |   6 +
+ src/buster/compiler/c_tape_x86.c          |  10 +-
+ tests/tape/stmt-expr-loops/loops.c        | 260 ++++++++++++++++++++++
+ 9 files changed, 692 insertions(+), 19 deletions(-)
+ create mode 100644 src/buster/compiler/c_tape_stmt_loops.c
+ create mode 100644 tests/tape/stmt-expr-loops/loops.c
+
+diff --git a/docs/commands/tape.md b/docs/commands/tape.md
+index 81e88638c..ac26b40ab 100644
+--- a/docs/commands/tape.md
++++ b/docs/commands/tape.md
+@@ -3368,6 +3368,46 @@ call against the first members' plain convention, which is clang's already. A pl
+ pointer to one of the unions' parameters, and a function of the unions' parameters through a pointer of the plain
+ types. These calls go in registers and on the stack, and through `va_arg` both ways.
+ 
++## Loops inside statement expressions (#4243)
++
++A statement expression's `while`, `do` and `for` (`c_tape_stmt_loops.c`), with `break` and `continue` that stay
++inside it. The engine that reads a statement expression's statements inside the expression machine keeps a control
++record for each open statement (`TapeStmtControl`); a loop is one more. Its condition and a `for`'s step are frames of
++the engine, as an `if`'s condition is.
++
++- **Before a loop,** the values of the expression around it leave their registers, as before an `if` or a `do`. A call
++  in the loop's body would otherwise spill them on its path, again each time around.
++- **`while (C) S`:** `C`'s start is the loop's top. Its false jumps and the breaks are the exits, and `S` ends with a
++  jump back to the top, where a `continue` jumps too.
++- **`do S while (C);`:** a `break` jumps past `C`, a `continue` to `C`'s start.
++- **`for (I; C; E) S`:** `I` is read as a statement, in the `for`'s own scope.
++  - `C`'s start is the condition's place; its false jumps and the breaks are the exits.
++  - `E` is placed after `C`, behind a jump around it into `S`, and ends with a jump back to `C`.
++  - `S` ends with a jump back to `E` (to `C` where `E` is empty), where a `continue` jumps too.
++
++  No token is read twice. Each turn of such a loop takes one jump more than the statement machine's, which replays
++  `E` after `S`.
++- **`-Wunsequenced`:** the sequence check (`c_tape_sequence.c`) reads each of the loops' clauses as a full expression
++  of its own.
++
++These leave the unit:
++
++- a `break` or `continue` that would leave the statement expression;
++- a loop whose condition is the constant false, whose body clang's code keeps;
++- `goto`, labels, `switch`, `return` and `asm` inside a statement expression.
++
++A statement expression holds no cleanup or variable length array (both leave), so a jump crosses nothing it must undo.
++An empty body after a loop's `)` is warned (`-Wempty-body`) more widely than clang warns it, so that unit leaves too.
++
++`tests/tape/stmt-expr-loops/loops.c`, one of test-tape's programs, runs these loops against clang's value. Its counters
++and sums are the function's own locals, read after the statement expression. It also covers:
++
++- values of the expression around a loop;
++- calls in a loop's body;
++- a `do`'s and a `while`'s `continue`;
++- nested loops and statement expressions;
++- conditions with the comma operator.
++
+ ## Contraction (#4451)
+ 
+ Clang's default `-ffp-contract=on` fuses a floating product and the sum or difference it is an operand of (`a * b + c`,
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 96cdd2c2c..c83ec9790 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -6712,6 +6712,9 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_compound_next(TapeC
+ // A statement expression's statements that ended (the current token follows the last of them): an if's arm, its else,
+ // a do's body. Where a do's body did, its condition is next (TAPE_EXPR_OPERAND, the engine's frame pushed);
+ // otherwise the statements go on (TAPE_EXPR_END here means only that).
++// Loops inside statement expressions (#4243).
++#include "buster/compiler/c_tape_stmt_loops.c"
++
+ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
+ {
+     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
+@@ -6745,12 +6748,22 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
+         else if (c->kind == TAPE_SC_DO_BODY)
+         {
+             // `while (condition);` follows: the condition is the engine's.
++            tape_cc_stmt_loop_do_condition(cc, c);
+             tape_cc_expect(cc, TAPE_KW_WHILE, "expected while after a do statement's body");
+             tape_cc_expect(cc, TAPE_LPAREN, "expected ( after while");
+             tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_DO });
+             state = TAPE_EXPR_OPERAND;
+             closing = false;
+         }
++        else if (c->kind == TAPE_SC_WHILE_BODY || c->kind == TAPE_SC_FOR_BODY)
++        {
++            tape_cc_stmt_loop_end(cc, s, c);
++        }
++        else if (c->kind == TAPE_SC_FOR_INIT)
++        {
++            state = tape_cc_stmt_loop_init_end(cc, s, c) == BUSTER_TAPE_LOOP_EXPRESSION ? TAPE_EXPR_OPERAND : TAPE_EXPR_END;
++            closing = false;
++        }
+         else
+         {
+             closing = false;
+@@ -6764,9 +6777,9 @@ static TapeExprState tape_cc_stmt_expr_completed(TapeCC* cc)
+ // warns on an if without an else, a switch, and a loop only where a block could take its body: the loop is followed by
+ // a `{`, or by a statement on the `;`'s line, or by one indented past the loop. An else after the `;` makes the if's
+ // then-body quiet (the full pipeline's has_else, for an if only), and a loop followed by an else is quiet too: its
+-// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps no control record, and
+-// takes only an if as a head (while, for, switch and a jump leave the path there), so its `;` is that if's: quiet when
+-// an else follows, warned otherwise. The path keeps no token lines outside -g and no columns, so it knows the first and
++// owner is that if, not a block. A switch's `;` warns, else or not. A statement expression keeps its own records, not
++// these (`known` false): its `;` after a head's `)` is quiet where an else follows and warned otherwise, as clang does
++// an if's; a while's or a for's is wider than clang's (a loop's only where a block follows), and the unit leaves. The path keeps no token lines outside -g and no columns, so it knows the first and
+ // leaves the rest quiet, as the known gap of #4331: a loop body followed by a statement on its own line, or on the same
+ // line (the full pipeline warns on the latter and on an indented next line). An if whose `;` stands on its own line
+ // warns here though the full pipeline doesn't: wider, and the unit leaves. A `do`'s terminator is consumed with its
+@@ -7039,7 +7052,7 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
+             }
+             else
+             {
+-                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_DO_BODY, .top = tape_cc_here(cc) };
++                s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_DO_BODY, .reach = (uint16_t)cc->unreachable, .top = tape_cc_here(cc) };
+                 s->control_count += 1;
+             }
+         }
+@@ -7098,10 +7111,18 @@ static TapeExprState tape_cc_stmt_expr_statements(TapeCC* cc, bool declarator_ne
+                 completed = !declarator;
+             }
+         }
++        else if (kind == TAPE_KW_WHILE || kind == TAPE_KW_FOR || kind == TAPE_KW_BREAK || kind == TAPE_KW_CONTINUE)
++        {
++            // c_tape_stmt_loops.c.
++            const uint32_t next = tape_cc_stmt_loop_open(cc, s, kind);
++            reading = next != BUSTER_TAPE_LOOP_EXPRESSION;
++            state = reading ? state : TAPE_EXPR_OPERAND;
++            completed = next == BUSTER_TAPE_LOOP_COMPLETED;
++        }
+         else if ((kind >= TAPE_KW_IF && kind <= TAPE_KW_GOTO) || kind == TAPE_KW_ASM || kind == TAPE_KW_STATIC_ASSERT || kind == TAPE_KW_LABEL ||
+                  (kind == TAPE_IDENT && tape_cc_peek(cc, 1) == TAPE_COLON))
+         {
+-            tape_cc_bail(cc, "a statement expression whose statements the path doesn't compile inside one (while, for, switch, a jump, a label)");
++            tape_cc_bail(cc, "a statement expression whose statements the path doesn't compile inside one (switch, return, goto, a label, asm)");
+         }
+         else
+         {
+@@ -7154,11 +7175,18 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
+ {
+     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
+     TapeExprState state = TAPE_EXPR_END;
+-    if (cc->vtop->kind == TAPE_VALUE_FLAGS)
++    const bool condition = semicolon && s->control_count != 0 && s->controls[s->control_count - 1u].kind == TAPE_SC_FOR_COND;
++    if (condition)
++    {
++        // A for's condition ends (c_tape_stmt_loops.c): its step or its body follows.
++        TapeStmtControl* const c = s->controls + s->control_count - 1u;
++        state = tape_cc_stmt_loop_condition(cc, c) == BUSTER_TAPE_LOOP_EXPRESSION ? TAPE_EXPR_OPERAND : tape_cc_stmt_expr_statements(cc, false);
++    }
++    else if (cc->vtop->kind == TAPE_VALUE_FLAGS)
+     {
+         tape_cc_flags_to_reg(cc, cc->vtop);
+     }
+-    if (semicolon)
++    if (semicolon && !condition)
+     {
+         cc->pos += 1;
+         if (s->declaring == 0 && s->control_count == 0 && tape_cc_peek(cc, 0) == TAPE_RBRACE && tape_cc_peek(cc, 1) == TAPE_RPAREN)
+@@ -7204,7 +7232,7 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
+             }
+         }
+     }
+-    else
++    else if (!semicolon)
+     {
+         // A comma: the declaration's next declarator, or the comma operator's left value dropped.
+         if (s->declaring == 0)
+@@ -7222,14 +7250,20 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_next(Tape
+     return state;
+ }
+ 
+-// The `)` of a statement expression's if or do condition, or of typeof's operand.
++// The `)` of a statement expression's if, do or while condition, of a for's step, or of typeof's operand.
+ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(TapeCC* cc, uint32_t frame)
+ {
+     TapeStmtExpr* const s = cc->stmt_exprs + cc->stmt_expr_count - 1u;
+     TapeValue* const v = cc->vtop;
+     TapeExprState state = TAPE_EXPR_END;
+     cc->otop -= 1;
+-    if (frame == TAPE_KW_TYPEOF)
++    if (frame == TAPE_KW_FOR)
++    {
++        // A for's step (c_tape_stmt_loops.c), its frame the operator record just above the top; the body follows.
++        tape_cc_stmt_loop_step_end(cc, cc->otop + 1);
++        state = tape_cc_stmt_expr_statements(cc, false);
++    }
++    else if (frame == TAPE_KW_TYPEOF)
+     {
+         // The operand's type is the declaration's; its declarators follow.
+         s->spec_type = v->type;
+@@ -7268,12 +7302,21 @@ static __attribute__((noinline, cold)) TapeExprState tape_cc_stmt_expr_close(Tap
+                 s->control_count += 1;
+                 state = tape_cc_stmt_expr_statements(cc, false);
+             }
++            else if (frame == TAPE_KW_WHILE)
++            {
++                // A while's condition (c_tape_stmt_loops.c): its body follows.
++                TapeStmtControl* const c = s->controls + s->control_count - 1u;
++                c->kind = TAPE_SC_WHILE_BODY;
++                tape_cc_stmt_loop_test(cc, c, v);
++                state = tape_cc_stmt_expr_statements(cc, false);
++            }
+             else
+             {
+                 // do's condition: back to its body's start where true; the statement ends at its `;`.
+                 TapeStmtControl* const c = s->controls + s->control_count - 1u;
+                 const uint32_t chain = tape_cc_flags_branch_true(cc, v);
+                 tape_cc_patch_chain(cc, chain, c->top);
++                tape_cc_stmt_loop_do_end(cc, c);
+                 cc->vtop -= 1;
+                 s->control_count -= 1;
+                 tape_cc_expect(cc, TAPE_SEMI, "expected ; after a do statement");
+diff --git a/src/buster/compiler/c_tape_expr.c b/src/buster/compiler/c_tape_expr.c
+index 591e058d8..e303556fe 100644
+--- a/src/buster/compiler/c_tape_expr.c
++++ b/src/buster/compiler/c_tape_expr.c
+@@ -8802,10 +8802,10 @@ static __attribute__((noinline)) TapeExprState tape_cc_special(TapeCC* cc, bool
+     BUSTER_TAPE_STREAM_REFUSE(cc, "a compound literal, a statement expression, _Generic, va_arg or their kin");
+     TapeOp* const op = cc->otop;
+     TapeExprState state = TAPE_EXPR_OPERATOR;
+-    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_TYPEOF)
++    if (op->token == TAPE_KW_IF || op->token == TAPE_KW_DO || op->token == TAPE_KW_WHILE || op->token == TAPE_KW_FOR || op->token == TAPE_KW_TYPEOF)
+     {
+-        // A statement expression's if or do condition, or typeof's operand: its `)` closes it (c_tape_cc.c); a
+-        // comma inside it is the comma operator's.
++        // A statement expression's if, do or while condition, a for's step, or typeof's operand: its `)` closes it
++        // (c_tape_cc.c); a comma inside it is the comma operator's.
+         if (closing)
+         {
+             state = tape_cc_stmt_expr_close(cc, op->token);
+diff --git a/src/buster/compiler/c_tape_sequence.c b/src/buster/compiler/c_tape_sequence.c
+index 4dd5211a4..64edba2de 100644
+--- a/src/buster/compiler/c_tape_sequence.c
++++ b/src/buster/compiler/c_tape_sequence.c
+@@ -1545,7 +1545,8 @@ static void tape_seq_full(TapeSeqParse* outer, uint32_t start, uint32_t end, uin
+ 
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Statement expressions' statements: each full expression in them on its own. The path takes blocks, empty statements,
+-// if, do, declarations and expressions in a statement expression (tape_cc_stmt_expr_statements); anything else fails.
++// if, do, while, for, break, continue, declarations and expressions in a statement expression
++// (tape_cc_stmt_expr_statements, c_tape_stmt_loops.c); anything else fails.
+ 
+ // A statement's places to go on from after a statement in it is read (tape_seq_statements' states).
+ typedef enum TapeSeqStatementState
+@@ -1557,6 +1558,7 @@ typedef enum TapeSeqStatementState
+     TAPE_SEQ_S_VALUE,          // the statement in it read: it ends where that one does
+     TAPE_SEQ_S_IF_THEN,
+     TAPE_SEQ_S_DO_BODY,
++    TAPE_SEQ_S_FOR_HEAD,       // a for's first clause read: its other two, then its body
+ } TapeSeqStatementState;
+ 
+ typedef struct TapeSeqStatement TapeSeqStatement;
+@@ -1565,7 +1567,7 @@ struct TapeSeqStatement
+     uint8_t state;             // TapeSeqStatementState
+     uint32_t at;
+     uint32_t to;               // the end of what holds it
+-    uint32_t close;            // a block's `}`
++    uint32_t close;            // a block's `}`, a while's or a for's `)`
+     uint32_t depth;            // the parser's depth (a statement's own, once read: one more than its holder's)
+ };
+ 
+@@ -1644,6 +1646,24 @@ static void tape_seq_statements(TapeSeqParse* p, TapeSeqStatement* stack, uint32
+                     call_at = at + 1u;
+                     done = false;
+                 }
++                else if ((kind == TAPE_KW_WHILE || kind == TAPE_KW_FOR) && at + 1u < f->to && p->kinds[at + 1u] == TAPE_LPAREN)
++                {
++                    // A while's condition, then its body; or a for's first clause as a statement, then the rest of it
++                    // (TAPE_SEQ_S_FOR_HEAD).
++                    f->close = tape_seq_partner(p, at + 1u);
++                    p->failed |= f->close + 1u >= f->to || (kind == TAPE_KW_WHILE && at + 2u >= f->close);
++                    if (!p->failed && kind == TAPE_KW_WHILE)
++                    {
++                        tape_seq_full(p, at + 2u, f->close, f->depth + 1u);
++                    }
++                    f->state = kind == TAPE_KW_WHILE ? TAPE_SEQ_S_VALUE : TAPE_SEQ_S_FOR_HEAD;
++                    call_at = kind == TAPE_KW_WHILE ? f->close + 1u : at + 2u;
++                    done = p->failed;
++                }
++                else if ((kind == TAPE_KW_BREAK || kind == TAPE_KW_CONTINUE) && at + 1u < f->to && p->kinds[at + 1u] == TAPE_SEMI)
++                {
++                    next = at + 2u;
++                }
+                 else if ((kind >= TAPE_KW_VOID && kind <= TAPE_KW_STATIC_ASSERT) || (kind == TAPE_IDENT && tape_seq_type_at(p, at)))
+                 {
+                     // A declaration: each declarator's initializer a full expression.
+@@ -1714,6 +1734,25 @@ static void tape_seq_statements(TapeSeqParse* p, TapeSeqStatement* stack, uint32
+                 done = true;
+                 break;
+             }
++            case TAPE_SEQ_S_FOR_HEAD:
++            {
++                // The first clause read: the condition and the step, each a full expression where it is one.
++                const uint32_t condition = next;
++                const uint32_t semicolon_at = tape_seq_scan(p, condition, f->close, semicolon);
++                p->failed |= condition > f->close || semicolon_at >= f->close;
++                if (!p->failed && condition < semicolon_at)
++                {
++                    tape_seq_full(p, condition, semicolon_at, f->depth + 1u);
++                }
++                if (!p->failed && semicolon_at + 1u < f->close)
++                {
++                    tape_seq_full(p, semicolon_at + 1u, f->close, f->depth + 1u);
++                }
++                f->state = TAPE_SEQ_S_VALUE;
++                call_at = f->close + 1u;
++                done = p->failed;
++                break;
++            }
+             default:
+                 p->failed = true;
+                 done = true;
+diff --git a/src/buster/compiler/c_tape_stmt_loops.c b/src/buster/compiler/c_tape_stmt_loops.c
+new file mode 100644
+index 000000000..4c048507b
+--- /dev/null
++++ b/src/buster/compiler/c_tape_stmt_loops.c
+@@ -0,0 +1,235 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Loops inside statement expressions (#4243): while, do and for, with break and continue that stay inside the
++// statement expression. The engine of c_tape_cc.c reads a statement expression's statements inside the expression
++// machine, a control record (TapeStmtControl) for each open statement; a loop is one more, and its condition and its
++// step are frames of the engine (TAPE_OP_PAREN with token TAPE_KW_WHILE or TAPE_KW_FOR), as an if's condition is.
++// Before a loop the values of the expression around it leave their registers, as before an if or a do, so that every
++// jump of the loop meets them in one place.
++// - while (C) S: C's start is the loop's top. Its false jumps and the breaks are the exits, and S ends with a jump
++//   back to the top, where a continue jumps too.
++// - do S while (C); (the engine's do): a break jumps past C, a continue to C's start.
++// - for (I; C; E) S: I is read as a statement, in the for's own scope. C's start is the condition's place, and its
++//   false jumps and the breaks are the exits. E is placed after C, behind a jump around it into S, and ends with a jump
++//   back to C. S ends with a jump back to E (to C where E is empty), where a continue jumps too. No token is read
++//   twice; each turn of such a loop takes one jump more than the statement machine's, which reads E again after S.
++// A break or continue that would leave the statement expression, and a loop whose condition is the constant false
++// (whose body clang's code keeps: TapeCC.unreached_kept), leave the unit. A statement expression holds no cleanup or
++// variable length array (they leave), so a jump crosses nothing it must undo.
++
++#define BUSTER_TAPE_LOOP_STATEMENTS 0u // the engine reads on: the next statement, or a loop's body
++#define BUSTER_TAPE_LOOP_EXPRESSION 1u // an expression is read next: a condition, a step
++#define BUSTER_TAPE_LOOP_COMPLETED 2u  // the statement ended: a break, a continue
++
++static inline bool tape_cc_stmt_loop_is(uint32_t kind)
++{
++    return kind == TAPE_SC_WHILE_BODY || kind == TAPE_SC_DO_BODY || kind == TAPE_SC_FOR_BODY;
++}
++
++// A statement expression's while, for, break or continue (the current token): the loop's record opened, or the jump
++// made. What the engine reads next.
++static __attribute__((noinline, cold)) uint32_t tape_cc_stmt_loop_open(TapeCC* cc, TapeStmtExpr* s, uint32_t kind)
++{
++    uint32_t next = BUSTER_TAPE_LOOP_STATEMENTS;
++    cc->pos += 1;
++    if (kind == TAPE_KW_BREAK || kind == TAPE_KW_CONTINUE)
++    {
++        // The innermost loop of this statement expression's.
++        uint32_t at = s->control_count;
++        while (at != 0 && !tape_cc_stmt_loop_is(s->controls[at - 1u].kind))
++        {
++            at -= 1;
++        }
++        if (at == 0)
++        {
++            tape_cc_bail(cc, "a break or continue out of a statement expression");
++        }
++        else
++        {
++            TapeStmtControl* const loop = s->controls + at - 1u;
++            if (kind == TAPE_KW_BREAK)
++            {
++                loop->chain = tape_cc_jump(cc, loop->chain);
++            }
++            else if (loop->kind == TAPE_SC_DO_BODY)
++            {
++                // (A do's continues wait for its condition's start: their chain is in undo_mark, which only a block's
++                // record uses.)
++                loop->undo_mark = tape_cc_jump(cc, loop->undo_mark);
++            }
++            else
++            {
++                tape_cc_jump_back(cc, loop->top);
++            }
++            tape_cc_expect(cc, TAPE_SEMI, kind == TAPE_KW_BREAK ? "expected ; after break" : "expected ; after continue");
++            cc->unreachable = 1u;
++            next = BUSTER_TAPE_LOOP_COMPLETED;
++        }
++    }
++    else if (s->control_count >= BUSTER_TAPE_STMT_EXPR_CONTROLS)
++    {
++        tape_cc_bail(cc, "a statement expression nested too deep for the path");
++    }
++    else
++    {
++        tape_cc_spill_all(cc, cc->values + 1, cc->vtop);
++        tape_cc_expect(cc, TAPE_LPAREN, kind == TAPE_KW_WHILE ? "expected ( after while" : "expected ( after for");
++        if (kind == TAPE_KW_WHILE)
++        {
++            s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_WHILE_HEAD, .reach = (uint16_t)cc->unreachable, .top = tape_cc_here(cc) };
++            s->control_count += 1;
++            tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_WHILE });
++            cc->last = 0;
++            next = BUSTER_TAPE_LOOP_EXPRESSION;
++        }
++        else
++        {
++            // The for's own scope holds its first clause's declaration; the clause is read as a statement.
++            s->controls[s->control_count] = (TapeStmtControl){ .kind = TAPE_SC_FOR_INIT, .reach = (uint16_t)cc->unreachable, .undo_mark = cc->undo_count };
++            s->control_count += 1;
++            cc->scope_depth += 1;
++        }
++    }
++    return next;
++}
++
++// A while's or a for's condition, in flags (`v`, the top value): its false jumps are the loop's exits. The loop's record
++// is `c`.
++static void tape_cc_stmt_loop_test(TapeCC* cc, TapeStmtControl* c, TapeValue* v)
++{
++    const uint32_t constant = BUSTER_TAPE_CONDITION_CONSTANT(v);
++    if (constant == BUSTER_TAPE_CONDITION_FALSE)
++    {
++        tape_cc_bail(cc, "a loop in a statement expression whose condition is the constant false");
++    }
++    else
++    {
++        c->chain = tape_cc_flags_branch_false(cc, v);
++        c->reach = (uint16_t)(c->reach | (constant << BUSTER_TAPE_REACH_CONDITION_SHIFT));
++    }
++    cc->vtop -= 1;
++}
++
++// A for's second `;` taken (`c` its record, its condition's place in c->top): its step, where it has one, is read next
++// behind a jump around it (TAPE_OP_PAREN with token TAPE_KW_FOR: a, the condition's place; b, the jump's chain), or
++// its body.
++static uint32_t tape_cc_stmt_loop_step(TapeCC* cc, TapeStmtControl* c)
++{
++    uint32_t next = BUSTER_TAPE_LOOP_STATEMENTS;
++    const uint32_t condition = c->top;
++    c->kind = TAPE_SC_FOR_BODY;
++    if (tape_cc_peek(cc, 0) == TAPE_RPAREN)
++    {
++        cc->pos += 1;
++    }
++    else
++    {
++        const uint32_t around = tape_cc_jump(cc, 0);
++        c->top = tape_cc_here(cc);
++        tape_cc_push_op(cc, (TapeOp){ .kind = TAPE_OP_PAREN, .prec = 0, .token = TAPE_KW_FOR, .a = condition, .b = around });
++        cc->last = 0;
++        next = BUSTER_TAPE_LOOP_EXPRESSION;
++    }
++    return next;
++}
++
++// A for's first clause ended (`c` its record): its condition is read next, or, where it has none, its step.
++static __attribute__((noinline, cold)) uint32_t tape_cc_stmt_loop_init_end(TapeCC* cc, TapeStmtExpr* s, TapeStmtControl* c)
++{
++    uint32_t next = BUSTER_TAPE_LOOP_EXPRESSION;
++    c->kind = TAPE_SC_FOR_COND;
++    c->top = tape_cc_here(cc);
++    s->declaring = 0;
++    cc->last = 0;
++    if (tape_cc_peek(cc, 0) == TAPE_SEMI)
++    {
++        // No condition: always true.
++        cc->pos += 1;
++        c->reach = (uint16_t)(c->reach | (BUSTER_TAPE_CONDITION_TRUE << BUSTER_TAPE_REACH_CONDITION_SHIFT));
++        next = tape_cc_stmt_loop_step(cc, c);
++    }
++    return next;
++}
++
++// A for's condition ended at its `;` (the current token; the condition the top value): its test, then its step.
++static __attribute__((noinline, cold)) uint32_t tape_cc_stmt_loop_condition(TapeCC* cc, TapeStmtControl* c)
++{
++    uint32_t next = BUSTER_TAPE_LOOP_STATEMENTS;
++    TapeValue* const v = cc->vtop;
++    cc->pos += 1;
++    if (__builtin_expect(BUSTER_TAPE_CONDITION_QUESTIONED(cc), 0))
++    {
++        tape_cc_bail_warning(cc, BUSTER_TAPE_CONDITION_QUESTIONED_REASON);
++    }
++    BUSTER_TAPE_WALL_TRUTH(cc, cc->last);
++    const uint32_t cls = tape_cc_decay_truth(cc, v);
++    if (!tape_class_in(cls, BUSTER_TAPE_CLASSES_SCALAR))
++    {
++        tape_cc_bail(cc, "a condition of a type that isn't scalar");
++    }
++    else
++    {
++        tape_cc_to_flags(cc, v, cls);
++        tape_cc_stmt_loop_test(cc, c, v);
++        next = tape_cc_stmt_loop_step(cc, c);
++    }
++    return next;
++}
++
++// A for's step ended at its `)` (`op` its frame, the step the top value): dropped, and a jump back to the condition;
++// the body follows the jump around the step.
++static __attribute__((noinline, cold)) void tape_cc_stmt_loop_step_end(TapeCC* cc, const TapeOp* op)
++{
++    if (__builtin_expect(BUSTER_TAPE_DISCARDED(cc), 0))
++    {
++        tape_cc_bail_warning(cc, "a for's step without an effect (-Wunused-value)");
++    }
++    if (cc->vtop->kind == TAPE_VALUE_FLAGS)
++    {
++        tape_cc_flags_to_reg(cc, cc->vtop);
++    }
++    tape_cc_discard(cc, cc->vtop);
++    cc->vtop -= 1;
++    tape_cc_jump_back(cc, op->a);
++    tape_cc_patch_chain(cc, op->b, tape_cc_here(cc));
++}
++
++// A while's or a for's body ended (`c` its record, the top one): a jump back, the exits here, and the for's scope
++// closed. Past it where it was reached, unless its condition is always true and nothing breaks out.
++static __attribute__((noinline, cold)) void tape_cc_stmt_loop_end(TapeCC* cc, TapeStmtExpr* s, TapeStmtControl* c)
++{
++    const uint32_t entry = c->reach & BUSTER_TAPE_REACH_ENTRY;
++    const uint32_t condition = ((uint32_t)c->reach >> BUSTER_TAPE_REACH_CONDITION_SHIFT) & 3u;
++    tape_cc_jump_back(cc, c->top);
++    cc->unreachable = entry | (uint32_t)(condition == BUSTER_TAPE_CONDITION_TRUE && c->chain == 0);
++    tape_cc_patch_chain(cc, c->chain, tape_cc_here(cc));
++    if (c->kind == TAPE_SC_FOR_BODY)
++    {
++        tape_cc_scope_close(cc, c->undo_mark);
++#if BUSTER_TAPE_DWARF
++        tape_dwarf_scope_end(cc);
++#endif
++        cc->scope_depth -= 1;
++    }
++    s->control_count -= 1;
++}
++
++// A do's body ended (`c` its record): its continues land at its condition's start, which they reach.
++static __attribute__((noinline, cold)) void tape_cc_stmt_loop_do_condition(TapeCC* cc, TapeStmtControl* c)
++{
++    if (c->undo_mark != 0)
++    {
++        tape_cc_patch_chain(cc, c->undo_mark, tape_cc_here(cc));
++        cc->unreachable &= (uint32_t)c->reach & BUSTER_TAPE_REACH_ENTRY;
++    }
++}
++
++// A do's condition made (`c` its record): its breaks land past it, which they reach.
++static __attribute__((noinline, cold)) void tape_cc_stmt_loop_do_end(TapeCC* cc, const TapeStmtControl* c)
++{
++    if (c->chain != 0)
++    {
++        tape_cc_patch_chain(cc, c->chain, tape_cc_here(cc));
++        cc->unreachable &= (uint32_t)c->reach & BUSTER_TAPE_REACH_ENTRY;
++    }
++}
+diff --git a/src/buster/compiler/c_tape_test.c b/src/buster/compiler/c_tape_test.c
+index 87447f66b..138cae168 100644
+--- a/src/buster/compiler/c_tape_test.c
++++ b/src/buster/compiler/c_tape_test.c
+@@ -3065,6 +3065,50 @@ static const TapeTestRefusal tape_test_refusals[] = {
+         .source = "union u { long* p; long* q; };\nunion __attribute__((transparent_union)) u* pointer;\nlong run(long x)\n{\n    return x;\n}\n",
+         .reason = "declaration without its body",
+     },
++    {
++        .name = "a break out of a statement expression to the function's loop",
++        .source = "long run(long x)\n{\n    long s = 0;\n    for (long i = 0; i < x; i++)\n    {\n        s += ({ if (i == 3) break; i; });\n    }\n    return s;\n}\n",
++        .reason = "a break or continue out of a statement expression",
++    },
++    {
++        .name = "a continue out of a statement expression past its own loop",
++        .source = "long run(long x)\n{\n    long s = 0;\n    while (x-- > 0)\n    {\n        s += ({ long t = 0; for (int k = 0; k < 2; k++) t += k; if (t) continue; t; });\n    }\n    return s;\n}\n",
++        .reason = "a break or continue out of a statement expression",
++    },
++    {
++        .name = "an unsequenced modification in a statement expression's for condition (-Wunsequenced)",
++        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i + i++ < x;) t++; t; });\n}\n",
++        .reason = "-Wunsequenced",
++        .loud = true,
++    },
++    {
++        .name = "an unsequenced modification in a statement expression's for step (-Wunsequenced)",
++        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = 0; i < x; i = i++ + 1) t++; t; });\n}\n",
++        .reason = "-Wunsequenced",
++        .loud = true,
++    },
++    {
++        .name = "an unsequenced modification in a statement expression's for first clause (-Wunsequenced)",
++        .source = "long run(long x)\n{\n    return ({ long t = 0; for (long i = i++ + i; i < x; i++) t++; t; });\n}\n",
++        .reason = "-Wunsequenced",
++        .loud = true,
++    },
++    {
++        .name = "an unsequenced modification in a statement expression's while condition (-Wunsequenced)",
++        .source = "long run(long x)\n{\n    return ({ long t = 0; while (t + t++ < x) t++; t; });\n}\n",
++        .reason = "-Wunsequenced",
++        .loud = true,
++    },
++    {
++        .name = "a loop in a statement expression whose condition is the constant false",
++        .source = "long run(long x)\n{\n    return ({ long t = x; while (0) t++; t; });\n}\n",
++        .reason = "condition is the constant false",
++    },
++    {
++        .name = "a goto inside a statement expression",
++        .source = "long run(long x)\n{\n    return ({ long t = x; if (t) goto done; t++; done: t; });\n}\n",
++        .reason = "(switch, return, goto, a label, asm)",
++    },
+     {
+         .name = "a transparent_union attribute on a struct",
+         .source = "struct __attribute__((transparent_union)) s { long* p; };\nlong run(long x)\n{\n    struct s v = { &x };\n    return *v.p;\n}\n",
+@@ -3256,8 +3300,8 @@ static const TapeTestRefusal tape_test_refusals[] = {
+         .source = "static int* p = (int[]){ 1, 2 };\nlong run(long x)\n{\n    return x + p[0];\n}\n",
+     },
+     {
+-        .name = "a for statement inside a statement expression",
+-        .source = "long run(long x)\n{\n    return ({ long s = 0; for (long i = 0; i < x; i++) s += i; s; });\n}\n",
++        .name = "a switch statement inside a statement expression (its loops are the path's: tests/tape/stmt-expr-loops/)",
++        .source = "long run(long x)\n{\n    return ({ long s = 0; switch (x) { case 1: s = 2; break; default: s = 3; } s; });\n}\n",
+     },
+     {
+         .name = "an assignment in sizeof's operand (-Wunevaluated-expression)",
+diff --git a/src/buster/compiler/c_tape_test_cases.inc b/src/buster/compiler/c_tape_test_cases.inc
+index 17c12a867..e76a22d65 100644
+--- a/src/buster/compiler/c_tape_test_cases.inc
++++ b/src/buster/compiler/c_tape_test_cases.inc
+@@ -8062,3 +8062,9 @@
+         .expected = INT64_C(1735568019735171120),
+         .source_path = "tests/tape/vector-fills/windows.c",
+     },
++    {
++        .name = "while, do and for inside statement expressions, with break and continue, beside the values around them (#4243)",
++        .argument = 5,
++        .expected = INT64_C(1939188954329581090),
++        .source_path = "tests/tape/stmt-expr-loops/loops.c",
++    },
+diff --git a/src/buster/compiler/c_tape_x86.c b/src/buster/compiler/c_tape_x86.c
+index 126df702c..88a1add69 100644
+--- a/src/buster/compiler/c_tape_x86.c
++++ b/src/buster/compiler/c_tape_x86.c
+@@ -289,7 +289,12 @@ typedef enum TapeStmtControlKind
+     TAPE_SC_BLOCK,
+     TAPE_SC_IF_THEN,           // chain: the jumps where the condition is false
+     TAPE_SC_IF_ELSE,           // chain: the jump over the else arm
+-    TAPE_SC_DO_BODY            // top: the body's start
++    TAPE_SC_DO_BODY,           // top: the body's start; chain: its breaks; undo_mark: its continues (c_tape_stmt_loops.c)
++    TAPE_SC_WHILE_HEAD,        // top: the condition's start
++    TAPE_SC_WHILE_BODY,        // top: the condition's start; chain: the false jumps and the breaks
++    TAPE_SC_FOR_INIT,          // undo_mark: the for's scope
++    TAPE_SC_FOR_COND,          // top: the condition's start; undo_mark: the for's scope
++    TAPE_SC_FOR_BODY           // top: the step's start (the condition's without one); chain: the exits; undo_mark: the scope
+ } TapeStmtControlKind;
+ 
+ typedef struct TapeStmtControl TapeStmtControl;
+@@ -305,7 +310,8 @@ struct TapeStmtControl
+ #define BUSTER_TAPE_STMT_EXPR_CONTROLS 16u
+ 
+ // An open statement expression (TAPE_OP_PAREN with token TAPE_SEMI): its scope, the declaration being read, and its
+-// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF or TAPE_KW_DO).
++// open statements (whose conditions are frames of the engine too: TAPE_OP_PAREN with token TAPE_KW_IF, TAPE_KW_DO or
++// TAPE_KW_WHILE, and a for's step TAPE_KW_FOR's).
+ typedef struct TapeStmtExpr TapeStmtExpr;
+ struct TapeStmtExpr
+ {
+diff --git a/tests/tape/stmt-expr-loops/loops.c b/tests/tape/stmt-expr-loops/loops.c
+new file mode 100644
+index 000000000..79e8bc0c3
+--- /dev/null
++++ b/tests/tape/stmt-expr-loops/loops.c
+@@ -0,0 +1,260 @@
++// Loops inside statement expressions (#4243): while, do and for, with break and continue, each local to its statement
++// expression, beside values of the expression around them that live across the loop. The counters and sums are the
++// function's own locals, read after the statement expression.
++
++static long mixed;
++
++static void mix(long v)
++{
++    mixed = mixed * 1000003 + v;
++}
++
++static int weigh(int a, int b, int c)
++{
++    return a * 7 + b * 3 - c;
++}
++
++static int sums(int n)
++{
++    int i = 0;
++    int total = 0;
++    int r = n * 3 + ({
++        while (i < n)
++        {
++            total += i * i;
++            i += 1;
++        }
++        total;
++    }) * 2;
++    mix(i);
++    mix(total);
++    return r;
++}
++
++static int skips(int n)
++{
++    int i = 0;
++    int odd = 0;
++    int r = ({
++        do
++        {
++            i += 1;
++            if ((i & 1) == 0)
++            {
++                continue;
++            }
++            if (i > n)
++            {
++                break;
++            }
++            odd += i;
++        } while (i < n * 2);
++        odd;
++    });
++    mix(i);
++    return r - n;
++}
++
++// A do's continue goes to its condition, which can end the loop there; a while's to its condition too.
++static int tested(int n)
++{
++    int i = 0;
++    int hits = 0;
++    int r = ({
++        do
++        {
++            i += 1;
++            if (i % 3 == 0)
++            {
++                continue;
++            }
++            hits += i;
++        } while (i < n);
++        hits;
++    });
++    int j = 0;
++    int evens = ({
++        int s = 0;
++        while (j < n)
++        {
++            j++;
++            if (j & 1)
++            {
++                continue;
++            }
++            s += j;
++        }
++        s;
++    });
++    return r * 100 + i + evens * 7 + j * 1000;
++}
++
++// A call inside the loop, while the expression around it holds a value: the loop starts with that value out of its
++// register, or the call's spill of it would be made again each time around.
++static long called(int n)
++{
++    long base = n * 13 + 1;
++    long r = base * 5 + ({
++        long s = 0;
++        for (int k = 0; k < n + 2; k++)
++        {
++            s += weigh(k, n, (int)base);
++        }
++        int j = 0;
++        while (j < 3)
++        {
++            s ^= weigh(j, (int)s, n);
++            j++;
++        }
++        s;
++    }) - base;
++    return r + base;
++}
++
++static int counted(int n)
++{
++    int last = -1;
++    int r = 5 - ({
++        int acc = 0;
++        for (int k = 0; k < n; k += 1)
++        {
++            if (k == 2)
++            {
++                continue;
++            }
++            if (k * k > 40)
++            {
++                break;
++            }
++            acc += k;
++            last = k;
++        }
++        acc;
++    });
++    mix(last);
++    return r;
++}
++
++static int forever(int n)
++{
++    int steps = 0;
++    int r = ({
++        int v = n;
++        for (;;)
++        {
++            if (v <= 1)
++            {
++                break;
++            }
++            v = (v & 1) != 0 ? v * 3 + 1 : v / 2;
++            steps += 1;
++        }
++        steps;
++    });
++    return r;
++}
++
++static int nested(int n)
++{
++    int pairs = 0;
++    int r = ({
++        int i, j;
++        for (i = 0; i < n; i++)
++        {
++            for (j = 0; j < n; j++)
++            {
++                if (j > i)
++                {
++                    break;
++                }
++                pairs += i ^ j;
++            }
++        }
++        pairs + i + j;
++    });
++    return r;
++}
++
++static int stepless(int n)
++{
++    int i = 0;
++    return ({
++        int seen = 0;
++        for (i = 1; i < n * 4;)
++        {
++            seen += i;
++            i += 3;
++        }
++        while (mix(seen), seen > 1000)
++        {
++            seen -= 7;
++        }
++        seen;
++    }) + i;
++}
++
++static int conditions(int n)
++{
++    int found = 0;
++    if (({
++        int k = 0;
++        while (k < n && k * 5 < 17)
++        {
++            k++;
++        }
++        k;
++    }) > 2)
++    {
++        found = 1;
++    }
++    return found + weigh(n, ({
++        int t = 1;
++        int m = n;
++        do
++        {
++            t *= 2;
++        } while (--m > 0);
++        t;
++    }), n + 1);
++}
++
++static long deep(int n)
++{
++    long a = n * 11;
++    return a + ({
++        long outer = 0;
++        int i = 0;
++        while (i < n)
++        {
++            outer += ({
++                long inner = 0;
++                for (int j = 0; j <= i; j++)
++                {
++                    inner += j;
++                }
++                inner;
++            });
++            i++;
++        }
++        outer;
++    }) * a;
++}
++
++long run(long x)
++{
++    mixed = 0;
++    for (int n = (int)(x & 7); n < (int)(x & 7) + 6; n += 1)
++    {
++        mix(sums(n));
++        mix(skips(n));
++        mix(tested(n));
++        mix(called(n));
++        mix(counted(n));
++        mix(forever(n + 3));
++        mix(nested(n));
++        mix(stepless(n));
++        mix(conditions(n));
++        mix(deep(n));
++    }
++    return mixed;
++}
+-- 
+2.43.0
+

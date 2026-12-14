@@ -1,0 +1,1420 @@
+diff --git a/src/buster/compiler/c_check_program_emit.c b/src/buster/compiler/c_check_program_emit.c
+index 26af4acb..287fdf8c 100644
+--- a/src/buster/compiler/c_check_program_emit.c
++++ b/src/buster/compiler/c_check_program_emit.c
+@@ -22,6 +22,9 @@
+ #if !defined(BUSTER_UNIT) || BUSTER_SOURCE_CONSUMER
+ #include "worker_budget.c"
+ #include "c_check_tier1_outcome.c"
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++#include <sys/file.h>
++#endif
+ 
+ // The class constant CFStrings point to (#148), clang's global of this name.
+ static const char check_program_cfstring_class_name[] = "__CFConstantStringClassReference";
+@@ -675,6 +678,9 @@ struct CheckTier1Lane
+     // The lowering whose jump tables the emitting body's switches load (#3298, check_tier1_switch_tables), which the
+     // emission sets; null for none.
+     const CheckProgramLowered* lowered;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    bool measure_kinds;
++#endif
+ };
+ 
+ // A body's CheckTier1Inline.held byte (#2541 step 2): one the unit stage may hold back, and one whose code waits for the
+@@ -735,6 +741,10 @@ typedef struct CheckTier1Counts CheckTier1Counts;
+ struct CheckTier1Counts
+ {
+     uint32_t records;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    // Owned by the same lane arena as the published EmittedCode; exported before that arena is retired.
++    uint8_t* measure_kinds;
++#endif
+     uint32_t spill_stores;
+     uint32_t spill_loads;
+     uint32_t call_stores;
+@@ -1493,6 +1503,9 @@ struct CheckEmitRun
+     const uint8_t* vectorize_volatile;
+     // Loop store motion's symbols (#3309, check_program_store_motion_symbols), `access_count` of them, or null.
+     const uint32_t* symbol_bytes;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    const char* measure_kinds_path;
++#endif
+     uint64_t* costs;
+     uint64_t* boundaries;
+     uint32_t* orders[BUSTER_CHECK_EMIT_MAX_LANES];
+@@ -2569,6 +2582,9 @@ static __attribute__((noinline)) CheckTier1Outcome check_program_emit_tier1(Chec
+     lane->tier1->symbol_bytes_count = run->symbol_bytes != NULL ? run->access_count : 0;
+     lane->tier1->emitting_body = b;
+     lane->tier1->lowered = run->lowered;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    lane->tier1->measure_kinds = run->measure_kinds_path != NULL;
++#endif
+     CheckTier1Outcome outcome = naked ? check_tier1_failure(CHECK_TIER1_NAKED, CHECK_TIER1_CAUSE_ADMISSION, BUSTER_CHECK_TIER1_NAKED, UINT32_MAX, 0) :
+                                         check_tier1_compile(lane->tier1, function, check_program_result_class(function, program, b, false), target, run->scalar,
+                                                             !run->lanes->tier1_no_rematerialize, run->lanes->tier1_gvn, run->verify, run->sources, lane->scratch,
+@@ -5054,6 +5070,60 @@ static bool check_program_emit_return(WorkerBudgetLease* leases, uint32_t count)
+     return result;
+ }
+ 
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++// Private measurement export, after the unit is valid and before lane storage is retired. The original #1189 kinds
++// format and classifier are unchanged. flock serializes complete units even when several units append concurrently.
++static bool check_program_emit_measure_kinds(const CheckEmitRun* run, const CheckProgramCode* result, uint32_t count)
++{
++    FILE* stream = fopen(run->measure_kinds_path, "a");
++    const bool locked = stream != NULL && flock(fileno(stream), LOCK_EX) == 0;
++    bool valid = locked;
++    for (uint32_t b = 0; valid && b < count; b += 1)
++    {
++        const CheckTier1Outcome outcome = run->tier1_outcomes[b];
++        const bool compiled = outcome.category == CHECK_TIER1_SUCCESS;
++        const CheckTier1Counts* counts = &run->tier1_counts[b];
++        const uint32_t records = compiled ? counts->records : 0;
++        const SymbolId symbol = run->program->object_symbols[run->program->bodies[b].object];
++        const NameId name = symbol < result->link.symbols.count ? result->link.symbols.name[symbol] : 0;
++        valid = name != 0 && (!compiled || (counts->measure_kinds != NULL && records == run->codes[b].count));
++        uint32_t stores = 0;
++        uint32_t loads = 0;
++        uint32_t moves = 0;
++        for (uint32_t r = 0; valid && r < records; r += 1)
++        {
++            const uint8_t kind = counts->measure_kinds[r];
++            valid = kind != 0 && strchr("SLTUCReapfrjnhxtu", kind) != NULL;
++            stores += kind == 'T';
++            loads += kind == 'U';
++            moves += kind == 'e';
++        }
++        if (valid && compiled)
++        {
++            valid = fprintf(stream, "%.*s\t", (int)result->link.names.length[name], (const char*)result->link.names.bytes[name]) >= 0;
++            valid = valid && fwrite(counts->measure_kinds, 1, records, stream) == records && fputc('\n', stream) != EOF;
++        }
++        if (valid)
++        {
++            fprintf(stderr, "tier1-kind-outcome\t%.*s\tcategory=%s\tstage=%s\tcause=%s\terror=%u\temission_error=%u\tfallback=%u\trecords=%u\ttags=%u\tT=%u\tU=%u\te=%u\n",
++                    (int)result->link.names.length[name], (const char*)result->link.names.bytes[name], check_tier1_category_names[outcome.category],
++                    check_tier1_stage_names[outcome.stage], check_tier1_cause_names[outcome.cause], outcome.error, outcome.emission_error,
++                    outcome.fallback, records, compiled ? records : 0, stores, loads, moves);
++        }
++    }
++    // Flush while holding the lock; otherwise fclose could append a buffered tail after the next unit acquires it.
++    const bool flushed = stream != NULL && fflush(stream) == 0;
++    const bool unlocked = !locked || flock(fileno(stream), LOCK_UN) == 0;
++    const bool closed = stream != NULL && fclose(stream) == 0;
++    valid = valid && flushed && unlocked && closed;
++    if (!valid)
++    {
++        fprintf(stderr, "tier1-kind-error: could not publish complete bounded origin tags to %s\n", run->measure_kinds_path);
++    }
++    return valid;
++}
++#endif
++
+ // The emission (check_program_emit_lanes'), each step's time charged to `stage_clock`. With `binding`, an executable's
+ // link bound to the C runtime; with `kept`, a link kept for a link of several units (c_checker_units.c), which binds its
+ // every program symbol as an executable's does: neither leaves a function without code (#2541 step 2's dead functions).
+@@ -5201,6 +5271,10 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
+     run.window_tokens = lanes != NULL && !tier1 && !lanes->helper_reporting && !lanes->assembly ? lanes->window_tokens : 0;
+     run.poison_windows = lanes != NULL && lanes->poison_windows;
+     run.squeeze_window = lanes != NULL ? lanes->squeeze_window : 0;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    run.measure_kinds_path = tier1 ? getenv("BUSTER_TIER1_KINDS") : NULL;
++    run.measure_kinds_path = run.measure_kinds_path != NULL && run.measure_kinds_path[0] != 0 ? run.measure_kinds_path : NULL;
++#endif
+     if (run.tier1_outcomes != 0)
+     {
+         // A body a failure before it left unreached has no outcome, never success.
+@@ -7428,6 +7502,12 @@ static bool check_program_emit_timed(CheckProgramCode* result, const CheckProgra
+             lanes->tier1_report.store_motion[k] += compiled ? counts->store_motion[k] : 0;
+         }
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (valid && run.measure_kinds_path != NULL)
++    {
++        valid = check_program_emit_measure_kinds(&run, result, count);
++    }
++#endif
+     if (!valid)
+     {
+         const CheckProgramStatus status = result->status == CHECK_PROGRAM_OK ? CHECK_PROGRAM_RESOURCE : result->status;
+diff --git a/src/buster/compiler/c_check_tier1.c b/src/buster/compiler/c_check_tier1.c
+index 44ae60ee..220af5fb 100644
+--- a/src/buster/compiler/c_check_tier1.c
++++ b/src/buster/compiler/c_check_tier1.c
+@@ -1202,8 +1202,14 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             .dominators = &analysis.dominators,
+             .certify = certify,
+             .sources = sources,
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            .measure_kinds = lane->measure_kinds,
++#endif
+         };
+         uint32_t node = BUSTER_IR_NONE;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        tier1_measure_body = lane->emitting_body;
++#endif
+         Tier1EmitError error = tier1_emit_function_cfg(&plan, &analysis.cfg, &options, lane->allowed, &lane->steps[1], scratch, &emitted, &node);
+         bool forced_nested = false;
+         if (error == TIER1_EMIT_OK && fault != NULL && fault->stage == CHECK_TIER1_EMISSION && fault->cause != CHECK_TIER1_CAUSE_EMISSION)
+@@ -1231,6 +1237,15 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+     const uint64_t mark = output->length;
+     const Tier1SelectCode* selected = &emitted.code;
+     X86Instruction* records = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, X86Instruction, (uint64_t)selected->count + 1) : 0;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    uint8_t* measure_kinds = stage == CHECK_TIER1_COMPILED && lane->measure_kinds ? BUSTER_ARENA_PUSH_ARRAY(output, uint8_t, (uint64_t)selected->count + 1) : NULL;
++    if (stage == CHECK_TIER1_COMPILED && lane->measure_kinds && (measure_kinds == NULL || emitted.measure_kinds == NULL))
++    {
++        arena_pop_to(output, mark);
++        outcome = check_tier1_failure(CHECK_TIER1_PUBLICATION, CHECK_TIER1_CAUSE_ARENA, BUSTER_CHECK_TIER1_ARENA_OUTPUT, BUSTER_IR_NONE, 0);
++        stage = outcome.stage;
++    }
++#endif
+     uint32_t* branches = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)selected->branch_count + 1) : 0;
+     uint32_t* targets = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, uint32_t, (uint64_t)selected->branch_count + 1) : 0;
+     LinkReference* references = stage == CHECK_TIER1_COMPILED ? BUSTER_ARENA_PUSH_ARRAY(output, LinkReference, (uint64_t)emitted.reference_count + 1) : 0;
+@@ -1275,6 +1290,12 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+         if (selected->count != 0)
+         {
+             memcpy(records, selected->records, (uint64_t)selected->count * sizeof(X86Instruction));
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            if (measure_kinds != NULL)
++            {
++                memcpy(measure_kinds, emitted.measure_kinds, selected->count);
++            }
++#endif
+         }
+         if (selected->branch_count != 0)
+         {
+@@ -1301,6 +1322,9 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+         }
+         *counts = (CheckTier1Counts){
+             .records = selected->count,
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            .measure_kinds = measure_kinds,
++#endif
+             .spill_stores = emitted.spill_stores,
+             .spill_loads = emitted.spill_loads,
+             .call_stores = emitted.call_stores,
+@@ -1351,6 +1375,9 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+             const uint32_t anchors[2] = { emitted.body_record, epilogue };
+             const CheckTier1ScheduleCode schedule = {
+                 .records = records,
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                .measure_kinds = measure_kinds,
++#endif
+                 .count = selected->count,
+                 .branches = branches,
+                 .targets = targets,
+diff --git a/src/buster/compiler/c_check_tier1_schedule.c b/src/buster/compiler/c_check_tier1_schedule.c
+index dbc31f02..aece6e3a 100644
+--- a/src/buster/compiler/c_check_tier1_schedule.c
++++ b/src/buster/compiler/c_check_tier1_schedule.c
+@@ -20,6 +20,9 @@ typedef struct CheckTier1ScheduleCode CheckTier1ScheduleCode;
+ struct CheckTier1ScheduleCode
+ {
+     X86Instruction* records;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    uint8_t* measure_kinds;
++#endif
+     uint32_t count;
+     const uint32_t* branches;
+     const uint32_t* targets;
+@@ -72,6 +75,9 @@ static CheckTier1ScheduleResult check_tier1_schedule_code(Arena* scratch, const
+     Tier1ScheduleGraph* graph = arena_push(scratch, sizeof(Tier1ScheduleGraph), 64);
+     uint16_t* order = BUSTER_ARENA_PUSH_ARRAY(scratch, uint16_t, BUSTER_TIER1_SCHEDULE_MAX_RECORDS);
+     X86Instruction* block = BUSTER_ARENA_PUSH_ARRAY(scratch, X86Instruction, BUSTER_TIER1_SCHEDULE_MAX_RECORDS);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    uint8_t kind_block[BUSTER_TIER1_SCHEDULE_MAX_RECORDS];
++#endif
+     result.ready = cuts != 0 && graph != 0 && order != 0 && block != 0 && (code->reference_count == 0 || places != 0);
+     if (result.ready)
+     {
+@@ -133,6 +139,12 @@ static CheckTier1ScheduleResult check_tier1_schedule_code(Arena* scratch, const
+                 {
+                     result.moved += stats.moved;
+                     memcpy(block, input.instructions, input.count * sizeof(X86Instruction));
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                    if (code->measure_kinds != NULL)
++                    {
++                        memcpy(kind_block, code->measure_kinds + start, input.count);
++                    }
++#endif
+                     for (uint32_t position = 0; position < input.count; position += 1)
+                     {
+                         code->records[start + position] = block[order[position]];
+@@ -140,6 +152,12 @@ static CheckTier1ScheduleResult check_tier1_schedule_code(Arena* scratch, const
+                         {
+                             code->record_order[start + position] = start + order[position];
+                         }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                        if (code->measure_kinds != NULL)
++                        {
++                            code->measure_kinds[start + position] = kind_block[order[position]];
++                        }
++#endif
+                         if (places != 0)
+                         {
+                             places[start + order[position]] = start + position;
+diff --git a/src/buster/compiler/ir_optimize_test.c b/src/buster/compiler/ir_optimize_test.c
+index f3077767..5b96fe11 100644
+--- a/src/buster/compiler/ir_optimize_test.c
++++ b/src/buster/compiler/ir_optimize_test.c
+@@ -43,10 +43,10 @@ struct IrOptimizeTest
+ #define BUSTER_IR_OPTIMIZE_TEST_DIGEST_BASIS UINT64_C(0xcbf29ce484222325)
+ #define BUSTER_IR_OPTIMIZE_TEST_IF_CONVERT_DIGEST UINT64_C(0x75253a506ea076dd)
+ #define BUSTER_IR_OPTIMIZE_TEST_THREAD_DIGEST UINT64_C(0x3eb6c488a41e3c42)
+-#define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0x9f4d956b5e0b38fc)
++#define BUSTER_IR_OPTIMIZE_TEST_SINK_DIGEST UINT64_C(0xa57922c287908776)
+ #define BUSTER_IR_OPTIMIZE_TEST_UNROLL_DIGEST UINT64_C(0x2973ec359d5b4b06)
+ #define BUSTER_IR_OPTIMIZE_TEST_SEED UINT64_C(139)
+-#define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x5d860cd5f67a13ce)
++#define BUSTER_IR_OPTIMIZE_TEST_MEMORY_DIGEST UINT64_C(0x74c13bdafd078a9f)
+ #define BUSTER_IR_OPTIMIZE_TEST_LICM_DIGEST UINT64_C(0x05d94a1d9d454a10)
+ #define BUSTER_IR_OPTIMIZE_TEST_GVN_DIGEST UINT64_C(0x1a6c715c7d33b026)
+ #define BUSTER_IR_OPTIMIZE_TEST_OPTIMIZE_DIGEST UINT64_C(0x292b130a5600b0e5)
+diff --git a/src/buster/compiler/tier1_cfg.c b/src/buster/compiler/tier1_cfg.c
+index 97bc23f2..aafc8719 100644
+--- a/src/buster/compiler/tier1_cfg.c
++++ b/src/buster/compiler/tier1_cfg.c
+@@ -1371,7 +1371,7 @@ static void tier1_cfg_operand_targets(const Tier1CfgInput* input, const uint32_t
+ // increments took whatever register was free, `i`'s, and every dispatch swapped `pc` and `i` through the scratch
+ // register, 126.6 M moves over the five scripts. Tied, each increment adds in place, in the register the dispatch takes
+ // `pc` in.
+-static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets, Tier1CfgPieces* pieces)
++static void tier1_cfg_ties(const Tier1CfgInput* input, const uint8_t* phis, const uint32_t* offsets, Tier1CfgPieces* pieces)
+ {
+     for (uint32_t v = 0; input->ties != 0 && v < input->value_count; v += 1)
+     {
+@@ -1379,6 +1379,22 @@ static void tier1_cfg_ties(const Tier1CfgInput* input, const uint32_t* offsets,
+         const uint32_t own = input->ties[2 * (uint64_t)v] != BUSTER_TIER1_CFG_NONE && definition != 0 ? tier1_cfg_piece_at(pieces, offsets[v], offsets[v + 1], definition) : BUSTER_TIER1_CFG_NONE;
+         const uint32_t hinted = own != BUSTER_TIER1_CFG_NONE ? pieces->hints[own] : BUSTER_TIER1_CFG_NONE;
+         const bool placed = hinted != BUSTER_TIER1_CFG_NONE && offsets[hinted] != offsets[hinted + 1] && pieces->starts[offsets[hinted]] < definition;
++        // A placed hint goes back to the tied operand where it dies here and nothing hints its definition (#2553): the
++        // operand is defined in the register the result wants, and the result adds in place.
++        const uint32_t source = placed && phis[hinted] != 0 && getenv("XNOTIE") == 0 ? input->ties[2 * (uint64_t)v] : BUSTER_TIER1_CFG_NONE;
++        const uint32_t dying = source != BUSTER_TIER1_CFG_NONE && source != v ? tier1_cfg_piece_at(pieces, offsets[source], offsets[source + 1], definition - 1) : BUSTER_TIER1_CFG_NONE;
++        const uint32_t defining = dying != BUSTER_TIER1_CFG_NONE && pieces->ends[dying] == definition && (getenv("XNOBEFORE") != 0 || input->definitions[source] < definition) ? tier1_cfg_piece_at(pieces, offsets[source], offsets[source + 1], input->definitions[source]) : BUSTER_TIER1_CFG_NONE;
++        const bool apart = defining != BUSTER_TIER1_CFG_NONE && (getenv("XNOAPART") != 0 || tier1_cfg_piece_at(pieces, offsets[hinted], offsets[hinted + 1], input->definitions[source]) == BUSTER_TIER1_CFG_NONE);
++        if (apart && pieces->starts[defining] == input->definitions[source] && pieces->hints[defining] == BUSTER_TIER1_CFG_NONE &&
++            pieces->hint_intervals[defining] == BUSTER_TIER1_CFG_NONE && pieces->classes[defining] == pieces->classes[own] && pieces->starts[offsets[hinted]] < pieces->starts[defining])
++        {
++            pieces->hints[defining] = hinted;
++            pieces->hint_intervals[defining] = offsets[hinted];
++            if (getenv("XDBG") != 0)
++            {
++                fprintf(stderr, "TIE v%u src=v%u def=%u [%u,%u) phi=v%u first=[%u,%u) w=%u\n", v, source, input->definitions[source], pieces->starts[defining], pieces->ends[defining], hinted, pieces->starts[offsets[hinted]], pieces->ends[offsets[hinted]], definition);
++            }
++        }
+         bool open = own != BUSTER_TIER1_CFG_NONE && pieces->starts[own] == definition && !placed && pieces->hint_intervals[own] == BUSTER_TIER1_CFG_NONE;
+         for (uint32_t k = 0; open && k < 2; k += 1)
+         {
+@@ -3231,7 +3247,7 @@ static Tier1CfgError tier1_cfg_prepare_path(const Tier1CfgInput* input, Arena* o
+                 }
+                 tier1_cfg_phi_exits(input, chosen, ups, firsts, dispatchers, candidate.value_interval_offsets, &pieces);
+                 tier1_cfg_operand_targets(input, phi_hints, ups, phis, candidate.value_interval_offsets, &pieces);
+-                tier1_cfg_ties(input, candidate.value_interval_offsets, &pieces);
++                tier1_cfg_ties(input, phis, candidate.value_interval_offsets, &pieces);
+                 tier1_cfg_body_hints(input, candidate.value_interval_offsets, &pieces);
+                 argument_hints = register_hints;
+                 candidate.block_starts = input->block_starts;
+diff --git a/src/buster/compiler/tier1_cfg_test.c b/src/buster/compiler/tier1_cfg_test.c
+index 50ae18ae..4ff91fe5 100644
+--- a/src/buster/compiler/tier1_cfg_test.c
++++ b/src/buster/compiler/tier1_cfg_test.c
+@@ -4335,6 +4335,102 @@ static void tier1_cfg_test_phi_ties(Tier1CfgTestTally* tally, Arena* output, Are
+     arena_pop_to(output, saved);
+ }
+ 
++// A tied operand defined where nothing hints it takes its result's phi's register (#2553), as Lua's `startfunc` loads pc
++// from the call's frame, and its first fetch's pc + 4, sunk past the load of i, adds in place. Block 0 defines z, bound to
++// r0, so that the scan allocates, and jumps to block 2, laid out after the loop's block 1, which it enters. Block 1 has
++// phis pb (r0 alone) and p (r1 alone), of their own values along its back edge and of block 2's b and q, reads both and
++// leaves to block 3, which reads them. Block 2 defines s, which nothing hints, then b, then q, a two-address result tied to
++// s, whose last use is there. s takes p's register, b pb's and q s's, so that block 2's edge moves nothing. Without
++// `tied`, s takes the free r0 first, and the edge moves (the fixture's control).
++static void tier1_cfg_test_tie_sources(Tier1CfgTestTally* tally, Arena* output, Arena* scratch, bool tied)
++{
++    static Tier1CfgTestBuilder builder;
++    memset(&builder, 0, sizeof(builder));
++    builder.block_count = 4;
++    builder.instructions[0] = 1;
++    builder.instructions[1] = 1;
++    builder.instructions[2] = 3;
++    builder.instructions[3] = 1;
++    builder.registers[BUSTER_TIER1_ALLOCATE_GPR] = 0x003f;
++    builder.scratch[BUSTER_TIER1_ALLOCATE_GPR] = 11;
++    tier1_cfg_test_edge(&builder, 0, 2);
++    tier1_cfg_test_edge(&builder, 1, 1);
++    tier1_cfg_test_edge(&builder, 1, 3);
++    tier1_cfg_test_edge(&builder, 2, 1);
++    const uint32_t all = builder.registers[BUSTER_TIER1_ALLOCATE_GPR];
++    const uint32_t z = tier1_cfg_test_value(&builder, 0, 0, BUSTER_TIER1_ALLOCATE_GPR, 1u << 0);
++    const uint32_t s = tier1_cfg_test_value(&builder, 2, 0, BUSTER_TIER1_ALLOCATE_GPR, all);
++    const uint32_t b = tier1_cfg_test_value(&builder, 2, 1, BUSTER_TIER1_ALLOCATE_GPR, all);
++    const uint32_t q = tier1_cfg_test_value(&builder, 2, 2, BUSTER_TIER1_ALLOCATE_GPR, all);
++    tier1_cfg_test_definition_use(&builder, z);
++    tier1_cfg_test_definition_use(&builder, s);
++    tier1_cfg_test_use(&builder, s, 2, 2, true);
++    tier1_cfg_test_definition_use(&builder, b);
++    tier1_cfg_test_definition_use(&builder, q);
++    // Phi operands by block 1's predecessors in edge order: block 1 itself, then block 2.
++    const uint32_t pb = builder.value_count;
++    const uint32_t pb_operands[] = {
++        pb,
++        b,
++    };
++    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, pb_operands);
++    builder.allowed[pb] = 1u << 0;
++    const uint32_t p = builder.value_count;
++    const uint32_t p_operands[] = {
++        p,
++        q,
++    };
++    tier1_cfg_test_phi(&builder, 1, BUSTER_TIER1_ALLOCATE_GPR, p_operands);
++    builder.allowed[p] = 1u << 1;
++    tier1_cfg_test_use(&builder, pb, 1, 0, true);
++    tier1_cfg_test_use(&builder, p, 1, 0, true);
++    tier1_cfg_test_use(&builder, pb, 3, 0, true);
++    tier1_cfg_test_use(&builder, p, 3, 0, true);
++    const uint64_t saved = output->length;
++    Tier1CfgInput input = { 0 };
++    bool built = tier1_cfg_test_build(&builder, output, &input);
++    uint32_t* ties = built && tied ? arena_push_array(output, 2 * (uint64_t)input.value_count + 1, sizeof(uint32_t), _Alignof(uint32_t)) : 0;
++    built = built && (!tied || ties != 0);
++    for (uint32_t k = 0; ties != 0 && k < 2 * input.value_count; k += 1)
++    {
++        ties[k] = k == 2 * q ? s : BUSTER_TIER1_CFG_NONE;
++    }
++    input.ties = ties;
++    tier1_cfg_test_expect(tally, built, "tie sources: built");
++    if (built)
++    {
++        const uint64_t mark = output->length;
++        Tier1CfgAllocation result = { 0 };
++        const Tier1CfgError error = tier1_cfg_allocate(&input, output, scratch, &result);
++        Tier1CfgCheck check;
++        const bool allocated = error == TIER1_CFG_OK && tier1_cfg_verify(&input, &result, scratch, &check);
++        tier1_cfg_test_expect(tally, allocated, "tie sources: allocated");
++        uint32_t locations[3] = { 0 };
++        uint8_t kinds[3] = { 0 };
++        const bool found = allocated && tier1_cfg_location(&result, s, input.definitions[s], &locations[0], &kinds[0]) &&
++                           tier1_cfg_location(&result, b, input.definitions[b], &locations[1], &kinds[1]) &&
++                           tier1_cfg_location(&result, q, input.definitions[q], &locations[2], &kinds[2]);
++        const bool registers = found && kinds[0] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[1] == BUSTER_TIER1_ALLOCATE_REGISTER && kinds[2] == BUSTER_TIER1_ALLOCATE_REGISTER;
++        uint32_t moves = 0;
++        for (uint32_t e = input.successor_offsets[2]; allocated && e < input.successor_offsets[3]; e += 1)
++        {
++            moves += result.edge_move_offsets[e + 1] - result.edge_move_offsets[e];
++        }
++        if (tied)
++        {
++            tier1_cfg_test_expect(tally, registers && locations[0] == 1 && locations[1] == 0 && locations[2] == 1, "tie sources: s takes its result's phi's register, b its own phi's");
++            tier1_cfg_test_expect(tally, allocated && moves == 0, "tie sources: block 2's edge moves nothing");
++        }
++        else
++        {
++            tier1_cfg_test_expect(tally, registers && locations[0] == 0 && moves != 0, "tie sources, untied: s takes the free r0 and the edge moves");
++        }
++        arena_pop_to(output, mark);
++        tier1_cfg_test_case(tally, &input, output, scratch, tied ? "tie sources" : "tie sources, untied", true, 0, 0, true);
++    }
++    arena_pop_to(output, saved);
++}
++
+ static void tier1_cfg_test_fixtures(Tier1CfgTestTally* tally, Arena* output, Arena* scratch)
+ {
+     static Tier1CfgTestBuilder builders[11];
+@@ -4811,6 +4907,8 @@ static __attribute__((unused)) int run_tier1_cfg_tests(int argc, char** argv)
+             tier1_cfg_test_argument_exclusions(&tally, &output, &scratch, true);
+             tier1_cfg_test_phi_ties(&tally, &output, &scratch, false);
+             tier1_cfg_test_phi_ties(&tally, &output, &scratch, true);
++            tier1_cfg_test_tie_sources(&tally, &output, &scratch, false);
++            tier1_cfg_test_tie_sources(&tally, &output, &scratch, true);
+             tier1_cfg_test_phi_storage(&tally, &output, &scratch);
+             tier1_cfg_test_nonlocal_storage(&tally, &output, &scratch);
+             tier1_cfg_test_scoped_loops(&tally, &output, &scratch);
+diff --git a/src/buster/compiler/tier1_emit.c b/src/buster/compiler/tier1_emit.c
+index f7cc81cd..8db77748 100644
+--- a/src/buster/compiler/tier1_emit.c
++++ b/src/buster/compiler/tier1_emit.c
+@@ -135,6 +135,10 @@ struct Tier1EmitOptions
+     // TIER1_EMIT_CERTIFICATE, the diagnostic's error its Tier1CertEmittedReason plus BUSTER_TIER1_EMIT_CODE_CERTIFICATE.
+     // The C driver's --verify sets it.
+     bool certify;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    // Private #1189 origin sidecar, opt-in at build time and by BUSTER_TIER1_KINDS at run time.
++    bool measure_kinds;
++#endif
+     Tier1EmitDiagnostic* diagnostic;
+ };
+ 
+@@ -398,6 +402,10 @@ struct Tier1EmitResult
+     // (UINT32_MAX for an edge without a stub) support the CFG certificate, also used to prove debug definitions.
+     uint32_t* origins;
+     uint32_t* origin_values;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    bool measure_kinds_enabled;
++    uint8_t* measure_kinds;
++#endif
+     uint32_t* block_records;
+     uint32_t* stub_records;
+     // Under certify, block_count contiguous rows of 16 general-register call-save owners (node ids), BUSTER_IR_NONE
+@@ -812,11 +820,31 @@ static bool tier1_emit_append(Tier1EmitBuffer* buffer, X86Instruction instructio
+     const bool room = buffer->count < buffer->capacity;
+     if (room)
+     {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        if (buffer->measure_kinds != NULL)
++        {
++            buffer->measure_kinds[buffer->count] = buffer->measure_kind;
++        }
++#endif
+         buffer->records[buffer->count++] = instruction;
+     }
+     return room;
+ }
+ 
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++// Adapted from the #1189 experiment at buster-performance ab460a6; no thread-local or fixed-size tag storage.
++static bool tier1_emit_append_kind(Tier1EmitBuffer* buffer, X86Instruction instruction, uint8_t kind)
++{
++    const uint8_t saved = buffer->measure_kind;
++    buffer->measure_kind = kind;
++    const bool room = tier1_emit_append(buffer, instruction);
++    buffer->measure_kind = saved;
++    return room;
++}
++#else
++#define tier1_emit_append_kind(buffer, instruction, kind) tier1_emit_append(buffer, instruction)
++#endif
++
+ // The flags live between two nodes' records, where fragment transitions and edge moves run: none. Selection keeps each
+ // flag's producer and its readers in one node's records (a compare and its setcc, conditional jump or cmov), as its
+ // constants' immediate requests already assume (tier1_select_request's live_flags 0), so that a recomputed zero is a
+@@ -843,7 +871,7 @@ static Tier1EmitError tier1_emit_copy(Tier1EmitResult* result, const Tier1Remate
+             .addend = copy.addend,
+         };
+     }
+-    error = error != TIER1_EMIT_OK || tier1_emit_append(buffer, copy.instruction) ? error : TIER1_EMIT_MEMORY;
++    error = error != TIER1_EMIT_OK || tier1_emit_append_kind(buffer, copy.instruction, 'r') ? error : TIER1_EMIT_MEMORY;
+     result->rematerializations += error == TIER1_EMIT_OK;
+     return error;
+ }
+@@ -904,7 +932,7 @@ static Tier1EmitError tier1_emit_phase(const Tier1EmitPrepared* prepared, const
+             {
+                 error = TIER1_EMIT_ALLOCATION;
+             }
+-            else if (!current && !tier1_emit_append(buffer, tier1_emit_spill(prepared, allocation, frame, value, allocation->registers[f - 1], false)))
++            else if (!current && !tier1_emit_append_kind(buffer, tier1_emit_spill(prepared, allocation, frame, value, allocation->registers[f - 1], false), 'S'))
+             {
+                 error = TIER1_EMIT_MEMORY;
+             }
+@@ -943,7 +971,7 @@ static Tier1EmitError tier1_emit_phase(const Tier1EmitPrepared* prepared, const
+         {
+             const bool reload = previous == BUSTER_TIER1_ALLOCATE_SPILL && allocation->spill_ids[value] < frame->count;
+             error = reload ? error : TIER1_EMIT_ALLOCATION;
+-            if (error == TIER1_EMIT_OK && !tier1_emit_append(buffer, tier1_emit_spill(prepared, allocation, frame, value, reg, true)))
++            if (error == TIER1_EMIT_OK && !tier1_emit_append_kind(buffer, tier1_emit_spill(prepared, allocation, frame, value, reg, true), 'L'))
+             {
+                 error = TIER1_EMIT_MEMORY;
+             }
+@@ -998,7 +1026,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_fixed(Tier1EmitResult
+     bool appended = rows && count != 0;
+     for (uint32_t reg = 0; appended && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
+     {
+-        appended = ((saved >> reg) & 1) == 0 || tier1_emit_append(buffer, tier1_emit_call_save(emitted, reg, false));
++        appended = ((saved >> reg) & 1) == 0 || tier1_emit_append_kind(buffer, tier1_emit_call_save(emitted, reg, false), 'C');
+         emitted->call_stores += (saved >> reg) & 1;
+     }
+     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, buffer->origin_base + 2 * node + 1), BUSTER_IR_NONE);
+@@ -1009,7 +1037,7 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_fixed(Tier1EmitResult
+     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_NODE, node), BUSTER_IR_NONE);
+     for (uint32_t reg = 0; appended && reg < BUSTER_TIER1_EMIT_GENERAL_REGISTERS; reg += 1)
+     {
+-        appended = ((saved >> reg) & 1) == 0 || tier1_emit_append(buffer, tier1_emit_call_save(emitted, reg, true));
++        appended = ((saved >> reg) & 1) == 0 || tier1_emit_append_kind(buffer, tier1_emit_call_save(emitted, reg, true), 'R');
+         emitted->call_loads += (saved >> reg) & 1;
+     }
+     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, buffer->origin_base + 2 * node + 1), BUSTER_IR_NONE);
+@@ -1085,7 +1113,7 @@ static Tier1EmitError tier1_emit_repay(Tier1EmitResult* result, Tier1EmitSaves*
+     bool appended = true;
+     for (uint32_t left = repaid; appended && left != 0; left &= left - 1)
+     {
+-        appended = tier1_emit_append(buffer, tier1_emit_call_save(result, (uint32_t)__builtin_ctz(left), true));
++        appended = tier1_emit_append_kind(buffer, tier1_emit_call_save(result, (uint32_t)__builtin_ctz(left), true), 'R');
+     }
+     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, use), BUSTER_IR_NONE);
+     result->call_loads += (uint32_t)__builtin_popcount(repaid);
+@@ -1370,6 +1398,10 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
+ {
+     const IrFunction* function = plan->function;
+     const IrCall* call = &function->calls[function->b[node]];
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    const uint8_t saved_kind = buffer->measure_kind;
++    buffer->measure_kind = 'a';
++#endif
+     const uint64_t scratch_mark = scratch->length;
+     const uint32_t result_type = function->type[node];
+     // A long double's (#141) comes in st0, which the CFG consumer's `into` object takes.
+@@ -1499,7 +1531,7 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
+     {
+         if (((saved & ~kept) >> reg) & 1)
+         {
+-            if (!tier1_emit_append(buffer, tier1_emit_call_save(result, reg, false)))
++            if (!tier1_emit_append_kind(buffer, tier1_emit_call_save(result, reg, false), 'C'))
+             {
+                 error = TIER1_EMIT_MEMORY;
+             }
+@@ -1676,6 +1708,9 @@ static Tier1EmitError tier1_emit_call(const Tier1SelectPlan* plan, uint32_t node
+     }
+     tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_NODE, node), BUSTER_IR_NONE);
+     arena_pop_to(scratch, scratch_mark);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    buffer->measure_kind = saved_kind;
++#endif
+     return error;
+ }
+ 
+@@ -1714,6 +1749,11 @@ static Tier1EmitError tier1_emit_records(const Tier1SelectPlan* plan, const uint
+         bool ok = true;
+         code->records = ir_allocate(output, capacity, sizeof(X86Instruction), &ok);
+         code->cost_ids = ir_allocate(output, capacity, 1, &ok);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        result->measure_kinds = ok && result->measure_kinds_enabled ? ir_allocate(output, capacity + 1, 1, &ok) : NULL;
++        buffer.measure_kinds = result->measure_kinds;
++        buffer.measure_kind = 'n';
++#endif
+         code->node_first = ir_allocate(output, (uint64_t)count + 1, 4, &ok);
+         code->branches = ir_allocate(output, branch_capacity, 4, &ok);
+         code->targets = ir_allocate(output, branch_capacity, 4, &ok);
+@@ -2058,6 +2098,9 @@ static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, cons
+     const uint64_t output_mark = arguments ? output->length : 0;
+     const uint64_t scratch_mark = arguments ? scratch->length : 0;
+     Tier1EmitResult emitted = { .zero_upper = zero_upper };
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    emitted.measure_kinds_enabled = options != NULL && options->measure_kinds;
++#endif
+     if (options != NULL && options->diagnostic != NULL)
+     {
+         *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
+@@ -2110,6 +2153,9 @@ static Tier1EmitError tier1_emit_function_pass(const Tier1SelectPlan* plan, cons
+         arena_pop_to(output, output_mark);
+         arena_pop_to(scratch, scratch_mark);
+         emitted = (Tier1EmitResult){ .zero_upper = zero_upper };
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        emitted.measure_kinds_enabled = options->measure_kinds;
++#endif
+         if (options->diagnostic != NULL)
+         {
+             *options->diagnostic = (Tier1EmitDiagnostic){ 0 };
+diff --git a/src/buster/compiler/tier1_emit_cfg.c b/src/buster/compiler/tier1_emit_cfg.c
+index bed508b4..4ae9b20a 100644
+--- a/src/buster/compiler/tier1_emit_cfg.c
++++ b/src/buster/compiler/tier1_emit_cfg.c
+@@ -67,6 +67,11 @@
+ 
+ // Whether the function is a straight-line chain without phis, the straight-line consumer's: every block but the last
+ // jumps to the next, and the last returns, traps or is an empty self-loop.
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++// #2553's diagnosis: the last CFG function's preference outcome (bit 0 moved values, bit 1 taken, the second error << 4).
++static _Thread_local uint32_t tier1_measure_preference;
++static _Thread_local uint32_t tier1_measure_body;
++#endif
+ static bool tier1_emit_cfg_chain(const Tier1SelectPlan* plan)
+ {
+     const IrFunction* function = plan->function;
+@@ -389,6 +394,9 @@ static uint32_t tier1_emit_cfg_call_area(const Tier1EmitResult* emitted, uint32_
+ // indirect callee still in their allocated registers. Dynamic frames keep the CFA in rbp throughout it.
+ static Tier1EmitError tier1_emit_cfg_adjust(uint32_t area, bool release, bool probe, Tier1EmitBuffer* buffer)
+ {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    const uint32_t measure_first = buffer->count;
++#endif
+     const uint16_t form = area <= 127 ? (release ? X86_FORM_ADD_RM64_IMM8 : X86_FORM_SUB_RM64_IMM8) : (release ? X86_FORM_ADD_RM64_IMM32 : X86_FORM_SUB_RM64_IMM32);
+     const X86Instruction record = { .form = form, .rm = X86_REGISTER_RSP, .immediate = (int32_t)area };
+     const X86Instruction touch = { .form = X86_FORM_OR_RM8_IMM8, .rm = X86_REGISTER_RSP, .mode = BUSTER_X86_MEMORY_BASE };
+@@ -410,6 +418,12 @@ static Tier1EmitError tier1_emit_cfg_adjust(uint32_t area, bool release, bool pr
+         error = area == 0 || tier1_emit_append(buffer, record) ? error : TIER1_EMIT_MEMORY;
+         error = error != TIER1_EMIT_OK || !probed || tier1_emit_append(buffer, touch) ? error : TIER1_EMIT_MEMORY;
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (buffer->measure_kinds != NULL)
++    {
++        memset(buffer->measure_kinds + measure_first, 'a', buffer->count - measure_first);
++    }
++#endif
+     return error;
+ }
+ 
+@@ -1715,7 +1729,7 @@ static Tier1EmitError tier1_emit_cfg_stack_argument(Tier1EmitResult* emitted, ui
+     {
+         const uint32_t width = emitted->prepared.sizes[value];
+         const X86Instruction load = { .displacement = offset, .reg = source, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = width == 8 ? X86_FORM_MOV_R64_RM64 : X86_FORM_MOV_R32_RM32 };
+-        error = tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
++        error = tier1_emit_append_kind(buffer, load, 'L') ? error : TIER1_EMIT_MEMORY;
+         emitted->spill_loads += 1;
+     }
+     else if (error == TIER1_EMIT_OK && kind == BUSTER_TIER1_ALLOCATE_REMATERIALIZE)
+@@ -1751,7 +1765,7 @@ static Tier1EmitError tier1_emit_cfg_aggregate_address(Tier1EmitResult* emitted,
+     if (error == TIER1_EMIT_OK && !*registered && kind == BUSTER_TIER1_ALLOCATE_SPILL && tier1_emit_cfg_slot(emitted, location, &offset))
+     {
+         const X86Instruction load = { .displacement = offset, .reg = BUSTER_TIER1_SELECT_SCRATCH, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = X86_FORM_MOV_R64_RM64 };
+-        error = tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
++        error = tier1_emit_append_kind(buffer, load, 'L') ? error : TIER1_EMIT_MEMORY;
+         emitted->spill_loads += 1;
+     }
+     else if (error == TIER1_EMIT_OK && !*registered && kind == BUSTER_TIER1_ALLOCATE_REMATERIALIZE)
+@@ -1844,6 +1858,10 @@ static Tier1EmitError tier1_emit_cfg_fixed(const Tier1SelectPlan* plan, Tier1Emi
+ // register (#141): after the moves, which read the registers the loads may write.
+ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1EmitResult* emitted, Arena* scratch, Tier1EmitBuffer* buffer)
+ {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    const uint8_t saved_kind = buffer->measure_kind;
++    buffer->measure_kind = 'p';
++#endif
+     const IrFunction* function = plan->function;
+     const Tier1CfgInput* input = &emitted->cfg_input;
+     const Tier1Allocation* allocation = &emitted->cfg.allocation;
+@@ -1978,11 +1996,14 @@ static Tier1EmitError tier1_emit_cfg_entry(const Tier1SelectPlan* plan, Tier1Emi
+             const uint32_t width = emitted->prepared.sizes[node];
+             const X86Instruction store = { .displacement = slot, .reg = target, .rm = (uint8_t)emitted->frame.base_register, .mode = BUSTER_X86_MEMORY_BASE, .form = width == 8 ? X86_FORM_MOV_RM64_R64 : X86_FORM_MOV_RM32_R32 };
+             error = !in_vector && !in_register && !in_slot ? TIER1_EMIT_ALLOCATION : tier1_emit_append(buffer, load) ? error : TIER1_EMIT_MEMORY;
+-            error = error == TIER1_EMIT_OK && in_slot ? (tier1_emit_append(buffer, store) ? error : TIER1_EMIT_MEMORY) : error;
++            error = error == TIER1_EMIT_OK && in_slot ? (tier1_emit_append_kind(buffer, store, 'S') ? error : TIER1_EMIT_MEMORY) : error;
+             emitted->spill_stores += error == TIER1_EMIT_OK && in_slot;
+             tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_ENTRY, node), node);
+         }
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    buffer->measure_kind = saved_kind;
++#endif
+     return error;
+ }
+ 
+@@ -2005,6 +2026,34 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+         const uint32_t node = emitted->value_nodes[cfg->move_values[m]];
+         const uint32_t width = emitted->prepared.sizes[node];
+         X86Instruction records[2] = { { 0 }, { 0 } };
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        // #2553's split of the edge's records: a phi's operand ('e' moves, 'T' stores, 'U' reloads) or a value live
++        // into the successor ('h', 't', 'u'); a move through the scratch register, a cycle's, 'x'.
++        bool measure_phi = false;
++        {
++            const Tier1CfgInput* in = &emitted->cfg_input;
++            uint32_t p = 0;
++            while (p + 1 < in->block_count && in->successor_offsets[p + 1] <= edge)
++            {
++                p += 1;
++            }
++            const uint32_t t = in->successors[edge];
++            uint32_t j = 0;
++            while (in->predecessors[in->predecessor_offsets[t] + j] != p)
++            {
++                j += 1;
++            }
++            for (uint32_t k = in->phi_offsets[t]; k < in->phi_offsets[t + 1]; k += 1)
++            {
++                measure_phi = measure_phi || in->phi_operands[in->phi_operand_offsets[k] + j] == cfg->move_values[m];
++            }
++        }
++        const bool measure_conduit = from == BUSTER_TIER1_SELECT_SCRATCH || to == BUSTER_TIER1_SELECT_SCRATCH;
++        const uint8_t measure_move = measure_conduit ? 'x' : measure_phi ? 'e' : 'h';
++        const uint8_t measure_store = measure_phi ? 'T' : 't';
++        const uint8_t measure_load = measure_phi ? 'U' : 'u';
++        uint8_t record_kinds[2] = { measure_move, measure_move };
++#endif
+         uint32_t record_count = 0;
+         int32_t offset = 0;
+         // A mask (#179) between opmask registers (k0 the class's scratch among them) and slots, by kmov of its width:
+@@ -2026,11 +2075,17 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+         }
+         else if (vector && from_vector && tier1_emit_cfg_slot(emitted, to, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_store;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(from & 31), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->store };
+             emitted->spill_stores += 1;
+         }
+         else if (vector && to_vector && tier1_emit_cfg_slot(emitted, from, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_load;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(to & 31), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = floats->load };
+             emitted->spill_loads += 1;
+         }
+@@ -2044,11 +2099,17 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+         }
+         else if (mask && from_mask && tier1_emit_cfg_slot(emitted, to, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_store;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(from & 7), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = forms->store };
+             emitted->spill_stores += 1;
+         }
+         else if (mask && to_mask && tier1_emit_cfg_slot(emitted, from, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_load;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)(to & 7), .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = forms->load };
+             emitted->spill_loads += 1;
+         }
+@@ -2065,6 +2126,9 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+             emitted->edge_moves += error == TIER1_EMIT_OK;
+             if (to >= 16)
+             {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++                record_kinds[record_count] = measure_store;
++#endif
+                 records[record_count++] = (X86Instruction){ .displacement = offset, .reg = target, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = width == 8 ? X86_FORM_MOV_RM64_R64 : X86_FORM_MOV_RM32_R32 };
+             }
+         }
+@@ -2074,11 +2138,17 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+         }
+         else if (from < 16 && tier1_emit_cfg_slot(emitted, to, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_store;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)from, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = width == 8 ? X86_FORM_MOV_RM64_R64 : X86_FORM_MOV_RM32_R32 };
+             emitted->spill_stores += 1;
+         }
+         else if (to < 16 && tier1_emit_cfg_slot(emitted, from, &offset))
+         {
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            record_kinds[record_count] = measure_load;
++#endif
+             records[record_count++] = (X86Instruction){ .displacement = offset, .reg = (uint8_t)to, .rm = base, .mode = BUSTER_X86_MEMORY_BASE, .form = width == 8 ? X86_FORM_MOV_R64_RM64 : X86_FORM_MOV_R32_RM32 };
+             emitted->spill_loads += 1;
+         }
+@@ -2089,7 +2159,7 @@ static Tier1EmitError tier1_emit_cfg_moves(Tier1EmitResult* emitted, uint32_t ed
+         }
+         for (uint32_t r = 0; error == TIER1_EMIT_OK && r < record_count; r += 1)
+         {
+-            error = tier1_emit_append(buffer, records[r]) ? error : TIER1_EMIT_MEMORY;
++            error = tier1_emit_append_kind(buffer, records[r], record_kinds[r]) ? error : TIER1_EMIT_MEMORY;
+         }
+         emitted->edge_moves += error == TIER1_EMIT_OK ? record_count : 0;
+         tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_EDGE, edge), node);
+@@ -2161,7 +2231,7 @@ static bool tier1_emit_cfg_dead_definition(const Tier1EmitResult* emitted, uint3
+ // records are in: its branch slot and goal go in the pending columns.
+ static Tier1EmitError tier1_emit_cfg_jump(Tier1EmitBuffer* buffer, uint16_t form, uint32_t goal, uint32_t* pending_branches, uint32_t* pending_goals, uint32_t* pending, Tier1EmitResult* emitted)
+ {
+-    const bool room = buffer->branch_count < buffer->branch_capacity && tier1_emit_append(buffer, (X86Instruction){ .form = form });
++    const bool room = buffer->branch_count < buffer->branch_capacity && tier1_emit_append_kind(buffer, (X86Instruction){ .form = form }, 'j');
+     if (room)
+     {
+         buffer->branches[buffer->branch_count] = buffer->count - 1;
+@@ -3227,7 +3297,8 @@ static Tier1EmitError tier1_emit_cfg_row(const Tier1SelectPlan* plan, Tier1EmitR
+         {
+             tier1_emit_mark(buffer, tier1_origin(TIER1_ORIGIN_MOVE, use + 1), BUSTER_IR_NONE);
+         }
+-        error = tier1_emit_append(buffer, records[r]) ? error : TIER1_EMIT_MEMORY;
++        // Borrowed masks' saves are the first records, their restores the last, separate from the machine row.
++        error = tier1_emit_append_kind(buffer, records[r], r < (uint32_t)__builtin_popcount(borrowed) ? 'C' : r >= count - (uint32_t)__builtin_popcount(borrowed) ? 'R' : 'n') ? error : TIER1_EMIT_MEMORY;
+     }
+     tier1_emit_mark(buffer, tier1_origin(error == TIER1_EMIT_OK && count == row_first ? TIER1_ORIGIN_MOVE : TIER1_ORIGIN_NODE, error == TIER1_EMIT_OK && count == row_first ? use + 1 : node), BUSTER_IR_NONE);
+     emitted->machine_rows += error == TIER1_EMIT_OK ? 1 : 0;
+@@ -3291,7 +3362,7 @@ static Tier1EmitError tier1_emit_cfg_x87_phis(const IrFunction* function, Tier1E
+     }
+     for (uint32_t k = copies; error == TIER1_EMIT_OK && k-- > 0;)
+     {
+-        error = tier1_emit_append(buffer, tier1_emit_cfg_x87_memory(X86_FORM_FSTP_M80, base, destinations[k])) ? error : TIER1_EMIT_MEMORY;
++        error = tier1_emit_append_kind(buffer, tier1_emit_cfg_x87_memory(X86_FORM_FSTP_M80, base, destinations[k]), 'T') ? error : TIER1_EMIT_MEMORY;
+     }
+     return error;
+ }
+@@ -4121,6 +4192,11 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+     bool ok = error == TIER1_EMIT_OK;
+     code->records = ok ? ir_allocate(output, capacity, sizeof(X86Instruction), &ok) : 0;
+     code->cost_ids = ok ? ir_allocate(output, capacity, 1, &ok) : 0;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    emitted->measure_kinds = ok && emitted->measure_kinds_enabled ? ir_allocate(output, capacity + 1, 1, &ok) : NULL;
++    buffer.measure_kinds = emitted->measure_kinds;
++    buffer.measure_kind = 'n';
++#endif
+     code->node_first = ok ? ir_allocate(output, (uint64_t)count + 1, 4, &ok) : 0;
+     code->branches = ok ? ir_allocate(output, branch_capacity, 4, &ok) : 0;
+     code->targets = ok ? ir_allocate(output, branch_capacity, 4, &ok) : 0;
+@@ -4311,7 +4387,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+         {
+             const uint8_t reg = (uint8_t)tier1_select_parameter_registers[place.index];
+             const X86Instruction extend = { .form = signed_parameter ? X86_FORM_MOVSXD_R64_RM32 : narrow == 1 ? X86_FORM_MOVZX_R32_RM8 : X86_FORM_MOVZX_R32_RM16, .reg = reg, .rm = reg };
+-            error = tier1_emit_append(&buffer, extend) ? error : TIER1_EMIT_MEMORY;
++            error = tier1_emit_append_kind(&buffer, extend, 'p') ? error : TIER1_EMIT_MEMORY;
+             tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_ENTRY, node), node);
+         }
+     }
+@@ -4412,6 +4488,10 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+             const bool selected = !plan->covered[node] && op != IR_PHI && op != IR_ASM_RESULT && !tier1_select_entry_parameter(function, node);
+             // A row call (#141) is no call of a function's: its records are tier1_emit_cfg_row's.
+             const bool calls = tier1_select_function_call(function, node);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            // Current ABI setup includes stack and aggregate arguments outside tier1_emit_call itself.
++            buffer.measure_kind = calls ? 'a' : 'n';
++#endif
+             code->node_first[node] = buffer.count;
+             // The interval a definition starts, looked up once for its owed loads and its register below.
+             const uint32_t interval = v != BUSTER_TIER1_CFG_NONE && selected ? tier1_cfg_interval_at(cfg, v, use + 1) : BUSTER_TIER1_CFG_NONE;
+@@ -4588,7 +4668,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+                                 .form = emitted->prepared.vector_bytes != 0 ? (pass == 0 ? tier1_select_class_forms(emitted->prepared.vector_bytes, tier1_emit_encoding(&emitted->prepared))->store : tier1_select_class_forms(emitted->prepared.vector_bytes, tier1_emit_encoding(&emitted->prepared))->load) :
+                                         pass == 0 ? X86_FORM_MOVSD_XM64_X : X86_FORM_MOVSD_X_XM64,
+                             };
+-                            error = tier1_emit_append(&buffer, record) ? error : TIER1_EMIT_MEMORY;
++                            error = tier1_emit_append_kind(&buffer, record, pass == 0 ? 'C' : 'R') ? error : TIER1_EMIT_MEMORY;
+                             emitted->call_stores += pass == 0;
+                             emitted->call_loads += pass == 1;
+                             tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_MOVE, use + 1), BUSTER_IR_NONE);
+@@ -4610,7 +4690,7 @@ static Tier1EmitError tier1_emit_cfg_records(const Tier1SelectPlan* plan, const
+                                 .mode = BUSTER_X86_MEMORY_BASE,
+                                 .form = pass == 0 ? forms->store : forms->load,
+                             };
+-                            error = tier1_emit_append(&buffer, record) ? error : TIER1_EMIT_MEMORY;
++                            error = tier1_emit_append_kind(&buffer, record, pass == 0 ? 'C' : 'R') ? error : TIER1_EMIT_MEMORY;
+                             emitted->call_stores += pass == 0;
+                             emitted->call_loads += pass == 1;
+                             tier1_emit_mark(&buffer, tier1_origin(TIER1_ORIGIN_MOVE, use + 1), BUSTER_IR_NONE);
+@@ -5424,6 +5504,9 @@ static Tier1EmitError tier1_emit_cfg_one_call(const Tier1SelectPlan* plan, const
+         Tier1CfgError second = TIER1_CFG_OK;
+         bool taken = false;
+         allocated = tier1_cfg_order_run(input, moved != 0 ? &preference : 0, output, scratch, &order, cfg, &preferred, &second, &taken);
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++        tier1_measure_preference = (moved != 0 ? 1u : 0u) | (taken ? 2u : 0u) | ((uint32_t)second << 4);
++#endif
+         // The preferred problem only tries to keep values in callee-saved registers. A constraint or exhausted arena
+         // discards the preference and keeps the plain allocation; a corrupt input is the allocator's own failure to report.
+         if (allocated == TIER1_CFG_OK && tier1_emit_cfg_preference_fatal(second))
+@@ -5540,6 +5623,79 @@ static void tier1_emit_cfg_vector_constraints(const Tier1SelectPlan* plan, const
+         defined[value] &= allowed[value];
+     }
+ }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++// #2553's diagnosis: with BUSTER_TIER1_DUMP_BLOCKS=N, a function of N blocks or more prints its blocks, intervals and
++// edge moves to BUSTER_TIER1_DUMP_FILE.
++static void tier1_emit_cfg_dump(const Tier1SelectPlan* plan, const Tier1EmitResult* emitted)
++{
++    const char* setting = getenv("BUSTER_TIER1_DUMP_BLOCKS");
++    const Tier1CfgInput* in = &emitted->cfg_input;
++    const Tier1CfgAllocation* cfg = &emitted->cfg;
++    const char* path = getenv("BUSTER_TIER1_DUMP_FILE");
++    FILE* out = setting != NULL && path != NULL && in->block_count >= (uint32_t)atoi(setting) ? fopen(path, "a") : NULL;
++    if (out != NULL)
++    {
++        const IrFunction* function = plan->function;
++        fprintf(out, "DUMP function body=%u instructions=%u blocks=%u values=%u intervals=%u records=%u preference=%u\n", tier1_measure_body, function->instruction_count, in->block_count, in->value_count, cfg->intervals.count, emitted->code.count, tier1_measure_preference);
++        for (uint32_t b = 0; b < in->block_count; b += 1)
++        {
++            fprintf(out, "B %u [%u,%u) preds", b, in->block_starts[b], in->block_starts[b + 1]);
++            for (uint32_t p = in->predecessor_offsets[b]; p < in->predecessor_offsets[b + 1]; p += 1)
++            {
++                fprintf(out, " %u", in->predecessors[p]);
++            }
++            fprintf(out, " succs");
++            for (uint32_t e = in->successor_offsets[b]; e < in->successor_offsets[b + 1]; e += 1)
++            {
++                fprintf(out, " %u", in->successors[e]);
++            }
++            fprintf(out, " phis");
++            for (uint32_t k = in->phi_offsets[b]; k < in->phi_offsets[b + 1]; k += 1)
++            {
++                fprintf(out, " v%u(", in->phi_values[k]);
++                for (uint32_t o = in->phi_operand_offsets[k]; o < in->phi_operand_offsets[k + 1]; o += 1)
++                {
++                    fprintf(out, "%s%d", o == in->phi_operand_offsets[k] ? "" : ",", (int)in->phi_operands[o]);
++                }
++                fprintf(out, ")");
++            }
++            fprintf(out, "\n");
++        }
++        for (uint32_t v = 0; v < in->value_count; v += 1)
++        {
++            const uint32_t node = emitted->value_nodes[v];
++            fprintf(out, "V v%u node=%u op=%s class=%u def=%u allowed=%x uses=%u", v, node, ir_op_names[function->op[node]], in->classes[v], in->definitions[v], in->allowed_registers[v], in->use_offsets[v + 1] - in->use_offsets[v]);
++            for (uint32_t i = cfg->value_interval_offsets[v]; i < cfg->value_interval_offsets[v + 1]; i += 1)
++            {
++                fprintf(out, " I%u[%u,%u)", i, cfg->intervals.starts[i], cfg->intervals.ends[i]);
++                for (uint32_t f = cfg->allocation.fragment_offsets[i]; f < cfg->allocation.fragment_offsets[i + 1]; f += 1)
++                {
++                    const uint8_t kind = cfg->allocation.kinds[f];
++                    fprintf(out, "%s%u:%c%d", f == cfg->allocation.fragment_offsets[i] ? "{" : ",", cfg->allocation.starts[f], kind == BUSTER_TIER1_ALLOCATE_REGISTER ? 'r' : kind == BUSTER_TIER1_ALLOCATE_SPILL ? 's' : 'm', kind == BUSTER_TIER1_ALLOCATE_REGISTER ? (int)cfg->allocation.registers[f] : -1);
++                }
++                fprintf(out, "}");
++            }
++            fprintf(out, "\n");
++        }
++        for (uint32_t b = 0; b < in->block_count; b += 1)
++        {
++            for (uint32_t e = in->successor_offsets[b]; e < in->successor_offsets[b + 1]; e += 1)
++            {
++                if (cfg->edge_move_offsets[e] != cfg->edge_move_offsets[e + 1])
++                {
++                    fprintf(out, "E %u->%u place=%u", b, in->successors[e], cfg->edge_placements[e]);
++                    for (uint32_t m = cfg->edge_move_offsets[e]; m < cfg->edge_move_offsets[e + 1]; m += 1)
++                    {
++                        fprintf(out, " v%u:%d>%d", cfg->move_values[m], (int)cfg->move_sources[m], (int)cfg->move_destinations[m]);
++                    }
++                    fprintf(out, "\n");
++                }
++            }
++        }
++        fclose(out);
++    }
++}
++#endif
+ 
+ // The CFG consumer's whole function: problem, allocation, frame and records, out of line, so that tier1_emit_function's
+ // straight-line path compiles as it did without it.
+@@ -5600,6 +5756,12 @@ static __attribute__((noinline)) Tier1EmitError tier1_emit_cfg_function(const Ti
+     {
+         error = tier1_emit_cfg_records(plan, allowed_forms, options->certify || options->sources, options->sources, output, scratch, emitted, error_node);
+     }
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (error == TIER1_EMIT_OK)
++    {
++        tier1_emit_cfg_dump(plan, emitted);
++    }
++#endif
+     return error;
+ }
+ 
+diff --git a/src/buster/compiler/tier1_frame_emit.c b/src/buster/compiler/tier1_frame_emit.c
+index fe4a15e5..d8fbd559 100644
+--- a/src/buster/compiler/tier1_frame_emit.c
++++ b/src/buster/compiler/tier1_frame_emit.c
+@@ -63,6 +63,11 @@ struct Tier1EmitBuffer
+     uint32_t marked;
+     // The position of node 0's use phase, which a node's saves' origins count from (the CFG consumer's added blocks').
+     uint32_t origin_base;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    // Private #1189 measurement: one byte per record, bounded by this buffer's capacity, independent of its certificate.
++    uint8_t* measure_kinds;
++    uint8_t measure_kind;
++#endif
+ };
+ 
+ // Where the CFA is as the frame's steps run (#1056): `reg` (an encoder register: rsp, rbp, or r11 inside a probe's loop)
+@@ -127,6 +132,12 @@ static uint16_t tier1_frame_emit_form(uint16_t imm8, uint16_t imm32, int64_t val
+ static void tier1_frame_emit_add(Tier1EmitBuffer* buffer, X86Instruction record)
+ {
+     buffer->records[buffer->count] = record;
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++    if (buffer->measure_kinds != NULL)
++    {
++        buffer->measure_kinds[buffer->count] = 'f';
++    }
++#endif
+     buffer->count += 1;
+ }
+ 
+@@ -549,6 +560,12 @@ static Tier1FrameEmitError tier1_frame_emit(const Tier1Frame* frame, bool epilog
+         if (temporary.count != 0)
+         {
+             memcpy(buffer->records + buffer->count, temporary.records, (uint64_t)temporary.count * sizeof(X86Instruction));
++#if defined(BUSTER_TIER1_MEASURE_KINDS)
++            if (buffer->measure_kinds != NULL)
++            {
++                memset(buffer->measure_kinds + buffer->count, 'f', temporary.count);
++            }
++#endif
+         }
+         for (uint32_t i = 0; described && i < event_count; i += 1)
+         {
+diff --git a/src/buster/compiler/tier1_schedule_ir.c b/src/buster/compiler/tier1_schedule_ir.c
+index 9ae17357..ca444c9c 100644
+--- a/src/buster/compiler/tier1_schedule_ir.c
++++ b/src/buster/compiler/tier1_schedule_ir.c
+@@ -623,6 +623,8 @@ struct Tier1SinkIrWork
+     uint64_t* pure;
+     uint64_t* barriers;
+     uint64_t* phis;
++    // A bit per instruction: a value some phi takes.
++    uint64_t* passed;
+     uint64_t* moved;
+     Tier1SinkIrTree* trees;
+     uint32_t capacity;
+@@ -712,14 +714,22 @@ static uint64_t tier1_sink_ir_readers(const IrFunction* f, uint32_t from, uint32
+ }
+ 
+ // The value `v` comes from: through the set's operations of one value operand (and constants), at most
+-// BUSTER_TIER1_SINK_FOLLOW of them, the first value that isn't one.
++// BUSTER_TIER1_SINK_FOLLOW of them, the first value that isn't one. An address with an index goes on through its base, and
++// comes from where that does where it is a dispatch's join, a phi of at least BUSTER_TIER1_SINK_JOINS values (#2553):
++// Lua's OP_JMP moves pc by its instruction's offset, `lea (%r15,%rax,4),%r15`, and that pc is still the dispatch's.
++// Otherwise the address is its own origin, as an address with an index always was: a loop's pointer advanced by a
++// variable amount stays its own, since through any base speedtest1's `zHdr` and `bufpt` sank and spilled other values.
+ static uint32_t tier1_sink_ir_origin(const IrFunction* f, uint32_t v)
+ {
+     uint32_t value = v;
++    uint32_t indexed = BUSTER_IR_NONE;
+     bool walking = true;
+     for (uint32_t step = 0; walking && step < BUSTER_TIER1_SINK_FOLLOW; step += 1)
+     {
+-        const uint32_t mask = tier1_sink_ir_operations[f->op[value]] != 0 ? ir_value_mask(f, value) : 0;
++        const bool address = f->op[value] == IR_ADDRESS;
++        const uint32_t mask = tier1_sink_ir_operations[f->op[value]] == 0 ? 0 : address ? 1u : ir_value_mask(f, value);
++        const bool index = address && (ir_value_mask(f, value) & 2u) != 0 && f->op[f->b[value]] != IR_CONST && f->op[f->b[value]] != IR_UNDEF;
++        indexed = index && indexed == BUSTER_IR_NONE ? value : indexed;
+         uint32_t operand = BUSTER_IR_NONE;
+         uint32_t operands = 0;
+         for (uint32_t p = 0; p < 3; p += 1)
+@@ -732,7 +742,8 @@ static uint32_t tier1_sink_ir_origin(const IrFunction* f, uint32_t v)
+         walking = operands == 1;
+         value = walking ? operand : value;
+     }
+-    return value;
++    const bool dispatched = f->op[value] == IR_PHI && f->b[value] >= BUSTER_TIER1_SINK_JOINS;
++    return indexed != BUSTER_IR_NONE && ((!dispatched && getenv("XALLBASE") == 0) || getenv("XNOBASE") != 0) ? indexed : value;
+ }
+ 
+ // Whether phi `join` has, among its first BUSTER_TIER1_SINK_WINDOW incoming values, one that comes from `origin`
+@@ -757,8 +768,15 @@ static bool tier1_sink_ir_joins(const IrFunction* f, uint32_t join, uint32_t ori
+ //   dispatch's: Lua's `l_tforloop` joins OP_TFORCALL's `pc + 1` with the dispatch's pc, which OP_TFORCALL's own pc joins
+ //   with OP_TFORPREP's jump (#2782). Two loops' phis sharing an initial value share no register: with any phi as the
+ //   source, luaH_getshortstr ran 10 M more instructions on Lua's scripts.
+-// The phi's register is then `a`'s.
+-static bool tier1_sink_ir_family(const IrFunction* f, uint32_t a, uint32_t phi, uint32_t root)
++// The phi's register is then `a`'s. Or `a` comes from a load, no phi takes it or that load, and the phi is a dispatch's
++// join, of at least BUSTER_TIER1_SINK_JOINS values (#2553): no successor of `a` wants its register, and the dispatch's
++// handlers, which take the phi's values, set its register before such a block, which the allocator then gives `a`
++// through the expression's tie (tier1_cfg_ties). Lua's `startfunc`, laid out after the dispatch loop, loads pc from the
++// call's frame, so that its first fetch's pc + 4 took another register than pc's, and every call and return rotated pc,
++// base and i through the scratch register into the dispatch's places. A loop's phi of two values has no register yet
++// where such a load comes before it: speedtest1's sqlite3GenerateColumnNames doubled a count in place, and its loop
++// swapped the count at every exit.
++static bool tier1_sink_ir_family(const IrFunction* f, const Tier1SinkIrWork* w, uint32_t a, uint32_t phi, uint32_t root)
+ {
+     const uint32_t origin = tier1_sink_ir_origin(f, a);
+     // Where the values `a`'s phi joins come from, where `a` comes from a phi.
+@@ -768,7 +786,7 @@ static bool tier1_sink_ir_family(const IrFunction* f, uint32_t a, uint32_t phi,
+     {
+         sources[p] = tier1_sink_ir_origin(f, f->extra[f->a[origin] + p * 2 + 1]);
+     }
+-    bool family = origin == phi;
++    bool family = origin == phi || (getenv("XNOPHI") == 0 && (f->b[phi] >= BUSTER_TIER1_SINK_JOINS || getenv("XNOJOINS") != 0) && f->op[origin] == IR_LOAD && ((!tier1_sink_ir_bit(w->passed, a) && !tier1_sink_ir_bit(w->passed, origin)) || getenv("XNOPASSED") != 0));
+     for (uint32_t p = 0; !family && p < count; p += 1)
+     {
+         family = sources[p] == phi || (sources[p] != origin && f->op[sources[p]] == IR_PHI && tier1_sink_ir_joins(f, sources[p], phi));
+@@ -830,7 +848,7 @@ static void tier1_sink_ir_candidate(const IrFunction* f, Tier1SinkIrWork* w, uin
+     // `a` is of the phi's family (tier1_sink_ir_family): the register the expression's result wants is the phi's, which
+     // `a` holds. Where another value wants `a`'s register more, as a list's `p = p->next` beside `pp = &p->next` does,
+     // the expression keeps its place.
+-    valid = valid && leaf != BUSTER_IR_NONE && tier1_sink_ir_family(f, leaf, phi, root);
++    valid = valid && leaf != BUSTER_IR_NONE && tier1_sink_ir_family(f, w, leaf, phi, root);
+     // `a`'s readers after the root, and the readers of those of the set, as selection folds them into their consumers:
+     // the last of them is the anchor.
+     uint32_t members[BUSTER_TIER1_SINK_NODES];
+@@ -904,15 +922,25 @@ static __attribute__((unused)) IrError tier1_schedule_ir_sink(IrFunction* f, Are
+         .pure = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
+         .barriers = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
+         .phis = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
++        .passed = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
+         .moved = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, words),
+         .capacity = n < BUSTER_TIER1_SINK_TREES ? n : BUSTER_TIER1_SINK_TREES,
+     };
+     w.trees = BUSTER_ARENA_PUSH_ARRAY(scratch, Tier1SinkIrTree, (uint64_t)w.capacity + 1);
+-    bool ready = w.pure != 0 && w.barriers != 0 && w.phis != 0 && w.moved != 0 && w.trees != 0;
++    bool ready = w.pure != 0 && w.barriers != 0 && w.phis != 0 && w.passed != 0 && w.moved != 0 && w.trees != 0;
+     if (ready && n != 0)
+     {
+         memset(w.moved, 0, words * sizeof(uint64_t));
+         tier1_sink_ir_classify(f, w.pure, w.barriers, w.phis);
++        memset(w.passed, 0, words * sizeof(uint64_t));
++        for (uint32_t phi = tier1_sink_ir_next(w.phis, 0, n); phi < n; phi = tier1_sink_ir_next(w.phis, phi + 1, n))
++        {
++            for (uint32_t p = 0; p < f->b[phi]; p += 1)
++            {
++                const uint32_t value = f->extra[f->a[phi] + p * 2 + 1];
++                w.passed[value < n ? value / 64 : 0] |= value < n ? UINT64_C(1) << (value % 64) : 0;
++            }
++        }
+         // Each phi's incoming values of the set, in place order: a value that already moved, as another phi's, stays.
+         for (uint32_t phi = tier1_sink_ir_next(w.phis, 0, n); phi < n; phi = tier1_sink_ir_next(w.phis, phi + 1, n))
+         {
+diff --git a/src/buster/compiler/tier1_sink_ir_test.c b/src/buster/compiler/tier1_sink_ir_test.c
+index 09f06187..a80cce58 100644
+--- a/src/buster/compiler/tier1_sink_ir_test.c
++++ b/src/buster/compiler/tier1_sink_ir_test.c
+@@ -7,8 +7,10 @@
+ // SSA, its expressions where the fixture says (each root right after its anchor, its expression's instructions before
+ // it), and the function executed against its input on every parameter below 256 and a few past it. A join of pc's own
+ // values (Lua's `l_tforloop`), a join of joins (OP_TFORLOOP's fetch) and a join sharing a phi with pc's (OP_TFORCALL's)
+-// are of its family. The refusals keep their order:
+-// a list's `pp = &p->next` beside `p = p->next`, whose load wants p's register, and an increment whose last reader is a
++// are of its family, and so are a jump's address with an index of a dispatch's phi (Lua's OP_JMP) and a pointer loaded
++// where no phi takes it, for a dispatch's phi (`startfunc`'s pc, #2553). The refusals keep their order: such an address of
++// a loop's phi, such a pointer that a phi takes too or for a loop's phi, a list's
++// `pp = &p->next` beside `p = p->next`, whose load wants p's register, and an increment whose last reader is a
+ // comparison its branch takes from right before it.
+ 
+ #include "tier1_schedule_ir.c"
+@@ -425,6 +427,266 @@ static const Tier1SinkIrTestFixture tier1_sink_ir_test_fixtures[] = {
+         .root = BUSTER_IR_NONE,
+         .anchor = BUSTER_IR_NONE,
+     },
++    {
++        // Lua's OP_JMP, `pc += sJ; i = *(pc++)`: the jump's pc is an address with an index of a dispatch's join, here of
++        // three values, defined in a block before the fetch's, as OP_JMP's trap test puts it (#2553). It comes from the
++        // phi through the address's base: the increment moves past the load.
++        .name = "jump",
++        .text = "function (i64) -> i64 {\n"
++                "  slot $0 size=64 align=8 type=void flags=0x01\n"
++                "b0:\n"
++                "  %0 = param.i64 0\n"
++                "  %1 = stack_addr.ptr $0\n"
++                "  %2 = store.void %1, %0 align=1\n"
++                "  %3 = address.ptr %1 offset=8\n"
++                "  %4 = not.i64 %0\n"
++                "  %5 = store.void %3, %4 align=1\n"
++                "  %6 = address.ptr %1 offset=16\n"
++                "  %7 = store.void %6, %0 align=1\n"
++                "  %8 = address.ptr %1 offset=24\n"
++                "  %9 = store.void %8, %4 align=1\n"
++                "  %10 = ptrtoint.i64 %8\n"
++                "  %11 = const.i64 " BUSTER_TIER1_SINK_TEST_C("00") "\n"
++                "  %12 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
++                "  %13 = br.void b1\n"
++                "b1:\n"
++                "  %14 = phi.ptr [%1, b0], [%22, b3], [%31, b5]\n"
++                "  %15 = phi.i64 [%11, b0], [%26, b3], [%26, b5]\n"
++                "  %16 = ptrtoint.i64 %14\n"
++                "  %17 = icmp.i1 %16, %10 ult\n"
++                "  %18 = cbr.void %17, b2, b4\n"
++                "b2:\n"
++                "  %19 = and.i64 %15, %12\n"
++                "  %20 = address.ptr %14 + %19 * 4 offset=0\n"
++                "  %21 = br.void b3\n"
++                "b3:\n"
++                "  %22 = address.ptr %20 offset=4\n"
++                "  %23 = load.i32 %20 align=1\n"
++                "  %24 = zext.i64 %23\n"
++                "  %25 = add.i64 %15, %12\n"
++                "  %26 = add.i64 %25, %24\n"
++                "  %27 = and.i64 %26, %12\n"
++                "  %28 = icmp.i1 %27, %11 ne\n"
++                "  %29 = cbr.void %28, b1, b5\n"
++                "b4:\n"
++                "  %30 = ret.void %15\n"
++                "b5:\n"
++                "  %31 = address.ptr %14 offset=8\n"
++                "  %32 = br.void b1\n"
++                "}\n",
++        .trees = 1,
++        .moved = 1,
++        .root = 22,
++        .anchor = 23,
++    },
++    {
++        // A loop's pointer advanced by a variable amount, its phi a join of two values: the address stays its own, and
++        // nothing moves (speedtest1's `zHdr` and `bufpt` spilled other values where it did).
++        .name = "stride",
++        .text = "function (i64) -> i64 {\n"
++                "  slot $0 size=64 align=8 type=void flags=0x01\n"
++                "b0:\n"
++                "  %0 = param.i64 0\n"
++                "  %1 = stack_addr.ptr $0\n"
++                "  %2 = store.void %1, %0 align=1\n"
++                "  %3 = address.ptr %1 offset=8\n"
++                "  %4 = not.i64 %0\n"
++                "  %5 = store.void %3, %4 align=1\n"
++                "  %6 = address.ptr %1 offset=16\n"
++                "  %7 = store.void %6, %0 align=1\n"
++                "  %8 = address.ptr %1 offset=24\n"
++                "  %9 = store.void %8, %4 align=1\n"
++                "  %10 = ptrtoint.i64 %8\n"
++                "  %11 = const.i64 " BUSTER_TIER1_SINK_TEST_C("00") "\n"
++                "  %12 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
++                "  %13 = br.void b1\n"
++                "b1:\n"
++                "  %14 = phi.ptr [%1, b0], [%22, b3]\n"
++                "  %15 = phi.i64 [%11, b0], [%26, b3]\n"
++                "  %16 = ptrtoint.i64 %14\n"
++                "  %17 = icmp.i1 %16, %10 ult\n"
++                "  %18 = cbr.void %17, b2, b4\n"
++                "b2:\n"
++                "  %19 = and.i64 %15, %12\n"
++                "  %20 = address.ptr %14 + %19 * 4 offset=0\n"
++                "  %21 = br.void b3\n"
++                "b3:\n"
++                "  %22 = address.ptr %20 offset=4\n"
++                "  %23 = load.i32 %20 align=1\n"
++                "  %24 = zext.i64 %23\n"
++                "  %25 = add.i64 %15, %12\n"
++                "  %26 = add.i64 %25, %24\n"
++                "  %27 = br.void b1\n"
++                "b4:\n"
++                "  %28 = ret.void %15\n"
++                "}\n",
++        .trees = 0,
++        .moved = 0,
++        .root = BUSTER_IR_NONE,
++        .anchor = BUSTER_IR_NONE,
++    },
++    {
++        // Lua's `startfunc`, laid out after the dispatch loop, which it enters: its pc is loaded from the call's frame, no
++        // phi takes that pc, and the loop's phi is a dispatch's join, here of three values (#2553). The first fetch's
++        // increment moves past the load of i. The loop's own fetch already loads before it adds.
++        .name = "frame",
++        .text = "function (i64) -> i64 {\n"
++                "  slot $0 size=64 align=8 type=void flags=0x01\n"
++                "  slot $1 size=8 align=8 type=void flags=0x01\n"
++                "b0:\n"
++                "  %0 = param.i64 0\n"
++                "  %1 = stack_addr.ptr $0\n"
++                "  %2 = store.void %1, %0 align=1\n"
++                "  %3 = address.ptr %1 offset=8\n"
++                "  %4 = not.i64 %0\n"
++                "  %5 = store.void %3, %4 align=1\n"
++                "  %6 = address.ptr %1 offset=16\n"
++                "  %7 = store.void %6, %0 align=1\n"
++                "  %8 = address.ptr %1 offset=24\n"
++                "  %9 = store.void %8, %4 align=1\n"
++                "  %10 = stack_addr.ptr $1\n"
++                "  %11 = store.void %10, %1 align=1\n"
++                "  %12 = ptrtoint.i64 %8\n"
++                "  %13 = br.void b2\n"
++                "b1:\n"
++                "  %14 = phi.ptr [%26, b2], [%21, b1], [%34, b4]\n"
++                "  %15 = phi.i64 [%28, b2], [%20, b1], [%28, b4]\n"
++                "  %16 = load.i32 %14 align=1\n"
++                "  %17 = zext.i64 %16\n"
++                "  %18 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
++                "  %19 = mul.i64 %15, %18\n"
++                "  %20 = add.i64 %19, %17\n"
++                "  %21 = address.ptr %14 offset=4\n"
++                "  %22 = ptrtoint.i64 %21\n"
++                "  %23 = icmp.i1 %22, %12 ult\n"
++                "  %24 = cbr.void %23, b1, b3\n"
++                "b2:\n"
++                "  %25 = load.ptr %10 align=1\n"
++                "  %26 = address.ptr %25 offset=4\n"
++                "  %27 = load.i32 %25 align=1\n"
++                "  %28 = zext.i64 %27\n"
++                "  %29 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
++                "  %30 = and.i64 %28, %29\n"
++                "  %31 = icmp.i1 %30, %29 ne\n"
++                "  %32 = cbr.void %31, b1, b4\n"
++                "b3:\n"
++                "  %33 = ret.void %20\n"
++                "b4:\n"
++                "  %34 = address.ptr %1 offset=8\n"
++                "  %35 = br.void b1\n"
++                "}\n",
++        .trees = 1,
++        .moved = 1,
++        .root = 26,
++        .anchor = 27,
++    },
++    {
++        // `startfunc`'s shape, but a phi takes the loaded pc too (the loop's start, read at its exit): pc has a successor
++        // that wants its register, and nothing moves.
++        .name = "passed",
++        .text = "function (i64) -> i64 {\n"
++                "  slot $0 size=64 align=8 type=void flags=0x01\n"
++                "  slot $1 size=8 align=8 type=void flags=0x01\n"
++                "b0:\n"
++                "  %0 = param.i64 0\n"
++                "  %1 = stack_addr.ptr $0\n"
++                "  %2 = store.void %1, %0 align=1\n"
++                "  %3 = address.ptr %1 offset=8\n"
++                "  %4 = not.i64 %0\n"
++                "  %5 = store.void %3, %4 align=1\n"
++                "  %6 = address.ptr %1 offset=16\n"
++                "  %7 = store.void %6, %0 align=1\n"
++                "  %8 = address.ptr %1 offset=24\n"
++                "  %9 = store.void %8, %4 align=1\n"
++                "  %10 = stack_addr.ptr $1\n"
++                "  %11 = store.void %10, %1 align=1\n"
++                "  %12 = ptrtoint.i64 %8\n"
++                "  %13 = br.void b2\n"
++                "b1:\n"
++                "  %14 = phi.ptr [%27, b2], [%22, b1], [%38, b4]\n"
++                "  %15 = phi.i64 [%29, b2], [%21, b1], [%29, b4]\n"
++                "  %16 = phi.ptr [%26, b2], [%16, b1], [%26, b4]\n"
++                "  %17 = load.i32 %14 align=1\n"
++                "  %18 = zext.i64 %17\n"
++                "  %19 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
++                "  %20 = mul.i64 %15, %19\n"
++                "  %21 = add.i64 %20, %18\n"
++                "  %22 = address.ptr %14 offset=4\n"
++                "  %23 = ptrtoint.i64 %22\n"
++                "  %24 = icmp.i1 %23, %12 ult\n"
++                "  %25 = cbr.void %24, b1, b3\n"
++                "b2:\n"
++                "  %26 = load.ptr %10 align=1\n"
++                "  %27 = address.ptr %26 offset=4\n"
++                "  %28 = load.i32 %26 align=1\n"
++                "  %29 = zext.i64 %28\n"
++                "  %30 = const.i64 " BUSTER_TIER1_SINK_TEST_C("01") "\n"
++                "  %31 = and.i64 %29, %30\n"
++                "  %32 = icmp.i1 %31, %30 ne\n"
++                "  %33 = cbr.void %32, b1, b4\n"
++                "b3:\n"
++                "  %34 = load.i32 %16 align=1\n"
++                "  %35 = zext.i64 %34\n"
++                "  %36 = add.i64 %21, %35\n"
++                "  %37 = ret.void %36\n"
++                "b4:\n"
++                "  %38 = address.ptr %1 offset=8\n"
++                "  %39 = br.void b1\n"
++                "}\n",
++        .trees = 0,
++        .moved = 0,
++        .root = BUSTER_IR_NONE,
++        .anchor = BUSTER_IR_NONE,
++    },
++    {
++        // A pointer loaded before a loop whose phi joins two values, no dispatch's: no register of the phi is known where
++        // the pointer is defined, and nothing moves (speedtest1's sqlite3GenerateColumnNames swapped a count at its loop's
++        // exit).
++        .name = "later",
++        .text = "function (i64) -> i64 {\n"
++                "  slot $0 size=64 align=8 type=void flags=0x01\n"
++                "  slot $1 size=8 align=8 type=void flags=0x01\n"
++                "b0:\n"
++                "  %0 = param.i64 0\n"
++                "  %1 = stack_addr.ptr $0\n"
++                "  %2 = store.void %1, %0 align=1\n"
++                "  %3 = address.ptr %1 offset=8\n"
++                "  %4 = not.i64 %0\n"
++                "  %5 = store.void %3, %4 align=1\n"
++                "  %6 = address.ptr %1 offset=16\n"
++                "  %7 = store.void %6, %0 align=1\n"
++                "  %8 = address.ptr %1 offset=24\n"
++                "  %9 = store.void %8, %4 align=1\n"
++                "  %10 = stack_addr.ptr $1\n"
++                "  %11 = store.void %10, %1 align=1\n"
++                "  %12 = ptrtoint.i64 %8\n"
++                "  %13 = load.ptr %10 align=1\n"
++                "  %14 = address.ptr %13 offset=4\n"
++                "  %15 = load.i32 %13 align=1\n"
++                "  %16 = zext.i64 %15\n"
++                "  %17 = br.void b1\n"
++                "b1:\n"
++                "  %18 = phi.ptr [%14, b0], [%27, b2]\n"
++                "  %19 = phi.i64 [%16, b0], [%28, b2]\n"
++                "  %20 = ptrtoint.i64 %18\n"
++                "  %21 = icmp.i1 %20, %12 ult\n"
++                "  %22 = cbr.void %21, b2, b3\n"
++                "b2:\n"
++                "  %23 = load.i32 %18 align=1\n"
++                "  %24 = zext.i64 %23\n"
++                "  %25 = const.i64 " BUSTER_TIER1_SINK_TEST_C("03") "\n"
++                "  %26 = mul.i64 %19, %25\n"
++                "  %27 = address.ptr %18 offset=4\n"
++                "  %28 = add.i64 %26, %24\n"
++                "  %29 = br.void b1\n"
++                "b3:\n"
++                "  %30 = ret.void %19\n"
++                "}\n",
++        .trees = 0,
++        .moved = 0,
++        .root = BUSTER_IR_NONE,
++        .anchor = BUSTER_IR_NONE,
++    },
+     {
+         // A list walked through `pp = &p->next; p = p->next`: pp's next value reads p, but p's own next value, the load,
+         // wants p's register, so nothing moves.

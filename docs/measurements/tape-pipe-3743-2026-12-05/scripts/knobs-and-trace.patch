@@ -1,0 +1,156 @@
+--- /tmp/claude-0/s/200794544461/scratchpad/c_tape_pipe.clean.c	2026-12-05 18:08:21.606775404 +0000
++++ /tmp/claude-0/s/200794544461/scratchpad/c_tape_pipe.experiment.c	2026-12-05 18:36:56.421306759 +0000
+@@ -45,9 +45,15 @@
+ #include <signal.h>
+ #include <sys/syscall.h>
+ #include <x86intrin.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/resource.h>
+ 
+ // The ring's windows, a power of two: one the generator reads, one the front fills, and two between them.
+-#define BUSTER_TAPE_PIPE_WINDOWS 4u
++#define BUSTER_TAPE_PIPE_WINDOWS 16u /* EXPERIMENT: max */
++static uint32_t tape_pipe_ring = 4u; /* EXPERIMENT */
++static uint32_t tape_pipe_stats[16]; static uint64_t tape_pipe_ticks[4]; /* EXPERIMENT */
++static uint64_t tape_pipe_trace[4096][10]; static uint32_t tape_pipe_trace_tokens[4096]; static uint64_t tape_pipe_marks[8]; /* EXPERIMENT */
+ // Tokens' room before each window in its buffer, for the ones the generator keeps from the window before.
+ #define BUSTER_TAPE_PIPE_HEADROOM 2048u
+ // The most tokens the scratch arrays hold (kept ones and a window): the generator's own bound on a window.
+@@ -187,14 +193,17 @@
+     bool running = true;
+     while (running)
+     {
++        if (limit <= window * 2u) { limit = __atomic_load_n(&pipe->limit, __ATOMIC_ACQUIRE) & ~1u; }
++        if (limit <= window * 2u) { tape_pipe_stats[0] += 1; const uint64_t t0 = __rdtsc();
+         while (limit <= window * 2u)
+         {
+             limit = tape_pipe_wait(&pipe->limit, limit);
+         }
++        tape_pipe_ticks[0] += __rdtsc() - t0; }
+         running = __atomic_load_n(&pipe->stop, __ATOMIC_ACQUIRE) == 0;
+         if (running)
+         {
+-            const uint32_t slot = window & (BUSTER_TAPE_PIPE_WINDOWS - 1u);
++            const uint32_t slot = window & (tape_pipe_ring - 1u);
+             tape->kinds = pipe->buffer_kinds[slot] + BUSTER_TAPE_PIPE_HEADROOM;
+             tape->data = pipe->buffer_data[slot] + BUSTER_TAPE_PIPE_HEADROOM;
+ #if BUSTER_TAPE_DWARF
+@@ -203,7 +212,15 @@
+ #endif
+             tape->capacity = pipe->buffer_tokens;
+             tape->count = 0;
++            if (window < 4096) { tape_pipe_trace[window][0] = __rdtsc(); }
+             front_window_fill(F, 0);
++            if (window < 4096) { tape_pipe_trace[window][1] = __rdtsc(); tape_pipe_trace_tokens[window] = tape->count;
++                struct rusage usage; getrusage(RUSAGE_THREAD, &usage);
++                tape_pipe_trace[window][4] = (uint64_t)usage.ru_utime.tv_sec * 1000000u + (uint64_t)usage.ru_utime.tv_usec;
++                tape_pipe_trace[window][5] = (uint64_t)usage.ru_stime.tv_sec * 1000000u + (uint64_t)usage.ru_stime.tv_usec;
++                tape_pipe_trace[window][6] = 0;
++                for (uint32_t d = 0; d < F->file_depth; d += 1) { if (F->files[d].cursor.start == F->text + F->main_offset) { tape_pipe_trace[window][6] = (uint64_t)(F->files[d].cursor.cur - F->files[d].cursor.start); } }
++                tape_pipe_trace[window][7] = F->file_depth; tape_pipe_trace[window][8] = F->macro_count; tape_pipe_trace[window][9] = F->info_count; }
+             const bool last = F->unit_done || F->bailed;
+             pipe->windows[slot] = (TapePipeWindow){
+                 .kinds = tape->kinds,
+@@ -249,12 +266,14 @@
+     {
+         pipe->tape = tape;
+         pipe->buffer_tokens = BUSTER_FRONT_WINDOW_TOKENS * 2u;
++        if (getenv("BUSTER_TAPE_PIPE_RING") != NULL) { tape_pipe_ring = (uint32_t)atoi(getenv("BUSTER_TAPE_PIPE_RING")); } /* EXPERIMENT */
++        if (getenv("BUSTER_TAPE_PIPE_WINDOW") != NULL) { F->window_target = (uint32_t)atoi(getenv("BUSTER_TAPE_PIPE_WINDOW")); } /* EXPERIMENT */
+         const uint64_t tokens = (uint64_t)BUSTER_TAPE_PIPE_HEADROOM + pipe->buffer_tokens + BUSTER_FRONT_SLACK;
+         const uint64_t heap_used = F->heap_used;
+         // The buffers are the front's heap's (huge pages where the host gives them), if it has the room: a heap too
+         // small for them says nothing about the unit, which then compiles on one thread.
+         ok = tokens * 11u * BUSTER_TAPE_PIPE_WINDOWS + 4096u <= F->heap_limit - F->heap_used;
+-        for (uint32_t i = 0; i < BUSTER_TAPE_PIPE_WINDOWS && ok; i += 1)
++        for (uint32_t i = 0; i < tape_pipe_ring && ok; i += 1)
+         {
+             pipe->buffer_kinds[i] = (uint8_t*)front_heap(F, tokens, 64);
+             pipe->buffer_data[i] = (uint32_t*)front_heap(F, tokens * 4u, 64);
+@@ -345,6 +364,21 @@
+     {
+         pipe->tape->bail = view->bail;
+     }
++    tape_pipe_marks[3] = __rdtsc();
++    if (getenv("BUSTER_TAPE_PIPE_TRACE") != NULL) /* EXPERIMENT */
++    {
++        const uint64_t t0 = tape_pipe_marks[0];
++        fprintf(stderr, "trace: entry 0, front open %llu, pipe open %llu, compiled %llu (us at 3.8 ticks/ns)\n", (unsigned long long)((tape_pipe_marks[1] - t0) / 3800), (unsigned long long)((tape_pipe_marks[2] - t0) / 3800), (unsigned long long)((tape_pipe_marks[3] - t0) / 3800));
++        for (uint32_t i = 0; i < pipe->taken && i < 4096; i += 1)
++        {
++            fprintf(stderr, "trace: front thread user %llu us sys %llu us; main file at %llu, depth %llu, macros %llu, files %llu\n", (unsigned long long)tape_pipe_trace[i][4], (unsigned long long)tape_pipe_trace[i][5], (unsigned long long)tape_pipe_trace[i][6], (unsigned long long)tape_pipe_trace[i][7], (unsigned long long)tape_pipe_trace[i][8], (unsigned long long)tape_pipe_trace[i][9]);
++            fprintf(stderr, "trace: window %u tokens %u: fill %llu..%llu (%llu us), asked %llu, taken %llu (waited %llu us)\n", i, tape_pipe_trace_tokens[i], (unsigned long long)((tape_pipe_trace[i][0] - t0) / 3800), (unsigned long long)((tape_pipe_trace[i][1] - t0) / 3800), (unsigned long long)((tape_pipe_trace[i][1] - tape_pipe_trace[i][0]) / 3800), (unsigned long long)((tape_pipe_trace[i][2] - t0) / 3800), (unsigned long long)((tape_pipe_trace[i][3] - t0) / 3800), (unsigned long long)((tape_pipe_trace[i][3] - tape_pipe_trace[i][2]) / 3800));
++        }
++    }
++    if (getenv("BUSTER_TAPE_PIPE_STATS") != NULL) /* EXPERIMENT */
++    {
++        fprintf(stderr, "pipe: ring %u window %u: %u windows; front waited %u times %llu ticks, generator waited %u times %llu ticks; in place %u, headroom %u (kept %u, most %u), scratch %u\n", tape_pipe_ring, tape_front_of(pipe->tape)->window_target, pipe->taken, tape_pipe_stats[0], (unsigned long long)tape_pipe_ticks[0], tape_pipe_stats[1], (unsigned long long)tape_pipe_ticks[1], tape_pipe_stats[2], tape_pipe_stats[3], tape_pipe_stats[5], tape_pipe_stats[6], tape_pipe_stats[4]);
++    }
+ }
+ 
+ // tape_refill for the generator's view: the tokens from `keep` on, then the next window the front published (which
+@@ -358,17 +392,20 @@
+     if (!pipe->done)
+     {
+         const uint32_t index = pipe->taken;
++        if (index < 4096) { tape_pipe_trace[index][2] = __rdtsc(); }
+         if (index == 0)
+         {
+             // The first refill: the generator has interned its names, and the front may start.
+-            tape_pipe_publish(&pipe->limit, BUSTER_TAPE_PIPE_WINDOWS * 2u);
++            tape_pipe_publish(&pipe->limit, tape_pipe_ring * 2u);
+         }
+         uint32_t published = __atomic_load_n(&pipe->published, __ATOMIC_ACQUIRE) & ~1u;
++        if (published <= index * 2u) { tape_pipe_stats[1] += 1; const uint64_t t0 = __rdtsc();
+         while (published <= index * 2u)
+         {
+             published = tape_pipe_wait(&pipe->published, published);
+         }
+-        const TapePipeWindow* const window = pipe->windows + (index & (BUSTER_TAPE_PIPE_WINDOWS - 1u));
++        tape_pipe_ticks[1] += __rdtsc() - t0; }
++        const TapePipeWindow* const window = pipe->windows + (index & (tape_pipe_ring - 1u));
+         // The windows the front may have back: the ones before this one, once what is kept of them is copied, and
+         // this one too where the view is a copy of it.
+         uint32_t returned = index;
+@@ -382,6 +419,7 @@
+         }
+         else if (kept == 0)
+         {
++            tape_pipe_stats[2] += 1;
+             view->kinds = window->kinds;
+             view->data = window->data;
+ #if BUSTER_TAPE_DWARF
+@@ -391,6 +429,7 @@
+         }
+         else if (kept <= window->headroom)
+         {
++            tape_pipe_stats[3] += 1; tape_pipe_stats[5] += kept; if (kept > tape_pipe_stats[6]) { tape_pipe_stats[6] = kept; }
+             memcpy(window->kinds - kept, view->kinds + from, kept);
+             memcpy(window->data - kept, view->data + from, (uint64_t)kept * 4u);
+ #if BUSTER_TAPE_DWARF
+@@ -405,6 +444,7 @@
+         else
+         {
+             // The kept tokens to the scratch arrays' start (they may be there already, further on), the window after.
++            tape_pipe_stats[4] += 1; if (kept > tape_pipe_stats[6]) { tape_pipe_stats[6] = kept; }
+             memmove(pipe->scratch_kinds, view->kinds + from, kept);
+             memmove(pipe->scratch_data, view->data + from, (uint64_t)kept * 4u);
+             memcpy(pipe->scratch_kinds + kept, window->kinds, (uint64_t)window->count + BUSTER_TAPE_WINDOW_PAD);
+@@ -430,6 +470,7 @@
+             view->string_count = window->string_count;
+             view->bail = window->bail;
+             pipe->taken = index + 1u;
++            if (index < 4096) { tape_pipe_trace[index][3] = __rdtsc(); }
+             if (window->last)
+             {
+                 // The front's thread has nothing after its last window: joined, its tables are the generator's.
+@@ -444,7 +485,7 @@
+             }
+             else
+             {
+-                tape_pipe_publish(&pipe->limit, (returned + BUSTER_TAPE_PIPE_WINDOWS) * 2u);
++                tape_pipe_publish(&pipe->limit, (returned + tape_pipe_ring) * 2u);
+             }
+         }
+     }

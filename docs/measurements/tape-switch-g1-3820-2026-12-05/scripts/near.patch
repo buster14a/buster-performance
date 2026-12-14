@@ -1,0 +1,256 @@
+diff --git a/src/buster/compiler/c_tape_base.c b/src/buster/compiler/c_tape_base.c
+index 1c58a1b0..219df264 100644
+--- a/src/buster/compiler/c_tape_base.c
++++ b/src/buster/compiler/c_tape_base.c
+@@ -411,6 +411,10 @@ static const TapeKeyword tape_keywords[] = {
+ // Memory. Fresh pages are the dearest thing a short compile buys from the kernel (a fault and a cleared page each), so
+ // the path's tables live in one reservation of address space that costs nothing until a page is written, and every
+ // table is laid out to be written densely from its start. A table takes a span of the reservation and never moves.
++// The tables every unit writes take theirs from the reservation's first BUSTER_TAPE_NEAR_BYTES (tape_arena_span_near),
++// before the front's span and the rest, which start at its end: an empty unit's pages are then in one gigabyte of the
++// address space, which the kernel maps with one table of 2 MB entries where the spans spread over five took five
++// (#3820).
+ // On the 9700X a base page costs about 320 ns to fault in and a huge page 20 us, the price of 63 base pages
+ // (docs/tape-path.md): so a span is of base pages, where a huge page would be cleared whole for a table that uses a
+ // corner of it, unless its owner knows it will write a quarter of a megabyte or more and takes it with
+@@ -419,9 +423,12 @@ static const TapeKeyword tape_keywords[] = {
+ typedef struct TapeArena TapeArena;
+ struct TapeArena
+ {
+-    uint8_t* base;
++    uint8_t* base;         // a gigabyte's boundary in the mapping
+     uint64_t size;
+-    uint64_t used;
++    uint64_t used;         // the spans' end, from BUSTER_TAPE_NEAR_BYTES up
++    uint64_t near_used;    // the near spans' end (tape_arena_span_near)
++    void* mapping;         // the reservation as mapped, a gigabyte longer than `size` for base's boundary
++    uint64_t mapping_size;
+     bool huge;             // the unit is large enough for tape_arena_span_huge's spans to be of huge pages
+     uint8_t huge_way;      // how a span of huge pages is asked for (tape_huge_way)
+ };
+@@ -486,32 +493,43 @@ static bool tape_huge_span(void* start, uint64_t bytes, uint8_t way)
+ #define BUSTER_TAPE_LARGE_UNIT (UINT64_C(1) << 18)
+ 
+ #define BUSTER_TAPE_PAGE UINT64_C(4096)
++#define BUSTER_TAPE_GIGABYTE (UINT64_C(1) << 30)
++// The near spans' region: what every unit writes (some 380 MB of spans) and room for the ELF writer's string table to
++// grow in place, below the gigabyte's 2 MB entries the front's span starts in.
++#define BUSTER_TAPE_NEAR_BYTES (UINT64_C(768) << 20)
+ 
+ static bool tape_arena_init(TapeArena* arena, uint64_t bytes)
+ {
+-    void* const base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+-    const bool ok = base != MAP_FAILED;
+-    arena->base = ok ? (uint8_t*)base : NULL;
++    const uint64_t mapping_size = bytes + BUSTER_TAPE_GIGABYTE;
++    void* const mapping = bytes > BUSTER_TAPE_NEAR_BYTES ? mmap(NULL, mapping_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
++    const bool ok = mapping != MAP_FAILED;
++    arena->base = ok ? (uint8_t*)(((uintptr_t)mapping + BUSTER_TAPE_GIGABYTE - 1u) & ~(uintptr_t)(BUSTER_TAPE_GIGABYTE - 1u)) : NULL;
+     arena->size = ok ? bytes : 0;
+-    arena->used = 0;
++    arena->used = ok ? BUSTER_TAPE_NEAR_BYTES : 0;
++    arena->near_used = 0;
++    arena->mapping = ok ? mapping : NULL;
++    arena->mapping_size = ok ? mapping_size : 0;
+     arena->huge = false;
+     arena->huge_way = BUSTER_TAPE_HUGE_NONE;
+     if (ok)
+     {
+-        (void)madvise(base, bytes, MADV_NOHUGEPAGE);
++        (void)madvise(arena->base, bytes, MADV_NOHUGEPAGE);
+     }
+     return ok;
+ }
+ 
+ static void tape_arena_destroy(TapeArena* arena)
+ {
+-    if (arena->base != NULL)
++    if (arena->mapping != NULL)
+     {
+-        (void)munmap(arena->base, arena->size);
++        (void)munmap(arena->mapping, arena->mapping_size);
+     }
+     arena->base = NULL;
+     arena->size = 0;
+     arena->used = 0;
++    arena->near_used = 0;
++    arena->mapping = NULL;
++    arena->mapping_size = 0;
+ }
+ 
+ // The way the compile's spans are given huge pages, read at the first span that asks (BUSTER_TAPE_HUGE_UNREAD).
+@@ -537,6 +555,41 @@ static void* tape_arena_span(TapeArena* arena, uint64_t bytes)
+     return result;
+ }
+ 
++// A span for a table every unit writes, from the near region (BUSTER_TAPE_NEAR_BYTES), or tape_arena_span's where the
++// region is spent.
++static void* tape_arena_span_near(TapeArena* arena, uint64_t bytes)
++{
++    const uint64_t rounded = (bytes + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
++    void* result = NULL;
++    if (arena->base != NULL && rounded >= bytes && rounded <= BUSTER_TAPE_NEAR_BYTES - arena->near_used)
++    {
++        result = arena->base + arena->near_used;
++        arena->near_used += rounded;
++    }
++    return result != NULL ? result : tape_arena_span(arena, bytes);
++}
++
++// The `extra` bytes (whole pages) right after a span ending at `end`, when it is the last span of its region and the
++// region has them: true when the span has them now.
++static bool tape_arena_extend(TapeArena* arena, const uint8_t* end, uint64_t extra)
++{
++    bool ok = false;
++    if (arena->base != NULL && (extra & (BUSTER_TAPE_PAGE - 1u)) == 0)
++    {
++        if (end == arena->base + arena->near_used && extra <= BUSTER_TAPE_NEAR_BYTES - arena->near_used)
++        {
++            arena->near_used += extra;
++            ok = true;
++        }
++        else if (end == arena->base + arena->used && extra <= arena->size - arena->used)
++        {
++            arena->used += extra;
++            ok = true;
++        }
++    }
++    return ok;
++}
++
+ // A span for a table its owner expects to write densely for 256 KB or more in a large unit: it starts at a huge
+ // page's boundary and, where the arena says the unit is large, is advised to be of huge pages before its first byte
+ // is written (a page that already has base pages under it stays so).
+@@ -649,8 +702,8 @@ static bool tape_idents_init(TapeIdents* idents, TapeArena* arena, uint32_t firs
+     idents->slots = first != NULL ? first : span;
+     idents->spare = first != NULL ? span : NULL;
+     idents->other = (TapeSlot*)tape_arena_span_huge(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeSlot));
+-    idents->slot_of = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
+-    idents->bytes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
++    idents->slot_of = (uint32_t*)tape_arena_span_near(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(uint32_t));
++    idents->bytes = (uint8_t*)tape_arena_span_near(arena, BUSTER_TAPE_IDENT_BYTES_MAX);
+     const bool ok = span != NULL && idents->other != NULL && idents->slot_of != NULL && idents->bytes != NULL;
+     if (ok)
+     {
+diff --git a/src/buster/compiler/c_tape_cc.c b/src/buster/compiler/c_tape_cc.c
+index 56dbaf87..7cead6a3 100644
+--- a/src/buster/compiler/c_tape_cc.c
++++ b/src/buster/compiler/c_tape_cc.c
+@@ -66,12 +66,14 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
+     cc->pic = request != NULL && request->pic;
+     cc->unsigned_char = request != NULL && request->unsigned_char;
+     cc->ident_capacity = BUSTER_TAPE_IDENT_SLOTS_MAX;
+-    cc->bindings = (TapeValue*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
++    // (The near region's, tape_arena_span_near: the bindings, the attribute actions, the types and their classes and
++    // the window's pairs are tables every unit writes.)
++    cc->bindings = (TapeValue*)tape_arena_span_near(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * sizeof(TapeValue));
+     cc->tags = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+-    cc->attribute_actions = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
++    cc->attribute_actions = (uint8_t*)tape_arena_span_near(arena, BUSTER_TAPE_IDENT_SLOTS_MAX);
+     cc->globals = (uint32_t*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_IDENT_SLOTS_MAX * 4u);
+-    cc->types = (TapeType*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_TYPES_MAX * sizeof(TapeType));
+-    cc->type_classes = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_TYPES_MAX);
++    cc->types = (TapeType*)tape_arena_span_near(arena, (uint64_t)BUSTER_TAPE_TYPES_MAX * sizeof(TapeType));
++    cc->type_classes = (uint8_t*)tape_arena_span_near(arena, BUSTER_TAPE_TYPES_MAX);
+     cc->type_capacity = BUSTER_TAPE_TYPES_MAX;
+     cc->members = (TapeMember*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_MEMBERS_MAX * sizeof(TapeMember));
+     cc->member_capacity = BUSTER_TAPE_MEMBERS_MAX;
+@@ -101,7 +103,7 @@ static bool tape_cc_init(TapeCC* cc, Tape* tape, TapeArena* arena, const CTapeRe
+     cc->replay_data = (uint32_t*)tape_arena_span(arena, ((uint64_t)BUSTER_TAPE_REPLAY_MAX + BUSTER_TAPE_WINDOW_PAD) * 4u);
+     cc->replay_capacity = BUSTER_TAPE_REPLAY_MAX;
+     cc->replay_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_REPLAY_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+-    cc->window_pairs = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
++    cc->window_pairs = (uint8_t*)tape_arena_span_near(arena, BUSTER_TAPE_WINDOW_PAIRS_MAX + 2u * BUSTER_TAPE_WINDOW_PAD);
+     bool ok = cc->replay_pairs != NULL && cc->window_pairs != NULL && cc->bindings != NULL && cc->tags != NULL && cc->attribute_actions != NULL && cc->globals != NULL && cc->types != NULL && cc->type_classes != NULL && cc->members != NULL && cc->member_slots != NULL && cc->member_slots_other != NULL &&
+               cc->params != NULL && cc->param_names != NULL && cc->undo != NULL && cc->controls != NULL && cc->labels != NULL && cc->label_indices != NULL && cc->label_refs != NULL && cc->cases != NULL && cc->replay_kinds != NULL && cc->replay_data != NULL &&
+               cc->f80_values != NULL && cc->sym_targets != NULL;
+@@ -5514,7 +5516,7 @@ static __attribute__((noinline, cold)) void tape_cc_deferred_run(TapeCC* cc)
+ 
+ static bool tape_cc_compile(Tape* tape, TapeArena* arena, const CTapeRequest* request, TapeCompiled* compiled)
+ {
+-    TapeCC* const cc = (TapeCC*)tape_arena_span(arena, sizeof(TapeCC));
++    TapeCC* const cc = (TapeCC*)tape_arena_span_near(arena, sizeof(TapeCC));
+     bool ok = cc != NULL && tape_object_init(compiled, arena, &tape->idents, request == NULL || request->unwind_tables) && tape_cc_init(cc, tape, arena, request, compiled);
+     if (!ok)
+     {
+diff --git a/src/buster/compiler/c_tape_elf.c b/src/buster/compiler/c_tape_elf.c
+index ef6c10a4..e5038693 100644
+--- a/src/buster/compiler/c_tape_elf.c
++++ b/src/buster/compiler/c_tape_elf.c
+@@ -238,7 +238,8 @@ static bool tape_object_init(TapeCompiled* compiled, TapeArena* arena, const Tap
+         }
+     }
+     compiled->reloc_capacity = BUSTER_TAPE_RELOCS_MAX;
+-    compiled->syms = (TapeObjSym*)tape_arena_span(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * sizeof(TapeObjSym));
++    // (The near region's: every unit's object has the sections' symbols.)
++    compiled->syms = (TapeObjSym*)tape_arena_span_near(arena, (uint64_t)BUSTER_TAPE_SYMS_MAX * sizeof(TapeObjSym));
+     compiled->sym_calls = (uint8_t*)tape_arena_span(arena, BUSTER_TAPE_SYMS_MAX);
+     compiled->sym_capacity = BUSTER_TAPE_SYMS_MAX;
+     compiled->sym_count = 1;
+@@ -619,13 +620,13 @@ static bool tape_object_finish(TapeCompiled* compiled)
+     const uint64_t number_bytes = ((uint64_t)sym_count * 4u + 63u) & ~UINT64_C(63);
+     const uint64_t strtab_start = image_bytes + number_bytes + ((elf_sym_bytes + 63u) & ~UINT64_C(63));
+     const uint64_t span_bytes = (strtab_start + 64u + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+-    uint8_t* const tables = (uint8_t*)tape_arena_span(arena, span_bytes);
++    uint8_t* const tables = (uint8_t*)tape_arena_span_near(arena, span_bytes);
+     uint32_t* const number = tables != NULL ? (uint32_t*)(tables + image_bytes) : NULL;
+     Elf64_Sym* const elf_syms = tables != NULL ? (Elf64_Sym*)(tables + image_bytes + number_bytes) : NULL;
+     // The string table is the last arena allocation until both symbol passes finish. Extend it by whole pages
+     // as emitted names fill it, including across the local/global boundary.
+     uint64_t strtab_capacity = span_bytes - strtab_start;
+-    char* const strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
++    char* strtab = tables != NULL ? (char*)(tables + strtab_start) : NULL;
+     uint32_t elf_sym_count = 1;
+     uint32_t strtab_used = 1;
+     uint32_t first_global = 1;
+@@ -671,14 +672,23 @@ static bool tape_object_finish(TapeCompiled* compiled)
+                         const uint64_t end = (uint64_t)strtab_used + length + 1u;
+                         if (__builtin_expect(end > strtab_capacity, 0))
+                         {
+-                            // (The table ends at a page's boundary: the pages after it extend it.)
++                            // (The table ends at a page's boundary: the pages after it extend it, or, where its
++                            // region has no more, it moves to a span twice its size.)
+                             const uint64_t extra = (end - strtab_capacity + BUSTER_TAPE_PAGE - 1u) & ~(BUSTER_TAPE_PAGE - 1u);
+-                            if (end > UINT32_MAX || tape_arena_span(arena, extra) == NULL)
++                            const bool grown = end <= UINT32_MAX && tape_arena_extend(arena, (const uint8_t*)strtab + strtab_capacity, extra);
++                            char* const moved = end <= UINT32_MAX && !grown ? (char*)tape_arena_span(arena, 2u * (strtab_capacity + extra)) : NULL;
++                            if (!grown && moved == NULL)
+                             {
+                                 compiled->bail = "the object's tables don't fit";
+                                 break;
+                             }
+-                            strtab_capacity = strtab_capacity + extra < UINT32_MAX ? strtab_capacity + extra : UINT32_MAX;
++                            if (moved != NULL)
++                            {
++                                memcpy(moved, strtab, strtab_used);
++                                strtab = moved;
++                            }
++                            const uint64_t grown_capacity = moved != NULL ? 2u * (strtab_capacity + extra) : strtab_capacity + extra;
++                            strtab_capacity = grown_capacity < UINT32_MAX ? grown_capacity : UINT32_MAX;
+                         }
+                         out->st_name = strtab_used;
+                         memcpy(strtab + strtab_used, name, length + 1u);
+diff --git a/src/buster/compiler/c_tape_front.c b/src/buster/compiler/c_tape_front.c
+index 1ccaef3f..f95c382a 100644
+--- a/src/buster/compiler/c_tape_front.c
++++ b/src/buster/compiler/c_tape_front.c
+@@ -10302,15 +10302,17 @@ static bool tape_front_open(Tape* tape, TapeArena* arena, const CTapeRequest* re
+     if (ok)
+     {
+         // The span from a huge page's boundary: a page of padding, the main file, then the heap from the next
+-        // boundary. The state itself is the heap's first block.
++        // boundary, or a small unit's from the next page, in the 2 MB the text is in (one table of the kernel's
++        // maps both, #3820). The state itself is the heap's first block.
+         span = (uint8_t*)(((uintptr_t)span + BUSTER_FRONT_HUGE - 1u) & ~(uintptr_t)(BUSTER_FRONT_HUGE - 1u));
+         const uint64_t main_offset = BUSTER_TAPE_PAGE;
+-        const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + BUSTER_FRONT_HUGE - 1u) & ~(BUSTER_FRONT_HUGE - 1u);
+         if (main_size != 0)
+         {
+             ok = mmap(span + main_offset, main_size, PROT_READ, MAP_PRIVATE | MAP_FIXED, main_fd, 0) != MAP_FAILED;
+         }
+         small = ok && front_small_unit(request, span + main_offset, main_size);
++        const uint64_t heap_align = small ? BUSTER_TAPE_PAGE : BUSTER_FRONT_HUGE;
++        const uint64_t heap_start = (main_offset + main_size + BUSTER_FRONT_TEXT_PAD + heap_align - 1u) & ~(heap_align - 1u);
+         slots = small ? BUSTER_FRONT_SMALL_SLOTS : slots;
+         while ((uint64_t)slots * 160u < main_size)
+         {

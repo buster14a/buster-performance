@@ -1,0 +1,126 @@
+diff --git a/src/buster/compiler/c_check_tier1.c b/src/buster/compiler/c_check_tier1.c
+index cdc4b35d..b59259be 100644
+--- a/src/buster/compiler/c_check_tier1.c
++++ b/src/buster/compiler/c_check_tier1.c
+@@ -24,6 +24,7 @@
+ #include "ir_store_motion.c"
+ #include "tier1_schedule_ir.c"
+ #include "c_check_tier1_schedule.c"
++#include "phi_census.inc"
+ 
+ _Static_assert(BUSTER_TIER1_ACCESS_DIRECT == BUSTER_TIER0_ACCESS_DIRECT && BUSTER_TIER1_ACCESS_GOT == BUSTER_TIER0_ACCESS_GOT && BUSTER_TIER1_ACCESS_LOCAL_EXEC == BUSTER_TIER0_ACCESS_LOCAL_EXEC &&
+                    BUSTER_TIER1_ACCESS_INITIAL_EXEC == BUSTER_TIER0_ACCESS_INITIAL_EXEC,
+@@ -635,6 +636,10 @@ static CheckTier1Outcome check_tier1_passes(CheckTier1Lane* lane, const CheckTie
+         outcome.operation = check.instruction < unssa->instruction_count ? unssa->op[check.instruction] : IR_OP_COUNT;
+         stage = outcome.stage;
+     }
++    if (stage == CHECK_TIER1_COMPILED)
++    {
++        phi_census_dump(&promoted, "promoted");
++    }
+     // The 128-bit integers' halves (#141, ir_wide.c), which the optimizer then takes: a function without any is the
+     // promoted one itself, borrowed.
+     IrWideResult wide = { 0 };
+@@ -1242,6 +1247,7 @@ static CheckTier1Outcome check_tier1_compile(CheckTier1Lane* lane, const Tier0Fu
+         // folds an unsigned I64's load where the emission's target has the conversion's memory form (#3767), and a
+         // floating load into its truncation to an unsigned I64 where it has vcvttss2usi's or vcvttsd2usi's (#4235).
+         check_tier1_lane_target(lane, target);
++        phi_census_dump(ir, "final");
+         const uint8_t unsigned_qword_forms = tier1_select_unsigned_qword_forms(lane->allowed);
+         const Tier1SelectError selected = tier1_select_plan_verified(ir, &dominance, function->symbol_access, function->symbol_count, unsigned_qword_forms, &lane->steps[0], scratch, &plan, &node);
+         const uint32_t refused = node < ir->instruction_count ? ir->op[node] : IR_OP_COUNT;
+diff --git a/src/buster/compiler/phi_census.inc b/src/buster/compiler/phi_census.inc
+new file mode 100644
+index 00000000..b9f014cf
+--- /dev/null
++++ b/src/buster/compiler/phi_census.inc
+@@ -0,0 +1,89 @@
++// A throwaway instrument of the phi/block-parameter evaluation, not for merging: with BUSTER_PHI_CENSUS=PATH each
++// function Tier 1 is about to select appends its CFG and its phis to PATH, one write a function.
++//   F stage instructions blocks extra_words calls call_arguments
++//   B block first_row end_row terminator distinct_successors duplicate_targets successor...
++//   P block row type count (predecessor value value_block value_kind)...
++// value_kind: c constant, u undef, p phi, a parameter, o any other row.
++#include <fcntl.h>
++#include <unistd.h>
++static void phi_census_dump(const IrFunction* f, const char* stage)
++{
++    const char* const path = getenv("BUSTER_PHI_CENSUS");
++    char* text = 0;
++    size_t length = 0;
++    FILE* const out = path != 0 ? open_memstream(&text, &length) : 0;
++    uint32_t* const blocks = out != 0 ? malloc(((size_t)f->instruction_count + 1) * sizeof(uint32_t)) : 0;
++    uint32_t* const seen = out != 0 ? calloc((size_t)f->block_count + 1, sizeof(uint32_t)) : 0;
++    if (out != 0 && blocks != 0 && seen != 0)
++    {
++        uint64_t arguments = 0;
++        for (uint32_t c = 0; c < f->call_count; c += 1)
++        {
++            arguments += f->calls[c].argument_count;
++        }
++        fprintf(out, "F %s %u %u %u %u %llu\n", stage, f->instruction_count, f->block_count, f->extra_count, f->call_count, (unsigned long long)arguments);
++        for (uint32_t b = 0; b < f->block_count; b += 1)
++        {
++            for (uint32_t i = f->block_offsets[b]; i < f->block_offsets[b + 1]; i += 1)
++            {
++                blocks[i] = b;
++            }
++        }
++        for (uint32_t b = 0; b < f->block_count; b += 1)
++        {
++            const uint32_t t = f->block_offsets[b + 1] - 1;
++            const uint32_t count = ir_successor_count(f, t);
++            uint32_t distinct = 0;
++            for (uint32_t e = 0; e < count; e += 1)
++            {
++                const uint32_t s = ir_successor(f, t, e);
++                if (s < f->block_count && seen[s] != b + 1)
++                {
++                    seen[s] = b + 1;
++                    distinct += 1;
++                }
++            }
++            fprintf(out, "B %u %u %u %u %u %u", b, f->block_offsets[b], f->block_offsets[b + 1], (unsigned)f->op[t], distinct, count - distinct);
++            for (uint32_t e = 0; e < count; e += 1)
++            {
++                const uint32_t s = ir_successor(f, t, e);
++                if (s < f->block_count && seen[s] == b + 1)
++                {
++                    seen[s] = 0;
++                    fprintf(out, " %u", s);
++                }
++            }
++            fputc('\n', out);
++        }
++        for (uint32_t b = 0; b < f->block_count; b += 1)
++        {
++            for (uint32_t i = f->block_offsets[b]; i < f->block_offsets[b + 1] && f->op[i] == IR_PHI; i += 1)
++            {
++                fprintf(out, "P %u %u %u %u", b, i, (unsigned)f->type[i], f->b[i]);
++                for (uint32_t p = 0; p < f->b[i]; p += 1)
++                {
++                    const uint32_t predecessor = f->extra[f->a[i] + 2 * p];
++                    const uint32_t value = f->extra[f->a[i] + 2 * p + 1];
++                    const uint8_t op = value < f->instruction_count ? f->op[value] : IR_UNDEF;
++                    const char kind = op == IR_CONST || op == IR_VCONST ? 'c' : op == IR_UNDEF ? 'u' : op == IR_PHI ? 'p' : op == IR_PARAM ? 'a' : 'o';
++                    fprintf(out, " %u %u %u %c", predecessor, value, value < f->instruction_count ? blocks[value] : 0u, kind);
++                }
++                fputc('\n', out);
++            }
++        }
++    }
++    if (out != 0)
++    {
++        fclose(out);
++        const int fd = blocks != 0 && seen != 0 ? open(path, O_WRONLY | O_APPEND | O_CREAT, 0644) : -1;
++        if (fd >= 0)
++        {
++            const ssize_t written = write(fd, text, length);
++            (void)written;
++            close(fd);
++        }
++    }
++    free(text);
++    free(blocks);
++    free(seen);
++}

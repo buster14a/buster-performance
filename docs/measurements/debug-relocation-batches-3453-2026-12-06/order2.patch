@@ -1,0 +1,356 @@
+diff --git a/docs/foreign-driver.md b/docs/foreign-driver.md
+index fe4094105..dd6bc48bf 100644
+--- a/docs/foreign-driver.md
++++ b/docs/foreign-driver.md
+@@ -598,7 +598,8 @@ bytes but whose stream gives some or isn't one; with an empty stream, it links.
+ The relocation passes' vector path is checked
+ against its exact twin on each debug relocation section of a `-g` object, which
+ ends at a `PROT_NONE` page, as compiled, cut to each length short of a batch,
+-and with each rare relocation at each of a batch's places. With
++and with each rare relocation at each of a batch's places, alone and with a
++second one or three relocations later. With
+ `--cross-check`, lld links the same objects: `llvm-dwarfdump --verify` finds no
+ error in either output, their `--statistics` agree but for the string sections'
+ sizes, and gdb, stopped in a function of each, gives the same backtrace,
+diff --git a/src/buster/compiler/foreign_debug.c b/src/buster/compiler/foreign_debug.c
+index 22f83fac0..7af40520a 100644
+--- a/src/buster/compiler/foreign_debug.c
++++ b/src/buster/compiler/foreign_debug.c
+@@ -234,12 +234,14 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
+ // The check of a relocation section's relocations (foreign_debug_check's), 8 at a time, the last ones under a mask: the
+ // records de-interleaved into offsets, infos and addends by permutes, each symbol's meaning gathered from the object's
+ // table (foreign_debug_resolve), each value that is known here computed and compared with its field's range. A batch
+-// passes when every relocation in it is a common one: a type DWARF uses (not R_X86_64_NONE), its field within the
+-// section, its symbol in the table and not LEFT, a value that fits its field, no thread-local offset into a debug
+-// section, and fields one after another without overlapping, as assemblers emit them; any other batch goes to
+-// foreign_debug_check, which reports a failure where the batch has one. Either way the same `checked` comes out, whose
+-// test of a passed batch is its first field against the batch before's end. An empty symbol table makes the first
+-// relocation decisive.
++// passes when every relocation in it is one the link takes: a type DWARF uses, its field within the section, its
++// symbol in the table and not LEFT, a value that fits its field, and no thread-local offset into a debug section. Its
++// fields are then one after another without overlapping, as assemblers emit them, or out of order, which `checked`
++// says of the section (our own objects' .rela.debug_info lists its variables' addresses after its other fields,
++// #4353). A batch with an R_X86_64_NONE or a relocation the link refuses goes to foreign_debug_check, which reports
++// the failure where the batch has one: one at a time, because a batch of one or two relocations costs less by a read of
++// each one's symbol than by the gather of eight (BUSTER_FOREIGN_DEBUG_RARE). Either way the same `checked` comes out. An
++// empty symbol table makes the first relocation decisive.
+ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
+ {
+     ForeignLinkResult result = { 0 };
+@@ -275,59 +277,78 @@ static ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* s
+     const __m512i next_lane = _mm512_set_epi64(7, 7, 6, 5, 4, 3, 2, 1);
+     const __m512i size = _mm512_set1_epi64((int64_t)section->size);
+     const __m512i value_mask = _mm512_set1_epi64((int64_t)BUSTER_EXECUTABLE_DEBUG_VALUE_MASK);
+-    for (uint64_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < total; i += 8)
++    // `checked`'s end, in a register over the batches.
++    uint64_t end = checked->end;
++    uint64_t i = 0;
++    while (result.error == FOREIGN_LINK_ERROR_NONE && i < total)
+     {
+-        const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
+-        const uint32_t quads = 3 * count;
+-        const uint8_t* at = (const uint8_t*)entries.pointer + i * sizeof(Elf64_Rela);
+-        const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
+-        const __m512i middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
+-        const __m512i last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
+-        const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
+-        const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
+-        const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
+-        const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
+-        const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
+-        const __m512i indices = _mm512_srli_epi64(infos, 32);
+-        const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
+-        const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
+-        const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
+-        const __mmask8 module32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF32));
+-        const __mmask8 wide = absolute64 | module64;
+-        const __m512i widths = _mm512_mask_blend_epi64(wide, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
+-        const __mmask8 inside = _mm512_mask_cmple_epu64_mask(present, offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
+-        const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(present, indices, _mm512_set1_epi64(input->symbols.count));
+-        // Each field ends at or before the next one's start; the batch's last has none after it here.
+-        const __m512i ends = _mm512_add_epi64(offsets, widths);
+-        const __mmask8 followed = (__mmask8)(present >> 1);
+-        const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
+-        const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
+-        bool pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present && ordered == followed;
+-        const __m512i meanings = pass ? _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), named, indices, section->meanings, 8) : _mm512_setzero_si512();
+-        const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
+-        const __m512i values = _mm512_and_si512(meanings, value_mask);
+-        const __mmask8 module = module64 | module32;
+-        const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
+-        pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
+-        // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
+-        // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
+-        const __mmask8 valued = present & ((__mmask8)~named | sectioned);
+-        __m512i written = _mm512_maskz_mov_epi64((__mmask8)~named, addends);
+-        written = _mm512_mask_add_epi64(written, sectioned, values, addends);
+-        const __m512i biased = _mm512_mask_add_epi64(written, module32, written, _mm512_set1_epi64(INT64_C(0x80000000)));
+-        pass = pass && _mm512_mask_cmpgt_epu64_mask(valued & (__mmask8)~wide, biased, _mm512_set1_epi64(0xffffffff)) == 0;
+-        if (!pass)
++        // The batches the link takes, to the first that isn't one or to the section's end: a loop without a call, whose
++        // constants stay in registers.
++        bool pass = true;
++        while (pass && i < total)
+         {
+-            result = foreign_debug_check(section, i, i + count, checked);
++            const uint32_t count = total - i < 8 ? (uint32_t)(total - i) : 8;
++            const uint32_t quads = 3 * count;
++            const uint8_t* at = (const uint8_t*)entries.pointer + i * sizeof(Elf64_Rela);
++            const __m512i first = _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads), at);
++            const __m512i middle = quads > 8 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 8), at + 64) : _mm512_setzero_si512();
++            const __m512i last = quads > 16 ? _mm512_maskz_loadu_epi64((__mmask8)_bzhi_u32(0xff, quads - 16), at + 128) : _mm512_setzero_si512();
++            const __m512i offsets = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, offsets_first, middle), offsets_last, last);
++            const __m512i infos = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, infos_first, middle), infos_last, last);
++            const __m512i addends = _mm512_permutex2var_epi64(_mm512_permutex2var_epi64(first, addends_first, middle), addends_last, last);
++            const __mmask8 present = (__mmask8)_bzhi_u32(0xff, count);
++            const __m512i types = _mm512_and_si512(infos, _mm512_set1_epi64(0xffffffff));
++            const __m512i indices = _mm512_srli_epi64(infos, 32);
++            const __mmask8 absolute64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_64));
++            const __mmask8 absolute32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_32));
++            const __mmask8 module64 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF64));
++            const __mmask8 module32 = _mm512_mask_cmpeq_epi64_mask(present, types, _mm512_set1_epi64(R_X86_64_DTPOFF32));
++            const __mmask8 wide = absolute64 | module64;
++            const __m512i widths = _mm512_mask_blend_epi64(wide, _mm512_set1_epi64(4), _mm512_set1_epi64(8));
++            const __mmask8 inside = _mm512_mask_cmple_epu64_mask(present, offsets, size) & _mm512_cmple_epu64_mask(widths, _mm512_sub_epi64(size, offsets));
++            const __mmask8 symbolized = _mm512_mask_cmplt_epu64_mask(present, indices, _mm512_set1_epi64(input->symbols.count));
++            // Each field ends at or before the next one's start; the batch's last has none after it here.
++            const __m512i ends = _mm512_add_epi64(offsets, widths);
++            const __mmask8 followed = (__mmask8)(present >> 1);
++            const __mmask8 ordered = _mm512_mask_cmple_epu64_mask(followed, ends, _mm512_permutexvar_epi64(next_lane, offsets));
++            const __mmask8 named = _mm512_mask_test_epi64_mask(present, indices, indices);
++            pass = (uint8_t)(absolute64 | absolute32 | module64 | module32) == present && inside == present && symbolized == present;
++            const __m512i meanings = pass ? _mm512_mask_i64gather_epi64(_mm512_setzero_si512(), named, indices, section->meanings, 8) : _mm512_setzero_si512();
++            const __m512i classes = _mm512_srli_epi64(meanings, BUSTER_EXECUTABLE_DEBUG_CLASS_SHIFT);
++            const __m512i values = _mm512_and_si512(meanings, value_mask);
++            const __mmask8 module = module64 | module32;
++            const __mmask8 sectioned = _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)EXECUTABLE_DEBUG_PLACE));
++            pass = pass && _mm512_mask_cmpeq_epi64_mask(named, classes, _mm512_set1_epi64((int64_t)BUSTER_FOREIGN_DEBUG_LEFT)) == 0 && (sectioned & module) == 0;
++            // The values known here: an addend alone, and a place's with it. A 4-byte field's fits 32 unsigned bits
++            // (R_X86_64_32), or 32 signed bits (R_X86_64_DTPOFF32): biased by 2^31.
++            const __mmask8 valued = present & ((__mmask8)~named | sectioned);
++            __m512i written = _mm512_maskz_mov_epi64((__mmask8)~named, addends);
++            written = _mm512_mask_add_epi64(written, sectioned, values, addends);
++            const __m512i biased = _mm512_mask_add_epi64(written, module32, written, _mm512_set1_epi64(INT64_C(0x80000000)));
++            pass = pass && _mm512_mask_cmpgt_epu64_mask(valued & (__mmask8)~wide, biased, _mm512_set1_epi64(0xffffffff)) == 0;
++            if (pass)
++            {
++                // Where the batch's fields follow each other (`ordered`) and the first follows the batch before's last,
++                // the last one's end, both read from the records; fields out of order are the batch's as any others,
++                // and the section's from there on.
++                uint64_t start;
++                uint64_t last;
++                memcpy(&start, at, sizeof(start));
++                memcpy(&last, at + (count - 1) * sizeof(Elf64_Rela), sizeof(last));
++                const uint64_t stop = last + (((wide >> (count - 1)) & 1) != 0 ? 8 : 4);
++                end = end != UINT64_MAX && ordered == followed && start >= end ? stop : UINT64_MAX;
++                i += 8;
++            }
+         }
+-        else
++        if (!pass)
+         {
+-            // The batch's fields follow each other (`ordered`); the first must follow the batch before's last.
+-            const uint64_t start = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(offsets));
+-            const uint64_t stop = _mm512_mask_reduce_max_epu64(present, ends);
+-            checked->end = checked->end != UINT64_MAX && start >= checked->end ? stop : UINT64_MAX;
++            checked->end = end;
++            result = foreign_debug_check(section, i, total - i < 8 ? total : i + 8, checked);
++            end = checked->end;
++            i += 8;
+         }
+     }
++    checked->end = end;
+     return result;
+ }
+ 
+diff --git a/src/buster/compiler/foreign_debug_test.c b/src/buster/compiler/foreign_debug_test.c
+index 32460e930..658bd9d13 100644
+--- a/src/buster/compiler/foreign_debug_test.c
++++ b/src/buster/compiler/foreign_debug_test.c
+@@ -1860,20 +1860,57 @@ static bool foreign_debug_test_missing_symbols(void)
+     return valid;
+ }
+ 
++// Change `change` of foreign_debug_test_kernels' list to relocation `j` of `entries`, whose section has `size` bytes
++// and whose object `symbol_count` symbols; `symbol_entry` and `symbol_value` come out nonzero where the change is to
++// the relocation's symbol instead: to its section's index, or to its value.
++static void foreign_debug_test_change(uint32_t change, Elf64_Rela* entries, uint64_t j, uint32_t symbol_count, uint64_t size, uint64_t* symbol_entry, uint64_t* symbol_value)
++{
++    Elf64_Rela* changed = &entries[j];
++    const uint32_t index = (uint32_t)ELF64_R_SYM(changed->r_info);
++    const uint32_t type = ELF64_R_TYPE(changed->r_info);
++    switch (change)
++    {
++        case 1: changed->r_info = ELF64_R_INFO(index, R_X86_64_NONE); break;
++        case 2: changed->r_info = ELF64_R_INFO(index, R_X86_64_PC32); break;
++        case 3: changed->r_info = ELF64_R_INFO(index, R_X86_64_DTPOFF32); break;
++        case 4: changed->r_offset = size; break;
++        case 5: changed->r_info = ELF64_R_INFO(symbol_count, type); break;
++        case 6: *symbol_entry = index; break;
++        case 7: changed->r_info = ELF64_R_INFO(0, type); break;
++        case 8:
++            changed->r_info = ELF64_R_INFO(index, R_X86_64_32);
++            changed->r_addend += 1ll << 32;
++            break;
++        case 9: changed->r_offset = j != 0 ? entries[j - 1].r_offset + 2 : changed->r_offset; break;
++        case 10: changed->r_offset = j != 0 ? entries[j - 1].r_offset - 4 : changed->r_offset; break;
++        case 11: changed->r_addend = -changed->r_addend - 3; break;
++        case 12: *symbol_value = index; break;
++        // No symbol: R_X86_64_DTPOFF32's value is signed, R_X86_64_32's unsigned.
++        case 13: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = -1; break;
++        case 14: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT64_C(0x80000000); break;
++        case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
++        case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
++        case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
++        default: break;
++    }
++}
++
+ // The relocations' check, 8 at a time, against one at a time (foreign_debug_check_vector, foreign_debug_check), and the
+ // writer's batches against one relocation at a time (executable_debug_apply, executable_debug_exact), on each debug
+ // relocation section of an object gcc compiles with -g (a thread-local among its variables), moved to
+ // the end of a copy of the object that ends at a PROT_NONE page, where a load past its entries faults: as compiled, cut
+-// to each count short of a batch, and with relocation j of the first 24 changed each way a batch leaves to the
+-// one-at-a-time path or that changes what a batch writes: R_X86_64_NONE, a type debug sections don't take
++// to each count short of a batch, and with relocation j of the first 24 changed each way that makes its batch a rare
++// one (foreign_debug_check_rare) or that changes what a batch writes: R_X86_64_NONE, a type debug sections don't take
+ // (R_X86_64_PC32), a thread-local offset (where its symbol is a debug section's, refused), a field past the section, a
+ // symbol past the table, its symbol's section through SHN_XINDEX without the extended table, no symbol, an ABS32 whose
+ // value doesn't fit, a field that overlaps the one before or comes before it, a negated addend, its symbol at a place
+ // in its section (a section's symbol, which compilers use, is at 0), and without a symbol (its value its addend) a
+ // thread-local offset of -1, of 2^31 (past a signed 32-bit field's reach), of -2^31 (its least), and an ABS32 of -1
+-// (past an unsigned one's) and of 2^32 - 1 (its most). Each copy's runs must agree: the same failure, or the same last
+-// field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as it is, the same bytes,
+-// applied whole and in two halves cut inside, at and between its fields (foreign_debug_test_twins).
++// (past an unsigned one's) and of 2^32 - 1 (its most); and each of these with a second change one or three relocations
++// later, so that a batch has two rare relocations, or two batches one each. Each copy's runs must agree: the same
++// failure, or the same last field's end (UINT64_MAX for fields out of order) and, where the writer takes the section as
++// it is, the same bytes, applied whole and in two halves cut inside, at and between its fields
++// (foreign_debug_test_twins).
+ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* directory, Arena* arena)
+ {
+     foreign_test_expect(tally, foreign_debug_test_missing_symbols(), "empty symbol table reports the first relocation in input order", directory);
+@@ -1908,73 +1945,60 @@ static void foreign_debug_test_kernels(ForeignTestTally* tally, const char* dire
+         uint8_t* copy = debug ? arena_push(arena, place + (total + 1) * sizeof(Elf64_Rela), 8) : 0;
+         foreign_test_expect(tally, !debug || (entries != 0 && copy != 0), "room for the kernels' copies", object);
+         sections += entries != 0 && copy != 0 ? 1 : 0;
+-        for (uint32_t change = 0; entries != 0 && copy != 0 && change < 18; change += 1)
++        // Each change alone, then (`second`) with one more of those that need no symbol's change, one and three
++        // relocations later: two rare relocations of a batch, or of two.
++        static const uint8_t seconds[] = { 0, 1, 2, 4, 5, 8, 10 };
++        for (uint32_t pair = 0; entries != 0 && copy != 0 && pair < 1 + 2 * (BUSTER_ARRAY_LENGTH(seconds) - 1); pair += 1)
+         {
+-            for (uint64_t j = 0; j < (change == 0 ? 9 : 24) && j < total; j += 1)
++            const uint32_t second = seconds[(pair + 1) / 2];
++            const uint64_t distance = pair % 2 != 0 ? 1 : 3;
++            for (uint32_t change = second == 0 ? 0 : 1; change < 18; change += 1)
+             {
+-                memcpy(entries, bytes.pointer + header.sh_offset, total * sizeof(Elf64_Rela));
+-                uint64_t count = change == 0 ? total - j : total;
+-                Elf64_Rela* changed = &entries[j];
+-                const uint32_t index = (uint32_t)ELF64_R_SYM(changed->r_info);
+-                const uint32_t type = ELF64_R_TYPE(changed->r_info);
+-                uint64_t symbol_entry = 0;
+-                uint64_t symbol_value = 0;
+-                switch (change)
+-                {
+-                    case 1: changed->r_info = ELF64_R_INFO(index, R_X86_64_NONE); break;
+-                    case 2: changed->r_info = ELF64_R_INFO(index, R_X86_64_PC32); break;
+-                    case 3: changed->r_info = ELF64_R_INFO(index, R_X86_64_DTPOFF32); break;
+-                    case 4: changed->r_offset = target.sh_size; break;
+-                    case 5: changed->r_info = ELF64_R_INFO(symbols.count, type); break;
+-                    case 6: symbol_entry = index; break;
+-                    case 7: changed->r_info = ELF64_R_INFO(0, type); break;
+-                    case 8:
+-                        changed->r_info = ELF64_R_INFO(index, R_X86_64_32);
+-                        changed->r_addend += 1ll << 32;
+-                        break;
+-                    case 9: changed->r_offset = j != 0 ? entries[j - 1].r_offset + 2 : changed->r_offset; break;
+-                    case 10: changed->r_offset = j != 0 ? entries[j - 1].r_offset - 4 : changed->r_offset; break;
+-                    case 11: changed->r_addend = -changed->r_addend - 3; break;
+-                    case 12: symbol_value = index; break;
+-                    // No symbol: R_X86_64_DTPOFF32's value is signed, R_X86_64_32's unsigned.
+-                    case 13: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = -1; break;
+-                    case 14: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT64_C(0x80000000); break;
+-                    case 15: changed->r_info = ELF64_R_INFO(0, R_X86_64_DTPOFF32); changed->r_addend = INT32_MIN; break;
+-                    case 16: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = -1; break;
+-                    case 17: changed->r_info = ELF64_R_INFO(0, R_X86_64_32); changed->r_addend = INT64_C(0xffffffff); break;
+-                    default: break;
+-                }
+-                memcpy(copy, bytes.pointer, bytes.length);
+-                memset(copy + bytes.length, 0, place - bytes.length);
+-                memcpy(copy + place, entries, count * sizeof(Elf64_Rela));
+-                Elf64_Shdr moved = header;
+-                moved.sh_offset = place;
+-                moved.sh_size = count * sizeof(Elf64_Rela);
+-                memcpy(copy + elf.section_offset + (uint64_t)relocation * sizeof(Elf64_Shdr), &moved, sizeof(moved));
+-                if (symbol_entry != 0)
+-                {
+-                    const uint16_t extended = SHN_XINDEX;
+-                    memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + symbol_entry * sizeof(Elf64_Sym) + 6, &extended, sizeof(extended));
+-                }
+-                if (symbol_value != 0)
+-                {
+-                    // A symbol at a place in its section, as a section's symbols aren't.
+-                    const uint64_t value = 8 + 4 * j;
+-                    memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + symbol_value * sizeof(Elf64_Sym) + 8, &value, sizeof(value));
+-                }
+-                const uint64_t length = place + count * sizeof(Elf64_Rela);
+-                ForeignTestEdge edge;
+-                bool same = foreign_test_edge(&edge, length);
+-                if (same)
++                for (uint64_t j = 0; j < (change == 0 ? 9 : second == 0 ? 24 : 9) && j < total; j += 1)
+                 {
+-                    memcpy(edge.end - length, copy, length);
+-                    same = foreign_debug_test_twins(edge.end - length, length, relocation, (const uint8_t*)contents.pointer, target.sh_size);
++                    memcpy(entries, bytes.pointer + header.sh_offset, total * sizeof(Elf64_Rela));
++                    const uint64_t count = change == 0 ? total - j : total;
++                    const uint32_t index = (uint32_t)ELF64_R_SYM(entries[j].r_info);
++                    uint64_t symbol_entry = 0;
++                    uint64_t symbol_value = 0;
++                    if (second != 0 && j + distance < total)
++                    {
++                        uint64_t unused = 0;
++                        foreign_debug_test_change(second, entries, j + distance, symbols.count, target.sh_size, &unused, &unused);
++                    }
++                    foreign_debug_test_change(change, entries, j, symbols.count, target.sh_size, &symbol_entry, &symbol_value);
++                    memcpy(copy, bytes.pointer, bytes.length);
++                    memset(copy + bytes.length, 0, place - bytes.length);
++                    memcpy(copy + place, entries, count * sizeof(Elf64_Rela));
++                    Elf64_Shdr moved = header;
++                    moved.sh_offset = place;
++                    moved.sh_size = count * sizeof(Elf64_Rela);
++                    memcpy(copy + elf.section_offset + (uint64_t)relocation * sizeof(Elf64_Shdr), &moved, sizeof(moved));
++                    if (symbol_entry != 0)
++                    {
++                        const uint16_t extended = SHN_XINDEX;
++                        memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + index * sizeof(Elf64_Sym) + 6, &extended, sizeof(extended));
++                    }
++                    if (symbol_value != 0)
++                    {
++                        // A symbol at a place in its section, as a section's symbols aren't.
++                        const uint64_t value = 8 + 4 * j;
++                        memcpy(copy + import_section_header(&elf, symbols.section).sh_offset + index * sizeof(Elf64_Sym) + 8, &value, sizeof(value));
++                    }
++                    const uint64_t length = place + count * sizeof(Elf64_Rela);
++                    ForeignTestEdge edge;
++                    bool same = foreign_test_edge(&edge, length);
++                    if (same)
++                    {
++                        memcpy(edge.end - length, copy, length);
++                        same = foreign_debug_test_twins(edge.end - length, length, relocation, (const uint8_t*)contents.pointer, target.sh_size);
++                    }
++                    foreign_test_edge_release(&edge);
++                    char what[128];
++                    snprintf(what, sizeof(what), "the relocation kernels agree: section %u, changes %u and %u, relocation %llu", relocation, change, second, (unsigned long long)j);
++                    foreign_test_expect(tally, same, what, object);
++                    runs += 1;
+                 }
+-                foreign_test_edge_release(&edge);
+-                char what[128];
+-                snprintf(what, sizeof(what), "the relocation kernels agree: section %u, change %u, relocation %llu", relocation, change, (unsigned long long)j);
+-                foreign_test_expect(tally, same, what, object);
+-                runs += 1;
+             }
+         }
+     }

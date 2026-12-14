@@ -1,0 +1,112 @@
+   6743     0 
+      4  1887 AtomId* atoms = BUSTER_ARENA_PUSH_ARRAY(scratch, AtomId, count);
+      8  1888 uint8_t* classes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint8_t, count);
+      4  1889 uint64_t* sizes = BUSTER_ARENA_PUSH_ARRAY(scratch, uint64_t, count);
+      8  1890 uint32_t* name_offsets = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, count);
+      8  1892 bool result = (names.length == 0 || names.pointer[names.length - 1] == 0) && count <= table->capacity - table->count;
+     11  1893 result = result && atoms != 0 && classes != 0 && sizes != 0 && name_offsets != 0;
+    233  1896 for (uint32_t first = 0; result && first < count; first += BUSTER_IMPORT_BATCH)
+    228  1898 const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
+    171  1899 const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
+    590  1902 import_load_records3(symbols->entries.pointer + (uint64_t)first * sizeof(Elf64_Sym), n, words);
+    456  1903 const __m512i section = import_vector_symbol_sections(words[0], symbols, first, n, &indirect);
+     57  1904 const __m512i name = _mm512_and_si512(words[0], low32);
+    114  1905 const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
+    228  1906 const uint32_t ordinary = ~reserved & _mm512_test_epi64_mask(section, section);
+    171  1907 const uint32_t outside = ordinary & _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(elf->section_count));
+    171  1908 const uint32_t unnamed = _mm512_test_epi64_mask(name, name) & _mm512_cmpge_epu64_mask(name, _mm512_set1_epi64((long long)names.length));
+    342  1909 failed |= active & ((indirect & (symbols->extended.length == 0 ? 0xff : 0)) | outside | unnamed);
+    285  1910 import_store32(atoms + first, _mm512_maskz_mov_epi64((__mmask8)(active & ordinary & ~outside), section), n);
+    204  1917 for (uint32_t s = 0; s < joined; s += 1)
+    910  1919 const AtomId atom = section_atoms[atoms[s]];
+    455  1920 atoms[s] = atom;
+    910  1921 classes[s] = atom_classes[atom];
+    910  1922 sizes[s] = atom_sizes[atom];
+      1  1925 const SymbolId base = table->count;
+    282  1927 for (uint32_t first = 0; result && failed == 0 && first < count; first += BUSTER_IMPORT_BATCH)
+    228  1929 const uint32_t n = count - first < BUSTER_IMPORT_BATCH ? count - first : BUSTER_IMPORT_BATCH;
+    171  1930 const uint32_t active = import_lane_mask(n) & (first == 0 ? 0xfe : 0xff);
+    761  1934 import_load_records3(symbols->entries.pointer + (uint64_t)first * sizeof(Elf64_Sym), n, words);
+    456  1936 const __m512i section = import_vector_symbol_sections(words[0], symbols, first, n, &indirect);
+    171  1940 const __m512i binding = _mm512_srli_epi64(info, 4);
+     57  1944 const __m512i atom = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32(loaded, atoms + first));
+    114  1945 const __m512i class = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(loaded, classes + first));
+     57  1946 const __m512i atom_size = _mm512_maskz_loadu_epi64(loaded, sizes + first);
+    171  1947 const uint32_t reserved = _mm512_cmpge_epu64_mask(section, _mm512_set1_epi64(SHN_LORESERVE)) & ~indirect;
+    114  1948 const uint32_t undefined = _mm512_testn_epi64_mask(section, section);
+    114  1949 const uint32_t ordinary = ~reserved & ~undefined;
+    114  1950 const uint32_t has_atom = _mm512_test_epi64_mask(atom, atom);
+    114  1951 const uint32_t local = import_lanes_equal(binding, STB_LOCAL);
+    342  1953 const uint32_t dropped_globals = active & ordinary & ~has_atom & ~local;
+    114  1955 if (dropped_globals != 0)
+    399  1964 const uint32_t skipped = excluded | import_lanes_equal(type, STT_FILE) | (section_type & ~has_atom) | (local & ordinary & ~has_atom);
+    114  1965 const uint32_t section_symbols = active & section_type & ~skipped;
+    114  1966 const uint32_t regular = active & ~skipped & ~section_type;
+    114  1967 const uint32_t tls_type = import_lanes_equal(type, STT_TLS);
+    171  1968 const uint32_t ifunc_type = import_lanes_equal(type, STT_GNU_IFUNC);
+    285  1969 const uint32_t known = (import_lanes_equal(type, STT_NOTYPE) | import_lanes_equal(type, STT_OBJECT) | import_lanes_equal(type, STT_FUNC) | tls_type | 
+    171  1973 const uint32_t absolute = reserved & import_lanes_equal(section, SHN_ABS);
+    627  1974 const uint32_t unsupported = ~known | (reserved & ~absolute) | (absolute & (tls_type | ifunc_type)) | (ordinary & ~has_atom) | (undefined & local);
+    114  1975 const uint32_t tls_atom = import_lanes_equal(class, BUSTER_LINK_CLASS_TDATA) | import_lanes_equal(class, BUSTER_LINK_CLASS_TBSS);
+     57  1976 const uint32_t defined = regular & has_atom;
+    171  1977 const uint32_t valued = defined | (regular & absolute);
+    342  1979 const uint32_t fits = _mm512_cmple_epu64_mask(value, atom_size) & _mm512_cmple_epu64_mask(size, _mm512_sub_epi64(atom_size, value)) & ~(tls_type ^ tls
+    228  1980 failed |= (regular & unsupported) | (defined & ~fits);
+     57  1981 const uint32_t records = section_symbols | regular;
+     57  1982 const uint32_t record_count = (uint32_t)__builtin_popcount(records);
+    342  1985 const __m512i flags = _mm512_mask_mov_epi64(_mm512_or_si512(_mm512_or_si512(type, _mm512_slli_epi64(binding, 4)), _mm512_slli_epi64(visibility, BUSTER
+     57  1986 (__mmask8)section_symbols, _mm512_maskz_mov_epi64((__mmask8)tls_atom, _mm512_set1_epi64(BUSTER_LINK_SYMBOL_TLS)));
+     57  1987 const uint32_t in_atom = defined | section_symbols;
+    456  1988 import_store32(object->symbols + first, _mm512_maskz_expand_epi64(kept, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+    285  1989 import_store32(table->name + at, zero, record_count);
+    342  1990 import_store32(table->atom + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)in_atom, atom)), record_count);
+    342  1991 import_store64(table->value + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, value)), record_count);
+    285  1992 import_store64(table->size + at, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)valued, size)), record_count);
+    342  1993 import_store8(table->flags + at, _mm512_maskz_compress_epi64(kept, flags), record_count);
+    171  1994 const __m512i sources = _mm512_mask_mov_epi64(_mm512_maskz_mov_epi64((__mmask8)in_atom, _mm512_set1_epi64(source)), (__mmask8)(regular & absolute),
+    285  1996 import_store8(table->source + at, _mm512_maskz_compress_epi64(kept, sources), record_count);
+    114  1997 import_store32(table->got_slot + at, zero, record_count);
+    114  1998 import_store32(table->dynamic_index + at, zero, record_count);
+    114  1999 import_store16(table->version + at, zero, record_count);
+    114  2000 import_store32(table->reference + at, zero, record_count);
+    342  2001 import_store32(name_offsets + added, _mm512_maskz_compress_epi64(kept, _mm512_maskz_mov_epi64((__mmask8)regular, name)), record_count);
+    171  2002 table->count += record_count;
+     57  2003 added += record_count;
+      8  2010 uint32_t* name_lengths_scratch = BUSTER_ARENA_PUSH_ARRAY(scratch, uint32_t, added);
+      3  2011 result = result && name_lengths_scratch != 0;
+   1817  2012 for (uint32_t i = 0; result && failed == 0 && i < added; i += 1)
+    906  2014 const uint32_t offset = name_offsets[i];
+   6739  2015 const uint64_t length = offset != 0 ? import_name_length(names, offset) : 0;
+    909  2016 failed |= length > UINT32_MAX ? 1 : 0;
+    453  2017 name_lengths_scratch[i] = (uint32_t)length;
+    234  2023 for (uint32_t first = 0; result && failed == 0 && first < added; first += BUSTER_IMPORT_BATCH)
+    627  2025 const uint32_t n = added - first < BUSTER_IMPORT_BATCH ? added - first : BUSTER_IMPORT_BATCH;
+    114  2026 const uint32_t* offsets = name_offsets + first;
+     57  2027 const uint32_t* lengths = name_lengths_scratch + first;
+   7744  2030 const uint32_t long_names = import_name_rows(names.pointer, offsets, lengths, n, rows);
+    285  2031 const __m512i length = _mm512_cvtepu32_epi64(_mm256_maskz_loadu_epi32((__mmask8)import_lane_mask(n), lengths));
+     57  2032 const __mmask8 nonempty = _mm512_test_epi64_mask(length, length);
+    114  2033 const uint32_t name_count = (uint32_t)__builtin_popcount(nonempty);
+    570  2034 const uint64_t batch_bytes = (uint64_t)_mm512_reduce_add_epi64(_mm512_maskz_add_epi64(nonempty, length, _mm512_set1_epi64(1)));
+     57  2035 const NameId at = link_names->count;
+    228  2036 failed |= name_count > link_names->capacity - at ? 1 : 0;
+    912  2037 uint8_t* copies = failed == 0 && !borrow_names ? arena_push(link->name_arena, batch_bytes, 1) : 0;
+     57  2038 failed |= copies == 0 && !borrow_names ? 1 : 0;
+     57  2039 if (failed == 0)
+   5009  2041 _mm512_storeu_si512(hashes, link_hash_rows(rows, length));
+    342  2042 import_store32(symbol_names + base + first, _mm512_maskz_expand_epi64(nonempty, _mm512_add_epi64(lane_index, _mm512_set1_epi64(at))), n);
+   1359  2044 for (uint32_t lane = 0; lane < n; lane += 1)
+    906  2046 const uint32_t name_length = lengths[lane];
+    906  2047 const char* source = names.pointer + offsets[lane];
+    453  2048 const bool long_name = (long_names >> lane & 1) != 0;
+   1351  2050 if (name_length != 0 && long_name)
+    906  2054 if (name_length != 0 && !borrow_names)
+    898  2056 if (long_name)
+   3592  2063 _mm512_mask_storeu_epi8(copies, _bzhi_u64(~0ull, name_length + 1), rows[lane]);
+    449  2066 copies += (uint64_t)name_length + 1;
+    898  2070 name_bytes[at + rank] = kept;
+   1347  2071 name_lengths[at + rank] = name_length;
+    898  2072 name_hashes[at + rank] = hashes[lane];
+    449  2073 rank += 1;
+    114  2076 link_names->count += name_count;
+65438 total
