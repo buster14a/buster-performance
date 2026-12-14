@@ -7,9 +7,11 @@ landed. The numbers say why, and what a faster body would have to be.
 
 - **Host:** `benchpress`, AMD Ryzen 7 9700X, Linux 6.18.50-2-lts, CPU 2, every run under `exclusive.sh`.
 - **Toolchain:** clang 23.1.4, `-O3 -g -march=znver5 -fno-strict-aliasing` (`scripts/build.sh`).
-- **Base:** `wavefront-engine` at `05b17d7e847c837cc717873a853509b14d57e257`.
+- **Base:** `wavefront-engine` at `05b17d7e847c837cc717873a853509b14d57e257`; the counter runs of experiment 5
+  (`9700x/sort-keys/`) at `ff439ad1f`, after #5113.
 - **Instrumentation:** `patch/experiments-on-05b17d7e8.patch` (three census headers, their hooks, and the flat path of
-  experiment 3). Every census build wrote the same `sqlite3.o` as the base (`cmp.txt` files).
+  experiment 3) and `patch/experiments-on-ff439ad1f.patch` (the same with the sorted-order census's pass selection,
+  second sort key and in-pass counters). Every census build wrote the same `sqlite3.o` as its base (`cmp.txt` files).
 - **Ticks** are TSC ticks (3.8 GHz; the counter steps by 38, so one unit's time is quantized to 10 ns and only sums
   and medians over many units mean anything). A core cycle at 5.5 GHz is 0.69 ticks.
 - **A unit** is one iteration of the statement loop (`wf_lower_function_body_impl`) at depth 1: an expression
@@ -38,7 +40,7 @@ The engine's own code runs at an IPC of 5.2 to 5.4 when its input is predictable
 | 2 | Bound: run each unit twice in a row | the second run costs 0.52 of the first | the misprediction tax on the body is about half |
 | 3 | A straight-line path for flat expressions inside `wf_lower_expr_complex` | body +0.39 M cycles, +0.44 M instructions, +5.4 K mispredicts; cold 0.7 to 1.6% slower | refuted |
 | 4 | Lower same-shaped units together (synthetic file) | sorted 3.89 M, grouped 4.43 M, shuffled 6.75 M body cycles on identical instruction counts | ordering alone is worth 1.74x when shapes repeat |
-| 5 | Lower same-shaped units together (real units) | sorted costs 0.72 to 0.81 of source order (0.83 to 0.86 in a second pair of passes) on the 24 to 60% of unit ticks that can move | refuted as a big lever: real shapes are too diverse |
+| 5 | Lower same-shaped units together (real units) | by counters, sorted costs 0.85 to 0.89 of source order in cycles and 0.78 to 0.84 in mispredicts, on the 24 to 61% of unit ticks that can move | refuted as a big lever: real shapes are too diverse (tracked in buster#5132) |
 | 6 | Make mispredicts cheaper by resolving branches sooner | 25.6 cycles with the condition in a register, about 5 more for each dependent L1 load | the engine's 28 to 35 is near the floor |
 
 ### 1. Remembering units by shape (`9700x/census1/memo_sqlite.txt`, `9700x/memo2/`, `9700x/rad-lua/`)
@@ -118,12 +120,40 @@ three arguments, `if` heads). The three files hold the same statements; only the
 
 82.5 K more mispredicts cost 2.87 M cycles: 34.7 cycles each, with the wrong-path fetches they cause.
 
-### 5. Order alone, on real units (`9700x/sortc/`, `9700x/rad-lua/sort_*.txt`, `9700x/memo2/sort_shell.txt`)
+### 5. Order alone, on real units (`9700x/sort-keys/`, `9700x/sortc/`, `9700x/rad-lua/sort_*.txt`, `9700x/memo2/sort_shell.txt`)
 
 While a tile was lowered as usual, each unit that changed only micro-ops and labels was recorded with its
 identifiers' bindings and its function's context. At the tile's end the recorded units were lowered again with their
-output thrown away, in source order, shuffled, sorted by their first 16 token kinds, then source order and sorted
-once more. Same engine code, same units.
+output thrown away, in a chosen order. Same engine code, same units.
+
+**By counters, one order a process** (`9700x/sort-keys/`, `analysis/sort_orders_by_counters.txt`; `ff439ad1f`). User
+cycles, instructions and mispredicts were read inside the re-lowering pass alone (one `perf_event_open` group of four,
+never multiplexed); the sort itself and the recording are outside the count. Medians of 5 runs (`sqlite3.c`) or 3;
+each pass's cycles stayed within 1.5% across runs.
+
+| input | units recorded (share of unit ticks) | source order | shuffled | sorted by kinds | sorted by kinds, then binding classes | sorted by length, then kinds |
+|---|---:|---:|---:|---:|---:|---:|
+| `sqlite3.c`, cycles | 39,885 (61%) | 15.210 M | 18.210 M (1.197) | 13.186 M (0.867) | 12.987 M (0.854) | 13.904 M (0.914) |
+| `sqlite3.c`, mispredicts | | 253.2 K | 281.7 K | 203.2 K (0.803) | 198.2 K (0.783) | 213.0 K |
+| `shell.c`, cycles | 7,272 (44%) | 2.991 M | 3.683 M (1.231) | 2.678 M (0.895) | 2.656 M (0.888) | 2.809 M (0.939) |
+| `shell.c`, mispredicts | | 43.9 K | 52.0 K | 36.4 K (0.829) | 35.3 K (0.804) | 38.0 K |
+| RAD `raddbg_main.c`, cycles | 39,502 (24.5%) | 16.266 M | 20.599 M (1.266) | 14.553 M (0.895) | 14.465 M (0.889) | 15.133 M (0.930) |
+| RAD `raddbg_main.c`, mispredicts | | 202.1 K | 261.3 K | 172.8 K (0.855) | 169.6 K (0.839) | 180.5 K |
+
+- Sorting by kinds and then by binding classes saves 2.22 M cycles on `sqlite3.c` (4.5% of its 49.0 M), 0.34 M on
+  `shell.c` and 1.80 M on `raddbg_main.c` (1.0% of its 179 M). The instructions are the same within 1.5%; a
+  mispredict avoided saved 40 to 58 cycles.
+- Source order is itself worth 20 to 27% against a shuffled order: a function's neighbouring statements already share
+  identifiers, types and shapes. Anything that hands units or functions out as jobs should keep source-order runs.
+- A real version would also test each candidate unit before lowering it, record the ones that can move (their
+  identifiers' bindings and their place in the micro-op stream), sort them, and stitch the outputs back in source
+  order. As an estimate, not a measurement: 10 cycles to test a candidate, 10 to record a unit, 3 to sort it and 0.3 a
+  micro-op to stitch come to about 1 M cycles on `sqlite3.c` and 1.4 M on `raddbg_main.c`, which leaves about 1.2 M
+  (2.4%) on `sqlite3.c` and under 0.5 M on `raddbg_main.c`.
+
+**By ticks, five passes in one process** (`9700x/sortc/` and the other files above; `05b17d7e8`). This was the first
+measurement: source order, shuffled, sorted by the first 16 token kinds, then source order and sorted once more. The
+first source-order pass ran coldest, which flatters the first comparison; the second pair agrees with the counters.
 
 | input | recorded, share of unit ticks | source order | shuffled | sorted | sorted over source | second pair |
 |---|---:|---:|---:|---:|---:|---:|
@@ -132,13 +162,10 @@ once more. Same engine code, same units.
 | RAD `raddbg_main.c` | 23.9% | 10.83 M | 12.20 M | 8.39 M | 0.78 | 0.83 |
 | Lua, 33 units | 42.0% | 2.218 M | 2.074 M | 1.603 M | 0.72 | 0.83 |
 
-- Sorting gains 19 to 28% on the units that can move in the first pair of passes and 14 to 17% in the second,
-  against 42% on the synthetic file: `sqlite3.c` has 9,728 distinct kind sequences among its 74,243 units.
-- Source order beats shuffled by 11 to 15% (on Lua shuffled read 6% lower): a function's neighbouring statements
-  already share identifiers and types.
-- A real version would also pay for recording, stitching and a per-unit context. At 0.81 to 0.84 on 60% of
-  `sqlite3.c`'s body it would gain 5 to 6% of the compile before those costs.
-- Lua's passes report 124 units that did not replay cleanly; that was not looked into.
+- By ticks sorting gains 19 to 28% in the first pair of passes and 14 to 17% in the second, against 42% on the
+  synthetic file: `sqlite3.c` has 9,728 distinct kind sequences among its 74,243 units.
+- Lua's passes report 124 units that did not replay cleanly; that was not looked into, and Lua was not rerun with
+  counters.
 
 ### 6. What a mispredict costs (`9700x/mispredict/`, `scripts/mispredict.c`)
 
@@ -172,8 +199,8 @@ counters show. There is nothing to win by resolving them sooner.
 - **Mispredicts are the currency.** 753 K a compile at 25 to 35 cycles is 19 to 26 M of 49.8 M cycles. In the body,
   450 K are 11 to 16 M of 25.6 M, which matches the replay bound.
 - **Shape-keyed schemes cannot remove them on real code.** A memo serves 20% (exact) to about 40% (coarse, two
-  levels) of body ticks; sorting gains about 20% on the half that can move; dispatching on exact kind sequences
-  reaches about 30% of ticks with 64 handlers. Each is worth 2 to 7% of the compile at best. Unrolling the same logic
+  levels) of body ticks; sorting saves 11 to 15% of the cycles of the units that can move; dispatching on exact kind
+  sequences reaches about 30% of ticks with 64 handlers. Each is worth 2 to 7% of the compile at best. Unrolling the same logic
   (experiment 3) is worth nothing.
 - **The bound for today's instructions** is `sqlite3.c`'s 106.4 M at the synthetic file's IPC of 5.2: 20.4 M cycles,
   2.4 times faster than now, about 2.1 GB/s cold with today's kernel time. No reordering of real code reaches it.
@@ -195,6 +222,9 @@ counters show. There is nothing to win by resolving them sooner.
 - `patch/experiments-on-05b17d7e8.patch`: the censuses (`-DBUSTER_WF_MEMO_CENSUS=1`, `-DBUSTER_WF_REPLAY_CENSUS=1`,
   `-DBUSTER_WF_SORT_CENSUS=1`, each with `-D_exit=exit` so the report prints) and the flat path (`BUSTER_WF_FLAT`,
   on by default in the patch; the census builds on the 9700X used `-DBUSTER_WF_FLAT=0` where it was present).
+- `patch/experiments-on-ff439ad1f.patch`: the same on the later head. Its sorted-order census takes `WF_SU_PASSES`
+  (one letter a pass: `o` source order, `h` shuffled, `s` sorted by kinds, `c` by kinds then binding classes, `l` by
+  length then kinds) and prints each pass's counters (`scripts/sortk.sh`, `scripts/sortk_all.sh`).
 - `scripts/`: what ran on the 9700X. `9700x/hashes-and-toolchain.txt` has the inputs' and binaries' SHA-256.
 
 ---
