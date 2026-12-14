@@ -53,18 +53,23 @@ Across all defines about 89% are a name's first sighting.
 
 ## What an incremental change could still take
 
-- **The tail and the dispatch are at their entropy floor** (`patches/dtim4.patch`, `counts/tail-census.txt`).
-  - 57.4% of directives are followed by another.
-  - A predictor that knows the directive's kind and the blank lines after it would still miss the "directive
-    follows" test about 3.7 K times, and the blank-line test about 3.1 K times.
-  - The dispatch's entropy is 2.82 bits, or 2.07 bits given the previous kind. That leaves about 6.9 K misses
-    for the best guess given the previous kind.
-  - Together that is about 13.6 K of the 48.8 K, roughly what the branch records put on those sites
-    (`profile/lbr-mispredicted-taken.txt.xz`; the ledger's earlier record found the same sites).
+- **The dispatch is at its entropy floor; the tail is not, but two mask-step forms of it lost**
+  (`patches/dtim4.patch`, `counts/tail-census.txt`, `profile/lbr-mispredicted-taken.txt.xz`).
+  - The dispatch's entropy is 2.82 bits, or 2.07 bits given the previous kind. That leaves about 6.9 K misses for
+    the best guess given the previous kind.
+  - Scaled by their share of the handler's mispredicted taken branches, the dispatch line (1690) comes to about 6
+    to 8.5 K of the 48.8 K, at its floor.
+  - 57.4% of directives are followed by another. Knowing the directive's kind and the blank lines after it, the
+    tests after a directive would still miss about 6.8 K times: 3.7 K for the "directive follows" test and 3.1 K for
+    the blank-line test.
+  - Their lines (1935, 1940) scale to about 12 to 19 K, two to three times that floor.
+  - The two mask-step forms below and the ledger's earlier one gave back the misses they saved: the mask chain
+    sits ahead of the dispatch.
 - **Registration is a cache miss.**
   - A first integer registration costs about 80 ticks against 42 when repeated (runs 2–5; 220 against 60 in the
-    cold first run). The ceiling for a leaner one is about 38 ticks × 2,739, 0.15 M cycles, and about 0.3 M across
-    all defines.
+    cold first run).
+  - Net of about 17 ticks of timer overhead, the whole integer registration is about 63 ticks × 2,739, 0.25 M
+    cycles. Its first-touch part, the gap, is about 0.15 M.
   - `wf_t1_intern_24_entry_cold` is almost all on the defines' path (`profile/intern-callers.txt`).
   - Its probe chains are short: 8,850 probes over 7,049 calls, no growth (`counts/t1-probes.txt`).
   - Half of its samples land just after the load of a T1 set's generation field: the miss on a random slot of a
@@ -79,7 +84,8 @@ Across all defines about 89% are a name's first sighting.
 
 ## Verdict
 
-The handler's incremental levers add up to about 0.3–0.5 M against its 2.25 M. Each needs the work of a structural
+The handler's incremental levers add up to about 0.3–0.5 M against its 2.25 M: the tail's excess over its floor,
+part of registration's 0.25 M, and about 0.1 M each in `define_full` and the `#ifdef` lookups. Each needs the work of a structural
 change: avoiding the first touch of a new name's hash slots, or a vector integer path. None comes near the ledger's
 stop rule of 80 cycles a visit, against 345 now.
 

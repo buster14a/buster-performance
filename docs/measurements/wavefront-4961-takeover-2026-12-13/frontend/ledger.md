@@ -348,12 +348,15 @@ The owner asked to focus on throughput rather than on added correctness work.
 The owner chose the handler after the PP profile. At the head it is unchanged: 2.25 M cycles, 4.36 M instructions and
 48.8 K mispredicts over 6,522 calls, after the switch correction.
 
-- **The tail and the dispatch are at their entropy floor.** Given the directive's kind and the blank lines after
-  it, the "directive follows" and blank-line tests keep about 6.8 K misses. The dispatch keeps about 6.9 K given the
-  previous kind (2.07 bits). That is about 13.6 K of the 48.8 K.
+- **The dispatch is at its entropy floor; the tail is not, but its mask-step forms lose.**
+  - The dispatch keeps about 6.9 K misses given the previous kind (2.07 bits). Its line scales to about 6 to 8.5 K
+    of the 48.8 K.
+  - Given the directive's kind and the blank lines after it, the tests after a directive could keep about 6.8 K.
+    Their lines scale to about 12 to 19 K.
+  - Every mask-step form tried gave back the misses it saved.
 - **Registration is a cache miss on a new name's T1 slot.** 89% of defines are a name's first sighting. Probe
   chains are short: 1.26 sets a call, no growth. A first integer registration costs 80 ticks against 42 when
-  repeated, so a leaner one tops out at about 0.15 M, and about 0.3 M over all defines.
+  repeated. The whole integer registration is about 0.25 M cycles, about 0.15 M of it the first touch.
 - **The tail as one mask step, again.** The same result as the earlier entry above: fewer mispredicts, but `LEX`
   +0.05 to +0.27 M. I had missed that entry.
 - **Verdict.** The incremental levers add up to about 0.3–0.5 M, far from the 80-cycles-a-visit stop rule against 345
