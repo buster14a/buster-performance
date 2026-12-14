@@ -1,1 +1,0 @@
-#define V \ 1 + \ 2#if V == 3 /* c c */ && 1 // dint q;#else#error no#endifint printf(const char *, ...);int main(void) { printf("%d\n", V); return 0; }

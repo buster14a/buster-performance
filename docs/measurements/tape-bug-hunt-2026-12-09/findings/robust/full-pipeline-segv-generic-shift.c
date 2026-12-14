@@ -1,1 +1,0 @@
-int f(int x){_Generic(x,int:40,default:-1<<2);}int g(int x){_Generic(x,long:1<<41,short:x);
