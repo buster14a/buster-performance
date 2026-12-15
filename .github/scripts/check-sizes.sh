@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Size limits for new evidence (AGENTS.md, "Size limits"): every file a push adds or changes stays under
-# FILE_LIMIT bytes, and every record directory it touches under RECORD_LIMIT bytes, unless the record is listed in
-# .github/size-exceptions.txt. Sessions download the whole tree of main, so each byte here costs every session.
+# FILE_LIMIT bytes (PACKED_LIMIT for already-compressed files, which git cannot shrink), and every record directory it
+# touches under RECORD_LIMIT bytes, unless the record is listed in .github/size-exceptions.txt. Sessions download the
+# whole tree of main, so each byte here costs every session; bigger files are committed and then removed with archive.sh.
 #
 #   check-sizes.sh BEFORE AFTER   commits to compare; BEFORE may be all zeros (a new branch): then only AFTER's own
 #                                 changes against its first parent are checked
@@ -10,7 +11,8 @@
 set -euo pipefail
 before=$1
 after=$2
-file_limit=${FILE_LIMIT:-10000000}
+file_limit=${FILE_LIMIT:-1000000}
+packed_limit=${PACKED_LIMIT:-65536}
 record_limit=${RECORD_LIMIT:-50000000}
 exceptions=.github/size-exceptions.txt
 if [ -z "${before//0/}" ] || ! git cat-file -e "$before^{commit}" 2> /dev/null; then
@@ -21,8 +23,12 @@ changed=$(git diff --no-renames --diff-filter=AM --name-only "$before" "$after")
 while IFS= read -r path; do
     [ -n "$path" ] || continue
     size=$(stat -c %s -- "$path")
-    if [ "$size" -gt "$file_limit" ]; then
-        echo "::error file=$path::$path is $size bytes; the limit for one file is $file_limit (AGENTS.md, Size limits)"
+    limit=$file_limit
+    case $path in
+    *.gz | *.xz | *.zst | *.bz2 | *.tgz | *.zip | *.7z | *.npz | *.png | *.jpg) limit=$packed_limit ;;
+    esac
+    if [ "$size" -gt "$limit" ]; then
+        echo "::error file=$path::$path is $size bytes; the limit for this file is $limit: commit it, then remove it with .github/scripts/archive.sh (AGENTS.md, Size limits)"
         failed=1
     fi
 done <<< "$changed"
