@@ -18,10 +18,22 @@ check them after pushing and fix a failure with a new commit.
 
 ## Size limits
 
-Every session downloads the whole tree of `main` (4.1 GB in 264,000 files on 2026-12-06; its resume fetch took 64 s),
-so each byte here costs every session. A file a push adds or changes stays under 10 MB, and a record under
-`docs/measurements/` under 50 MB in all; the `Size limits` workflow checks each push to `main`
-(`.github/scripts/check-sizes.sh`). Keep what a reader needs to check the result: summaries, tables, receipts, scripts
-and hashes. Leave out build trees, binaries, full perf data and archives of whole directories; record their SHA-256 and
-the command that makes them instead, and compress big logs (`xz -9`). The records in `.github/size-exceptions.txt`
-were larger before the limit; add one there only with a reason it cannot be trimmed.
+Every session clones `main` when it starts, so each byte here costs every session: on 2026-12-15 main's tree was
+4.1 GB in 295,000 files, its 1.9 GB of mostly `.gz`/`.xz` logs took 4.5 of a cloud session's 5.5 startup minutes, and
+its 2,461 files of 64 KiB or more (pack size) were removed from the tree; main's history keeps them. A file a
+push adds or changes stays under 1 MB, an already-compressed one (`.gz`, `.xz`, `.zst`, `.zip`, `.npz`, images) under
+64 KiB, and a record under `docs/measurements/` under 50 MB in all; the `Size limits` workflow checks each push to
+`main` (`.github/scripts/check-sizes.sh`). Keep on main what a reader needs to check the result: summaries, tables,
+receipts, scripts and hashes. Commit bigger raw evidence, then remove it in the next commit with `archive.sh`, which
+lists it in the record's `ARCHIVED.tsv` with the commit that holds it and the commands to get it back; push both
+commits together, and it leaves sessions' 50-commit clones once it ages out of them:
+
+```sh
+git commit -m "..."
+.github/scripts/archive.sh docs/measurements/RECORD/big.log.xz ...
+git commit -m "Archive RECORD's raw logs" && git push origin HEAD:main
+```
+
+Leave out build trees, binaries, full perf data and archives of whole directories altogether; record their SHA-256 and
+the command that makes them instead. The records in `.github/size-exceptions.txt` were larger before the limit; add one
+there only with a reason it cannot be trimmed.
