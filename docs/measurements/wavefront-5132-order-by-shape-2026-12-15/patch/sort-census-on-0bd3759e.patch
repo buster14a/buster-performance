@@ -1,0 +1,886 @@
+diff -ruN a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+--- a/src/buster/compiler/c_wavefront_lower.c	2026-12-15 21:40:00.264970513 +0000
++++ b/src/buster/compiler/c_wavefront_lower.c	2026-12-15 21:40:00.585043701 +0000
+@@ -12695,6 +12695,8 @@
+ }
+ 
+ // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
++#include "buster/compiler/c_wavefront_sort_census.h"
++
+ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+ {
+@@ -12703,13 +12705,30 @@
+     const uint8_t* const restrict bdepths = tile->brace_depth;
+     const uint32_t* const restrict datas = tile->data;
+     uint32_t ctrl_st = 0u; // (ctrl_sp << 8) | top_ctrl_bd
++#if BUSTER_WF_SORT_CENSUS
++    wf_su.depth += 1u;
++    if (wf_su.depth == 1u && !wf_su.shadow) wf_su_fn_begin(eng);
++#endif
+ 
+     while (p < body_end)
+     {
++#if BUSTER_WF_SORT_CENSUS
++        if (wf_su.depth == 1u && wf_su.shadow)
++        {
++            if (wf_su.shadow_units++ != 0u)
++            {
++                wf_su.shadow_end_p = p;
++                break;
++            }
++        }
++#endif
+         if (check_flush && __builtin_expect(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u), 0))
+         {
+             wf_flush_mops_cold(eng);
+         }
++#if BUSTER_WF_SORT_CENSUS
++        if (wf_su.depth == 1u && !wf_su.shadow) wf_su_boundary(eng, tile, p, ctrl_st, body_end, false);
++#endif
+ 
+         const uint8_t k = kinds[p];
+ 
+@@ -12985,6 +13004,14 @@
+             }
+         }
+     }
++#if BUSTER_WF_SORT_CENSUS
++    if (wf_su.depth == 1u)
++    {
++        if (wf_su.shadow) { if (wf_su.shadow_end_p == 0u) wf_su.shadow_end_p = p; }
++        else wf_su_boundary(eng, tile, p, ctrl_st, body_end, true);
++    }
++    wf_su.depth -= 1u;
++#endif
+ }
+ 
+ BUSTER_WF_HOT_BE
+@@ -15633,6 +15660,9 @@
+             {
+                 wf_flush_and_patch_tile(eng);
+             }
++#if BUSTER_WF_SORT_CENSUS
++            wf_su_tile_end(eng, tile);
++#endif
+ 
+             wf_perf_pop(eng, prev_stg);
+             result = p;
+diff -ruN a/src/buster/compiler/c_wavefront_sort_census.h b/src/buster/compiler/c_wavefront_sort_census.h
+--- a/src/buster/compiler/c_wavefront_sort_census.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/buster/compiler/c_wavefront_sort_census.h	2026-12-15 21:40:00.593104906 +0000
+@@ -0,0 +1,814 @@
++// Sorted-order census (#5132 / #4961) ported onto post-#5098 main. Experiment only: -DBUSTER_WF_SORT_CENSUS=1.
++// Passes (WF_SU_PASSES):
++//   o = source order
++//   h = shuffled
++//   s = sorted by exact token kinds (first 16), then length
++//   c = sorted by exact token kinds (first 16), then length, then binding classes
++//   l = sorted by length, then exact token kinds
++//   r = sorted by parser-role classes (first 16), then length, then binding classes
++//   w = sorted WITHIN EACH FUNCTION by parser-role classes, then length, then binding classes (zero fn switches)
++//   b = sorted by cheap 12-bit counting-sort bucket
++// Env options:
++//   WF_SU_ALLOW_SLOTS=1 : also record units whose only extra change is fn_next_slot (upper-bound check)
++//   WF_SU_CTR_GROUP=0|1|2 : 0=HW core (default), 1=L1/TLB caches, 2=Zen 5 raw (OC_MISS/FE_NOOP/BE_STAL/RETOPS)
++#pragma once
++#if BUSTER_WF_SORT_CENSUS
++#include <x86intrin.h>
++#include <linux/perf_event.h>
++#include <sys/ioctl.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++#define BUSTER_WF_SU_MAX_JOBS 32768u
++#define BUSTER_WF_SU_MAX_STAMPS 524288u
++#define BUSTER_WF_SU_MAX_FNS 8192u
++
++typedef struct WfSuFn WfSuFn;
++struct WfSuFn
++{
++    uint64_t fn_at_bloom;
++    uint32_t addr_taken_ids[64];
++    uint32_t param_ids[6];
++    uint32_t param_types[6];
++    uint32_t fn_body_end;
++    uint32_t expr_end;
++    uint32_t fn_ret_type;
++    uint32_t fn_epilogue_label;
++    int32_t fn_next_slot;
++    int32_t fn_va_save_slot;
++    int32_t fn_sret_slot;
++    uint32_t fn_sret_size;
++    uint8_t fn_next_callee;
++    uint8_t fn_used_callee;
++    uint8_t fn_nat;
++    uint8_t fn_pad0;
++    uint8_t fn_n_gp_params;
++    uint8_t fn_n_fp_params;
++    uint8_t fn_n_stack_params;
++    bool fn_is_variadic;
++    bool fn_is_main;
++};
++
++typedef struct WfSuJob WfSuJob;
++struct WfSuJob
++{
++    uint8_t key[16];
++    uint8_t key2[16];
++    uint8_t rkey[16];
++    uint16_t bkey;
++    uint16_t pad_b;
++    uint32_t p0;
++    uint32_t p1;
++    uint32_t body_end;
++    uint32_t fn_idx;
++    int32_t slot0;
++    uint32_t stamp_off;
++    uint32_t stamp_cnt;
++    uint32_t t1;
++    uint32_t order;
++};
++
++typedef struct WfSuStamp WfSuStamp;
++struct WfSuStamp
++{
++    uint32_t id;
++    uint32_t pad;
++    WfBind bind;
++};
++
++enum WfSuRej
++{
++    WF_SU_REJ_CLS_K = 0,
++    WF_SU_REJ_SINGLE_CTRL,
++    WF_SU_REJ_UNDO,
++    WF_SU_REJ_SLOT_CALLEE,
++    WF_SU_REJ_RODATA,
++    WF_SU_REJ_SYM,
++    WF_SU_REJ_DATA_RELOC,
++    WF_SU_REJ_FLUSH_TEXT,
++    WF_SU_REJ_GOTO_SW,
++    WF_SU_REJ_CTRL_SP,
++    WF_SU_REJ_OTHER,
++    WF_SU_REJ_COUNT
++};
++
++enum WfSuClsK
++{
++    WF_SU_CLSK_DECL = 0,
++    WF_SU_CLSK_RBRACE,
++    WF_SU_CLSK_LBRACE,
++    WF_SU_CLSK_SEMI,
++    WF_SU_CLSK_FOR,
++    WF_SU_CLSK_ELSE,
++    WF_SU_CLSK_SWITCH_CASE,
++    WF_SU_CLSK_DO,
++    WF_SU_CLSK_JUMP_LABEL,
++    WF_SU_CLSK_OTHER,
++    WF_SU_CLSK_COUNT
++};
++
++typedef struct WfSuState WfSuState;
++struct WfSuState
++{
++    uint32_t depth;
++    bool shadow;
++    bool allow_slots;
++    bool pack_sorted;
++    uint32_t ctr_group;
++    uint32_t shadow_units;
++    uint32_t shadow_end_p;
++    bool open;
++    bool cls_ok;
++    bool k_ok;
++    bool ctrl_ok;
++    uint8_t clsk_cat;
++    uint32_t p0;
++    uint32_t mc0;
++    uint32_t lbl0;
++    uint32_t csp0;
++    uint32_t undo0;
++    int32_t slot0;
++    uint32_t callee0;
++    uint32_t ro0;
++    uint32_t data0;
++    uint32_t bss0;
++    uint32_t sym0;
++    uint32_t reloc0;
++    uint32_t dreloc0;
++    uint32_t flush0;
++    uint32_t gl0;
++    uint32_t swd0;
++    uint32_t swc0;
++    uint32_t text0;
++    uint32_t ldf0;
++    uint32_t td0;
++    uint32_t tb0;
++    uint64_t t0;
++    WfSuJob* jobs;
++    uint32_t njobs;
++    WfSuStamp* stamps;
++    uint32_t nstamps;
++    WfSuFn* fns;
++    uint32_t nfns;
++    uint32_t* perm;
++    WfSuJob* pjobs;
++    WfSuStamp* pstamps;
++    uint64_t tot_units;
++    uint64_t tot_ticks;
++    uint64_t job_units;
++    uint64_t job_toks;
++    uint64_t job_t1;
++    uint64_t rej_units[WF_SU_REJ_COUNT];
++    uint64_t rej_ticks[WF_SU_REJ_COUNT];
++    uint64_t clsk_units[WF_SU_CLSK_COUNT];
++    uint64_t clsk_ticks[WF_SU_CLSK_COUNT];
++    uint64_t pass_ticks[8];
++    uint64_t pass_ctr[8][4];
++    uint64_t pass_fn_sw[8];
++    int ctr_fd[4];
++    bool ctr_ok;
++    uint64_t pass_bad[8];
++    uint64_t dropped;
++    uint64_t deferred_skipped;
++    bool registered;
++};
++
++static WfSuState wf_su;
++
++static inline uint8_t wf_su_tok_role(uint8_t k)
++{
++    uint8_t r = k;
++    if (k == WF_TOK_PLUS || k == WF_TOK_MINUS || k == WF_TOK_STAR || k == WF_TOK_SLASH || k == WF_TOK_PERCENT ||
++        k == WF_TOK_AMP || k == WF_TOK_BITOR || k == WF_TOK_BITXOR || k == WF_TOK_SHL || k == WF_TOK_SHR)
++    {
++        r = 0x80u;
++    }
++    else if (k == WF_TOK_EQ || k == WF_TOK_NE || k == WF_TOK_LT || k == WF_TOK_LE || k == WF_TOK_GT || k == WF_TOK_GE)
++    {
++        r = 0x81u;
++    }
++    else if (k == WF_TOK_ADD_ASSIGN || k == WF_TOK_SUB_ASSIGN || k == WF_TOK_MUL_ASSIGN || k == WF_TOK_DIV_ASSIGN ||
++             k == WF_TOK_MOD_ASSIGN || k == WF_TOK_AND_ASSIGN || k == WF_TOK_OR_ASSIGN || k == WF_TOK_XOR_ASSIGN ||
++             k == WF_TOK_SHL_ASSIGN || k == WF_TOK_SHR_ASSIGN)
++    {
++        r = 0x82u;
++    }
++    else if (k == WF_TOK_LAND || k == WF_TOK_LOR)
++    {
++        r = 0x83u;
++    }
++    else if (k == WF_TOK_INC || k == WF_TOK_DEC)
++    {
++        r = 0x84u;
++    }
++    else if (k == WF_TOK_INT || k == WF_TOK_CHAR)
++    {
++        r = WF_TOK_INT;
++    }
++    return r;
++}
++
++static void wf_su_report(void)
++{
++    const char* passes = getenv("WF_SU_PASSES");
++    if (passes == NULL) passes = "ohsclrw";
++    const char* names[8] = { "-", "-", "-", "-", "-", "-", "-", "-" };
++    for (uint32_t pi = 0u; passes[pi] != 0 && pi < 8u; pi += 1u)
++    {
++        names[pi] = passes[pi] == 'o' ? "source order" :
++                    passes[pi] == 'h' ? "shuffled" :
++                    passes[pi] == 's' ? "sorted by kinds" :
++                    passes[pi] == 'c' ? "sorted kinds+class" :
++                    passes[pi] == 'l' ? "sorted length+kinds" :
++                    passes[pi] == 'r' ? "sorted roles+class" :
++                    passes[pi] == 'w' ? "within-fn roles+cls" :
++                    passes[pi] == 'b' ? "bucket 12-bit" : "?";
++    }
++    fprintf(stderr, "=== SORTED-ORDER CENSUS (tsc ticks, allow_slots=%u, pack=%u, ctr_group=%u) ===\n",
++            (unsigned)wf_su.allow_slots, (unsigned)wf_su.pack_sorted, wf_su.ctr_group);
++    fprintf(stderr, "units at depth 1: %llu, %.3fM ticks; recorded: %llu units, %llu tokens, %.3fM ticks in the compile itself (%.1f%% of unit ticks); dropped for capacity %llu; deferred_skipped %llu\n",
++            (unsigned long long)wf_su.tot_units, (double)wf_su.tot_ticks / 1e6, (unsigned long long)wf_su.job_units, (unsigned long long)wf_su.job_toks,
++            (double)wf_su.job_t1 / 1e6, 100.0 * (double)wf_su.job_t1 / (double)(wf_su.tot_ticks ? wf_su.tot_ticks : 1u),
++            (unsigned long long)wf_su.dropped, (unsigned long long)wf_su.deferred_skipped);
++    static const char* const rnames[WF_SU_REJ_COUNT] = {
++        "cls_k(decl/brace/ctrl)", "single_stmt_ctrl(255)", "undo(local_bind)", "slot_or_callee",
++        "rodata(str/const)", "sym_count(first_ref)", "data_bss_reloc", "flush_or_text",
++        "goto_or_switch", "ctrl_sp_delta", "other"
++    };
++    fprintf(stderr, "  excluded breakdown (first matching reason):\n");
++    for (uint32_t r = 0u; r < WF_SU_REJ_COUNT; r += 1u)
++    {
++        if (wf_su.rej_units[r] != 0u)
++        {
++            fprintf(stderr, "    %-24s %8llu units  %8.3fM ticks (%5.1f%% of unit ticks)\n",
++                    rnames[r], (unsigned long long)wf_su.rej_units[r], (double)wf_su.rej_ticks[r] / 1e6,
++                    100.0 * (double)wf_su.rej_ticks[r] / (double)(wf_su.tot_ticks ? wf_su.tot_ticks : 1u));
++        }
++    }
++    static const char* const cnames[WF_SU_CLSK_COUNT] = {
++        "local_decl", "rbrace", "lbrace", "empty_semi", "for_head",
++        "else", "switch_case_def", "do", "break_cont_goto_lbl", "other_k"
++    };
++    fprintf(stderr, "  cls_k sub-breakdown:\n");
++    for (uint32_t c = 0u; c < WF_SU_CLSK_COUNT; c += 1u)
++    {
++        if (wf_su.clsk_units[c] != 0u)
++        {
++            fprintf(stderr, "    %-24s %8llu units  %8.3fM ticks (%5.1f%% of unit ticks)\n",
++                    cnames[c], (unsigned long long)wf_su.clsk_units[c], (double)wf_su.clsk_ticks[c] / 1e6,
++                    100.0 * (double)wf_su.clsk_ticks[c] / (double)(wf_su.tot_ticks ? wf_su.tot_ticks : 1u));
++        }
++    }
++    for (uint32_t i = 0u; i < 8u; i += 1u)
++    {
++        if (passes[i] == 0) break;
++        fprintf(stderr, "  re-lowered, %-20s %8.3fM ticks  %5.1f ticks/unit  %5.2f ticks/token  ratio %.3f  fn_sw=%llu  (bad: %llu)\n",
++                names[i], (double)wf_su.pass_ticks[i] / 1e6, (double)wf_su.pass_ticks[i] / (double)(wf_su.job_units ? wf_su.job_units : 1u),
++                (double)wf_su.pass_ticks[i] / (double)(wf_su.job_toks ? wf_su.job_toks : 1u),
++                (double)wf_su.pass_ticks[i] / (double)(wf_su.job_t1 ? wf_su.job_t1 : 1u),
++                (unsigned long long)wf_su.pass_fn_sw[i], (unsigned long long)wf_su.pass_bad[i]);
++    }
++    for (uint32_t i = 0u; i < 8u; i += 1u)
++    {
++        if (passes[i] == 0) break;
++        if (wf_su.pass_ticks[i] == 0u) continue;
++        if (wf_su.ctr_group == 0u)
++        {
++            fprintf(stderr, "  counters, %-20s cycles %.3fM  instructions %.3fM  branches %.3fM  mispredicts %.1fK  (%s)\n", names[i],
++                    (double)wf_su.pass_ctr[i][0] / 1e6, (double)wf_su.pass_ctr[i][1] / 1e6, (double)wf_su.pass_ctr[i][2] / 1e6,
++                    (double)wf_su.pass_ctr[i][3] / 1e3, wf_su.ctr_ok ? "never multiplexed" : "NOT RELIABLE");
++        }
++        else if (wf_su.ctr_group == 1u)
++        {
++            fprintf(stderr, "  counters_l1, %-17s L1D_ld %.3fM  L1D_ms %.1fK  L1I_ms %.1fK  dTLB_ms %.1fK  (%s)\n", names[i],
++                    (double)wf_su.pass_ctr[i][0] / 1e6, (double)wf_su.pass_ctr[i][1] / 1e3, (double)wf_su.pass_ctr[i][2] / 1e3,
++                    (double)wf_su.pass_ctr[i][3] / 1e3, wf_su.ctr_ok ? "never multiplexed" : "NOT RELIABLE");
++        }
++        else
++        {
++            fprintf(stderr, "  counters_z5, %-17s OC_ms %.3fM  FE_noop %.3fM  BE_stal %.3fM  ret_ops %.3fM  (%s)\n", names[i],
++                    (double)wf_su.pass_ctr[i][0] / 1e6, (double)wf_su.pass_ctr[i][1] / 1e6, (double)wf_su.pass_ctr[i][2] / 1e6,
++                    (double)wf_su.pass_ctr[i][3] / 1e6, wf_su.ctr_ok ? "never multiplexed" : "NOT RELIABLE");
++        }
++    }
++}
++
++static void wf_su_fn_snap(const WfEngine* eng, WfSuFn* f)
++{
++    f->fn_at_bloom = eng->fn_at_bloom;
++    memcpy(f->addr_taken_ids, eng->addr_taken_ids, sizeof(f->addr_taken_ids));
++    memcpy(f->param_ids, eng->param_ids, sizeof(f->param_ids));
++    memcpy(f->param_types, eng->param_types, sizeof(f->param_types));
++    f->fn_body_end = eng->fn_body_end;
++    f->expr_end = eng->expr_end;
++    f->fn_ret_type = eng->fn_ret_type;
++    f->fn_epilogue_label = eng->fn_epilogue_label;
++    f->fn_next_slot = eng->fn_next_slot;
++    f->fn_va_save_slot = eng->fn_va_save_slot;
++    f->fn_sret_slot = eng->fn_sret_slot;
++    f->fn_sret_size = eng->fn_sret_size;
++    f->fn_next_callee = eng->fn_next_callee;
++    f->fn_used_callee = eng->fn_used_callee;
++    f->fn_nat = eng->fn_nat;
++    f->fn_pad0 = eng->fn_pad0;
++    f->fn_n_gp_params = eng->fn_n_gp_params;
++    f->fn_n_fp_params = eng->fn_n_fp_params;
++    f->fn_n_stack_params = eng->fn_n_stack_params;
++    f->fn_is_variadic = eng->fn_is_variadic;
++    f->fn_is_main = eng->fn_is_main;
++}
++
++static void wf_su_fn_restore(WfEngine* eng, const WfSuFn* f)
++{
++    eng->fn_at_bloom = f->fn_at_bloom;
++    memcpy(eng->addr_taken_ids, f->addr_taken_ids, sizeof(f->addr_taken_ids));
++    memcpy(eng->param_ids, f->param_ids, sizeof(f->param_ids));
++    memcpy(eng->param_types, f->param_types, sizeof(f->param_types));
++    eng->fn_body_end = f->fn_body_end;
++    eng->expr_end = f->expr_end;
++    eng->fn_ret_type = f->fn_ret_type;
++    eng->fn_epilogue_label = f->fn_epilogue_label;
++    eng->fn_next_slot = f->fn_next_slot;
++    eng->fn_va_save_slot = f->fn_va_save_slot;
++    eng->fn_sret_slot = f->fn_sret_slot;
++    eng->fn_sret_size = f->fn_sret_size;
++    eng->fn_next_callee = f->fn_next_callee;
++    eng->fn_used_callee = f->fn_used_callee;
++    eng->fn_nat = f->fn_nat;
++    eng->fn_pad0 = f->fn_pad0;
++    eng->fn_n_gp_params = f->fn_n_gp_params;
++    eng->fn_n_fp_params = f->fn_n_fp_params;
++    eng->fn_n_stack_params = f->fn_n_stack_params;
++    eng->fn_is_variadic = f->fn_is_variadic;
++    eng->fn_is_main = f->fn_is_main;
++}
++
++static void wf_su_fn_begin(WfEngine* eng)
++{
++    if (!wf_su.registered)
++    {
++        wf_su.registered = true;
++        const char* as = getenv("WF_SU_ALLOW_SLOTS");
++        wf_su.allow_slots = (as != NULL && as[0] == '1');
++        const char* pk = getenv("WF_SU_PACK");
++        wf_su.pack_sorted = (pk != NULL && pk[0] == '1');
++        const char* cg = getenv("WF_SU_CTR_GROUP");
++        wf_su.ctr_group = (cg != NULL && cg[0] >= '0' && cg[0] <= '2') ? (uint32_t)(cg[0] - '0') : 0u;
++        wf_su.jobs = (WfSuJob*)calloc(BUSTER_WF_SU_MAX_JOBS, sizeof(WfSuJob));
++        wf_su.stamps = (WfSuStamp*)calloc(BUSTER_WF_SU_MAX_STAMPS, sizeof(WfSuStamp));
++        wf_su.fns = (WfSuFn*)calloc(BUSTER_WF_SU_MAX_FNS, sizeof(WfSuFn));
++        wf_su.perm = (uint32_t*)calloc(BUSTER_WF_SU_MAX_JOBS, sizeof(uint32_t));
++        wf_su.pjobs = (WfSuJob*)calloc(BUSTER_WF_SU_MAX_JOBS, sizeof(WfSuJob));
++        wf_su.pstamps = (WfSuStamp*)calloc(BUSTER_WF_SU_MAX_STAMPS, sizeof(WfSuStamp));
++        atexit(wf_su_report);
++        {
++            static const uint32_t types[3][4] = {
++                { PERF_TYPE_HARDWARE, PERF_TYPE_HARDWARE, PERF_TYPE_HARDWARE, PERF_TYPE_HARDWARE },
++                { PERF_TYPE_HW_CACHE, PERF_TYPE_HW_CACHE, PERF_TYPE_HW_CACHE, PERF_TYPE_HW_CACHE },
++                { PERF_TYPE_RAW, PERF_TYPE_RAW, PERF_TYPE_RAW, PERF_TYPE_RAW },
++            };
++            static const uint64_t cfgs[3][4] = {
++                {
++                    PERF_COUNT_HW_CPU_CYCLES,
++                    PERF_COUNT_HW_INSTRUCTIONS,
++                    PERF_COUNT_HW_BRANCH_INSTRUCTIONS,
++                    PERF_COUNT_HW_BRANCH_MISSES
++                },
++                {
++                    PERF_COUNT_HW_CACHE_L1D | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_ACCESS << 16),
++                    PERF_COUNT_HW_CACHE_L1D | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16),
++                    PERF_COUNT_HW_CACHE_L1I | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16),
++                    PERF_COUNT_HW_CACHE_DTLB | (PERF_COUNT_HW_CACHE_OP_READ << 8) | (PERF_COUNT_HW_CACHE_RESULT_MISS << 16)
++                },
++                {
++                    UINT64_C(0x20000048f),
++                    UINT64_C(0x1000001a0),
++                    UINT64_C(0x100001ea0),
++                    UINT64_C(0x0000000c1)
++                },
++            };
++            wf_su.ctr_ok = true;
++            for (uint32_t i = 0u; i < 4u; i += 1u)
++            {
++                struct perf_event_attr a;
++                memset(&a, 0, sizeof(a));
++                a.type = types[wf_su.ctr_group][i];
++                a.size = sizeof(a);
++                a.config = cfgs[wf_su.ctr_group][i];
++                a.disabled = i == 0u ? 1u : 0u;
++                a.exclude_kernel = 1;
++                a.exclude_hv = 1;
++                a.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
++                wf_su.ctr_fd[i] = (int)syscall(SYS_perf_event_open, &a, 0, -1, i == 0u ? -1 : wf_su.ctr_fd[0], 0);
++                if (wf_su.ctr_fd[i] < 0) wf_su.ctr_ok = false;
++            }
++        }
++    }
++    if (eng->emitting_deferred)
++    {
++        wf_su.deferred_skipped += 1u;
++        wf_su.open = false;
++        return;
++    }
++    if (wf_su.nfns < BUSTER_WF_SU_MAX_FNS)
++    {
++        wf_su_fn_snap(eng, &wf_su.fns[wf_su.nfns]);
++    }
++    wf_su.nfns += 1u;
++    wf_su.open = false;
++}
++
++static void wf_su_boundary(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t ctrl_st, uint32_t body_end, bool at_end)
++{
++    if (eng->emitting_deferred) return;
++    const uint64_t now = __rdtsc();
++    if (wf_su.open)
++    {
++        const uint64_t t1 = now - wf_su.t0;
++        wf_su.tot_units += 1u;
++        wf_su.tot_ticks += t1;
++        const bool slot_ok = wf_su.allow_slots ? (eng->fn_next_callee == wf_su.callee0)
++                                               : (eng->fn_next_slot == wf_su.slot0 && eng->fn_next_callee == wf_su.callee0);
++        const bool same_state = eng->undo_count == wf_su.undo0 && slot_ok &&
++                                eng->rodata_used == wf_su.ro0 && eng->data_used == wf_su.data0 && eng->bss_used == wf_su.bss0 &&
++                                eng->sym_count == wf_su.sym0 && eng->reloc_count == wf_su.reloc0 && eng->data_reloc_count == wf_su.dreloc0 &&
++                                eng->flush_gen == wf_su.flush0 && eng->goto_label_count == wf_su.gl0 && eng->switch_depth == wf_su.swd0 &&
++                                eng->switch_case_count == wf_su.swc0 && eng->text_used == wf_su.text0 && eng->mop_count >= wf_su.mc0 &&
++                                eng->label_data_fixup_count == wf_su.ldf0 && eng->tdata_used == wf_su.td0 && eng->tbss_used == wf_su.tb0 &&
++                                (ctrl_st >> 8) >= wf_su.csp0 && (ctrl_st >> 8) <= wf_su.csp0 + 1u && wf_su.cls_ok && !eng->failed && p > wf_su.p0;
++        if (same_state)
++        {
++            uint32_t nid = 0u;
++            for (uint32_t i = wf_su.p0; i < p; i += 1u) nid += (uint32_t)(tile->kind[i] == WF_TOK_IDENT);
++            if (wf_su.njobs < BUSTER_WF_SU_MAX_JOBS && wf_su.nstamps + nid <= BUSTER_WF_SU_MAX_STAMPS && wf_su.nfns <= BUSTER_WF_SU_MAX_FNS)
++            {
++                WfSuJob* const j = &wf_su.jobs[wf_su.njobs];
++                memset(j->key, 0, sizeof(j->key));
++                memset(j->key2, 0, sizeof(j->key2));
++                memset(j->rkey, 0, sizeof(j->rkey));
++                const uint32_t n = p - wf_su.p0;
++                const uint32_t kn = n < 16u ? n : 16u;
++                memcpy(j->key, tile->kind + wf_su.p0, kn);
++                for (uint32_t i = 0u; i < kn; i += 1u)
++                {
++                    const uint8_t tk = tile->kind[wf_su.p0 + i];
++                    j->rkey[i] = wf_su_tok_role(tk);
++                    if (tk == WF_TOK_IDENT)
++                    {
++                        const uint8_t pk = i > 0u ? tile->kind[wf_su.p0 + i - 1u] : 0u;
++                        if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT) j->key2[i] = 0xfeu;
++                        else
++                        {
++                            const WfBind b = eng->binds[tile->data[wf_su.p0 + i]];
++                            const uint32_t ty = wf_val_type(b);
++                            j->key2[i] = (uint8_t)(((uint32_t)b & 0xf0u) | (wf_bind_is_fast(b) ? 0u : ((uint32_t)b & 0xfu)) | 1u) ^
++                                         (uint8_t)((wf_ty_size_log2(ty) << 1) | (((ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 1u : 0u) << 3));
++                        }
++                    }
++                }
++                uint32_t c0 = 5u;
++                if (j->key[0] == WF_TOK_IDENT) c0 = 0u;
++                else if (j->key[0] == WF_TOK_KW_IF) c0 = 1u;
++                else if (j->key[0] == WF_TOK_KW_WHILE) c0 = 2u;
++                else if (j->key[0] == WF_TOK_KW_RETURN) c0 = 3u;
++                else if (j->key[0] == WF_TOK_LPAREN) c0 = 4u;
++                uint32_t c1 = 6u;
++                if (j->key[1] == WF_TOK_ASSIGN) c1 = 0u;
++                else if (j->key[1] == WF_TOK_LPAREN) c1 = 1u;
++                else if (j->key[1] == WF_TOK_ARROW || j->key[1] == WF_TOK_DOT) c1 = 2u;
++                else if (j->key[1] == WF_TOK_LBRACKET) c1 = 3u;
++                else if (j->rkey[1] == 0x82u || j->rkey[1] == 0x84u) c1 = 4u;
++                else if (j->key[1] == WF_TOK_SEMI) c1 = 5u;
++                uint32_t c2 = 6u;
++                if (j->key[2] == WF_TOK_IDENT) c2 = 0u;
++                else if (j->key[2] == WF_TOK_INT || j->key[2] == WF_TOK_CHAR) c2 = 1u;
++                else if (j->key[2] == WF_TOK_ARROW || j->key[2] == WF_TOK_DOT) c2 = 2u;
++                else if (j->key[2] == WF_TOK_LPAREN) c2 = 3u;
++                else if (j->rkey[2] == 0x80u || j->rkey[2] == 0x81u) c2 = 4u;
++                else if (j->key[2] == WF_TOK_RPAREN || j->key[2] == WF_TOK_SEMI) c2 = 5u;
++                const uint32_t lb = n <= 4u ? 0u : (n <= 8u ? 1u : (n <= 16u ? 2u : 3u));
++                const uint32_t st0 = (j->key[0] == WF_TOK_IDENT && (eng->binds[tile->data[wf_su.p0]] & BUSTER_WF_VAL_LVAL) != 0u) ? 4u : 0u;
++                j->bkey = (uint16_t)((c0 << 9) | (c1 << 6) | (c2 << 3) | st0 | lb);
++                j->p0 = wf_su.p0;
++                j->p1 = p;
++                j->body_end = body_end;
++                j->fn_idx = wf_su.nfns - 1u;
++                j->slot0 = wf_su.slot0;
++                j->stamp_off = wf_su.nstamps;
++                j->stamp_cnt = nid;
++                j->t1 = (uint32_t)t1;
++                j->order = wf_su.njobs;
++                for (uint32_t i = wf_su.p0; i < p; i += 1u)
++                {
++                    if (tile->kind[i] == WF_TOK_IDENT)
++                    {
++                        const uint32_t id = tile->data[i];
++                        wf_su.stamps[wf_su.nstamps++] = (WfSuStamp){ .id = id, .pad = 0u, .bind = eng->binds[id] };
++                    }
++                }
++                wf_su.njobs += 1u;
++                wf_su.job_units += 1u;
++                wf_su.job_toks += n;
++                wf_su.job_t1 += t1;
++            }
++            else
++            {
++                wf_su.dropped += 1u;
++            }
++        }
++        else
++        {
++            uint32_t why = WF_SU_REJ_OTHER;
++            if (!wf_su.k_ok)
++            {
++                why = WF_SU_REJ_CLS_K;
++                wf_su.clsk_units[wf_su.clsk_cat] += 1u;
++                wf_su.clsk_ticks[wf_su.clsk_cat] += t1;
++            }
++            else if (!wf_su.ctrl_ok) why = WF_SU_REJ_SINGLE_CTRL;
++            else if (eng->undo_count != wf_su.undo0) why = WF_SU_REJ_UNDO;
++            else if (!slot_ok) why = WF_SU_REJ_SLOT_CALLEE;
++            else if (eng->rodata_used != wf_su.ro0) why = WF_SU_REJ_RODATA;
++            else if (eng->sym_count != wf_su.sym0) why = WF_SU_REJ_SYM;
++            else if (eng->data_used != wf_su.data0 || eng->bss_used != wf_su.bss0 || eng->reloc_count != wf_su.reloc0 ||
++                     eng->data_reloc_count != wf_su.dreloc0 || eng->tdata_used != wf_su.td0 || eng->tbss_used != wf_su.tb0) why = WF_SU_REJ_DATA_RELOC;
++            else if (eng->flush_gen != wf_su.flush0 || eng->text_used != wf_su.text0 || eng->mop_count < wf_su.mc0) why = WF_SU_REJ_FLUSH_TEXT;
++            else if (eng->goto_label_count != wf_su.gl0 || eng->switch_depth != wf_su.swd0 ||
++                     eng->switch_case_count != wf_su.swc0 || eng->label_data_fixup_count != wf_su.ldf0) why = WF_SU_REJ_GOTO_SW;
++            else if ((ctrl_st >> 8) < wf_su.csp0 || (ctrl_st >> 8) > wf_su.csp0 + 1u) why = WF_SU_REJ_CTRL_SP;
++            wf_su.rej_units[why] += 1u;
++            wf_su.rej_ticks[why] += t1;
++        }
++        wf_su.open = false;
++    }
++    if (!at_end)
++    {
++        const uint8_t k = tile->kind[p];
++        bool ok = false;
++        uint8_t cat = WF_SU_CLSK_OTHER;
++        if (k == WF_TOK_IDENT)
++        {
++            if (tile->kind[p + 1u] == WF_TOK_COLON) cat = WF_SU_CLSK_JUMP_LABEL;
++            else if (wf_bind_sym_kind(eng->binds[tile->data[p]]) == WF_SYM_TYPEDEF) cat = WF_SU_CLSK_DECL;
++            else ok = true;
++        }
++        else if (k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_RETURN || k == WF_TOK_LPAREN || k == WF_TOK_STAR ||
++                 k == WF_TOK_INC || k == WF_TOK_DEC || k == WF_TOK_AMP || k == WF_TOK_MINUS || k == WF_TOK_LNOT || k == WF_TOK_BITNOT)
++        {
++            ok = true;
++        }
++        else if ((wf_role_lut[k] & BUSTER_WF_ROLE_DECL_KW) != 0u) cat = WF_SU_CLSK_DECL;
++        else if (k == WF_TOK_RBRACE) cat = WF_SU_CLSK_RBRACE;
++        else if (k == WF_TOK_LBRACE) cat = WF_SU_CLSK_LBRACE;
++        else if (k == WF_TOK_SEMI) cat = WF_SU_CLSK_SEMI;
++        else if (k == WF_TOK_KW_FOR) cat = WF_SU_CLSK_FOR;
++        else if (k == WF_TOK_KW_ELSE) cat = WF_SU_CLSK_ELSE;
++        else if (k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT) cat = WF_SU_CLSK_SWITCH_CASE;
++        else if (k == WF_TOK_KW_DO) cat = WF_SU_CLSK_DO;
++        else if (k == WF_TOK_KW_BREAK || k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_GOTO) cat = WF_SU_CLSK_JUMP_LABEL;
++
++        wf_su.k_ok = ok;
++        wf_su.clsk_cat = cat;
++        wf_su.ctrl_ok = (uint8_t)ctrl_st != 255u;
++        wf_su.cls_ok = wf_su.k_ok && wf_su.ctrl_ok;
++        wf_su.open = true;
++        wf_su.p0 = p;
++        wf_su.mc0 = eng->mop_count;
++        wf_su.lbl0 = eng->label_count;
++        wf_su.csp0 = ctrl_st >> 8;
++        wf_su.undo0 = eng->undo_count;
++        wf_su.slot0 = eng->fn_next_slot;
++        wf_su.callee0 = eng->fn_next_callee;
++        wf_su.ro0 = eng->rodata_used;
++        wf_su.data0 = eng->data_used;
++        wf_su.bss0 = eng->bss_used;
++        wf_su.sym0 = eng->sym_count;
++        wf_su.reloc0 = eng->reloc_count;
++        wf_su.dreloc0 = eng->data_reloc_count;
++        wf_su.flush0 = eng->flush_gen;
++        wf_su.gl0 = eng->goto_label_count;
++        wf_su.swd0 = eng->switch_depth;
++        wf_su.swc0 = eng->switch_case_count;
++        wf_su.text0 = eng->text_used;
++        wf_su.ldf0 = eng->label_data_fixup_count;
++        wf_su.td0 = eng->tdata_used;
++        wf_su.tb0 = eng->tbss_used;
++        wf_su.t0 = __rdtsc();
++    }
++}
++
++static int wf_su_cmp_sorted(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    const int c = memcmp(ja->key, jb->key, 16u);
++    if (c != 0) return c;
++    const uint32_t la = ja->p1 - ja->p0, lb = jb->p1 - jb->p0;
++    if (la != lb) return la < lb ? -1 : 1;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static int wf_su_cmp_class(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    int c = memcmp(ja->key, jb->key, 16u);
++    if (c != 0) return c;
++    const uint32_t la = ja->p1 - ja->p0, lb = jb->p1 - jb->p0;
++    if (la != lb) return la < lb ? -1 : 1;
++    c = memcmp(ja->key2, jb->key2, 16u);
++    if (c != 0) return c;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static int wf_su_cmp_length(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    const uint32_t la = ja->p1 - ja->p0, lb = jb->p1 - jb->p0;
++    if (la != lb) return la < lb ? -1 : 1;
++    const int c = memcmp(ja->key, jb->key, 16u);
++    if (c != 0) return c;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static int wf_su_cmp_role(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    int c = memcmp(ja->rkey, jb->rkey, 16u);
++    if (c != 0) return c;
++    const uint32_t la = ja->p1 - ja->p0, lb = jb->p1 - jb->p0;
++    if (la != lb) return la < lb ? -1 : 1;
++    c = memcmp(ja->key2, jb->key2, 16u);
++    if (c != 0) return c;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static int wf_su_cmp_withinfn(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    if (ja->fn_idx != jb->fn_idx) return ja->fn_idx < jb->fn_idx ? -1 : 1;
++    int c = memcmp(ja->rkey, jb->rkey, 16u);
++    if (c != 0) return c;
++    const uint32_t la = ja->p1 - ja->p0, lb = jb->p1 - jb->p0;
++    if (la != lb) return la < lb ? -1 : 1;
++    c = memcmp(ja->key2, jb->key2, 16u);
++    if (c != 0) return c;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static int wf_su_cmp_bucket(const void* a, const void* b)
++{
++    const WfSuJob* const ja = &wf_su.jobs[*(const uint32_t*)a];
++    const WfSuJob* const jb = &wf_su.jobs[*(const uint32_t*)b];
++    if (ja->bkey != jb->bkey) return ja->bkey < jb->bkey ? -1 : 1;
++    return ja->order < jb->order ? -1 : (ja->order > jb->order ? 1 : 0);
++}
++
++static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
++
++static void wf_su_run_pass(WfEngine* eng, const WfTile* tile, uint32_t pass)
++{
++    const uint32_t n = wf_su.njobs;
++    const uint32_t lbl_save = eng->label_count;
++    const uint32_t mc_save = eng->mop_count;
++    uint32_t cur_fn = UINT32_MAX;
++    uint64_t bad = 0u;
++    uint64_t fn_sw = 0u;
++    uint64_t c0[4] = { 0u, 0u, 0u, 0u };
++    const WfSuJob* jobs_arr = wf_su.jobs;
++    const WfSuStamp* stamps_arr = wf_su.stamps;
++    if (wf_su.pack_sorted)
++    {
++        uint32_t poff = 0u;
++        for (uint32_t i = 0u; i < n; i += 1u)
++        {
++            WfSuJob pj = wf_su.jobs[wf_su.perm[i]];
++            if (pj.stamp_cnt != 0u)
++            {
++                memcpy(wf_su.pstamps + poff, wf_su.stamps + pj.stamp_off, (size_t)pj.stamp_cnt * sizeof(WfSuStamp));
++            }
++            pj.stamp_off = poff;
++            poff += pj.stamp_cnt;
++            wf_su.pjobs[i] = pj;
++        }
++        jobs_arr = wf_su.pjobs;
++        stamps_arr = wf_su.pstamps;
++    }
++    eng->tok_kind = tile->kind;
++    eng->tok_data = tile->data;
++    if (wf_su.ctr_ok)
++    {
++        for (uint32_t i = 0u; i < 4u; i += 1u)
++        {
++            uint64_t v[3] = { 0u, 0u, 0u };
++            if (read(wf_su.ctr_fd[i], v, sizeof(v)) == (ssize_t)sizeof(v)) c0[i] = v[0];
++        }
++        (void)ioctl(wf_su.ctr_fd[0], PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP);
++    }
++    const uint64_t ta = __rdtsc();
++    for (uint32_t i = 0u; i < n; i += 1u)
++    {
++        const WfSuJob* const j = wf_su.pack_sorted ? &jobs_arr[i] : &jobs_arr[wf_su.perm[i]];
++        if (j->fn_idx != cur_fn)
++        {
++            const WfSuFn* const f = &wf_su.fns[j->fn_idx];
++            eng->fn_body_end = f->fn_body_end;
++            eng->expr_end = f->expr_end;
++            eng->fn_ret_type = f->fn_ret_type;
++            eng->fn_epilogue_label = f->fn_epilogue_label;
++            eng->fn_va_save_slot = f->fn_va_save_slot;
++            eng->fn_sret_slot = f->fn_sret_slot;
++            eng->fn_sret_size = f->fn_sret_size;
++            eng->fn_used_callee = f->fn_used_callee;
++            eng->fn_is_variadic = f->fn_is_variadic;
++            eng->fn_is_main = f->fn_is_main;
++            cur_fn = j->fn_idx;
++            fn_sw += 1u;
++        }
++        eng->fn_next_slot = j->slot0;
++        const WfSuStamp* const st = stamps_arr + j->stamp_off;
++        for (uint32_t s = 0u; s < j->stamp_cnt; s += 1u) eng->binds[st[s].id] = st[s].bind;
++        wf_su.shadow_units = 0u;
++        wf_su.shadow_end_p = 0u;
++        const uint32_t undo0 = eng->undo_count;
++        const int32_t slot0 = eng->fn_next_slot;
++        const uint32_t ro0 = eng->rodata_used;
++        const uint32_t sym0 = eng->sym_count;
++        wf_lower_function_body_fast(eng, tile, j->p0, j->body_end);
++        const bool slot_bad = !wf_su.allow_slots && eng->fn_next_slot != slot0;
++        if (wf_su.shadow_end_p != j->p1 || eng->undo_count != undo0 || slot_bad || eng->rodata_used != ro0 || eng->sym_count != sym0) bad += 1u;
++        eng->mop_count = mc_save;
++        eng->label_count = lbl_save;
++    }
++    wf_su.pass_ticks[pass] += __rdtsc() - ta;
++    wf_su.pass_fn_sw[pass] += fn_sw;
++    if (wf_su.ctr_ok)
++    {
++        (void)ioctl(wf_su.ctr_fd[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP);
++        for (uint32_t i = 0u; i < 4u; i += 1u)
++        {
++            uint64_t v[3] = { 0u, 0u, 0u };
++            if (read(wf_su.ctr_fd[i], v, sizeof(v)) == (ssize_t)sizeof(v))
++            {
++                wf_su.pass_ctr[pass][i] += v[0] - c0[i];
++                if (v[1] != v[2]) wf_su.ctr_ok = false;
++            }
++        }
++    }
++    wf_su.pass_bad[pass] += bad;
++}
++
++static void wf_su_tile_end(WfEngine* eng, const WfTile* tile)
++{
++    const uint32_t n = wf_su.njobs;
++    if (n != 0u && !eng->failed)
++    {
++        WfSuStamp* const undo = (WfSuStamp*)malloc((size_t)wf_su.nstamps * sizeof(WfSuStamp));
++        for (uint32_t s = 0u; s < wf_su.nstamps; s += 1u) undo[s] = (WfSuStamp){ .id = wf_su.stamps[s].id, .pad = 0u, .bind = eng->binds[wf_su.stamps[s].id] };
++        WfSuFn saved_fn;
++        memset(&saved_fn, 0, sizeof(saved_fn));
++        wf_su_fn_snap(eng, &saved_fn);
++        const uint8_t* const saved_tk = eng->tok_kind;
++        const uint32_t* const saved_td = eng->tok_data;
++        const WfCtrlFrame ctrl0 = eng->ctrl[0];
++        wf_su.shadow = true;
++        const char* passes = getenv("WF_SU_PASSES");
++        if (passes == NULL) passes = "ohsclrw";
++        for (uint32_t pi = 0u; passes[pi] != 0 && pi < 8u; pi += 1u)
++        {
++            for (uint32_t i = 0u; i < n; i += 1u) wf_su.perm[i] = i;
++            if (passes[pi] == 'h')
++            {
++                uint64_t rs = UINT64_C(0x9e3779b97f4a7c15);
++                for (uint32_t i = n - 1u; i > 0u; i -= 1u)
++                {
++                    rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17;
++                    const uint32_t k = (uint32_t)(rs % (i + 1u));
++                    const uint32_t tmp = wf_su.perm[i]; wf_su.perm[i] = wf_su.perm[k]; wf_su.perm[k] = tmp;
++                }
++            }
++            else if (passes[pi] == 's') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_sorted);
++            else if (passes[pi] == 'c') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_class);
++            else if (passes[pi] == 'l') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_length);
++            else if (passes[pi] == 'r') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_role);
++            else if (passes[pi] == 'w') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_withinfn);
++            else if (passes[pi] == 'b') qsort(wf_su.perm, n, sizeof(uint32_t), wf_su_cmp_bucket);
++            wf_su_run_pass(eng, tile, pi);
++        }
++        wf_su.shadow = false;
++        eng->ctrl[0] = ctrl0;
++        eng->tok_kind = saved_tk;
++        eng->tok_data = saved_td;
++        wf_su_fn_restore(eng, &saved_fn);
++        for (uint32_t s = wf_su.nstamps; s > 0u; s -= 1u) eng->binds[undo[s - 1u].id] = undo[s - 1u].bind;
++        free(undo);
++    }
++    wf_su.njobs = 0u;
++    wf_su.nstamps = 0u;
++    wf_su.nfns = 0u;
++    wf_su.open = false;
++}
++#endif
