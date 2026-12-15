@@ -1,0 +1,482 @@
+# Command record from the shared 9700X. Each ./lock command acquired and released the lock independently.
+# This transcript groups commands by script. Steps from different scripts could interleave.
+
+# lock
+#!/bin/bash
+set -eo pipefail
+export EXCLUSIVE_OWNER=codex-wf-5135-6b200c74 EXCLUSIVE_TITLE="Wavefront general C lowering" EXCLUSIVE_LINK=https://github.com/buster14a/buster/pull/5135
+export R=$PWD C=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+export S=$C/sqlite L=$R/lua-5.4.8/src
+export CC=$HOME/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang
+export PATH=${CC%/*}:$PATH
+log=logs/$1
+shift
+~/buster-fast-bench/exclusive.sh timeout -k 5 240 taskset -c 2 bash ./measure "$@" 2>&1 | tee "$log"
+
+# measure
+#!/bin/bash
+set -eo pipefail
+snapshot() { cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head; }
+snapshot >> "$R/logs/load.$BASHPID"
+trap 'snapshot >> "$R/logs/load.$BASHPID"' EXIT
+echo "$BASHPID $*"
+cd "$1"
+shift
+export O="/dev/shm/wf-gen-5135-6b200c74.o"
+export FLAGS="-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -Isrc"
+export LDSTATIC="-static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info"
+bash -e -o pipefail -c "$*"
+
+# tbase.sh
+set -e
+./lock driver.base base '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cp "$O" "$D/sqlite.o"; sha256sum "$O"'
+./lock grad.base base 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cp "$O" "$D/rad.o"; sha256sum "$O"'
+./lock gshell.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cp "$O" "$D/shell.o"; sha256sum "$O"'
+./lock gdense_arith.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cp "$O" "$D/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cp "$O" "$D/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cp "$O" "$D/fp_struct_abi.o"; sha256sum "$O"'
+./lock gtables_init.base base 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_tables_init.c "$O" -I$S -w; cp "$O" "$D/tables_init.o"; sha256sum "$O"'
+echo DONE
+
+# pbase.sh
+set -e
+./lock static.base base '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+echo DONE
+
+# radtrace.sh
+set -e
+./lock rcompare.base base 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/cc0" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$D/radcold.o"; cd "$D"; sha256sum rad{,cold}.o; cmp -l rad{,cold}.o|head -11||:; for f in rad{,cold}.o; do objdump -d "$f" |awk '\''/^[[:xdigit:]]+ <.*>:/ {n=$0} /17b52|17b53|17b54/&&length($1)==7 {print n; print}'\'' |head -13; done'
+echo DONE
+
+# regress.sh
+set -e
+./lock original.regress base '$CC $FLAGS ../guard/tools/wavefront/wf_driver.c -o oracle -lm; if ./oracle --test; then exit 1; fi'
+./lock fixed.regress guard '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm; ./buster-wf --test'
+echo DONE
+
+# precheck.sh
+set -e
+./lock hexprep.base base 'cd "$R"; python3 generate.py; wc -c hex.c rad/raddbg-assets.c'
+./lock prelua.base base 'mkdir -p tmplua; cd tmplua; declare -A seen; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"'
+./lock premusl.base base 'mkdir -p tmpmusl; cd tmpmusl; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"'
+echo DONE
+
+# stress.sh
+set -e
+./lock generate.fast . 'mkdir -p stress; cd stress; $CC -O2 -Wall -Wextra -Werror ../gen_expr.c -o gen; for g in 0 1 8; do ./gen $g > expr$g.c 2> main$g.c; wc -c expr$g.c; sha256sum expr$g.c main$g.c; done; cmp main0.c main1.c; cmp main0.c main8.c; $CC -O0 -c main0.c -o main.o'
+./lock expr1.fast fast 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: fast $R/fast/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.fast fast 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: fast $R/fast/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr0.fast fast 'src="$R/stress/expr0.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: fast $R/fast/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr_verify.fast . 'cd stress; for g in 0 1 8; do $CC -O0 expr$g.c main.o -o ref; ./ref > clang$g; for t in 4096 8192 24576 49152; do echo "group $g tile $t"; for v in base fast; do $R/$v/cc0 -c --tile-target $t expr$g.c -o $v.o; done; cmp base.o fast.o; $CC fast.o main.o -o got; ./got > out; cmp out clang$g; sha256sum fast.o out; done; done'
+echo DONE
+
+# finalpairs.sh
+set -e
+./lock static.final final '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock envcmd.final final 'uname -srmo; lscpu |grep -E '\''Model name|Thread\(s\)|Core\(s\)|L[123][di]? cache'\''; $CC --version |head -2; cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor /sys/devices/system/cpu/online; wc -c "$S"/{sqlite3,shell}.c "$R"/synth/*.c "$R"/hex.c "$R"/rad/raddbg-assets.c; sha256sum "$S"/{sqlite3,shell}.c "$R"/synth/*.c "$R"/hex.c "$R"/rad/raddbg-assets.c "$R"/{bench,gates,gen_synth.py,generate.py} "$R"/scripts/*.lua; sha256sum tools/wavefront/wf_{bench,cc,driver,gates}.c; cmp "$R/base/radcold.o" "$R/base/rad.o" || true; sha256sum "$R"/base/rad*.o; wc -c "$R"/stress/expr*.c; sha256sum "$R"/stress/expr*.c "$R"/gen_expr.c; sha256sum tests/wavefront/preamble/{check.sh,prefix.c,suffix.c,longest.c,local/*}'
+./lock sqlite.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock musl.final final 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/final/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 13 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: final $R/final/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock lua.final final 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/final/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 23 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: final $R/final/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock dense_arith.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.final final 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 13 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: final $R/final/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock fp_struct_abi.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock tables.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 10001428 --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_tables_init.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/synth/syn_tables_init.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock comments_ifdef.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_comments_ifdef.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_comments_ifdef.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/synth/syn_comments_ifdef.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock assets.final final 'file="$R/rad/raddbg-assets.c"; wc -c "$file"; sha256sum "$file"; for p in 0 1040 2096; do $R/bench --reps 25 --bytes 6330352 --pair -- base $R/base/cc$p -c -w "$file" -o "$O.b" ::: final $R/final/cc$p -c -w "$file" -o "$O"; cmp "$O" "$O.b"; done; sha256sum "$O" "$O.b"'
+./lock hex.final final 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 42471570 --pair -- base $R/base/cc$p -c -I$S -w $R/hex.c -o $O.b ::: final $R/final/cc$p -c -I$S -w $R/hex.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock expr1.final final 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: final $R/final/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.final final 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: final $R/final/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr0.final final 'src="$R/stress/expr0.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 17 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: final $R/final/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+echo DONE
+
+# finalprofiles.sh
+set -e
+./lock driver.final final '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock grad.final final 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 8 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gshell.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock gdense_arith.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+./lock gtables_init.final final 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_tables_init.c "$O" -I$S -w; cmp "$O" "$R/base/tables_init.o"; sha256sum "$O"'
+./lock rcompare.final final 'D=$PWD; cd "$R/rad/raddebugger/build"; for cc in "$D/cc0" "$D/buster-wf"; do "$cc" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$O"; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"; done; sha256sum "$R/base/radcold.o" "$R/base/rad.o"'
+echo DONE
+
+# finalgates.sh
+set -e
+./lock gate_build.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only build'
+./lock gate_self.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only self'
+./lock gate_tile.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only tile'
+./lock gate_ctest.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only ctest'
+./lock gate_sqlite.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only sqlite'
+./lock gate_lua.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only lua'
+./lock gate_musl.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only musl'
+./lock gate_rad.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only rad'
+./lock gate_san.final final '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only san'
+./lock expr_verify.final . 'cd stress; for g in 0 1 8; do $CC -O0 expr$g.c main.o -o ref; ./ref > clang$g; for t in 4096 8192 24576 49152; do echo "group $g tile $t"; for v in base final; do $R/$v/cc0 -c --tile-target $t expr$g.c -o $v.o; done; cmp base.o final.o; $CC final.o main.o -o got; ./got > out; cmp out clang$g; sha256sum final.o out; done; done'
+echo DONE
+
+# finalextra.sh
+set -e
+./lock capacity.final final 'mkdir -p "$R/index"/{plain,pool,inc}; cd "$R/index"; printf '\''#define SEED 7\n'\'' >inc/common.h; printf '\''#include <common.h>\nint seed(void){return SEED;}\n'\'' > a.c; cp a.c b.c; for i in {0..519}; do printf '\''#define N %s\n'\'' "$i" >"inc/t$i.h"; printf '\''/* %s */\n#include <common.h>\n#include "t%s.h"\nint f%s(void){return N + SEED + __LINE__;}\n'\'' "$i" "$i" "$i" >"t$i.c"; done; cd plain; "$R/base/cc0" -c -I../inc --no-preamble-pool ../a.c ../b.c ../t*.c; sha256sum *.o > hashes; cd ../pool; "$R/final/cc0" -c -I../inc --preamble-stats ../a.c ../b.c ../t*.c; sha256sum *.o > hashes; cmp hashes ../plain/hashes; wc -l hashes; sha256sum hashes ../plain/hashes'
+./lock sanexpr.final final 'export UBSAN_OPTIONS=halt_on_error=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1; for f in "$R"/stress/expr*.c "$R"/synth/syn_macros_heavy.c; do echo "$f"; gate/buster-wf-san -c -w "$f" -o "$O"; "$R/base/cc0" -c -w "$f" -o "$O.b"; cmp "$O" "$O.b"; sha256sum "$O" "$O.b"; done'
+echo DONE
+
+# capacitytest.sh
+set -e
+./lock capacity_prefix.final final 'mkdir -p "$R/captest"/{plain,pool,inc}; cd "$R/captest"; printf '\''#define SEED 7\n'\'' >inc/common.h; printf '\''#include <common.h>\nint seed(void){return SEED;}\n'\'' > a.c; cp a.c b.c; cp a.c c.c; cp a.c d.c; for i in {0..519}; do printf '\''#define N %s\n'\'' "$i" >"inc/t$i.h"; printf '\''/* %s */\n#include <common.h>\n#include "t%s.h"\nint f%s(void){return N + SEED + __LINE__;}\n'\'' "$i" "$i" "$i" >"t$i.c"; done; cd plain; "$R/base/cc0" -c -I../inc --no-preamble-pool ../a.c ../b.c ../c.c ../d.c ../t*.c; sha256sum *.o > hashes; cd ../pool; "$R/final/cc0" -c -I../inc --preamble-stats ../a.c ../b.c ../c.c ../d.c ../t*.c; sha256sum *.o > hashes; cmp hashes ../plain/hashes; wc -l hashes; sha256sum hashes ../plain/hashes'
+echo DONE
+
+# manifests.sh
+set -e
+./lock artifacts.final . 'sha256sum {ref/hot,base/miss,base/tmpmusl/batch,base/tmplua/batch,bolt/train}.data shapes/*.dat bolt/{pilot,fast}; for v in */buster-wf */wf_cc.o */cc0; do sha256sum "$v"; done; sha256sum final/gate/{buster-wf,buster-wf-cc,buster-wf-san} base/src/buster/compiler/c_wavefront*.{c,h} final/src/buster/compiler/c_wavefront*.{c,h}; for v in */src/buster/compiler/c_wavefront*.{c,h}; do sha256sum "$v"; done; sha256sum scripts/*.lua; du -sb logs; cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list; cat /sys/devices/system/cpu/cpu10/online'
+echo DONE
+
+# bannotate.sh
+set -e
+./lock lua_annotate.base base/tmplua 'perf annotate -i batch.data --stdio --no-source -s wf_pp_try_flatten_func_cold 2>/dev/null | sort -rn | head -32 || true'
+./lock musl_annotate.base base/tmpmusl 'perf annotate -i batch.data --stdio --no-source -s wf_hdr_replay_seg_cold 2>/dev/null | sort -rn | head -26 || true'
+echo DONE
+
+# baseline.sh
+set -e
+./lock tools.ref ref '$CC -O2 tools/wavefront/wf_bench.c -o "$R/bench" -lm; $CC -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o "$R/gates"; cd "$R"; python3 gen_synth.py synth; $CC --version; cat /sys/devices/system/cpu/offline; cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor; sha256sum "$S"/{sqlite3,shell}.c synth/syn_*.c'
+./lock static.ref ref '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}; ./cc0 -c -I"$S" -w "$S/sqlite3.c" -o sqlite3.o; sha256sum sqlite3.o'
+./lock driver.ref ref '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gauge.ref ref './buster-wf --perf-stages 16 "$S/sqlite3.c" "$O" -I"$S" -w; cmp "$O" "$R/ref/sqlite3.o"'
+./lock sample.ref ref 'perf record -o hot.data -e cycles:u -c 46009 -- ./buster-wf --bench-warm 44 "$S/sqlite3.c" "$O" -I"$S" -w; perf report --stdio --no-children --sort=symbol --percent-limit 0.6 -i hot.data |head -58 || true; cmp "$O" "$R/ref/sqlite3.o"'
+./lock census.ref ref './buster-wf --census "$S/sqlite3.c" "$O" -I"$S" -w |head -60'
+echo DONE
+
+# bmiss.sh
+set -e
+./lock bmiss.base base 'perf record -o miss.data -e branch-misses:u -c 1009 -j any,u -- ./buster-wf --bench-warm 44 "$S/sqlite3.c" "$O" -I"$S" -w; cmp "$O" sqlite.o; perf report --stdio --no-children --sort=symbol_from,srcline_from --percent-limit 0.3 -i miss.data |head -60 || true; perf script -i miss.data -F brstacksym |head -1 |cut -c1-400 || true'
+echo DONE
+
+# bprof.sh
+set -e
+./lock profilemusl.base base 'cd tmpmusl; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; perf record -o batch.data -c 23003 -e cycles:u -- bash -c '\''for i in {1..18}; do "$@"; done'\'' run "$R/base/cc0" -c -w "${flags[@]}" "${units[@]}"; perf report --stdio --no-children --sort=symbol --percent-limit 0.6 -i batch.data |head -58 || true'
+./lock profilelua.base base 'cd tmplua; declare -A seen; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; perf record -o batch.data -c 23003 -e cycles:u -- bash -c '\''for i in {1..18}; do "$@"; done'\'' run "$R/base/cc0" -c -w "${flags[@]}" "${units[@]}"; perf report --stdio --no-children --sort=symbol --percent-limit 0.6 -i batch.data |head -58 || true'
+echo DONE
+
+# btime.sh
+set -e
+./lock bench.bolt bolt 'ulimit -c 0; chmod +x fast; "$R/ref/cc0" -c -I"$S" -w "$S/sqlite3.c" -o "$O.b"; ./fast -c -I"$S" -w "$S/sqlite3.c" -o "$O"; cmp "$O" "$O.b"; "$R/bench" --pair --reps 33 --bytes 9507037 -- base ./pilot -c -I"$S" -w "$S/sqlite3.c" -o "$O.b" ::: bolt ./fast -c -I"$S" -w "$S/sqlite3.c" -o "$O"; cmp "$O" "$O.b"; sha256sum pilot fast "$O" "$O.b"'
+echo DONE
+
+# btrain.sh
+set -e
+./lock link.bolt bolt '$CC $LDSTATIC -Wl,--emit-relocs "$R/ref/wf_cc.o" -o pilot; sha256sum pilot; du -h pilot'
+./lock sample.bolt bolt 'perf record -o train.data -e cycles:u -j any,u -c 10007 -- bash -e train; du -h train.data'
+./lock radwarm.ref ref 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 2 ../src/raddbg/raddbg_main.c "$D/radwarm.o" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; "$D/buster-wf" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$D/radcold.o"; cd "$D"; sha256sum rad{warm,cold}.o; cmp -l rad{warm,cold}.o |head -12 || true; for i in rad{warm,cold}.o; do objdump -d --start-address=1553670 --stop-address=1553750 "$i"|head -14; done'
+echo DONE
+
+# gates2.sh
+set -e
+./lock gate_build.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only build'
+./lock gate_self.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only self'
+./lock gate_tile.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only tile'
+./lock gate_ctest.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only ctest'
+./lock gate_sqlite.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only sqlite'
+./lock gate_lua.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only lua'
+./lock gate_musl.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only musl'
+./lock gate_rad.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only rad'
+./lock gate_san.fast fast '$R/gates --repo "$PWD" --tmp "$PWD/gate" --keep-tmp --ctest "$R/c-testsuite/tests/single-exec" --lua "$L" --lua-scripts "$R/scripts" --rad "$R/rad" --only san'
+echo DONE
+
+# pairs2.sh
+set -e
+./lock envcmd.fast fast 'uname -srmo; lscpu |grep -E '\''Model name|Thread\(s\)|Core\(s\)|L[123][di]? cache'\''; $CC --version |head -2; cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor /sys/devices/system/cpu/online; wc -c "$S"/{sqlite3,shell}.c "$R"/synth/*.c "$R"/hex.c "$R"/rad/raddbg-assets.c; sha256sum "$S"/{sqlite3,shell}.c "$R"/synth/*.c "$R"/hex.c "$R"/rad/raddbg-assets.c "$R"/{bench,gates,gen_synth.py,generate.py} "$R"/scripts/*.lua; sha256sum tools/wavefront/wf_{bench,cc,driver,gates}.c; cmp "$R/base/radcold.o" "$R/base/rad.o" || true; sha256sum "$R"/base/rad*.o'
+./lock sqlite.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock musl.fast fast 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/fast/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 13 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: fast $R/fast/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock lua.fast fast 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/fast/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 23 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: fast $R/fast/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock dense_arith.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.fast fast 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 13 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: fast $R/fast/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock fp_struct_abi.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock tables.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 10001428 --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_tables_init.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/synth/syn_tables_init.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock comments_ifdef.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_comments_ifdef.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_comments_ifdef.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/synth/syn_comments_ifdef.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock assets.fast fast 'file="$R/rad/raddbg-assets.c"; wc -c "$file"; sha256sum "$file"; for p in 0 1040 2096; do $R/bench --reps 25 --bytes 6330352 --pair -- base $R/base/cc$p -c -w "$file" -o "$O.b" ::: fast $R/fast/cc$p -c -w "$file" -o "$O"; cmp "$O" "$O.b"; done; sha256sum "$O" "$O.b"'
+./lock hex.fast fast 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 42471570 --pair -- base $R/base/cc$p -c -I$S -w $R/hex.c -o $O.b ::: fast $R/fast/cc$p -c -I$S -w $R/hex.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# pbackoff.sh
+set -e
+./lock static.backoff backoff '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock expr1.backoff backoff 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: backoff $R/backoff/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.backoff backoff 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: backoff $R/backoff/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock fp_struct_abi.backoff backoff 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: backoff $R/backoff/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.backoff backoff 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: backoff $R/backoff/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock sqlite.backoff backoff 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: backoff $R/backoff/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.backoff backoff 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: backoff $R/backoff/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.backoff backoff 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: backoff $R/backoff/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock dense_arith.backoff backoff 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: backoff $R/backoff/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# pbound.sh
+set -e
+./lock static.bound bound '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock expr1.bound bound 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: bound $R/bound/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.bound bound 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: bound $R/bound/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock fp_struct_abi.bound bound 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: bound $R/bound/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.bound bound 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: bound $R/bound/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock sqlite.bound bound 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: bound $R/bound/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.bound bound 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: bound $R/bound/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.bound bound 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: bound $R/bound/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock dense_arith.bound bound 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: bound $R/bound/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# pbounded.sh
+set -e
+./lock static.bounded bounded '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock expr1.bounded bounded 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: bounded $R/bounded/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.bounded bounded 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: bounded $R/bounded/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock fp_struct_abi.bounded bounded 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: bounded $R/bounded/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.bounded bounded 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: bounded $R/bounded/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock sqlite.bounded bounded 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: bounded $R/bounded/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.bounded bounded 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: bounded $R/bounded/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.bounded bounded 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: bounded $R/bounded/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock dense_arith.bounded bounded 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: bounded $R/bounded/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# pbucket.sh
+set -e
+./lock static.bucket bucket '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock musl.bucket bucket 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/bucket/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: bucket $R/bucket/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock lua.bucket bucket 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/bucket/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 11 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: bucket $R/bucket/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock sqlite.bucket bucket 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: bucket $R/bucket/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done'
+./lock rad.bucket bucket 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: bucket $R/bucket/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done'
+./lock macros_heavy.bucket bucket 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: bucket $R/bucket/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done'
+echo DONE
+
+# pdefer.sh
+set -e
+./lock static.defer defer '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock lua.defer defer 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/defer/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 11 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: defer $R/defer/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock musl.defer defer 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/defer/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: defer $R/defer/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock sqlite.defer defer 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: defer $R/defer/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done'
+./lock shell.defer defer 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: defer $R/defer/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done'
+./lock macros_heavy.defer defer 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: defer $R/defer/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done'
+echo DONE
+
+# ppass.sh
+set -e
+./lock static.pass pass '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock lua.pass pass 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/pass/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 11 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: pass $R/pass/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock musl.pass pass 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/pass/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: pass $R/pass/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock sqlite.pass pass 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: pass $R/pass/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done'
+./lock shell.pass pass 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: pass $R/pass/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done'
+./lock macros_heavy.pass pass 'for p in 0 1040 2096; do $R/bench --reps 25 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: pass $R/pass/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done'
+echo DONE
+
+# pprefix.sh
+set -e
+./lock static.prefix prefix '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock musl.prefix prefix 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-musl-XXXXXX); echo "batch files $d"; cd "$d"; declare -A seen; units=(); export LC_ALL=C; for u in "$C"/libc/musl/src/*/x86_64/*.c "$C"/libc/musl/src/*/*.c; do b=${u##*/}; if [[ -z "${seen[$b]}" ]]; then units+=("$u"); seen[$b]=1; fi; done; test "${#units[@]}" -eq 1336; flags=(-nostdinc -ffreestanding -std=c99 -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/prefix/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: prefix $R/prefix/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+./lock lua.prefix prefix 'd=$(mktemp -d /dev/shm/wf-general-6b200c74-lua-XXXXXX); echo "batch files $d"; cd "$d"; units=(); for u in "$L"/*.c; do if [[ "$u" != */luac.c ]]; then units+=("$u"); fi; done; test "${#units[@]}" -eq 33; flags=(-std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX); echo "units ${#units[@]}"; $R/base/cc0 -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >base.txt; $R/prefix/cc0 --preamble-stats -c -w "${flags[@]}" "${units[@]}"; sha256sum *.o >new.txt; cmp base.txt new.txt; wc -l base.txt; sha256sum base.txt new.txt; for p in 0 1040 2096; do $R/bench --reps 11 --pair -- base $R/base/cc$p -c -w "${flags[@]}" "${units[@]}" ::: prefix $R/prefix/cc$p -c -w "${flags[@]}" "${units[@]}"; done'
+echo DONE
+
+# prepfast.sh
+set -e
+./lock static.fast fast '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock driver.fast fast '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock prefix.fast fast 'bash tests/wavefront/preamble/check.sh "$PWD/buster-wf" "$PWD/buster-wf-cc"'
+./lock gsqlite.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock grad.fast fast 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 8 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gshell.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock gdense_arith.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+./lock gtables_init.fast fast 'D=$PWD; "$D/buster-wf" --perf-stages 16 $R/synth/syn_tables_init.c "$O" -I$S -w; cmp "$O" "$R/base/tables_init.o"; sha256sum "$O"'
+echo DONE
+
+# pseen.sh
+set -e
+./lock static.seen seen '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock expr1.seen seen 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: seen $R/seen/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.seen seen 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: seen $R/seen/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock fp_struct_abi.seen seen 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: seen $R/seen/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.seen seen 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: seen $R/seen/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock sqlite.seen seen 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: seen $R/seen/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.seen seen 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: seen $R/seen/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.seen seen 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: seen $R/seen/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock dense_arith.seen seen 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: seen $R/seen/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# pselect.sh
+set -e
+./lock static.select select '$CC $FLAGS -c tools/wavefront/wf_cc.c -o wf_cc.o && $CC $LDSTATIC wf_cc.o -o buster-wf-cc; for p in 0 1040 2096; do $CC -O2 -DWF_PAD_BYTES=$p -c tools/wavefront/wf_pad.c -o pad$p.o; $CC $LDSTATIC pad$p.o wf_cc.o -o cc$p; nm -n cc$p | grep -E " wf_(lower_expr_complex|lower_function_body_fast|lex_tile_core|pp_expand_tile_phase2_cold|intern_block)$"; done; sha256sum cc*; sha256sum src/buster/compiler/c_wavefront*.{c,h}'
+./lock expr1.select select 'src="$R/stress/expr1.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: select $R/select/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock expr8.select select 'src="$R/stress/expr8.c"; wc -c "$src"; for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <"$src") --pair -- base $R/base/cc$p -c -w "$src" -o "$O.b" ::: select $R/select/cc$p -c -w "$src" -o "$O"; cmp "$O.b" "$O"; done; sha256sum "$O" "$O.b"'
+./lock fp_struct_abi.select select 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_fp_struct_abi.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O.b ::: select $R/select/cc$p -c -I$S -w $R/synth/syn_fp_struct_abi.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock macros_heavy.select select 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_macros_heavy.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O.b ::: select $R/select/cc$p -c -I$S -w $R/synth/syn_macros_heavy.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock sqlite.select select 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes 9507037 --pair -- base $R/base/cc$p -c -I$S -w $S/sqlite3.c -o $O.b ::: select $R/select/cc$p -c -I$S -w $S/sqlite3.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock rad.select select 'cd $R/rad/raddebugger/build; for p in 0 1040 2096; do $R/bench --reps 7 --pair -- base $R/base/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O.b ::: select $R/select/cc$p -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock shell.select select 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$S/shell.c) --pair -- base $R/base/cc$p -c -I$S -w $S/shell.c -o $O.b ::: select $R/select/cc$p -c -I$S -w $S/shell.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+./lock dense_arith.select select 'for p in 0 1040 2096; do $R/bench --reps 11 --bytes $(wc -c <$R/synth/syn_dense_arith.c) --pair -- base $R/base/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O.b ::: select $R/select/cc$p -c -I$S -w $R/synth/syn_dense_arith.c -o $O; cmp $O $O.b; done; sha256sum $O $O.b'
+echo DONE
+
+# readout.sh
+set -e
+./lock decode.bolt bolt 'perf script -F pid,brstack -f -i train.data >stack; perf script -F pid,event,addr,ip -f -i train.data >addrs; perf script --show-mmap-events --no-itrace -f -i train.data >maps; perf script --show-task-events --no-itrace -f -i train.data >tasks; wc -l maps stack tasks addrs'
+echo DONE
+
+# readout2.sh
+set -e
+./lock decode2.bolt bolt 'perf script -F pid,brstack -f -i train.data >stack; perf script -F pid,event,ip -f -i train.data >addrs; perf script --show-mmap-events --no-itrace -f -i train.data >maps; perf script --show-task-events --no-itrace -f -i train.data >tasks; wc -l maps stack tasks addrs'
+echo DONE
+
+# ref2.sh
+set -e
+./lock rad.compare ref 'D=$PWD; cd "$R/rad/raddebugger/build"; for cc in "$R/ref/cc0" "$R/ref/buster-wf" "$R/calls/buster-wf"; do f="$D/$(basename $(dirname "$cc"))-$(basename "$cc").o"; "$cc" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$f"; sha256sum "$f"; done; cmp -l "$D"/{ref,calls}-buster-wf.o|head -5 || true; cmp -l "$D"/ref-{cc0,buster-wf}.o|head -5 || true; for i in "$D"/ref-*.o; do objdump -h "$i"|head -10; done'
+./lock gdense_arith.ref ref 'D=$PWD; "$D/buster-wf" --perf-stages 10 $R/synth/syn_dense_arith.c "$O" -I$S -w; "$R/ref/buster-wf" -c -I$S -w $R/synth/syn_dense_arith.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gmacros_heavy.ref ref 'D=$PWD; "$D/buster-wf" --perf-stages 10 $R/synth/syn_macros_heavy.c "$O" -I$S -w; "$R/ref/buster-wf" -c -I$S -w $R/synth/syn_macros_heavy.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gshell.ref ref 'D=$PWD; "$D/buster-wf" --perf-stages 10 $S/shell.c "$O" -I$S -w; "$R/ref/buster-wf" -c -I$S -w $S/shell.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gfp_struct_abi.ref ref 'D=$PWD; "$D/buster-wf" --perf-stages 10 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; "$R/ref/buster-wf" -c -I$S -w $R/synth/syn_fp_struct_abi.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock grad.ref ref 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; "$R/ref/buster-wf" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$O.b"; cmp "$O" "$O.b"'
+echo DONE
+
+# shapecount.sh
+set -e
+./lock compile.shapes shapes '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock sql.shapes shapes './buster-wf -c -I"$S" -w "$S/sqlite3.c" -o "$O"; cmp "$O" "$R/ref/sqlite3.o"; mv shapes.dat sqlite.dat; wc -c sqlite.dat'
+./lock shell.shapes shapes './buster-wf -c -I"$S" -w "$S/shell.c" -o "$O"; mv shapes.dat shell.dat; wc -c shell.dat'
+./lock rad.shapes shapes 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$O"; mv shapes.dat "$D/rad.dat"; wc -c "$D/rad.dat"'
+./lock dense.shapes shapes './buster-wf -c -w "$R/synth/syn_dense_arith.c" -o "$O"; mv shapes.dat dense.dat; wc -c dense.dat'
+echo DONE
+
+# tarrow.sh
+set -e
+./lock driver.arrow arrow '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.arrow arrow 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.arrow arrow 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.arrow arrow 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.arrow arrow 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gfp_struct_abi.arrow arrow 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+echo DONE
+
+# tcalls.sh
+set -e
+./lock driver.calls calls '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.calls calls 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; "$R/ref/cc0" -c -I$S -w $S/sqlite3.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gshell.calls calls 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; "$R/ref/cc0" -c -I$S -w $S/shell.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock grad.calls calls 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; "$R/ref/cc0" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gdense_arith.calls calls 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; "$R/ref/cc0" -c -I$S -w $R/synth/syn_dense_arith.c -o "$O.b"; cmp "$O" "$O.b"'
+echo DONE
+
+# tcomma.sh
+set -e
+./lock driver.comma comma '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.comma comma 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.comma comma 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.comma comma 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.comma comma 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gfp_struct_abi.comma comma 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+echo DONE
+
+# tcompact.sh
+set -e
+./lock driver.compact compact '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gmacros_heavy.compact compact 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gsqlite.compact compact 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.compact compact 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.compact compact 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.compact compact 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+echo DONE
+
+# tdebug.sh
+set -e
+./lock driver.debug debug '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gmacros_heavy.debug debug 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+echo DONE
+
+# testreplay.sh
+set -e
+./lock driver.replay replay '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm; ./buster-wf --test'
+./lock gmacros_heavy.replay replay 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+echo DONE
+
+# texpr.sh
+set -e
+./lock driver.expr expr '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gmacros_heavy.expr expr 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gsqlite.expr expr 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.expr expr 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.expr expr 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.expr expr 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+echo DONE
+
+# tguard.sh
+set -e
+./lock driver.guard guard '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock grad.guard guard 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gsqlite.guard guard 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.guard guard 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+echo DONE
+
+# tjump.sh
+set -e
+./lock driver.jump jump '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.jump jump 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.jump jump 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.jump jump 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.jump jump 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.jump jump 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.jump jump 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+echo DONE
+
+# tmembers.sh
+set -e
+./lock driver.members members '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.members members 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; "$R/ref/cc0" -c -I$S -w $S/sqlite3.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock grad.members members 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; "$R/ref/cc0" -c -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/raddbg/raddbg_main.c -o "$O.b"; cmp "$O" "$O.b"'
+./lock gshell.members members 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; "$R/ref/cc0" -c -I$S -w $S/shell.c -o "$O.b"; cmp "$O" "$O.b"'
+echo DONE
+
+# tpm.sh
+set -e
+./lock driver.pm pm '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.pm pm 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.pm pm 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.pm pm 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.pm pm 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.pm pm 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.pm pm 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+echo DONE
+
+# tring.sh
+set -e
+./lock driver.ring ring '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gmacros_heavy.ring ring 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gsqlite.ring ring 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.ring ring 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.ring ring 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.ring ring 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+echo DONE
+
+# ttiny.sh
+set -e
+./lock driver.tiny tiny '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gsqlite.tiny tiny 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.tiny tiny 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.tiny tiny 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.tiny tiny 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gmacros_heavy.tiny tiny 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gfp_struct_abi.tiny tiny 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+echo DONE
+
+# tuse.sh
+set -e
+./lock driver.use use '$CC $FLAGS -g tools/wavefront/wf_driver.c -o buster-wf -lm'
+./lock gmacros_heavy.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_macros_heavy.c "$O" -I$S -w; cmp "$O" "$R/base/macros_heavy.o"; sha256sum "$O"'
+./lock gsqlite.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/sqlite3.c "$O" -I$S -w; cmp "$O" "$R/base/sqlite.o"; sha256sum "$O"'
+./lock gshell.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $S/shell.c "$O" -I$S -w; cmp "$O" "$R/base/shell.o"; sha256sum "$O"'
+./lock grad.use use 'D=$PWD; cd "$R/rad/raddebugger/build"; "$D/buster-wf" --perf-stages 5 ../src/raddbg/raddbg_main.c "$O" -w -O0 -g -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '\''-DBUILD_GIT_HASH="5b0d5f6"'\'' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ; cmp "$O" "$R/base/radcold.o"; sha256sum "$O"'
+./lock gdense_arith.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_dense_arith.c "$O" -I$S -w; cmp "$O" "$R/base/dense_arith.o"; sha256sum "$O"'
+./lock gfp_struct_abi.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_fp_struct_abi.c "$O" -I$S -w; cmp "$O" "$R/base/fp_struct_abi.o"; sha256sum "$O"'
+./lock gtables_init.use use 'D=$PWD; "$D/buster-wf" --perf-stages 12 $R/synth/syn_tables_init.c "$O" -I$S -w; cmp "$O" "$R/base/tables_init.o"; sha256sum "$O"'
+echo DONE
