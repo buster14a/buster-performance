@@ -70,8 +70,7 @@ jq -n -r --rawfile runs "$record/runs.tsv" --rawfile jobs "${TMPDIR:-/tmp}/summa
     | ($jobs | table | map(select($green[.run] != null and .attempt == "1" and .started_at != "-" and .completed_at != "-" and .conclusion != "skipped")
         | . + {workflow: (.name | capture("^Auxiliary \\((?<w>[a-z-]+\\.yml)\\)").w // null)}) | map(select(.workflow != null))) as $aux
     | "",
-      "## Auxiliary workflows inside passing first-attempt queue runs
-",
+      "## Auxiliary workflows inside passing first-attempt queue runs\n",
       "Span: the first auxiliary job'"'"'s start to the last one'"'"'s end, for the runs whose change selected the workflow.\n",
       "| Phase | Workflow | runs | span p50 (min) | (min-max) | runner-min p50 |",
       "| --- | --- | ---: | ---: | ---: | ---: |",
@@ -152,4 +151,33 @@ jq -n -r --rawfile runs "$record/runs.tsv" --rawfile uploads "$work/uploads" --r
         | (group_by(.run) | map(. as $r | {run: $r[0].run, counts: ($r | group_by(.config) | map({key: .[0].config, value: (map(.title) | unique | length)}) | from_entries)})) as $byrun
         | def span($k): ($byrun | map(.counts[$k] // 0)) as $v | "\($v | min)-\($v | max)";
           "| \($g) | \($byrun | length) | \(span("native")) | \(span("none")) | \(span("address")) | \(span("thread")) | \(span("memory")) |")
+'
+xz -dc "$record/jobs.tsv.xz" > "$work/jobs"
+jq -n -r --rawfile runs "$record/runs.tsv" --rawfile jobs "$work/jobs" --rawfile headings "$work/headings" "$library"'
+    def family: if test("^Auxiliary \\((?<w>[a-z-]+\\.yml)\\)") then capture("^Auxiliary \\((?<w>[a-z-]+\\.yml)\\)").w
+        elif test("^libFuzzer") then "fuzz row" elif test("\\(native") then "native row" elif test("\\(vector") then "vector row" else . end;
+    ($runs | table | map(select(.workflow == "9700x.yml" and .event == "merge_group" and .status == "completed" and .conclusion == "success" and .attempt == "1" and .phase != "x"))
+        | map({key: .run, value: {group: (.phase | phasename), created: (.created_at | fromdate)}}) | from_entries) as $green
+    | ($headings | table | map(select(.row == "vector") | {key: .job, value: .item}) | from_entries) as $item
+    | ($jobs | table | map(select($green[.run] != null and .attempt == "1" and .completed_at != "-" and .conclusion != "skipped"))) as $j
+    | ($j | map(select(.name | test("^(Integration qualification|Coverage record|Cancel invalidated|Stop a failing)") | not)) | group_by(.run)
+        | map(max_by(.completed_at | fromdate) | {group: $green[.run].group, last: (.name | family)})) as $last
+    | ($j | map(select($item[.job] != null) | {run, group: $green[.run].group,
+            config: ({"n": "none", "a": "address", "t": "thread", "m": "memory"}[$item[.job][0:1]]),
+            end: ((.completed_at | fromdate) - $green[.run].created)})
+        | group_by(.run) | map({group: .[0].group, ends: (group_by(.config) | map({key: .[0].config, value: (map(.end) | max)}) | from_entries)})
+        | map(. + {last: (.ends | to_entries | max_by(.value) | .key)})) as $configs
+    | "",
+      "## Critical path of passing first-attempt queue runs\n",
+      "The last job to end in each run, leaving out the qualification and record jobs that wait for all the others:\n",
+      "| Phase | runs | vector row | build.yml | fuzz row | native row | other |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+      ($last | group_by(.group)[] | .[0].group as $g | (map(.last) | group_by(.) | map({key: .[0], value: length}) | from_entries) as $c |
+        "| \($g) | \(length) | \($c["vector row"] // 0) | \($c["build.yml"] // 0) | \($c["fuzz row"] // 0) | \($c["native row"] // 0) | \(length - ($c["vector row"] // 0) - ($c["build.yml"] // 0) - ($c["fuzz row"] // 0) - ($c["native row"] // 0)) |"),
+      "",
+      "When each vector configuration'"'"'s last item ended, minutes after the run'"'"'s creation (p50 over the runs whose logs were read), and how often each configuration ended last:\n",
+      "| Phase | runs | none | address | thread | memory | last: address | thread | memory | none |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+      ($configs | group_by(.group)[] | .[0].group as $g |
+        "| \($g) | \(length) | \(map(.ends.none) | rank(0.5) | m) | \(map(.ends.address) | rank(0.5) | m) | \(map(.ends.thread) | rank(0.5) | m) | \(map(.ends.memory) | rank(0.5) | m) | \(map(select(.last == "address")) | length) | \(map(select(.last == "thread")) | length) | \(map(select(.last == "memory")) | length) | \(map(select(.last == "none")) | length) |")
 '
