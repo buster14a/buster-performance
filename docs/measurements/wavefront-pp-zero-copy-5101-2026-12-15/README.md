@@ -3,7 +3,7 @@
 - **Host:** `benchpress` (AMD Ryzen 7 9700X, CPU 2, SMT sibling offline, pinned under `exclusive.sh`)
 - **Toolchain:** staged `clang` 23.1.4 (`-O3 -march=znver5 -fno-strict-aliasing`)
 - **Baseline:** `origin/main` at `7e7f9305d` (after #5174)
-- **Head:** `6bc872ca9` (wavefront: zero-copy segmented PP expansion to tile (#5101))
+- **Head:** `4768ba38d` (wavefront: zero-copy segmented PP expansion to tile (#5101))
 - **Verification:** `wf_gates` **9/9 PASS** on the committed tree (`final_wf_gates.txt`, 38.51s: build, self, tile, ctest 220/220, sqlite sys0+cli14, lua 33u, musl 1336/1336, rad 5/5 + 8/8, san ASan+UBSan+labels). Bit-identical `.o` vs base on `sqlite3.c`, `shell.c`, `raddbg_main.c`, `radbin_main.c`, `lnk.c`, and head `--wf-pipe` == base on `sqlite3.c`.
 
 ## What landed
@@ -56,7 +56,7 @@ The whole-tile copy and the 50 KB four-function tile engine are gone, and sqlite
 
 ## Files
 
-- `final_wf_gates.txt`: 9/9 `wf_gates` run log on committed head `6bc872ca9`
+- `final_wf_gates.txt`: 9/9 `wf_gates` run log on committed head `4768ba38d`
 - `final_paired.txt`: 3-placement paired cold `wf_bench` (sqlite3, raddbg, radbin)
 - `final_perf_stages.txt`: `--perf-stages` base vs head (sqlite3, raddbg)
 - `final_nm.txt`: `nm -S` PP function sizes, base vs head
