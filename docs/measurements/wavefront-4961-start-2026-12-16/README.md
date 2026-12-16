@@ -77,6 +77,23 @@ Each step against the one before, from separate runs of `scripts/tot.sh` and `sc
 `radbin_main.c` 55.718 to 55.716, Lua's batch 51.091 to 50.888, musl's batch 155.838 to 155.483; instructions equal
 to within 0.012 M. `st6` against `st5`: `lstrlib.c` 5.396 to 5.298 (317 faults to 286), `lvm.c` 10.428 to 10.405.
 
+## Next commit: header descriptors left to exit
+
+buster `34c5a5c9` (`st7`) against the commit above (`st6`), `raw/close_st6_st7.txt`. A process that compiles one unit
+leaves its first 128 header descriptors open; the kernel closes them at exit. A unit with `<stdio.h>` alone makes 2
+`close` calls where it made 31, and one `prlimit64` call for the descriptor limit.
+
+| Input | before | after | |
+| --- | --- | --- | --- |
+| c-testsuite, 220 units, one process each | 216.14 | 214.23 | -0.9% |
+| musl, 67 units, one process each | 101.03 | 100.15 | -0.9% |
+| Lua `lstrlib.c` alone | 5.352 | 5.281 | -1.3% |
+| `#include <stdio.h>` (p0, 500 runs) | 1.324 | 1.301 | -1.7% |
+| nine standard headers (p0, 500 runs) | 3.527 | 3.463 | -1.8% |
+
+Objects unchanged on 1,657 units; `wf_gates` 9 of 9. Against the base `a09952ea`, c-testsuite's singles are at
+214.23 against 260.28 (-17.7%) and musl's 67 at 100.15 against 113.10 (-11.4%).
+
 ## Which units still start glibc
 
 Counted in the cloud container with `strace` (an `arch_prctl` call marks glibc's start-up), same sources:
@@ -124,6 +141,6 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `raw/cycles.txt`: the result table's runs. `raw/kern_*.txt`: the p0 table and system call counts.
 - `raw/start_*.txt`: floors, segment sizes, kernel and user symbol profiles of `int x;`.
 - `raw/pfmap_*.txt`, `raw/pfimg_*.txt`: page faults by segment, 64 KiB window, faulting function and nearest symbol.
-- `raw/pv.txt`: the vectored populate probe.
+- `raw/pv.txt`: the vectored populate probe. `raw/close_st6_st7.txt`: the next commit's runs.
 - `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
   (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
