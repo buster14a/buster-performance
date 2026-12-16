@@ -94,6 +94,15 @@ leaves its first 128 header descriptors open; the kernel closes them at exit. A 
 Objects unchanged on 1,657 units; `wf_gates` 9 of 9. Against the base `a09952ea`, c-testsuite's singles are at
 214.23 against 260.28 (-17.7%) and musl's 67 at 100.15 against 113.10 (-11.4%).
 
+The commit after it (`st8`) keeps half the descriptor limit, up to 2,048, for RAD's unity units, which read 500 to
+800 files. Kernel cycles, mean of three placements: `radbin_main.c` 9.509 to 9.084, `lnk.c` 10.466 to 10.122,
+`raddbg_main.c` 25.031 to 24.576. `radbin_main.c`'s system calls with it: 681 `openat` (161 fail: a quoted include
+is tried beside the including file first), 514 `fstat`, 489 `read`, 3 `close`. Its kernel profile
+(`scripts/profk.sh`): `clear_page_erms` 18%, the read path about 13%, path lookup and open about 8%.
+
+`scripts/objcmp.sh` can report `rad_lnk` once in a while: `lnk_config.c` prints `__TIME__`, so two compiles that
+straddle a second differ in one byte with any driver. Compile it again.
+
 ## Which units still start glibc
 
 Counted in the cloud container with `strace` (an `arch_prctl` call marks glibc's start-up), same sources:
@@ -142,5 +151,5 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `raw/start_*.txt`: floors, segment sizes, kernel and user symbol profiles of `int x;`.
 - `raw/pfmap_*.txt`, `raw/pfimg_*.txt`: page faults by segment, 64 KiB window, faulting function and nearest symbol.
 - `raw/pv.txt`: the vectored populate probe. `raw/close_st6_st7.txt`: the next commit's runs.
-- `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
+- `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `profk.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
   (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
