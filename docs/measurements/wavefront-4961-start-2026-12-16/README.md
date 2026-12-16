@@ -183,6 +183,10 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `wf_gates` 9 of 9 on the 9700X (build with the new link flag and the check of what the driver's object asks glibc
   for, self, tile, c-testsuite 220/220, SQLite, Lua, musl 1,336/1,336, RAD 5/5 and 8/8, ASan+UBSan).
 - The build gate's check fails a driver with an added `getenv` and `puts` call, naming both.
+- The driver's own `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strchr`, `strrchr`, `strcmp`, `strncmp` and
+  `strstr` against byte loops on 3 million random cases (`scripts/memtest.c`, which includes the functions' text
+  from `tools/wavefront/wf_cc_start.c` under other names): overlapping moves both ways, sizes 0 to 9,000, buffers
+  that end at an inaccessible page. No difference and no fault.
 - `wf_parse_double` against glibc's `strtod` on 20 million random constants (digits, points, exponents, suffixes,
   hexadecimal prefixes): value bits and end pointers equal; the exact path took 53% of them.
 - Value fixtures: 0 of 8 units differ from clang, 0 of 325 tile builds differ; `buster-wf --test`; preamble
@@ -213,4 +217,7 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `raw/map_first.txt`: the first pages mapped in one call.
 - `raw/pv.txt`: the vectored populate probe. `raw/close_st6_st7.txt`: the next commit's runs.
 - `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `profk.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
-  (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
+  (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`, `pfb.sh`, `strc.sh`;
+  `memtest.c` and `strtod_fuzz.c` (the two differential tests: `strtod_fuzz.c` holds a copy of `wf_parse_double`,
+  `memtest.c` includes the text of `wf_cc_start.c` from `#define BUSTER_WF_CC_LIBC` on as `mem_under_test.inc`, with
+  the two alias names changed to the test's).
