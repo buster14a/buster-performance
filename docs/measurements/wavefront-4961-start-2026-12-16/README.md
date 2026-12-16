@@ -143,6 +143,25 @@ With the shared huge page, a medium unit's first 2 MiB of header text needs no m
 `a09952ea` now starts past that page, or past a batch's 64 MiB ELF scratch, which it would otherwise have mapped
 when a batch's header text first crossed it.
 
+## After the merge: first pages in one call
+
+The commit after the merge (`mg2`) maps, for a unit with an include, the first page of each of about sixty arrays
+with one `process_madvise(MADV_POPULATE_WRITE)`, together with the twelve prefixes #5059 mapped with `madvise`.
+`raw/map_first.txt`:
+
+| Input | merged branch | with the call | |
+| --- | --- | --- | --- |
+| `#include <stdio.h>` (p0), page faults 108 to 59 | 1.246 | 1.214 | -2.6% |
+| nine standard headers (p0), 198 to 149 | 3.361 | 3.291 | -2.1% |
+| c-testsuite, 220 units, one process each | 212.58 | 209.94 | -1.2% |
+| musl, 67 units, one process each | 99.13 | 97.64 | -1.5% |
+| Lua `lstrlib.c` alone | 5.079 | 5.033 | -0.9% |
+
+The cycles saved are user-mode ones (the fault entries); the kernel side is flat. The same list for a unit without
+an include (`mg3`) took `int x;` from 65 faults to 31 and 0.207 M to 0.209 M, and c-testsuite's singles the same as
+`mg2` within the noise: it is not in the commit. Against `main` at `61b855bf`, c-testsuite's singles are at 209.94
+against 257.52 (-18.5%) and musl's 67 at 97.64 against 111.36 (-12.3%).
+
 ## Which units still start glibc
 
 Counted in the cloud container with `strace` (an `arch_prctl` call marks glibc's start-up), same sources:
@@ -171,7 +190,7 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - Diagnostics, a unit with `__DATE__` and floating constants, Lua's batch and `--wf-pipe` on `sqlite3.c` (threads)
   all run through the late start and give the base's objects.
 
-## Measured and not built
+## Measured on the way
 
 - One `process_madvise(MADV_POPULATE_WRITE)` over 60 scattered pages in place of 60 faults (`scripts/pv.c`,
   `raw/pv.txt`): 0.140 M against 0.161 M for the process, 0.34 K cycles a page saved of 2.1 K. Sixty separate
@@ -191,6 +210,7 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `raw/start_*.txt`: floors, segment sizes, kernel and user symbol profiles of `int x;`.
 - `raw/pfmap_*.txt`, `raw/pfimg_*.txt`: page faults by segment, 64 KiB window, faulting function and nearest symbol.
 - `raw/merged_*.txt`: the branch merged with `main` against that `main`.
+- `raw/map_first.txt`: the first pages mapped in one call.
 - `raw/pv.txt`: the vectored populate probe. `raw/close_st6_st7.txt`: the next commit's runs.
 - `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `profk.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
   (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
