@@ -100,6 +100,13 @@ The commit after it (`st8`) keeps half the descriptor limit, up to 2,048, for RA
 is tried beside the including file first), 514 `fstat`, 489 `read`, 3 `close`. Its kernel profile
 (`scripts/profk.sh`): `clear_page_erms` 18%, the read path about 13%, path lookup and open about 8%.
 
+The commit after that (`st9`) cuts the object file with `ftruncate` only if it was longer than the object (one
+`fstat` after the open asks). `ftruncate` to a regular file's own size still walks its pages: `shmem_undo_range`
+and the inode's lock and times were about 7% of the kernel samples of musl's batch. Cycles, mean of three placements:
+musl's batch 156.000 to 152.565 (-2.2%, kernel 25.811 to 23.293), Lua's batch 51.027 to 50.549 (-0.9%).
+c-testsuite's units one process each read 213.887 against 214.382: `scripts/sweep_run.sh` writes every unit's object
+to one path, so about half of them find a longer file and are cut as before.
+
 `scripts/objcmp.sh` can report `rad_lnk` once in a while: `lnk_config.c` prints `__TIME__`, so two compiles that
 straddle a second differ in one byte with any driver. Compile it again.
 
