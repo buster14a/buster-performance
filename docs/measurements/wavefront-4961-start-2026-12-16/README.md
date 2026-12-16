@@ -1,0 +1,129 @@
+# Wavefront: a compile ends before glibc starts (buster#4961)
+
+Measured on the 9700X (`benchpress`, Linux 6.18.50-2-lts) on 2026-12-16, every run under the shared lock.
+Base: buster `a09952ea` (`pa1` in `raw/`). Candidate: the next commit on branch `claude/magical-thompson-gpxh78`,
+"wavefront: a compile ends before glibc starts" (`st6` in `raw/`, built from its sources before its message and
+guide text were written).
+
+Builds: CI's clang, `-O3 -march=znver5 -fno-strict-aliasing`, static `buster-wf-cc`, at three code placements
+(`wf_pad.c` with 0, 1040 and 2096 bytes, `scripts/build.sh`; the candidate links with `-Wl,-e,wf_cc_start`).
+Inputs in the page cache, objects to `/dev/shm`, CPU 2, its SMT sibling offline.
+
+## Where a small unit's process went
+
+`scripts/start.sh`, 500 runs, cycles in millions (`raw/start_pa1.txt`):
+
+| Program | user | kernel | page faults |
+| --- | --- | --- | --- |
+| static, no libc, `exit_group` only | 0.001 | 0.028 | 1 |
+| static glibc, `int main(void){return 0;}` | 0.060 | 0.112 | 26 |
+| `buster-wf-cc` on `int x;`, base | 0.093 | 0.287 | 117 |
+| `buster-wf-cc` on `#include <stdio.h>`, base | 0.723 | 0.793 | 144 |
+
+- glibc's own start-up is 0.14 M cycles and 25 faults a process: 12% of an average c-testsuite unit (1.18 M).
+- A first-touch page fault costs about 2,100 cycles: `scripts/pv.c` touches 60 scattered pages for 0.126 M more than
+  it costs to touch none (`raw/pv.txt`, mode 0 against mode 3). About 40% of the base's "user" cycle samples on
+  `int x;` land on kernel entry addresses: the counter charges the fault's entry to user mode.
+- The base's 117 faults on `int x;` by place (`raw/pfmap_pa1_empty.txt`, `raw/pfimg_pa1_empty.txt`): 61 in the slabs,
+  22 in `.bss` (18 of them in the engine's own `WfEngine`, 230 KB with its scalars spread between large arrays),
+  16 windows of text, 9 in read-only and relocated data, 5 stack, 2 heap.
+
+## Result
+
+Cold, user plus kernel cycles in millions, mean of the three placements, 15 runs each (`raw/cycles.txt`,
+`scripts/tot.sh`):
+
+| Input | base | candidate | |
+| --- | --- | --- | --- |
+| c-testsuite, 220 units, one process each | 260.28 | 215.95 | -17.0% |
+| musl, 67 units, one process each | 113.10 | 101.27 | -10.5% |
+| Lua `lstrlib.c` alone | 5.586 | 5.308 | -5.0% |
+| Lua `lapi.c` alone | 5.449 | 5.146 | -5.6% |
+| Lua `lvm.c` alone | 10.704 | 10.397 | -2.9% |
+| `sqlite3.c` | 46.870 | 46.777 | -0.2% |
+| `shell.c` | 18.113 | 18.069 | -0.2% |
+| RAD `radbin_main.c` | 55.622 | 55.440 | -0.3% |
+| RAD `raddbg_main.c` | 186.599 | 186.313 | -0.2% |
+| RAD `lnk.c` | 69.669 | 69.580 | -0.1% |
+| Lua, 33 units, one process | 51.151 | 50.798 | -0.7% |
+| musl, 1,336 units, one process | 156.693 | 156.097 | -0.4% |
+
+Placement p0, 500 runs (`raw/kern_pa1.txt`, `raw/kern_st6.txt`, `scripts/kern.sh`), user + kernel and page faults:
+
+| Unit | base | candidate | |
+| --- | --- | --- | --- |
+| `int x;` | 0.093 + 0.292, 117 | 0.040 + 0.173, 65 | -44.7% |
+| `#include <stdio.h>` | 0.728 + 0.793, 144 | 0.639 + 0.685, 108 | -13.0% |
+| nine standard headers | 2.465 + 1.266, 234 | 2.370 + 1.157, 198 | -5.5% |
+| Lua `lstrlib.c` | 3.862 + 1.504, 346 | 3.767 + 1.382, 286 | -4.0% |
+
+System calls of `int x;`: 29 to 15 (no `brk`, `arch_prctl`, `set_tid_address`, `set_robust_list`, `rseq`,
+`prlimit64`, `readlinkat`, `getrandom`, `mprotect`).
+
+## Steps
+
+Each step against the one before, from separate runs of `scripts/tot.sh` and `scripts/kern.sh` during the session
+(the binaries `st1`, `st4`, `st5` are not kept in `raw/`):
+
+| Step | c-testsuite singles | musl 67 singles | `int x;` (p0) |
+| --- | --- | --- | --- |
+| base `pa1` | 259.30 | 113.14 | 0.375, 117 faults |
+| `st1`: own entry, raw system calls, own memory and string functions, paths without `snprintf` | 225.05 | 101.95 | 0.264, 94 |
+| `st4`: exact decimal floating constants, signature overflow array from the kernel, baked macro tables copied when a tile names a macro | 217.80 | 101.82 | 0.220, 74 |
+| `st5`: `WfEngine`'s large arrays behind its scalars | 215.37 | | 0.211, 65 |
+| `st6`: source mapped before its read and its copy | 215.95 | 101.27 | 0.213, 65 |
+
+`st5` against `st4` on large inputs, to see that moving the arrays costs nothing: `sqlite3.c` 47.544 to 47.420,
+`radbin_main.c` 55.718 to 55.716, Lua's batch 51.091 to 50.888, musl's batch 155.838 to 155.483; instructions equal
+to within 0.012 M. `st6` against `st5`: `lstrlib.c` 5.396 to 5.298 (317 faults to 286), `lvm.c` 10.428 to 10.405.
+
+## Which units still start glibc
+
+Counted in the cloud container with `strace` (an `arch_prctl` call marks glibc's start-up), same sources:
+
+| Corpus | before the exact constants and the kernel reservation | after |
+| --- | --- | --- |
+| c-testsuite, 220 units | 5 | 0 |
+| Lua, 34 units | 4 | 1 (`lmathlib.c`: a 37-digit constant) |
+| musl, 1,336 units | 44 of 334 sampled | 141 of 1,336 (hexadecimal and long decimal constants in `src/math`) |
+
+`sqlite3.c` starts it too (its constants). glibc 2.39's late start-up used 4,696 bytes of stack, measured by
+filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
+
+## Checks
+
+- Objects byte-identical to the base's on 1,657 of 1,657 units (`scripts/objcmp.sh` with `MUSL_STRIDE=1`: sqlite3.c
+  at three tile targets, shell.c, five RAD units and its assets, Lua's 34 units alone and as a batch, c-testsuite's
+  220, musl's 1,336 alone and as a batch, the value and preamble fixtures).
+- `wf_gates` 9 of 9 on the 9700X (build with the new link flag and the check of what the driver's object asks glibc
+  for, self, tile, c-testsuite 220/220, SQLite, Lua, musl 1,336/1,336, RAD 5/5 and 8/8, ASan+UBSan).
+- The build gate's check fails a driver with an added `getenv` and `puts` call, naming both.
+- `wf_parse_double` against glibc's `strtod` on 20 million random constants (digits, points, exponents, suffixes,
+  hexadecimal prefixes): value bits and end pointers equal; the exact path took 53% of them.
+- Value fixtures: 0 of 8 units differ from clang, 0 of 325 tile builds differ; `buster-wf --test`; preamble
+  fixtures; `single_return` 0.
+- Diagnostics, a unit with `__DATE__` and floating constants, Lua's batch and `--wf-pipe` on `sqlite3.c` (threads)
+  all run through the late start and give the base's objects.
+
+## Measured and not built
+
+- One `process_madvise(MADV_POPULATE_WRITE)` over 60 scattered pages in place of 60 faults (`scripts/pv.c`,
+  `raw/pv.txt`): 0.140 M against 0.161 M for the process, 0.34 K cycles a page saved of 2.1 K. Sixty separate
+  `madvise` calls: 0.153 M. Scattered pages stay expensive however they are mapped; a contiguous range maps for
+  about 0.9 K a page (the header arena, the source).
+- `MADV_POPULATE_READ` over the whole text: the kernel still maps it 16 pages at a time, and a small unit touches
+  7 of its 21 windows.
+- The candidate's 65 faults on `int x;` (`raw/pfmap_st6_empty.txt`): 42 in the slabs, 8 in `.bss`, 7 text windows,
+  5 stack. A debug build in the cloud container lists the slab pages by array: 18 in the tile (one page for each of
+  its nine mask arrays, two depth arrays, kind, length and data, the header and three of intern scratch), 16 the
+  first pages of identifier, symbol and section arrays, 2 in the identifier hash. Each array's first page is far
+  from the next by the array's capacity.
+
+## Files
+
+- `raw/cycles.txt`: the result table's runs. `raw/kern_*.txt`: the p0 table and system call counts.
+- `raw/start_*.txt`: floors, segment sizes, kernel and user symbol profiles of `int x;`.
+- `raw/pfmap_*.txt`, `raw/pfimg_*.txt`: page faults by segment, 64 KiB window, faulting function and nearest symbol.
+- `raw/pv.txt`: the vectored populate probe.
+- `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
+  (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
