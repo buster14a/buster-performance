@@ -1,0 +1,288 @@
+diff --git a/src/buster/compiler/c_wavefront_lex.c b/src/buster/compiler/c_wavefront_lex.c
+index fb6c07b3..ce9178b6 100644
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -820,10 +820,103 @@ static uint64_t wf_skip_dir_line_end_fast(const uint8_t* src, uint64_t p, uint64
+     return result;
+ }
+ 
++// One directive candidate of a skipped group: the `#` at `hpos`, outside comments. Returns 0 when the scan goes on,
++// 1 when the group ends here (`*io_pos` is where lexing resumes) and 2 when a false #elif moved `*io_pos` past
++// its line and the scan restarts there.
++static inline __attribute__((always_inline)) uint32_t wf_warp_dir_event(
++    WfEngine* eng, const uint8_t* src, uint64_t hpos, uint64_t len, uint32_t* io_nest, bool allow_elif_else, uint64_t* io_pos)
++{
++    uint32_t result = 0u;
++    uint64_t q = hpos + 1u;
++    uint8_t c0 = src[q];
++    bool cand = true;
++    if (__builtin_expect(c0 != 'e' && c0 != 'i', 0))
++    {
++        cand = false;
++        if (c0 == ' ' || c0 == '\t')
++        {
++            while (q < len && (src[q] == ' ' || src[q] == '\t')) q += 1u;
++            c0 = src[q];
++            cand = (c0 == 'e' || c0 == 'i');
++        }
++    }
++    if (cand && !(__builtin_expect(hpos > 0u && src[hpos - 1u] != '\n', 0) && !wf_is_line_start_hash(src, hpos)))
++    {
++        const uint32_t nest = *io_nest;
++        uint16_t d2 = 0u;
++        if (q + 1u < len) memcpy(&d2, src + q, 2u);
++        if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
++        {
++            if (nest > 0u)
++            {
++                *io_nest = nest - 1u;
++            }
++            else
++            {
++                *io_pos = (__builtin_expect(q + 5u < len && src[q + 5u] == '\n', 1)) ? (q + 6u) : wf_skip_dir_line_end_fast(src, q + 5u, len);
++                result = 1u;
++            }
++        }
++        else if (d2 == (uint16_t)('i' | ('f' << 8)))
++        {
++            if (!wf_ident_char_lut[src[q + 2u]] ||
++                (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
++                (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
++            {
++                *io_nest = nest + 1u;
++            }
++        }
++        else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
++        {
++            if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
++            {
++                if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
++                else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
++                wf_census_dir(eng, WF_CDIR_ELSE);
++                *io_pos = (__builtin_expect(q + 4u < len && src[q + 4u] == '\n', 1)) ? (q + 5u) : wf_skip_dir_line_end_fast(src, q + 4u, len);
++                result = 1u;
++            }
++            else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
++            {
++                wf_census_dir(eng, WF_CDIR_ELIF);
++                const uint64_t el_end = wf_skip_dir_line_end_fast(src, q + 4u, len);
++                bool ftrue = false;
++                const bool cond_ok = wf_try_eval_if_flat(eng, src + q + 4u, (uint32_t)(el_end - (q + 4u)), &ftrue)
++                                         ? ftrue
++                                         : (wf_pp_eval_if_cold(eng, q + 4u, el_end) != 0);
++                *io_pos = el_end;
++                if (cond_ok)
++                {
++                    if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
++                    else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
++                    result = 1u;
++                }
++                else
++                {
++                    result = 2u;
++                }
++            }
++        }
++    }
++    return result;
++}
++
+ // Look one byte ahead so both bytes of a delimiter live in the same lane,
+ // including a pair starting at byte 63. The source has BUSTER_WF_SRC_PAD
+-// zero bytes. In a block with no overlapping pairs, the last /* or */
+-// determines the outgoing state regardless of how many comments we passed.
++// zero bytes.
++//
++// A block with no directive candidate, quote or // is settled by its delimiters alone. Most others are settled by
++// masks too (#4961):
++// - Inside a comment only a */ matters, and the block is then judged from two bytes past its first */.
++// - Where the block's delimiters alternate from an opener, `closes - opens` marks its comments, and the count of
++//   delimiters says whether the block ends inside one.
++// - A quote or a // matters only through what it may hide on the rest of its line: a /* that opens no comment, or a
++//   splice that carries the line on. A block with an opener after its first quote or // outside a comment, or with
++//   such a quote or // and a splice, goes to the event loop. The first quote or // of a line that runs past its
++//   block is remembered (`ls_pos`), and the line is lexed from that byte, as the event loop does, only if a later
++//   block of that line holds an opener or a splice.
++// - Directive candidates outside comments are then taken in order.
++// Every other block (overlapping pairs, a stray */, a pair starting at byte 63) takes the event loop.
+ BUSTER_WF_WARM_FE
+ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, bool allow_elif_else)
+ {
+@@ -832,8 +925,12 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
+     uint32_t nest = 0u;
+     bool in_bc = false;
+     bool done = false;
++    bool ls_pend = false;
++    uint64_t ls_pos = 0u;
+     const __m512i vslash = _mm512_set1_epi8('/');
+     const __m512i vstar = _mm512_set1_epi8('*');
++    const __m512i vf8 = _mm512_set1_epi8((char)0xf8);
++    const __m512i v08 = _mm512_set1_epi8(0x08);
+ 
+     while (pos < len && !done)
+     {
+@@ -853,12 +950,68 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
+         const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
+         // Inside /*...*/ with no closing */ in this chunk, apostrophes/quotes/#/// cannot affect state.
+         const uint64_t active_mask = UINT64_C(0) - (uint64_t)(((uint32_t)in_bc ^ 1u) | (closes != 0u));
+-        if (__builtin_expect((overlaps | (active_mask & (dirs | line_stops))) == 0u, 1))
++        if (__builtin_expect((overlaps | (active_mask & (dirs | line_stops | (uint64_t)ls_pend))) == 0u, 1))
+         {
++            // Without overlapping pairs the last /* or */ gives the outgoing state.
+             in_bc = pairs != 0u ? opens > closes : in_bc;
+             pos += 64u;
+             continue;
+         }
++        const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\n'));
++        const __mmask64 bs = _mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\\'));
++        // A backslash before LF or CR (any of 0x08..0x0f here) may splice the line.
++        const uint64_t splices = _mm512_mask_cmpeq_epi8_mask(bs, _mm512_and_si512(next, vf8), v08);
++        const uint32_t first_close = (uint32_t)_tzcnt_u64(closes);
++        const uint64_t keep = in_bc ? (first_close < 62u ? (~UINT64_C(0) << (first_close + 2u)) : 0u) : ~UINT64_C(0);
++        const uint64_t k_opens = opens & keep;
++        const uint64_t k_closes = closes & keep;
++        const uint64_t k_pairs = k_opens | k_closes;
++        // A delimiter at lane 63 can overlap one in the next vector.
++        const uint64_t k_overlaps = k_pairs & ((k_pairs >> 1) | (UINT64_C(1) << 63));
++        const uint32_t n_pairs = (uint32_t)_mm_popcnt_u64(k_pairs);
++        const bool alternate = _pext_u64(k_opens, k_pairs) == _bzhi_u64(UINT64_C(0x5555555555555555), n_pairs);
++        const uint64_t in_cmt = k_closes - k_opens;
++        // The slash that closes a comment starts no //.
++        const uint64_t out_stops = line_stops & keep & ~in_cmt & ~(k_closes << 1);
++        const uint64_t k_splices = splices & keep;
++        const uint32_t first_stop = (uint32_t)_tzcnt_u64(out_stops);
++        const uint64_t hidden = ls_pend ? (k_opens | k_splices) : (out_stops != 0u ? ((k_opens >> first_stop) | k_splices) : 0u);
++        if (__builtin_expect((uint32_t)alternate & (uint32_t)((k_overlaps | hidden) == 0u) & (uint32_t)(!in_bc | (first_close < 63u)), 1))
++        {
++            uint64_t out_dirs = dirs & keep & ~in_cmt;
++            uint32_t act = 0u;
++            while (out_dirs != 0u)
++            {
++                const uint64_t hpos = pos + (uint64_t)_tzcnt_u64(out_dirs);
++                out_dirs &= out_dirs - 1u;
++                act = wf_warp_dir_event(eng, src, hpos, len, &nest, allow_elif_else, &pos);
++                if (act != 0u) break;
++            }
++            if (__builtin_expect(act != 0u, 0))
++            {
++                // The group ended, or a false #elif moved the scan past its line.
++                done = (act == 1u);
++                in_bc = false;
++                ls_pend = false;
++                continue;
++            }
++            in_bc = (n_pairs & 1u) != 0u;
++            // The quotes and //s after the block's last newline belong to a line that goes on.
++            const uint64_t tail = nl != 0u ? ((~UINT64_C(0) << (63u - (uint32_t)_lzcnt_u64(nl))) << 1) : ~UINT64_C(0);
++            const uint64_t tail_stops = out_stops & tail;
++            const bool carry = (nl == 0u) & ls_pend;
++            ls_pos = carry ? ls_pos : (pos + (uint64_t)_tzcnt_u64(tail_stops));
++            ls_pend = ((tail_stops != 0u) | carry) & !in_bc;
++            pos += 64u;
++            continue;
++        }
++        if (ls_pend)
++        {
++            // The line's first quote or // may hide something here: lex the line from it, as the event loop does.
++            pos = (src[ls_pos] == '/') ? wf_warp_line(src, ls_pos + 2u, len) : wf_warp_directive_line(src, ls_pos, len);
++            ls_pend = false;
++            continue;
++        }
+ 
+         // Consume two bytes per matched pair. This distinguishes /*/ from
+         // /**/ and never treats the closing slash as a second opener.
+@@ -890,15 +1043,15 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
+             {
+                 // A quote or // rules out a directive for the rest of
+                 // this line. A slash or splice can extend it past LF.
+-                const uint64_t nl = (uint64_t)_mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\n'));
+-                const uint64_t bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, _mm512_set1_epi8('\\'));
++                const uint64_t nlm = nl;
++                const uint64_t bsm = (uint64_t)bs;
+                 const uint32_t after_off = b + 1u + (uint32_t)(src[hpos] == '/');
+-                const uint64_t nl_after = (after_off < 64u) ? (nl & (~UINT64_C(0) << after_off)) : 0u;
++                const uint64_t nl_after = (after_off < 64u) ? (nlm & (~UINT64_C(0) << after_off)) : 0u;
+                 if (nl_after != 0u)
+                 {
+                     const uint32_t nb = (uint32_t)__builtin_ctzll(nl_after);
+                     const uint64_t between = ((UINT64_C(1) << nb) - 1u) & (~UINT64_C(0) << after_off);
+-                    const uint64_t check_sp = (src[hpos] == '/') ? bs : ((uint64_t)slash | bs);
++                    const uint64_t check_sp = (src[hpos] == '/') ? bsm : ((uint64_t)slash | bsm);
+                     if ((check_sp & between) == 0u)
+                     {
+                         if (nb == 63u)
+@@ -916,68 +1069,15 @@ static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, b
+                 break;
+             }
+             remaining = ev & (ev - 1u);
+-            uint64_t q = hpos + 1u;
+-            uint8_t c0 = src[q];
+-            if (__builtin_expect(c0 != 'e' && c0 != 'i', 0))
+-            {
+-                if (c0 != ' ' && c0 != '\t') continue;
+-                while (q < len && (src[q] == ' ' || src[q] == '\t')) q += 1u;
+-                c0 = src[q];
+-                if (c0 != 'e' && c0 != 'i') continue;
+-            }
+-            if (__builtin_expect(hpos > 0u && src[hpos - 1u] != '\n', 0) && !wf_is_line_start_hash(src, hpos)) continue;
+-            uint16_t d2 = 0u;
+-            if (q + 1u < len) memcpy(&d2, src + q, 2u);
+-            if (d2 == (uint16_t)('e' | ('n' << 8)) && q + 5u <= len && memcmp(src + q + 2u, "dif", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]])
++            const uint32_t act = wf_warp_dir_event(eng, src, hpos, len, &nest, allow_elif_else, &pos);
++            if (act == 1u)
+             {
+-                if (nest > 0u) nest -= 1u;
+-                else
+-                {
+-                    pos = (__builtin_expect(q + 5u < len && src[q + 5u] == '\n', 1)) ? (q + 6u) : wf_skip_dir_line_end_fast(src, q + 5u, len);
+-                    done = true;
+-                }
+-            }
+-            else if (d2 == (uint16_t)('i' | ('f' << 8)))
+-            {
+-                if (!wf_ident_char_lut[src[q + 2u]] ||
+-                    (q + 5u <= len && memcmp(src + q + 2u, "def", 3u) == 0 && !wf_ident_char_lut[src[q + 5u]]) ||
+-                    (q + 6u <= len && memcmp(src + q + 2u, "ndef", 4u) == 0 && !wf_ident_char_lut[src[q + 6u]]))
+-                {
+-                    nest += 1u;
+-                }
++                done = true;
+             }
+-            else if (nest == 0u && allow_elif_else && d2 == (uint16_t)('e' | ('l' << 8)))
++            else if (act == 2u)
+             {
+-                if (q + 4u <= len && memcmp(src + q + 2u, "se", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+-                {
+-                    if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+-                    else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+-                    wf_census_dir(eng, WF_CDIR_ELSE);
+-                    pos = (__builtin_expect(q + 4u < len && src[q + 4u] == '\n', 1)) ? (q + 5u) : wf_skip_dir_line_end_fast(src, q + 4u, len);
+-                    done = true;
+-                }
+-                else if (q + 4u <= len && memcmp(src + q + 2u, "if", 2u) == 0 && !wf_ident_char_lut[src[q + 4u]])
+-                {
+-                    wf_census_dir(eng, WF_CDIR_ELIF);
+-                    const uint64_t el_end = wf_skip_dir_line_end_fast(src, q + 4u, len);
+-                    bool ftrue = false;
+-                    const bool cond_ok = wf_try_eval_if_flat(eng, src + q + 4u, (uint32_t)(el_end - (q + 4u)), &ftrue)
+-                                             ? ftrue
+-                                             : (wf_pp_eval_if_cold(eng, q + 4u, el_end) != 0);
+-                    if (cond_ok)
+-                    {
+-                        if (eng->pp_if_depth < 64u) eng->pp_if_stack[eng->pp_if_depth++] = 1u;
+-                        else wf_fail_cold(eng, "preprocessor #if nesting depth exceeded");
+-                        pos = el_end;
+-                        done = true;
+-                    }
+-                    else
+-                    {
+-                        pos = el_end;
+-                        jumped = true;
+-                        break;
+-                    }
+-                }
++                jumped = true;
++                break;
+             }
+         }
+         if (!done && !jumped)

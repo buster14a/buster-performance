@@ -1,0 +1,96 @@
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index c2700941..a552f1f6 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -1417,7 +1417,7 @@ struct WfEngine
+     WfT1Set* t1_sets;
+ 
+     // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control stacks
+-    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
++    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u + 2048u] __attribute__((aligned(64)));
+     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
+diff --git a/src/buster/compiler/c_wavefront_encode.c b/src/buster/compiler/c_wavefront_encode.c
+index acb22775..fe1aa687 100644
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -6,6 +6,9 @@
+ 
+ #include "buster/compiler/c_wavefront_base.h"
+ 
++static void wf_lane_resolve_hook(WfEngine* eng);
++static bool wf_lane_enabled = true;
++
+ // Section indices in emitted ELF64 ET_REL:
+ //   0: NULL, 1: .text, 2: .rodata, 3: .data, 4: .bss, 5: .rela.text, 6: .symtab, 7: .strtab, 8: .shstrtab, 9: .comment, 10: .note.GNU-stack
+ #define BUSTER_WF_SH_TEXT 1u
+@@ -478,6 +481,7 @@ static uint32_t wf_encode_flush_sib_cold(
+ BUSTER_WF_HOT_ENC
+ static void wf_encode_flush(WfEngine* eng)
+ {
++    wf_lane_resolve_hook(eng);
+     bool done = false;
+     const uint32_t total = eng->mop_count;
+     if (total != 0u)
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index d31d290b..e9e762df 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -12973,6 +12973,21 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
+ }
+ 
+ // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
++// Where an expression statement that starts at `p` ends, read from the structure stage's masks before the
++// statement is lowered: one past its first `;` at the statement's own parenthesis depth, or 0 when that is more
++// than 63 tokens ahead.
++static inline __attribute__((always_inline)) uint32_t wf_stmt_end_early(const WfTile* tile, uint32_t p, uint32_t pd0)
++{
++    const uint32_t w = p >> 6;
++    const uint32_t s = p & 63u;
++    const uint64_t semis = (tile->semi_mask[w] >> s) | ((tile->semi_mask[w + 1u] << 1) << (63u - s));
++    const uint64_t at_depth = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(tile->paren_depth + p)), _mm512_set1_epi8((char)pd0));
++    const uint64_t ends = semis & at_depth;
++    return ends != 0u ? (p + (uint32_t)_tzcnt_u64(ends) + 1u) : 0u;
++}
++
++#include "buster/compiler/c_wavefront_lanes.c"
++
+ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+ {
+@@ -13051,6 +13066,15 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                     }
+                 }
+             }
++            if (wf_lane.on)
++            {
++                const uint32_t after = wf_lane_try_enqueue(eng, tile, p);
++                if (after != 0u)
++                {
++                    p = after;
++                    goto wf_stmt_after;
++                }
++            }
+         wf_stmt_expr:;
+             const uint32_t before = p;
+             p = wf_eval_expr(eng, p, 0x40u).next_p;
+@@ -13463,6 +13487,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     {
+         wf_flush_mops_cold(eng);
+     }
++    wf_lane.on = body_len >= BUSTER_WF_LANE_MIN_BODY && wf_lane_enabled;
++    wf_lane.fn_tile = eng->tile;
++    if (wf_lane.on && eng->mop_count >= BUSTER_WF_LANE_ENTRY_FLUSH) wf_encode_flush(eng);
+     const uint64_t mops_before = eng->stats.total_mops + (uint64_t)eng->mop_count;
+     const uint32_t fn_start_lbl = eng->label_count++;
+     eng->undo_count = 0u;
+@@ -13593,6 +13620,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     {
+         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+     }
++    if (wf_lane.njobs != 0u) wf_lane_resolve(eng);
++    wf_lane.on = false;
+ 
+     const uint32_t ep_used_callee = eng->fn_used_callee;
+     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);

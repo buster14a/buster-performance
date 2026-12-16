@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+// Wavefront deferred expression jobs (#4961): simple expression statements leave the statement loop as jobs, with
+// their identifiers' bindings stamped, and are lowered together when their function ends.
+#ifndef BUSTER_C_WAVEFRONT_LANES_C
+#define BUSTER_C_WAVEFRONT_LANES_C
+
+#define BUSTER_WF_LANE_MAX_JOBS 1024u
+#define BUSTER_WF_LANE_STAMP_CAP 16384u
+#define BUSTER_WF_LANE_MOP_CAP 8192u
+#define BUSTER_WF_LANE_MIN_BODY 64u
+#define BUSTER_WF_LANE_ENTRY_FLUSH 3072u
+#define BUSTER_WF_LANE_RESOLVE_AT 5632u
+#define BUSTER_WF_LANE_PEND_MAX 1536u
+
+typedef struct WfLaneJob WfLaneJob;
+struct WfLaneJob
+{
+    uint32_t p;        // first token
+    uint32_t len;      // tokens before the `;`
+    uint32_t stamp0;   // first stamp
+    uint32_t hole;     // index of the job's placeholder micro-op
+    uint32_t mop0;     // first micro-op in wf_lane.mops once lowered
+    uint32_t nmops;
+};
+
+static struct
+{
+    uint32_t njobs;
+    uint32_t stamp_used;
+    uint32_t pend_mops;
+    bool on;
+    bool resolving;
+    WfTile* fn_tile;
+    uint64_t stat_jobs;
+    uint64_t stat_toks;
+    uint64_t stat_impure_slot;
+    uint64_t stat_impure_label;
+    uint64_t stat_impure_sym;
+    uint64_t stat_resolves;
+    WfLaneJob jobs[BUSTER_WF_LANE_MAX_JOBS];
+    uint64_t stamps[BUSTER_WF_LANE_STAMP_CAP];
+    uint64_t saved[64];
+    uint64_t mops[BUSTER_WF_LANE_MOP_CAP + 16u];
+    uint64_t scratch[BUSTER_WF_MOP_RING_CAP + 16u + 2048u];
+} wf_lane;
+
+// Kinds a job may hold (all below 64): identifiers, plain integers and characters, parentheses, commas, member
+// access, assignment, comparisons, + - & | ^.
+#define BUSTER_WF_LANE_KIND_BITS                                                                                          \
+    ((UINT64_C(1) << WF_TOK_IDENT) | (UINT64_C(1) << WF_TOK_INT) | (UINT64_C(1) << WF_TOK_CHAR) | (UINT64_C(1) << WF_TOK_LPAREN) | \
+     (UINT64_C(1) << WF_TOK_RPAREN) | (UINT64_C(1) << WF_TOK_COMMA) | (UINT64_C(1) << WF_TOK_DOT) | (UINT64_C(1) << WF_TOK_ARROW) | \
+     (UINT64_C(1) << WF_TOK_ASSIGN) | (UINT64_C(1) << WF_TOK_BITOR) | (UINT64_C(1) << WF_TOK_BITXOR) | (UINT64_C(1) << WF_TOK_AMP) | \
+     (UINT64_C(1) << WF_TOK_EQ) | (UINT64_C(1) << WF_TOK_NE) | (UINT64_C(1) << WF_TOK_LT) | (UINT64_C(1) << WF_TOK_LE) |            \
+     (UINT64_C(1) << WF_TOK_GT) | (UINT64_C(1) << WF_TOK_GE) | (UINT64_C(1) << WF_TOK_PLUS) | (UINT64_C(1) << WF_TOK_MINUS))
+
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
+
+// Lowers the pending jobs with their stamped bindings, each where its placeholder stood. The ring from the first
+// placeholder on moves to a scratch copy and is replayed: the micro-ops up to a placeholder, then its job lowered
+// in place. The ring therefore always holds the function's micro-ops in their final order, and a flush may start
+// anywhere in the replay, also inside a job.
+BUSTER_WF_COLD
+static void wf_lane_resolve(WfEngine* eng)
+{
+    const uint32_t n = wf_lane.njobs;
+    if (n != 0u && !wf_lane.resolving)
+    {
+        wf_lane.resolving = true;
+        wf_lane.stat_resolves += 1u;
+        // A flush can start this inside an expression that is being lowered (a raw emit, a full ring): keep that
+        // expression's stacks and scratch out of the jobs' way, and lower the jobs on their function's own tile.
+        WfTile* const out_tile = eng->tile;
+        const uint8_t* const out_kind = eng->tok_kind;
+        const uint32_t* const out_data = eng->tok_data;
+        const uint16_t out_stk_top = eng->expr_stk_top;
+        const uint16_t out_cast_top = eng->expr_cast_top;
+        const uint32_t out_leaf_top = eng->call_leaf_top;
+        const uint32_t out_end = eng->expr_end;
+        const uint32_t out_cfl = eng->expr_cond_false_lbl;
+        const uint32_t out_live = eng->expr_outer_live;
+        const uint32_t out_ol_top = eng->expr_ol_top;
+        uint64_t out_io[6];
+        memcpy(out_io, eng->expr_io, sizeof(out_io));
+        eng->tile = wf_lane.fn_tile;
+        eng->tok_kind = wf_lane.fn_tile->kind;
+        eng->tok_data = wf_lane.fn_tile->data;
+        eng->expr_stk_top = (uint16_t)(out_stk_top + 64u);
+        eng->expr_cast_top = (uint16_t)(out_cast_top + 16u);
+        eng->call_leaf_top = out_leaf_top + 6u;
+        eng->expr_end = eng->fn_body_end;
+        const bool room = eng->expr_stk_top < (BUSTER_WF_EXPR_STACK_CAP - 64u) && eng->expr_cast_top < (BUSTER_WF_CAST_STACK_CAP - 16u) &&
+                          eng->call_leaf_top <= 96u;
+        if (!room) wf_fail_cold(eng, "expression stack capacity exceeded");
+        const uint8_t* const kinds = eng->tok_kind;
+        const uint32_t* const datas = eng->tok_data;
+        WfBind* const binds = eng->binds;
+        const uint32_t first = wf_lane.jobs[0].hole;
+        const uint32_t tail = eng->mop_count - first;
+        memcpy(wf_lane.scratch, eng->mops + first, (size_t)tail * sizeof(uint64_t));
+        eng->mop_count = first;
+        uint32_t src = 0u;
+        for (uint32_t j = 0u; j <= n; j += 1u)
+        {
+            const WfLaneJob* const job = &wf_lane.jobs[j];
+            const uint32_t seg_end = j < n ? (job->hole - first) : tail;
+            const uint32_t seg = seg_end - src;
+            if (eng->mop_count + seg + 512u >= BUSTER_WF_MOP_RING_CAP) wf_encode_flush(eng);
+            memcpy(eng->mops + eng->mop_count, wf_lane.scratch + src, (size_t)seg * sizeof(uint64_t));
+            eng->mop_count += seg;
+            src = seg_end + 1u;
+            if (j < n)
+            {
+                const uint64_t* const st = wf_lane.stamps + job->stamp0;
+                // Member names carry no binding: their stamps are their own ids.
+                uint64_t named = 0u;
+                for (uint32_t i = 0u; i < job->len; i += 1u)
+                {
+                    const uint8_t prev = i > 0u ? kinds[job->p + i - 1u] : (uint8_t)WF_TOK_SEMI;
+                    if (kinds[job->p + i] == WF_TOK_IDENT && prev != WF_TOK_ARROW && prev != WF_TOK_DOT)
+                    {
+                        const uint32_t id = datas[job->p + i];
+                        wf_lane.saved[i] = binds[id];
+                        binds[id] = st[i];
+                        named |= UINT64_C(1) << i;
+                    }
+                }
+                const uint32_t lbl0 = eng->label_count;
+                const int32_t slot0 = eng->fn_next_slot;
+                const uint32_t sym0 = eng->sym_count;
+                (void)wf_eval_expr(eng, job->p, 0x40u);
+                if (eng->label_count != lbl0) wf_lane.stat_impure_label += 1u;
+                if (eng->fn_next_slot != slot0)
+                {
+                    wf_lane.stat_impure_slot += 1u;
+#ifdef WF_LANE_STATS
+                    if (wf_lane.stat_impure_slot <= 12u)
+                    {
+                        fprintf(stderr, "impure slot: kinds");
+                        for (uint32_t i = 0u; i <= job->len; i += 1u) fprintf(stderr, " %u", (unsigned)kinds[job->p + i]);
+                        fprintf(stderr, "\n");
+                    }
+#endif
+                }
+                if (eng->sym_count != sym0) wf_lane.stat_impure_sym += 1u;
+                for (uint32_t i = job->len; i > 0u; i -= 1u)
+                {
+                    if (((named >> (i - 1u)) & 1u) != 0u)
+                    {
+                        const uint32_t id = datas[job->p + i - 1u];
+                        if (binds[id] == st[i - 1u]) binds[id] = wf_lane.saved[i - 1u];
+                    }
+                }
+            }
+        }
+        eng->tile = out_tile;
+        eng->tok_kind = out_kind;
+        eng->tok_data = out_data;
+        eng->expr_stk_top = out_stk_top;
+        eng->expr_cast_top = out_cast_top;
+        eng->call_leaf_top = out_leaf_top;
+        eng->expr_end = out_end;
+        eng->expr_cond_false_lbl = out_cfl;
+        eng->expr_outer_live = out_live;
+        eng->expr_ol_top = out_ol_top;
+        memcpy(eng->expr_io, out_io, sizeof(out_io));
+        wf_lane.njobs = 0u;
+        wf_lane.stamp_used = 0u;
+        wf_lane.pend_mops = 0u;
+        wf_lane.resolving = false;
+    }
+}
+
+// Tries to defer the expression statement at `p` (an identifier that starts neither a label nor a declaration).
+// Returns the token after the statement's `;`, or 0 when the statement must be lowered now.
+BUSTER_WF_COLD
+static uint32_t wf_lane_try_enqueue(WfEngine* eng, const WfTile* tile, uint32_t p)
+{
+    uint32_t result = 0u;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const uint32_t early = wf_stmt_end_early(tile, p, (uint32_t)tile->paren_depth[p]);
+    if (early != 0u)
+    {
+        const uint32_t len = early - 1u - p;
+        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + p));
+        // A kind is allowed when it is below 64 and its bit is set: test through a byte table of the bits.
+        static const uint8_t ok_tab[64] __attribute__((aligned(64))) = {
+            [WF_TOK_IDENT] = 1, [WF_TOK_INT] = 1, [WF_TOK_CHAR] = 1, [WF_TOK_LPAREN] = 1, [WF_TOK_RPAREN] = 1, [WF_TOK_COMMA] = 1,
+            [WF_TOK_DOT] = 1, [WF_TOK_ARROW] = 1, [WF_TOK_ASSIGN] = 1, [WF_TOK_BITOR] = 1, [WF_TOK_BITXOR] = 1, [WF_TOK_AMP] = 1,
+            [WF_TOK_EQ] = 1, [WF_TOK_NE] = 1, [WF_TOK_LT] = 1, [WF_TOK_LE] = 1, [WF_TOK_GT] = 1, [WF_TOK_GE] = 1,
+            [WF_TOK_PLUS] = 1, [WF_TOK_MINUS] = 1,
+        };
+        const __m512i okv = _mm512_permutexvar_epi8(vk, _mm512_load_si512((const void*)ok_tab));
+        const uint64_t bad = ((uint64_t)_mm512_testn_epi8_mask(okv, okv) | (uint64_t)_mm512_cmpge_epu8_mask(vk, _mm512_set1_epi8(64))) &
+                             _bzhi_u64(~UINT64_C(0), len);
+#ifdef WF_LANE_STATS
+        static long long wf_lane_dbg_max = -2;
+        if (wf_lane_dbg_max == -2) { const char* const e = getenv("WF_LANE_MAX_JOB"); wf_lane_dbg_max = e != NULL ? atoll(e) : -1; }
+        static long long wf_lane_dbg_only = -2;
+        static long long wf_lane_dbg_seen = 0;
+        if (wf_lane_dbg_only == -2) { const char* const e = getenv("WF_LANE_ONLY_JOB"); wf_lane_dbg_only = e != NULL ? atoll(e) : -1; }
+        bool dbg_ok = wf_lane_dbg_max < 0 || (long long)wf_lane.stat_jobs < wf_lane_dbg_max;
+        if (wf_lane_dbg_only >= 0 && bad == 0u && len != 0u)
+        {
+            dbg_ok = (wf_lane_dbg_seen == wf_lane_dbg_only);
+            if (dbg_ok)
+            {
+                fprintf(stderr, "only job p=%u kinds:", p);
+                for (uint32_t i = 0u; i <= len; i += 1u) fprintf(stderr, " %u", (unsigned)kinds[p + i]);
+                fprintf(stderr, " binds:");
+                for (uint32_t i = 0u; i <= len; i += 1u) if (kinds[p + i] == WF_TOK_IDENT) fprintf(stderr, " %llx", (unsigned long long)eng->binds[datas[p + i]]);
+                fprintf(stderr, "\n");
+            }
+            wf_lane_dbg_seen += 1;
+        }
+        if (wf_lane_dbg_max >= 0 && (long long)wf_lane.stat_jobs + 1 == wf_lane_dbg_max && bad == 0u && len != 0u)
+        {
+            fprintf(stderr, "last job p=%u kinds:", p);
+            for (uint32_t i = 0u; i <= len; i += 1u) fprintf(stderr, " %u", (unsigned)kinds[p + i]);
+            fprintf(stderr, " | ids:");
+            for (uint32_t i = 0u; i <= len; i += 1u) if (kinds[p + i] == WF_TOK_IDENT) fprintf(stderr, " %.*s", (int)24, (const char*)wf_ident_ptr(eng, datas[p + i]));
+            fprintf(stderr, "\n");
+        }
+#else
+        const bool dbg_ok = true;
+#endif
+        if (bad == 0u && len != 0u && wf_lane.njobs < BUSTER_WF_LANE_MAX_JOBS && dbg_ok)
+        {
+            if (wf_lane.pend_mops + 4u * len > BUSTER_WF_LANE_PEND_MAX || wf_lane.stamp_used + len > BUSTER_WF_LANE_STAMP_CAP)
+            {
+                wf_lane_resolve(eng);
+            }
+            uint64_t* const st = wf_lane.stamps + wf_lane.stamp_used;
+            WfBind* const binds = eng->binds;
+            uint32_t call_ids[16];
+            uint8_t call_depth[16];
+            uint8_t call_nonleaf[16];   // arguments of the call that are no single fast local or literal
+            uint8_t call_args[16];
+            uint8_t call_arg_toks[16];  // tokens of the argument being read (saturating)
+            bool call_arg_leaf[16];
+            uint32_t ncall = 0u;
+            uint32_t depth = 0u;
+            bool ok = true;
+            for (uint32_t i = 0u; i < len && ok; i += 1u)
+            {
+                const uint8_t k = kinds[p + i];
+                const uint8_t prev = i > 0u ? kinds[p + i - 1u] : (uint8_t)WF_TOK_SEMI;
+                uint64_t sv = datas[p + i];
+                // The innermost open call's current argument: its token count, and whether a lone token is a leaf.
+                const bool in_arg = ncall != 0u && depth >= call_depth[ncall - 1u] &&
+                                    !(depth == call_depth[ncall - 1u] && (k == WF_TOK_COMMA || k == WF_TOK_RPAREN));
+                if (in_arg)
+                {
+                    if (call_arg_toks[ncall - 1u] < 255u) call_arg_toks[ncall - 1u] += 1u;
+                    call_arg_leaf[ncall - 1u] = (k == WF_TOK_INT || k == WF_TOK_CHAR);
+                }
+                if (k == WF_TOK_IDENT)
+                {
+                    const uint32_t id = datas[p + i];
+                    const bool member = (prev == WF_TOK_ARROW || prev == WF_TOK_DOT);
+                    const bool called = kinds[p + i + 1u] == WF_TOK_LPAREN;
+                    if (member)
+                    {
+                        ok = !called;
+                    }
+                    else
+                    {
+                        WfBind b = binds[id];
+                        const uint32_t sk = wf_bind_sym_kind(b);
+                        if (called)
+                        {
+                            if (sk == WF_SYM_FUNC && ((b >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u)
+                            {
+                                wf_materialize_fn_proto_cold(eng, id);
+                                b = binds[id];
+                            }
+                            ok = wf_bind_sym_kind(b) == WF_SYM_FUNC && ((b >> 32) & 1u) == 0u && ncall < 16u && depth < 255u;
+                            if (ok)
+                            {
+                                call_ids[ncall] = id;
+                                call_depth[ncall] = (uint8_t)(depth + 1u);
+                                call_nonleaf[ncall] = 0u;
+                                call_args[ncall] = 0u;
+                                call_arg_toks[ncall] = 0u;
+                                call_arg_leaf[ncall] = false;
+                                ncall += 1u;
+                            }
+                        }
+                        else if (sk == WF_SYM_FUNC)
+                        {
+                            if (eng->ident_sym_idx[id] == 0u) (void)wf_intern_undef_sym_cold(eng, id);
+                        }
+                        else if (sk == WF_SYM_TYPEDEF || wf_ty_is_ldouble(wf_val_type(b)) || wf_ty_is_i128(wf_val_type(b)))
+                        {
+                            // A declaration, or operands whose lowering takes frame slots.
+                            ok = false;
+                        }
+                        else if (in_arg)
+                        {
+                            const uint32_t aty = wf_val_type(b);
+                            const uint32_t rm = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                            call_arg_leaf[ncall - 1u] = wf_bind_is_fast(b) && (aty & rm) == 0u;
+                        }
+                        sv = b;
+                    }
+                }
+                else if (k == WF_TOK_LPAREN)
+                {
+                    ok = prev != WF_TOK_RPAREN;
+                    depth += 1u;
+                }
+                else if (k == WF_TOK_RPAREN || k == WF_TOK_COMMA)
+                {
+                    if (ncall != 0u && call_depth[ncall - 1u] == depth)
+                    {
+                        // An argument ends: more than one non-leaf argument, or a seventh argument, takes the frame.
+                        const uint32_t c = ncall - 1u;
+                        if (call_arg_toks[c] != 0u)
+                        {
+                            call_args[c] += 1u;
+                            if (call_arg_toks[c] != 1u || !call_arg_leaf[c]) call_nonleaf[c] += 1u;
+                        }
+                        call_arg_toks[c] = 0u;
+                        ok = call_nonleaf[c] <= 1u && call_args[c] <= 6u;
+                        if (k == WF_TOK_RPAREN)
+                        {
+                            ncall -= 1u;
+                            const uint32_t cid = call_ids[ncall];
+                            if (ok && eng->ident_sym_idx[cid] == 0u) (void)wf_intern_undef_sym_cold(eng, cid);
+                        }
+                    }
+                    if (k == WF_TOK_RPAREN) depth -= 1u;
+                }
+                st[i] = sv;
+            }
+            if (ok)
+            {
+                WfLaneJob* const job = &wf_lane.jobs[wf_lane.njobs++];
+                job->p = p;
+                job->len = len;
+                // A flush inside the loop above (a prototype materialized, a symbol added) resolves the jobs before
+                // this one and rewinds the stamps: this job's stamps stay where they were written.
+                job->stamp0 = (uint32_t)(st - wf_lane.stamps);
+                job->hole = eng->mop_count;
+                wf_lane.stamp_used = job->stamp0 + len;
+                wf_lane.pend_mops += 4u * len;
+                wf_lane.stat_jobs += 1u;
+                wf_lane.stat_toks += len + 1u;
+                eng->mops[eng->mop_count++] = 0u;
+                result = early;
+            }
+        }
+    }
+    return result;
+}
+
+static void wf_lane_resolve_hook(WfEngine* eng)
+{
+    if (__builtin_expect(wf_lane.njobs != 0u, 0)) wf_lane_resolve(eng);
+}
+
+#ifdef WF_LANE_STATS
+__attribute__((destructor)) static void wf_lane_stats_dump(void)
+{
+    fprintf(stderr, "lane: jobs=%llu toks=%llu resolves=%llu impure slot=%llu label=%llu sym=%llu\n", (unsigned long long)wf_lane.stat_jobs,
+            (unsigned long long)wf_lane.stat_toks, (unsigned long long)wf_lane.stat_resolves, (unsigned long long)wf_lane.stat_impure_slot,
+            (unsigned long long)wf_lane.stat_impure_label, (unsigned long long)wf_lane.stat_impure_sym);
+}
+#endif
+
+#endif // BUSTER_C_WAVEFRONT_LANES_C
