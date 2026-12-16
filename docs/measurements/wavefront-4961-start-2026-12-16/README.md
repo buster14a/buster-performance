@@ -110,6 +110,39 @@ to one path, so about half of them find a longer file and are cut as before.
 `scripts/objcmp.sh` can report `rad_lnk` once in a while: `lnk_config.c` prints `__TIME__`, so two compiles that
 straddle a second differ in one byte with any driver. Compile it again.
 
+## Merged with main
+
+buster `8c3922c5` (`mg1`: the branch merged with `main` at `61b855bf`) against that `main` (`main1`). #5210 on `main`
+gives a medium unit and a batch a huge page shared by their hot tables and header text, and a huge page for the
+token tile from 16 KiB of input. `raw/merged_cycles_small.txt`, `raw/merged_cycles_large.txt` (mean of three
+placements, 15 runs), `raw/merged_kern_*.txt` (p0, 500 runs).
+
+| Input | main | branch | |
+| --- | --- | --- | --- |
+| c-testsuite, 220 units, one process each | 257.52 | 212.75 | -17.4% |
+| musl, 67 units, one process each | 111.36 | 99.18 | -10.9% |
+| Lua `lstrlib.c` alone | 5.384 | 5.047 | -6.3% |
+| Lua `lapi.c` alone | 5.145 | 4.824 | -6.2% |
+| Lua `lvm.c` alone | 9.860 | 9.505 | -3.6% |
+| `sqlite3.c` | 46.647 | 46.417 | -0.5% |
+| `shell.c` | 18.059 | 17.881 | -1.0% |
+| RAD `radbin_main.c` | 59.658 | 55.513 | -6.9% |
+| RAD `raddbg_main.c` | 188.524 | 188.117 | -0.2% |
+| RAD `lnk.c` | 73.518 | 69.695 | -5.2% |
+| Lua, 33 units, one process | 49.319 | 48.726 | -1.2% |
+| musl, 1,336 units, one process | 154.120 | 150.907 | -2.1% |
+| `int x;` (p0), faults 117 to 65 | 0.381 | 0.207 | -45.7% |
+| `#include <stdio.h>` (p0), 142 to 108 | 1.461 | 1.246 | -14.7% |
+| nine standard headers (p0), 234 to 198 | 3.616 | 3.361 | -7.1% |
+
+The RAD rows include the branch's first commit (unity units emit a static function once something names it,
+`../wavefront-4961-lazy-static-2026-12-16`). 1,651 of 1,657 objects are byte-identical to `main`'s; the five RAD units
+and the unity fixture differ, as that commit intends. `wf_gates` 9 of 9.
+
+With the shared huge page, a medium unit's first 2 MiB of header text needs no mapping ahead, and the map-ahead of
+`a09952ea` now starts past that page, or past a batch's 64 MiB ELF scratch, which it would otherwise have mapped
+when a batch's header text first crossed it.
+
 ## Which units still start glibc
 
 Counted in the cloud container with `strace` (an `arch_prctl` call marks glibc's start-up), same sources:
@@ -157,6 +190,7 @@ filling the 256 KiB gap with a pattern and finding the lowest byte it changed.
 - `raw/cycles.txt`: the result table's runs. `raw/kern_*.txt`: the p0 table and system call counts.
 - `raw/start_*.txt`: floors, segment sizes, kernel and user symbol profiles of `int x;`.
 - `raw/pfmap_*.txt`, `raw/pfimg_*.txt`: page faults by segment, 64 KiB window, faulting function and nearest symbol.
+- `raw/merged_*.txt`: the branch merged with `main` against that `main`.
 - `raw/pv.txt`: the vectored populate probe. `raw/close_st6_st7.txt`: the next commit's runs.
 - `scripts/`: `start.sh`, `pfmap.sh`, `pfimg.sh`, `pv.c`, `pv.sh`, `profk.sh`, `kern.sh`, `tot.sh`, `sweep_run.sh`, `build.sh`
   (`LEXTRA=-Wl,-e,wf_cc_start` for the candidate), `lock.sh`, `gates.sh`, `objcmp.sh`.
