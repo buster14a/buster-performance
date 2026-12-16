@@ -17,9 +17,11 @@ for b in $1; do
     metagen) out=$(cd $RAD && taskset -c 2 perf stat -r $R -x, -e $EV $D/bin/$b "${RAD_FLAGS[@]}" ../src/metagen/metagen_main.c -o /dev/shm/wfs_sw.o 2>&1) ;;
     server) out=$(cd $RAD && taskset -c 2 perf stat -r $R -x, -e $EV $D/bin/$b "${RAD_FLAGS[@]}" ../src/raddbg_server/raddbg_server_main.c -o /dev/shm/wfs_sw.o 2>&1) ;;
     lua_*) out=$(cd $D/corpora/lua-src && taskset -c 2 perf stat -r $R -x, -e $EV $D/bin/$b -c -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX ${SET#lua_}.c -o /dev/shm/wfs_sw.o 2>&1) ;;
+    ctall) mkdir -p /dev/shm/wfs_swc; printf '#!/bin/bash\nfor f in %s/corpora/ctest/*.c; do "$1" -c -w "$f" -o /dev/shm/wfs_swc/o.o; done\n' "$D" > /dev/shm/wfs_swc/run.sh; chmod +x /dev/shm/wfs_swc/run.sh; out=$(taskset -c 2 perf stat -r $R -x, -e $EV /dev/shm/wfs_swc/run.sh $D/bin/$b 2>&1) ;;
+    musl67) mkdir -p /dev/shm/wfs_swc; { echo '#!/bin/bash'; awk 'NR % 20 == 0' $D/musl_files.txt | while read -r f; do echo "\"\$1\" -c -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include $f -o /dev/shm/wfs_swc/o.o"; done; } > /dev/shm/wfs_swc/run.sh; chmod +x /dev/shm/wfs_swc/run.sh; out=$(taskset -c 2 perf stat -r $R -x, -e $EV /dev/shm/wfs_swc/run.sh $D/bin/$b 2>&1) ;;
     lua) mkdir -p /dev/shm/wfs_swl; out=$(cd /dev/shm/wfs_swl && taskset -c 2 perf stat -r $R -x, -e $EV $D/bin/$b -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c $(ls $D/corpora/lua-src/*.c | grep -v /luac.c | tr '\n' ' ') 2>&1) ;;
     musl) mkdir -p /dev/shm/wfs_swm; out=$(cd /dev/shm/wfs_swm && taskset -c 2 perf stat -r $R -x, -e $EV $D/bin/$b -w -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 -I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include -c $(cat $D/musl_files.txt | tr '\n' ' ') 2>&1) ;;
   esac
   echo "$SET $b $(echo "$out" | awk -F, '{printf "%s=%.3fM ", $3, $1/1e6}')"
 done
-rm -rf /dev/shm/wfs_sw.o /dev/shm/wfs_swl /dev/shm/wfs_swm
+rm -rf /dev/shm/wfs_sw.o /dev/shm/wfs_swl /dev/shm/wfs_swm /dev/shm/wfs_swc

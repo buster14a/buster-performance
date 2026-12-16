@@ -12,6 +12,10 @@ case $W in
   many) cd $T; CMD="$D/bin/$NAME-cc-p0 -c -w many.c -o $T/o.o" ;;
   empty) cd $T; CMD="$D/bin/$NAME-cc-p0 -c -w empty.c -o $T/o.o" ;;
   sq) cd $C/sqlite; CMD="$D/bin/$NAME-cc-p0 -c -w -I. sqlite3.c -o $T/o.o" ;;
+  rad|radbin|lnk)
+    case $W in rad) U=raddbg/raddbg_main ;; radbin) U=radbin/radbin_main ;; lnk) U=linker/lnk ;; esac
+    cd $D/corpora/rad/raddebugger/build
+    CMD="$D/bin/$NAME-cc-p0 -c -w -O0 -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 -DBUILD_GIT_HASH=\"5b0d5f6\" -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local -I../../headers/gui/freetype2 -I../../headers/gui/libpng16 -isystem ../../headers/gui -isystem ../../headers/clang -isystem ../../headers/system ../src/$U.c -o $T/o.o" ;;
 esac
 perf record -q -e page-faults -c 1 -d -o $T/perf.data $CMD > /dev/null 2>&1
 perf script -i $T/perf.data -F ip,sym,addr 2>/dev/null > $T/script.txt

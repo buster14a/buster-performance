@@ -117,6 +117,37 @@ body took 128 tokens of it. Other units therefore keep the packed store and the 
 unit's text before lexing it, in place of at its first lowered tile, cost the same batch another 0.6% (131.3 M
 against 130.5 M).
 
+## Second commit: the header arena mapped ahead of its reads
+
+buster `a09952ea` (`pa1` in `raw/populate.txt`) against `6be78bd8` (`lz19`). A unit that is neither unity nor
+large reads its headers into 4 KiB pages, and each faults inside the kernel's copy (137 of `lstrlib.c`'s 473
+faults, `scripts/pf.sh`). The arena is now mapped 64 KiB ahead with `MADV_POPULATE_WRITE`. Objects are unchanged;
+`wf_gates` 9/9.
+
+Cold, user plus kernel cycles in millions, mean of three placements:
+
+| Input | before | after | |
+| --- | --- | --- | --- |
+| Lua `lstrlib.c` alone | 5.544 | 5.393 | -2.7% |
+| Lua `lapi.c` alone | 5.381 | 5.256 | -2.3% |
+| Lua `lvm.c` alone | 10.719 | 10.527 | -1.8% |
+| c-testsuite, 220 units, one process each | 263.24 | 259.98 | -1.2% |
+| musl, 67 units, one process each | 114.00 | 113.28 | -0.6% |
+| Lua batch | 51.36 | 50.78 | -1.1% |
+| musl batch | 157.13 | 156.55 | -0.4% |
+| `sqlite3.c` (its header arena is a huge page: not affected) | 47.62 | 47.37 | placement |
+
+Kernel cycles in millions and page faults by step, placement p0, 300 runs:
+
+| Unit | 4 KiB faults | 64 KiB steps | 128 KiB | 256 KiB | one huge page |
+| --- | --- | --- | --- | --- | --- |
+| `#include <stdio.h>` | 0.834, 183 | 0.796, 144 | 0.810 | 0.809 | 0.832 (user +0.012) |
+| nine standard headers | 1.390, 345 | 1.269, 234 | 1.286 | 1.295 | 1.242 (user +0.018) |
+| Lua `lstrlib.c` | 1.646, 473 | 1.505, 346 | 1.510 | 1.503 | 1.468 (user +0.024) |
+
+The two commits together leave Lua's batch at 50.78 against the base's 51.10 to 51.14 and musl's at 156.55 against
+155.9 to 156.4.
+
 ## The rest of the session: what did not pay
 
 All with byte-identical objects against the base (538 to 1,652 compared), cold user cycles, mean of three
@@ -160,7 +191,7 @@ Cold, one process a unit, cycles in millions (`scripts/kern.sh`):
 ## Files
 
 - `raw/cycles.txt`, `raw/instructions.txt`, `raw/pair_radbin.txt`, `raw/pair_lnk.txt`, `raw/pair_rad.txt`: the
-  final measurements as printed.
+  first commit's final measurements as printed. `raw/populate.txt`: the second commit's.
 - `scripts/`: as run, with the session's directory on the host written `4961-session`. The lock wrapper, builds, `perf stat` tables (`tot.sh`, `sweep_run.sh`, `cyc.sh`), exact
   instruction counts (`ins1.sh`), per-symbol instruction and cycle profiles (`insd.sh`, `profl.sh`, `profr.sh`),
   page-fault attribution (`pf.sh`, `flt.sh`), the kernel-cost micro-benchmark (`kb.c`, `kb.sh`, `kern.sh`),
