@@ -94,3 +94,14 @@ Whole-process counters on the musl batch (`pstat7`):
 Depfile cost:
 - hello `-MD`: 0.316 / 0.314 ms (+4%).
 - musl batch `-MD`: 62.5–62.6 ms against 25.3–25.7 ms (2.44×).
+
+## wf_gates on #5336's merge commit (`39ba8a84`), 9700X
+
+`gates/gates.sh` ran `wf_gates`, one gate per `exclusive.sh` grant, with the 9700X's staged clang as the oracle and the `4961-fable52` corpora (`gates/gates-logs/`).
+
+| gate | result |
+|---|---|
+| build, tile, ctest, sqlite, lua, musl, rad, san | PASS |
+| self | FAIL |
+
+`self` had 24 failures, all of them `-MD` depfile sets. The staged oracle clang lists its builtin headers under its own resource directory; the engine takes them from `/usr/lib/clang/23/include`. With the fixture comparing `lib/clang/N/include/` files by name (`gates/check.sh-fixed`, buster PR "Part of #5301" after #5336), `self` passes too (`gates-logs/self-fixed.txt`).
