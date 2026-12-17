@@ -82,3 +82,18 @@ objects are the ones above (`fnsizes.txt`).
 function bytes, and functions of at most 256 bytes are 52.8% and 11.8%. Only 13 small functions
 fall in groups of eight or more identical bodies (442 bytes, 0.03%), and 49 in groups of four
 or more. The three tool objects have no group of four.
+
+## cow/: what a write to a huge page shared after fork copies (#5268)
+
+**What:** `cow.c` fills a 2 MiB huge page, forks, and has the child write to two of its 4 KiB
+pages. It prints the child's `smaps` for the mapping and the TSC ticks of each write, next to a
+2 MiB `memcpy`. Built with `cc -O2 -o cow cow.c`; it ran in a cloud container on Linux 6.18.44
+with THP `madvise`, which the test asks for (`cow.txt`, three runs).
+
+**Results:** after the two writes the child's mapping has `Private_Dirty: 8 kB`,
+`Shared_Dirty: 2040 kB` and `AnonHugePages: 0 kB`. The first write splits the child's PMD and
+copies 4 KiB; the second copies 4 KiB. The other 511 subpages stay shared with the parent, as
+Linux has done since 5.8 ("thp: change CoW semantics for anon-THP"). So a pool captured on huge
+pages before `fork` does not need small pages for its copies to be 4 KiB (#5268, step 6). The
+ticks are a container's and only order the costs: the first write is tens of thousands of
+ticks, the second a few thousand, the 2 MiB copy hundreds of thousands.
