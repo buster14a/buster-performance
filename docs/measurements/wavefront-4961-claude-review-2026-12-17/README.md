@@ -250,3 +250,29 @@ SQLite 3.54.1 amalgamation and for buster's `tests/ci/campaign.c` and `tests/are
 
 No span reaches a 49,152-token tile: every tile of these inputs contains a change to the macro environment. Few names
 ever change twice, so most names have a single definition.
+
+## hdr-bodies/: how many header `static inline` bodies a "no `#`, no macro name" test would let through (#5213)
+
+**What:** `bodies.py` finds the bodies of static functions in the 164 headers that `#include <immintrin.h>` reads with
+clang 23.1.8 at `-march=znver5` (`hdrs.txt`, from `clang -H`), the intrinsic headers that the RAD units read. It strips
+comments and counts the bodies whose raw text has a `#`, or names a macro. A name counts as a macro when the `clang -E -dD`
+output of the same include defines it anywhere, predefined macros included; a function-like macro's name counts only
+when a `(` follows it. `immintrin.txt` has the counts.
+
+**Results:** 4,624 of the 5,189 bodies (89.1%; 614,284 of 712,874 bytes, 86.2%) contain neither. 11 contain a `#`.
+`_MM_FROUND_CUR_DIRECTION`, an object-like macro for the constant 4, stops 380 of the 558 bodies that name a macro.
+
+## c17-gaps/: C17 that the wavefront compiles differently from clang without saying so
+
+**What:** ten small files and `run.sh`, which compiles each with `buster-wf` (main `972214c8`) and with clang 23.1.8 and
+prints the exit status, `.data` and the symbol table of both objects (`results.txt`).
+
+**Results:** every compile exits 0.
+- `_Pragma` (C99 6.10.9) is not implemented. At file scope it is dropped: `_Pragma("pack(push,1)")`, directly or through
+  `#define DO_PRAGMA(x) _Pragma(#x)`, leaves `sizeof(struct { char c; int i; })` at 8, where clang gives 5 (`#pragma
+  pack` itself gives 5). In a body, `_Pragma("GCC diagnostic push")` becomes a call to an undefined function `_Pragma`.
+- The `#pragma` handler knows `once`, `push_macro`, `pop_macro` and `pack`. Others that change the object are dropped:
+  `#pragma weak hook` leaves `hook` a global undefined symbol (clang: weak), and `#pragma GCC visibility push(hidden)`
+  leaves `h` default (clang: hidden).
+- Digraphs are not recognized. `%:define X 5` is not a directive, so `int a = X;` is 0. `int b<:2:> = <% 1, 2 %>;` becomes
+  a 4-byte zero object, and `int get(int i) <% return b<:i:>; %>` leaves no `get` in the object.
