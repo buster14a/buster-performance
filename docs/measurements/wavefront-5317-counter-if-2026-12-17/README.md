@@ -1,5 +1,26 @@
 # Wavefront #5317: `__COUNTER__` read by `#if`/`#elif`, main against head (PR #5334)
 
+**Current: `res3/`**, after main moved and PR #5334 merged it: base is main at
+`c07003779a302241f9c9fcbe91c4a0f2a1d65919` (the PR's merge base), head is `0a81f20d597928d17143616eb4e0f0e7584f67ca`
+(`scripts/all3.sh`, resumed as `all3b.sh`). Main now refuses a missing `#include` (#5325), so `raddbg_main.c`
+takes `headers/gui/freetype2` and `headers/gui/libpng16` too (`scripts/corp.sh`); its first `res3` raddbg pair at
+placement 0 failed on that and was run again. The sections below the `res3` table are the first series, against
+`972214c8`.
+
+| input | base ms after itself (p0 / p1040 / p2096) | head ms | head/base | `instructions:u` base / head | `cycles:u` mean, base / head |
+|---|---|---|---|---|---|
+| `sqlite3.c` | 8.334 / 8.354 / 8.359 | 8.323 / 8.354 / 8.363 | 0.9987 / 0.9999 / 1.0005 | 97,187,450 / 97,136,298 (-0.053%) | 42.773 M / 42.784 M (+0.03%) |
+| `raddbg_main.c` | 34.559 / 34.579 / 34.579 | 34.505 / 34.587 / 34.600 | 0.9984 / 1.0002 / 1.0006 | 493,681,892 / 493,662,476 (-0.004%) | 162.004 M / 162.319 M (+0.19%) |
+| Lua batch | 7.829 / 7.824 / 7.855 | 7.805 / 7.814 / 7.843 | 0.9969 / 0.9988 / 0.9985 | 93,955,726 / 93,939,054 (-0.018%) | 39.353 M / 39.234 M (-0.30%) |
+| musl batch | 25.391 / 25.168 / 25.279 | 25.376 / 25.338 / 25.298 | 0.9994 / 1.0068 / 1.0008 | 301,651,819 / 301,847,905 (+0.065%) | 112.964 M / 113.277 M (+0.28%) |
+
+`--perf-stages`: PP instructions equal (`sqlite3.c` 10.145 M, `raddbg_main.c` 72.466 M). `wf_gates` at `0a81f20d`: 9 of 9
+(`res3/gates_0a81f20d.log`). Objects at placement 0, base against head: 1,371 of 1,371 byte-identical (`res3/objs.log`).
+Each ratio lies inside its input's own placement spread or within 0.1 point of it (musl 1.0068 against a 0.88% spread;
+the same placement read 1.0015 in the first series); user cycles move both ways across inputs and series.
+
+## First series, against `972214c8`
+
 Recorded for [buster14a/buster#5317](https://github.com/buster14a/buster/issues/5317), PR
 [#5334](https://github.com/buster14a/buster/pull/5334). Ryzen 7 9700X (`benchpress`), every run under
 `exclusive.sh` with one hold per run, CPU 2, CI's clang 23.1.4 (`-O3 -g -march=znver5`), static `buster-wf-cc`,

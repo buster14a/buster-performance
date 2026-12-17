@@ -13,6 +13,6 @@ for arm in base new; do
   echo "=== stages $c $arm $(date -u +%FT%TZ) loadavg: $(cat /proc/loadavg)"
   case "$c" in
   sqlite) taskset -c 2 "$W" --perf-stages 7 "$CORP/sqlite/sqlite3.c" "$OUT/o.o" -O0 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION ;;
-  raddbg) taskset -c 2 "$W" --perf-stages 7 "$RAD/src/raddbg/raddbg_main.c" "$OUT/o.o" -O0 -D_GNU_SOURCE -DBUILD_CLI=0 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 '-DBUILD_TITLE_STRING_LITERAL="raddbg"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system" ;;
+  raddbg) taskset -c 2 "$W" --perf-stages 7 "$RAD/src/raddbg/raddbg_main.c" "$OUT/o.o" -O0 -D_GNU_SOURCE -DBUILD_CLI=0 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 '-DBUILD_TITLE_STRING_LITERAL="raddbg"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/gui/freetype2" -I"$HDR/gui/libpng16" -I"$HDR/system" ;;
   esac
 done
