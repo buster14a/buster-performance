@@ -67,7 +67,7 @@ are the same as `main`'s. `round6.sh` reran the objects and the `sqlite3.c` pair
 - `sqlite3.c` (41 rounds): head over `main`'s after-itself median is 1.0021 at pad 64, 1.0023 at pad 1040 and
   0.9997 at pad 2112.
 
-Taken with round 5's 0.9994, 1.0011 and 0.9820 for the same binary pair, these stay within the same noise.
+Round 5 read 0.9994, 1.0011 and 0.9820 against the previous base. Both rounds stay within the same noise.
 
 ## How `wf_lex_tile` was moved back into its slot (`final-f6cce776/`)
 
