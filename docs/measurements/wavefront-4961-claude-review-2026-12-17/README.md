@@ -276,3 +276,57 @@ prints the exit status, `.data` and the symbol table of both objects (`results.t
   leaves `h` default (clang: hidden).
 - Digraphs are not recognized. `%:define X 5` is not a directive, so `int a = X;` is 0. `int b<:2:> = <% 1, 2 %>;` becomes
   a 4-byte zero object, and `int get(int i) <% return b<:i:>; %>` leaves no `get` in the object.
+
+## fold/: arithmetic on constants that the wavefront leaves to run time
+
+**What:** `constops.py` walks `objdump -d --no-show-raw-insn` of the objects in `../placement/` and finds integer
+instructions whose register inputs are all constants in straight-line code (known from `mov $imm`, copies, extensions,
+`xor r,r` and `cltd`/`cqto`; state is dropped at function starts, jump targets, jumps, calls and anything not modelled).
+It splits them by whether they sit inside a bitfield store (the `push %rcx` ... `pop %rcx` sequence) and, for `imul`,
+by whether the product is then added to another register. `pow2div.py` classifies every `div`/`idiv` by the constant
+its divisor register was loaded with. `f.c` and `idx.c` are small cases, compiled by `buster-wf` and by clang 23.1.8
+at `-O0` (`fold.txt`).
+
+**Results** (`fold.txt`):
+- In sqlite3.o, 1,744 of 285,640 instructions compute a value from constants only: 1,260 arithmetic and 484 inside
+  the 238 bitfield-store sequences (174 of which store a constant). 114 of the object's 216 unsigned `div`s divide two
+  constants, and 652 of the 764 folded `imul`s scale a constant and add it to a register, the shape of `p[-1]` or
+  `p[K]` with an enum constant `K`.
+- The small cases show why. `int` arithmetic on constants folds; anything 64-bit does not: `sizeof(tab) /
+  sizeof(tab[0])` is a run-time `div`, `sizeof(int) * 4` an `imul`, `296L % 7L` an `idiv`.
+  `wf_fold_const_binop_cold` refuses results wider than 32 bits (`c_wavefront_lower.c:4412`), and the warm path in
+  `wf_expr_binop_io_cold` folds only `int` with `int`. A literal index folds into the displacement (`p[3].b` is
+  `mov 0x50(%rbx)`), but `p[-1].a` and `p[K].c` multiply at run time. clang -O0 folds every one of these, and turns
+  the unsigned `x / 8u` into a shift.
+- campaign.o, resources.o and dco.o have 36, 349 and 14 such instructions; resources.o's 214 `shl`s are 64-bit
+  `1 << n` constants.
+
+## pointee/: how many register homes the address-taken scan's `&p->f` and `&p[i]` marks cost (#5230, #5302)
+
+**What:** `wf_scan_addr_taken_cold` marks `x` for `&x` and `&(x` whatever follows `x`, so `&p->f` and `&p[i]` put the
+pointer `p` itself in a frame slot, though only what it points to has its address taken. It already skips those forms
+behind two or more parentheses. `pointee.patch`, on top of `../placement/census.patch`, skips them in the direct form
+too. `pointee.txt` has the placement census of the five inputs of `../placement/` with and without it, the output of
+`../coverage/smoke.c` linked against each sqlite3.o, and `pt.c`'s code from both compilers.
+
+**Results:** on sqlite3.c, locals put in a frame because their address is taken fall from 1,076 to 634 and
+parameters in registers rise from 5,689 to 5,990 (91.0% to 95.8%). Registers go to parameters first, so 223 more
+locals then find none left and locals in registers move from 2,206 to 2,193; register homes in all rise from 7,895
+to 8,183, and saved registers that nothing uses fall from 4,052 to 3,764. Parameters in registers rise on the four
+buster files too (271 to 299, 304 to 312, 115 to 123, 38 to 41). The smoke program prints the same output with
+either object. `pt.c` shows the code for `&p[2]`, `&p->b`, `&p[i].c` and a pointer taken with `&p->c` and written
+through, with `p` in `rbx`.
+
+## pairs/: how predictable the next token's kind is in sqlite3.c's function bodies (#5217)
+
+**What:** `pairs.py` tokenizes the `clang -E -dD` output of `../macro-spans/` with the same approximate tokenizer,
+keeps the tokens of function bodies (a `{` at file scope right after a `)`), and maps each to a kind: identifier,
+keyword, number, string, character or the punctuator itself. It prints what follows identifiers and how often a
+predictor that knows only the previous k kinds would guess the next kind wrong. That predictor is online: it guesses
+the follower it has seen most often after the same k kinds, then learns the real one. It is a model of the decision
+"what comes next", not of buster's branches.
+
+**Results:** 563,154 body tokens in 2,642 bodies; 25.9% are identifiers. After an identifier comes `->` (16.1%),
+`=` (13.3%), `)` (13.1%), `,` (11.2%), `;` (9.8%), `(` (9.5%) and `[` (4.6%): 3.78 bits of entropy. Knowing the four
+previous kinds, the model misses 0.351 times a body token (197,911 in all) and on 53.2% of identifiers' followers;
+longer contexts do no better (0.361 with six kinds, 0.426 with eight, where contexts become too rare to learn).
