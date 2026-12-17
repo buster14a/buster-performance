@@ -37,3 +37,35 @@ Only 8-22% of rbp-relative operands fit disp8. In resources.o 72% lie more than 
 (campaign.o 36%), because scalars declared after large local arrays are placed below them
 (`dco_compose`: six `char x[BUSTER_DCO_PATH_BYTES]`). Operands based on rsp or r12, which
 force `wf_encode_flush_sib_cold`, are rare in these objects: 21, 9, 2 and 0 instructions.
+
+## relocations/: which `.rela.text` entries an assembler would not have written (#5253)
+
+**What:** `relocs.txt` counts the `.rela.text` entries of six objects by type, by the target
+symbol's binding and by its section:
+- the four objects above;
+- SQLite 3.54.1's amalgamation (`sqlite3.c` from the npm package `better-sqlite3` 13.2.0, SHA-256
+  in `relocs.txt`), compiled with `buster-wf-cc -w -c -I DIR sqlite3.c` and with `clang -O0 -w -c`.
+  These are default options, without the `-DSQLITE_ENABLE_*` set of `wf_gates`' SQLite gate.
+
+**How:**
+- `relstat.py` reads `readelf -r/-s/-S` and buckets each entry.
+- `reldir.py` splits the PC-relative references to local `.text` symbols by whether the target
+  lies before the referencing instruction, which means it was already emitted when the reference
+  was encoded.
+- `static-call.c` shows the difference on one small file: clang and gcc write no relocation for a
+  call to a static function in the same `.text`, and `buster-wf-cc` writes a `R_X86_64_PLT32`
+  against the function's local symbol.
+
+**Results:**
+
+| object | `.rela.text` entries | PC32/PLT32 to a local `.text` symbol | of those, target already emitted |
+|---|---:|---:|---:|
+| sqlite3.o (wavefront) | 15,917 | 11,443 (71.9%) | 10,133 (88.6%) |
+| sqlite3.o (clang -O0) | 4,568 | 0 | |
+| campaign.o | 2,074 | 1,067 (51.4%) | 1,067 |
+| resources.o | 1,080 | 344 (31.9%) | 333 |
+| dco.o | 959 | 277 (28.9%) | 277 |
+| single_return.o | 105 | 40 (38.1%) | 40 |
+
+At 24 bytes an entry, sqlite3.o's 11,443 resolvable entries are 275 KB of its 2,199,488 bytes
+(12.5%).
