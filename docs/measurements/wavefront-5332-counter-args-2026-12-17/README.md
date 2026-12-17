@@ -11,17 +11,37 @@ Main moved twice while the PR waited, so the comparison was run three times, eac
 | 1 | `bbaa943b` | `b61018e8` | this directory's top level |
 | 2 | `d2ca3f78` | `0fe542cf` | `r2/` |
 | 3 | `0cbcdf35` | `e85fa002` | `r3/` |
+| 4 | `e994f006` | `7e85ece4` | `r4/` |
 
-The merged head is `d9da4168` on `a00a9e09`; `a00a9e09` changes only `tests/wavefront/driver/check.sh` after
-`0cbcdf35`, so round 3's compiler sources are the merge's. Round 3 is the one that decides; its summary follows, then
-round 1's full write-up with the follow-ups that explain lvm.c's PP cycles.
+Round 4 is against the PR's merge base, `e994f006`, and decides. Round 3 explains the Lua batch, and round 1 has
+the follow-ups that explain lvm.c's PP cycles.
 
-## Round 3 (`r3/`): main `0cbcdf35` vs head
+## Round 4 (`r4/`): main `e994f006` vs head `7e85ece4`
+
+- **wf_gates**, default options (`r4/head-gates.log`, `r4/base-gates.log`): all 9 pass on both arms. Objects:
+  2,074 of 2,077 byte-identical (`wf_cc.o`; the two `rad_radlink` objects differ in `__TIME__` alone, 3 bytes).
+- **Wall time**, after-itself median at wf_pad 64/1040/2112 (`r4/perf/logs/{sqlite3,raddbg_main,lua33,musl1336}.txt`):
+
+  | input | main (ms) | head (ms) | head / main |
+  | --- | --- | --- | --- |
+  | `sqlite3.c` | 8.541 / 8.518 / 8.540 | 8.537 / 8.517 / 8.531 | 0.9994 |
+  | `raddbg_main.c` | 38.602 / 38.359 / 38.431 | 38.300 / 38.204 / 38.318 | 0.9951 |
+  | Lua, 33 units | 7.868 / 7.847 / 7.836 | 7.861 / 7.847 / 7.837 | 0.9997 |
+  | musl, 1,336 units | 25.515 / 25.422 / 25.479 | 25.427 / 25.223 / 25.327 | 0.9943 |
+
+- **PP stage** (`r4/perf/logs/stages_*`, millions): `sqlite3.c` cycles 5.060 to 5.055, instructions 10.276 to 10.283;
+  `raddbg_main.c` 22.455 to 22.465, 72.451 to 71.871 (-0.8%); `lvm.c` 3.217 to 3.296, 11.059 to 11.066; `lparser.c`
+  0.319 to 0.328, 0.735 to 0.736; `vfprintf.c` 0.095 to 0.097, 0.318 to 0.318. At six layouts (`r4/perf/logs/stages8_*`):
+  `lvm.c` 3.175-3.292 vs 3.213-3.260 (means 3.229, 3.244: +0.4%), `sqlite3.c` 4.989-5.048 vs 5.011-5.043 (+0.1%).
+
+Verdict: no regression beyond code-placement noise.
+
+## Round 3 (`r3/`): main `0cbcdf35` vs head `e85fa002`
 
 - **wf_gates** (`r3/head-gates3.log`, `r3/base-gates3.log`, `r3/status3`): all 9 gates pass on both arms, run gate
   by gate. `self` ran with `--clang /usr/bin/clang`: main's driver depfile check (#5301) failed on both arms with the
   staged clang (`r3/*-gates-stagedclang.log`), which lists its builtin headers under its own resource directory, and
-  `a00a9e09` (#5370) fixed that check. The merged head `d9da4168` on `a00a9e09` passes all 9 with default options
+  `a00a9e09` (#5370) fixed that check. Head `d9da4168` on `a00a9e09` passes all 9 with default options
   (`r3/head4-gates.log`). Objects: 2,074 of 2,077 byte-identical (`wf_cc.o`; the two `rad_radlink` objects differ
   in `__TIME__` alone).
 - **Wall time**, after-itself median at wf_pad 64/1040/2112 (`r3/perf/logs/{sqlite3,raddbg_main,lua33,musl1336}.txt`):
