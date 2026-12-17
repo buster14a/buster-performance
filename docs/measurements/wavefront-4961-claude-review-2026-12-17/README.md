@@ -336,6 +336,17 @@ a sign-extended 32-bit immediate and one more fits a zero-extended one: 89 bytes
 constants and values such as `INT64_MIN`. resources.o has 224 small ones (682 bytes) and campaign.o 10. The
 leaf costs folds, not encoding size.
 
+**Which path the constants take** (`fold-census.patch`, output in `fold-census.txt`): counters in the lowerer, printed
+before the driver exits; the census build's sqlite3.o is byte-identical to the stock one. Counts are lowerer visits.
+- `wf_leaf_slow`'s INT64 leaf (`c_wavefront_lower.c:3305`) is never reached in these inputs. The 64-bit literals go
+  through `wf_expr_rare_atom_warm` (line 6631): 173 in sqlite3.c, 25 of them 8-byte typed and 5 of those small
+  enough for an immediate; 232 in resources.c, 224 small (its `movabs` above).
+- `wf_expr_binop_io_cold` meets 1,483 operator visits with two immediate operands in sqlite3.c. 316 are not `int`
+  with `int`, so its warm fold refuses them. `wf_fold_const_binop_cold` is called 147 times and refuses 146 for a
+  result wider than 32 bits. resources.c: 18 and 9 of 9; campaign.c: 8 and 8 of 8.
+- So in sqlite3.c the folder's width limit is what loses most of these folds; literals that never become immediates
+  (`296L % 7L`) are a few cases.
+
 ## pointee/: how many register homes the address-taken scan's `&p->f` and `&p[i]` marks cost (#5230, #5302)
 
 **What:** `wf_scan_addr_taken_cold` marks `x` for `&x` and `&(x` whatever follows `x`, so `&p->f` and `&p[i]` put the
