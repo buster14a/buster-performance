@@ -377,6 +377,13 @@ the follower it has seen most often after the same k kinds, then learns the real
 previous kinds, the model misses 0.351 times a body token (197,911 in all) and on 53.2% of identifiers' followers;
 longer contexts do no better (0.361 with six kinds, 0.426 with eight, where contexts become too rare to learn).
 
+**Statement starts** (`stmts.py`, output in `stmts.txt`, for #5276): the same bodies hold 89,295 statement starts
+(after `{`, `}` or `;` outside parentheses, after `else`, and after an `if`/`for`/`while`/`switch` header), classed
+by their first token: identifier 29.5%, `}` 17.5%, `{` 13.2%, `if` 11.9%, other 7.9%, `return` 4.6%, a type
+keyword 3.9%, `else` 2.9%. A predictor that knows the previous two or three classes misses 0.494 of them (44,105);
+no class history does better. The gate's statement-dispatch branches mispredict about 58,000 times on sqlite3.c
+(16% of FUNC_BODY's 363.57K), about 1.3 times what the model misses.
+
 ## flush/: how often the encoder runs on sqlite3.c (#5217)
 
 **What:** `flush.patch`, on top of `../placement/census.patch`, counts the calls of `wf_encode_flush` that find micro-ops
@@ -554,3 +561,18 @@ it, the directive takes its value first. `ctr.c`, `seq.c` and `viamacro.c` drop 
 the text's values by one at every target. `far.c` puts 300 declarations between the text and the directive: the
 default target gives the wrong object, and every target from 16 to 80 gives clang's. Counter uses only in text
 (`uniq.c`, unique names through `##`; `ids.c`, sequential ids) match clang at every target.
+
+## gate-notes/: two checks on the #5230/#5250 gate's tables (#5245, #5274)
+
+**What:** `cold_ops.py` ranks the functions that the gate's `partB/classify_buckets.py` puts in its group 4 (every
+function outside its three named sets) by IBS Op sample share of FUNC_BODY (`cold_ops.txt`). `thresh.txt` is the
+precedence-climb loop test of `wf_eval_expr` in a `buster-wf-cc` built from `972214c8` in a cloud container.
+
+**Results:**
+- On raddbg, group 4 holds 42.3% of FUNC_BODY's op samples. The largest are initializers and type inference, not
+  calls: `wf_init_flat_struct_array_avx512` 6.86%, `wf_init_local_mem_cold` 4.54%, `wf_init_flat_2d_struct_array_cold`
+  1.32% (12.7% together), `wf_infer_expr_type_cold` 4.18%. The call helpers have 6.6% (`wf_emit_call_full_cold`
+  4.69%, `wf_expr_call_slow_cold` 1.89%). The initializers have almost no mispredicts or L1I misses. On sqlite3.c,
+  group 4 holds 9.9%, led by `wf_emit_call_full_cold` (1.04%).
+- `thresh` is stored once before the loop and reloaded by the loop test, `cmp 0x54(%rsp),%edi`, on every iteration.
+  The reload depends only on `rsp`. The branch waits for `otop` in `%edi`.
