@@ -104,6 +104,41 @@ One saved counts reductions with vsp=1 and no lower operator. Ordinary excludes 
 
 musl made 985 restores. 466 matched the same entry and generation, of which 159 also passed pre_mac_clean. The ordinary dense memcpy at c_wavefront.c:4858 copied 12,732,920 bytes on same-entry and 23,814,762 on other restores, excluding header-table, field and sparse paths. The sparse macro loop replayed 205,415 of 434,146 IDs on same-entry restores. In the separate byte comparison immediately before that dense copy, 461,230 of 12,091,264 bytes differed across five macro-related tables on same-entry restores. This includes effects of reset and padding. The passive control found 461,190 differing bytes (40 fewer). Neither comparison measures dirty lines or time saved. The longest READY candidate was present 98 times at the capture-chain check and all 98 chained. Lua had 4 same-entry restores out of 20 and 4 of 4 eligible chains.
 
+## Local placement and saved registers
+
+I ran the [placement census](https://github.com/buster14a/buster-performance/blob/c90f1c76d3402779e7dcd5e213b8c92174610ed9/docs/measurements/wavefront-4961-claude-review-2026-12-17/placement/census.patch) from [the #5300 review](https://github.com/buster14a/buster/issues/5300#issuecomment-7807695667) on these inputs. The [additional counters](spare.patch) measure spare capacity **per function** at the shared epilogue for #5300 and #5302. [Raw output](spare.txt) includes the original bit masks as text, the number of functions with an address scan overflow, and comparisons for all 1,374 objects. All matched, using the fixed-time lnk control. This SQLite fixture has 2,602 functions, distinct from the original review's 2,636.
+
+| Input | Scalar locals | In registers | Address marked | Nested or in parentheses | Of those in parentheses | Free at declaration | Capped at function end |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| sqlite3 | 8,339 | 2,184 | 1,054 | 3,190 | 9 | 890 | 559 |
+| shell | 1,946 | 592 | 264 | 717 | 0 | 224 | 116 |
+| lua33 | 2,342 | 884 | 359 | 941 | 0 | 454 | 299 |
+| musl1336 | 4,325 | 2,102 | 276 | 529 | 41 | 167 | 101 |
+| raddbg | 17,521 | 2,046 | 4,673 | 10,122 | 2,993 | 5,558 | 1,456 |
+| radbin | 5,571 | 499 | 2,626 | 2,234 | 317 | 1,478 | 291 |
+| lnk | 8,092 | 1,258 | 2,179 | 4,010 | 903 | 2,080 | 597 |
+
+The two local paths exclude aggregates. Count an address mark first, then nesting and parentheses. The table omits the remaining outer-scope failures. Free at declaration excludes a full set and a pointer with only the fifth register left. Capped assumes current assignments survive and each new assignment lasts to function end. For each function, limit candidate pointers to the remaining first four slots, add candidate nonpointers, then limit the sum to all remaining slots. This optimistic bound allows reordering candidates. It excludes scope recycling and displacement of a current assignment. Counts do not establish legality, loop frequency or time saved.
+
+| Input | Functions | Saved slots | Unassigned | Flushed functions | Unassigned in buffer | Also usable by capped locals | Odd count of spare slots in buffer, functions | Of those below or at initial frame budget |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| sqlite3 | 2,602 | 11,766 | 3,973 | 7 | 3,972 | 558 | 1,086 | 1,060 |
+| shell | 546 | 2,539 | 811 | 4 | 811 | 116 | 213 | 203 |
+| lua33 | 1,088 | 5,132 | 2,056 | 1 | 2,056 | 299 | 492 | 473 |
+| musl1336 | 2,934 | 12,189 | 5,065 | 0 | 5,065 | 101 | 999 | 926 |
+| raddbg | 2,515 | 11,755 | 6,063 | 316 | 5,183 | 1,255 | 1,007 | 752 |
+| radbin | 662 | 3,095 | 1,416 | 21 | 1,364 | 280 | 304 | 257 |
+| lnk | 1,720 | 8,053 | 3,560 | 32 | 3,508 | 576 | 780 | 630 |
+
+Buffer means the current flush generation still owns the original stack adjustment. An unassigned register here has no local or parameter allocated by the ordinary placement algorithm. Other clobbers still need an audit. Odd counts flag an alignment change if only the pushes and restores disappear. For instance, on raddbg 752 of 1,007 affected buffered functions would bypass today's frame-growth check. The overlap column prevents attributing the same slots to both proposals. Neither proposal has been applied to the generated code.
+
+After the reference runs below, use a checkout of buster-performance containing the pinned commit for the upstream patch. [spare.sh](spare.sh) verifies its digest and normalizes its path headers before applying either patch.
+
+```bash
+git -C "$PERFORMANCE" show c90f1c76d3402779e7dcd5e213b8c92174610ed9:docs/measurements/wavefront-4961-claude-review-2026-12-17/placement/census.patch >original-placement.patch
+bash spare.sh >spare.txt 2>&1
+```
+
 ## Object checks and reproductions
 
 [Checks and readelf counts](checked.txt) · [Fixtures and commands](check.sh) · [Time repeat](time-check.txt)
