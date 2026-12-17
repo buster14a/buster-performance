@@ -2,7 +2,7 @@
 
 [Compiler revision 972214c8](https://github.com/buster14a/buster/tree/972214c823a577a34f2f395fe4cd633c82a9c16e) · [Roadmap](https://github.com/buster14a/buster/issues/5219) · [Review index](https://github.com/buster14a/buster/issues/4961#issuecomment-7806969195)
 
-**Measured** on benchpress are the stock compiler and archiver costs, coverage in two disposable observation builds, serialized job durations, and object comparisons. **Modeled** are the worker schedules. This record contains no speedup measurement for a new compiler implementation.
+**Measured** on benchpress are the stock compiler and archiver costs, coverage in disposable observation builds, serialized job durations, and object comparisons. **Modeled** are the worker schedules. This record contains no speedup measurement for a new compiler implementation.
 
 Each build, compilation, timing and test invocation used the shared lock. The launcher checks the inherited descriptor for a write lock, then pins the child to CPU 2. CPU 10 was offline. The stock and counter builds use the CI Clang at the path in [run.sh](run.sh), static production entry point, one layout. Compilation starts a fresh process with resident fixtures, not a cold disk. No machine configuration changes. See [runs](runs.txt), [second pass](focus.txt) and [host, tool versions and counters](extra.txt).
 
@@ -82,7 +82,9 @@ Repeated means an exact earlier spelling of equal length in the same 24-lane gro
 
 The old pp_prefix summed tokens preceding the first marker of each raw call, including the entire length when there was no marker. **Use pp_exits instead** for hard exits from successful speculative copies. The counters include entries into the raw expander from the in-tile path. Recopied lanes count intersections with the preceding copied window within an invocation, excluding padding. Equal-length tail lanes count unconsumed suffixes when the handled expansion consumed and emitted equal counts. A slow helper can write past the logical end. Equal length alone cannot establish that the speculative copies survived.
 
-The second pass counts every entry to the slow-stop function including recording paths. The arity total includes even function-like names that might not form a call. It bounds candidates on this path. The subset has at most 32 replacement tokens, excludes variadics, paste, stringification and direct function-macro references by the source checks in focus.patch. Arguments, indirect rescans and dependencies still need checking. Tag8adj tests whether the immediately following input token is the same marked name. It excludes punctuation-separated repeats. The Lua and musl batch template hit counts are lookups, not per-key reuse distributions.
+The second pass looks up macro definitions with wf_pp_get_macro, which can materialize lazy entries and record dependencies. The arities and fixed subsets in the table reflect that lookup. A [passive check](passive.txt) reads the arrays directly before materialization, with [the observer changes](check-probe.sh). raddbg has 4,775 known three- or four-parameter stops and 1,404 unresolved lazy stops. Even assigning every lazy stop to those arities gives **6,179**, below the proposed 10,000. The passive fixed-body screen matched 769 known cases, but cannot resolve nested lazy macros. All seven passive runs matched their reference objects, including fixed-time lnk. Use the passive split when estimating eligibility at entry.
+
+The second pass counts every entry to the slow-stop function including recording paths. The arity total includes even function-like names that might not form a call. The conservative bound at entry is the passive known count plus all lazy entries. The subset has at most 32 replacement tokens, excludes variadics, paste, stringification and direct function-macro references by the source checks in focus.patch. Arguments, indirect rescans and dependencies still need checking. Tag8adj tests whether the immediately following input token is the same marked name. It excludes punctuation-separated repeats. The Lua and musl batch template hit counts are lookups, not per-key reuse distributions.
 
 ## Expression and lexer screens
 
@@ -100,7 +102,7 @@ One saved counts reductions with vsp=1 and no lower operator. Ordinary excludes 
 
 ## Actual preamble work
 
-musl made 985 restores. 466 matched the same entry and generation, of which 159 also passed pre_mac_clean. The ordinary dense memcpy at c_wavefront.c:4858 copied 12,732,920 bytes on same-entry and 23,814,762 on other restores, excluding header-table, field and sparse paths. The sparse macro loop replayed 205,415 of 434,146 IDs on same-entry restores. In the separate byte comparison immediately before that dense copy, 461,230 of 12,091,264 bytes differed across five macro-related tables on same-entry restores. This includes effects of reset and padding. It measures neither dirty lines nor time saved. The longest READY candidate was present 98 times at the capture-chain check and all 98 chained. Lua had 4 same-entry restores out of 20 and 4 of 4 eligible chains.
+musl made 985 restores. 466 matched the same entry and generation, of which 159 also passed pre_mac_clean. The ordinary dense memcpy at c_wavefront.c:4858 copied 12,732,920 bytes on same-entry and 23,814,762 on other restores, excluding header-table, field and sparse paths. The sparse macro loop replayed 205,415 of 434,146 IDs on same-entry restores. In the separate byte comparison immediately before that dense copy, 461,230 of 12,091,264 bytes differed across five macro-related tables on same-entry restores. This includes effects of reset and padding. The passive control found 461,190 differing bytes (40 fewer). Neither comparison measures dirty lines or time saved. The longest READY candidate was present 98 times at the capture-chain check and all 98 chained. Lua had 4 same-entry restores out of 20 and 4 of 4 eligible chains.
 
 ## Object checks and reproductions
 
@@ -129,6 +131,7 @@ bash run.sh >runs.txt 2>&1
 bash extra.sh >extra.txt 2>&1
 bash wall.sh >wall.txt 2>&1
 bash focus.sh >focus.txt 2>&1
+bash check-probe.sh >check-passive.txt 2>&1
 bash check.sh >checked.txt 2>&1
 source <(sed '/^for variant in stock probe/,$d' run.sh)
 run_locked "$clang" -Wall -Wextra -Werror -O2 schedule.c -o schedule
