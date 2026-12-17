@@ -330,3 +330,13 @@ the follower it has seen most often after the same k kinds, then learns the real
 `=` (13.3%), `)` (13.1%), `,` (11.2%), `;` (9.8%), `(` (9.5%) and `[` (4.6%): 3.78 bits of entropy. Knowing the four
 previous kinds, the model misses 0.351 times a body token (197,911 in all) and on 53.2% of identifiers' followers;
 longer contexts do no better (0.361 with six kinds, 0.426 with eight, where contexts become too rare to learn).
+
+## flush/: how often the encoder runs on sqlite3.c (#5217)
+
+**What:** `flush.patch`, on top of `../placement/census.patch`, counts the calls of `wf_encode_flush` that find micro-ops
+in the buffer, the micro-ops they encode, the largest batch and the batches under 1,024 micro-ops (`flush.txt`). The
+object is byte-identical to the stock driver's.
+
+**Results:** 61 flushes encode sqlite3.c's 312,732 micro-ops, 5,127 a flush on average and 7,940 at most (8 bytes a
+micro-op); 5 batches have fewer than 1,024. The buffer is flushed when it passes 6,144 micro-ops
+(`BUSTER_WF_MOP_FLUSH_AT`), mostly at a function's start, and at the end of each tile.
