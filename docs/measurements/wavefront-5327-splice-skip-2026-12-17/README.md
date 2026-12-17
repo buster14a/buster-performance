@@ -80,3 +80,44 @@ round 1 is cold), and all 1,336 objects identical (`pair/logs_musl-stat.txt`).
 | `raddbg_main.c` head | 66.569 | 9.281 | 25.707, 26.278, 25.716 | 491.918, 151.86 |
 
 Both objects are identical between base and head.
+
+## Merge gate after the rebase onto main `e1a78d29` (`pair2/`)
+
+#5346 was rebased onto main `e1a78d29` (head `8995a4c1`), and everything above was rerun against that exact merge
+base (`pair2/rebased-all.sh`):
+
+- **Gates:** all 9 pass for head and base (`pair2/rebased-gates-*.log`; san now also compiles `splice_skip.c`).
+  Objects: 2,074 of 2,077 are identical (`pair2/rebased-objects2.txt`); the same three differ as above.
+- **raddbg_main.c:** since #5316, a missing `#include` fails the compile, so the first raddbg pair run with the
+  flags above failed (`ft2build.h`; `pair2/logs_raddbg_main-missing-include.txt`). The earlier raddbg rows
+  compiled without the FreeType headers. `pair2/bench2.sh` reran it with `wf_gates`' own raddbg flags, from the RAD
+  build directory.
+
+After-itself medians in ms at pads 0 / 1040 / 2112, then mean head / mean base:
+
+| Input | base | head | head / base |
+| --- | --- | --- | --- |
+| `sqlite3.c` (15 rounds) | 8.522 / 8.570 / 8.595 | 8.545 / 8.564 / 8.564 | 0.9995 |
+| `raddbg_main.c` (15) | 38.541 / 38.737 / 38.565 | 38.661 / 38.489 / 38.616 | 0.9993 |
+| Lua, 33-unit batch (15) | 7.812 / 7.865 / 7.849 | 7.856 / 7.841 / 7.859 | 1.0013 |
+| musl, 1,336-unit batch (9) | 25.255 / 25.312 / 25.287 | 25.283 / 25.466 / 25.274 | 1.0022 |
+
+Every difference is within base's own placement spread (0.85%, 0.51%, 0.68%, 0.23%; musl's head p1040 is the
+outlier, and its other two placements read 1.0002 and 0.9995 of base's mean). musl counters
+(`pair2/logs_musl-stat.txt`): user instructions 301.596 M to 301.781 M (+0.06%), user cycles (median of the four
+warm rounds) 113.76 M to 113.83 M (+0.06%), 1,336 objects identical.
+
+`--perf-stages 7` by stage (`pair2/logs_perf-stages-all.txt`, means of 3 rounds, millions, one unpadded `buster-wf`
+per arm):
+
+| Unit | LEX ins | LEX cyc | FUNC_BODY ins | FUNC_BODY cyc | all ins | all cyc |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sqlite3.c` base | 19.251 | 9.823 | 46.556 | 20.781 | 99.536 | 43.404 |
+| `sqlite3.c` head | 19.285 | 9.837 | 46.556 | 21.594 | 99.569 | 44.260 |
+| `raddbg_main.c` base | 66.989 | 26.051 | 172.902 | 58.706 | 493.137 | 153.397 |
+| `raddbg_main.c` head | 67.235 | 26.233 | 172.902 | 60.654 | 493.383 | 155.155 |
+
+All other stages match in instructions and agree within 0.2 M cycles. The all-stage cycle difference is almost
+entirely FUNC_BODY, which the change doesn't touch and whose instructions are identical: code placement in this
+single unpadded binary. The three-placement wall-clock pair above doesn't show it. The change's own cost is LEX's:
++0.034 M instructions and +0.01 M cycles on sqlite, +0.246 M and +0.18 M on raddbg (0.12% of its cycles).
