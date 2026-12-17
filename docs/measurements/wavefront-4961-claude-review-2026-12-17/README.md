@@ -229,4 +229,6 @@ callee-saved registers its prologue pushes and looks for each one in the body, l
   `unused_push.py` finds 4,053 saved registers the body never names. When the epilogue is lowered, the prologue's
   micro-ops are still in the buffer in 2,629 of the 2,636 functions (126 of 181 in resources.c), so they could still be
   rewritten.
-- The address-taken scan runs in 908 functions, whose bodies hold 394,638 tokens. It visits only their `&` bits.
+- The address-taken scan runs in 908 functions, whose bodies hold 394,638 tokens. It visits only their `&` bits. A
+  function with more than 64 distinct address-taken names would put every local in a frame slot; none of the five
+  inputs has one.
