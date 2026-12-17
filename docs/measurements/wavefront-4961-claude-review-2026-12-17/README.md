@@ -391,3 +391,27 @@ backslash-newline like a space.
 **How often:** `sqlite3.c` and buster's 220 C files under `src/` and `tools/` have 7,261 splices. None has an identifier
 or number character on both sides. 24 have a non-space character on both sides, all `,\⏎/*` in sqlite3's
 `OPFLG_INITIALIZER`, which forms no token.
+
+## term/: binary operators whose right operand is a lone number before a terminator (#5305)
+
+**What:** `term.py` uses the tokenizer and body finder of `../pairs/` on the same `clang -E -dD` output of sqlite3.c.
+Unary `-`, `+`, `*` and `&` are guessed from the token before. For each binary operator it tests three conditions:
+- `semi`: the right operand is a number followed by `;`, with no other operator, open parenthesis or assignment earlier
+  in the statement. This is #5305's first step.
+- `semi_assign`: the same, but allowing one leading assignment.
+- `paren`: a number followed by `)` with no other operator since the `(`. This is #5305's extension.
+
+For each condition it also runs the online predictor of `../pairs/`, keyed on the operator and the four kinds before it,
+on whether the condition holds. That models the branch a shortcut would add.
+
+**Results:** 30,506 binary operators in 563,154 body tokens. 14,033 have a lone number on the right. 9,404 of those
+numbers are followed by `)`, 1,138 by `&&` and 1,031 by `;`.
+
+| condition | accepted | predictor misses on the test |
+| --- | ---: | ---: |
+| `semi` | 120 | 78 |
+| `semi_assign` | 528 | 477 |
+| `paren` | 7,365 | 3,988 |
+| any | 7,893 | 4,415 |
+
+The tokenizer approximates the wavefront's own tokens.
