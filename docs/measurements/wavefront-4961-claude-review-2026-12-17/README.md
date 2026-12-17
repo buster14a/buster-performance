@@ -369,3 +369,25 @@ Sizes:
   and the next array starts inside `big4`'s range.
 
 All the compiles exit 0.
+
+## splice/: backslash-newline inside tokens and directive names (#5308)
+
+**What:** `splice.sh` compiles each small file with the production static driver (`main` `972214c8`) and with CI's
+clang at `-std=c17 -c`. Part 1 compares the symbols the objects define. Part 2 links each object with the same
+clang-built harness and prints one value (`run_t.sh`). The files name their case, for example `s07_ident.c` is
+`in\` newline `t good;`, and `od -c` shows their bytes. `splice.txt` has the output.
+
+**Results:** every compile exits 0. A splice cut into a token separates two tokens instead of joining them:
+- `in\⏎t good;` defines nothing, and `int go\⏎od;` defines `go`.
+- `12\⏎34` is 12, `0x1\⏎0` is 1, `1.\⏎5` is 1 and `'\⏎A'` is 10 (the newline).
+- `p-\⏎>a`, `a +\⏎= 2` and `a <\⏎< 3` lose the operator, and `M(4\⏎2)` passes 4.
+- `#def\⏎ine X 1` and `#define FO\⏎O 7` define nothing, so the use reads 0.
+- In a skipped group, `#endi\⏎f`, `#el\⏎se`, `#e\⏎lif` and `#\⏎endif` are not recognized, nested or not and with CRLF,
+  and the rest of the file is dropped (#5308).
+
+A splice inside a string literal and a splice between tokens behave as in clang. `c_wavefront_lex.c:2839-2842` skips a
+backslash-newline like a space.
+
+**How often:** `sqlite3.c` and buster's 220 C files under `src/` and `tools/` have 7,261 splices. None has an identifier
+or number character on both sides. 24 have a non-space character on both sides, all `,\⏎/*` in sqlite3's
+`OPFLG_INITIALIZER`, which forms no token.
