@@ -74,3 +74,23 @@ The musl batch's counters (`pstat6`):
 **Depfile cost** (`hello6`, `musl1336_dep6`):
 - hello `-MD`: 0.317 / 0.314 ms, about +4%.
 - musl batch `-MD` and `-MMD`: 62.5–62.8 ms against 25.2–25.4 ms, 2.46×. A unit that writes a depfile replays nothing.
+
+## Final: base `78f62761` (merge base after the second merge of main) vs head `9923bb68`
+
+Arms `m7` and `p7`. Scripts: `bench7.sh`, `pstat7.sh`.
+
+| Unit (no depfile) | main p0 / p1040 / p2112 | head p0 / p1040 / p2112 | head vs main (means) |
+|---|---|---|---|
+| hello | 0.305 / 0.297 / 0.302 | 0.300 / 0.298 / 0.304 | −0.3% |
+| sqlite3.c | 8.532 / 8.584 / 8.544 | 8.500 / 8.509 / 8.525 | −0.4% |
+| musl batch | 25.210 / 25.154 / 25.213 | 25.418 / 25.188 / 25.191 | +0.29% (p0 +0.83%, p1040 +0.14%, p2112 −0.09%) |
+
+The musl difference is under head's own placement spread (0.9%). Two of its three placements equal main's.
+
+Whole-process counters on the musl batch (`pstat7`):
+- user instructions: +0.08% (≈190 a unit);
+- user cycles: +1.5% at p0 and +0.5% at p1040, so they follow placement.
+
+Depfile cost:
+- hello `-MD`: 0.316 / 0.314 ms (+4%).
+- musl batch `-MD`: 62.5–62.6 ms against 25.3–25.7 ms (2.44×).
