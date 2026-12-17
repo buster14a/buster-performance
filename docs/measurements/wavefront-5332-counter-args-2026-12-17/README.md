@@ -4,12 +4,72 @@
 [#5332](https://github.com/buster14a/buster/issues/5332)). Ryzen 7 9700X (`benchpress`), 2026-12-17, every build and run
 under `exclusive.sh`, one grant each. Compiler: the 9700X job's clang 23.1.4 (`7a941dfb`).
 
+Main moved twice while the PR waited, so the comparison was run three times, each against the PR's merge base then:
+
+| round | base (main) | head | directory |
+| --- | --- | --- | --- |
+| 1 | `bbaa943b` | `b61018e8` | this directory's top level |
+| 2 | `d2ca3f78` | `0fe542cf` | `r2/` |
+| 3 | `0cbcdf35` | `e85fa002` | `r3/` |
+
+The merged head is `d9da4168` on `a00a9e09`; `a00a9e09` changes only `tests/wavefront/driver/check.sh` after
+`0cbcdf35`, so round 3's compiler sources are the merge's. Round 3 is the one that decides; its summary follows, then
+round 1's full write-up with the follow-ups that explain lvm.c's PP cycles.
+
+## Round 3 (`r3/`): main `0cbcdf35` vs head
+
+- **wf_gates** (`r3/head-gates3.log`, `r3/base-gates3.log`, `r3/status3`): all 9 gates pass on both arms, run gate
+  by gate. `self` ran with `--clang /usr/bin/clang`: main's driver depfile check (#5301) failed on both arms with the
+  staged clang (`r3/*-gates-stagedclang.log`), which lists its builtin headers under its own resource directory, and
+  `a00a9e09` (#5370) fixed that check. The merged head `d9da4168` on `a00a9e09` passes all 9 with default options
+  (`r3/head4-gates.log`). Objects: 2,074 of 2,077 byte-identical (`wf_cc.o`; the two `rad_radlink` objects differ
+  in `__TIME__` alone).
+- **Wall time**, after-itself median at wf_pad 64/1040/2112 (`r3/perf/logs/{sqlite3,raddbg_main,lua33,musl1336}.txt`):
+
+  | input | main (ms) | head (ms) | head / main |
+  | --- | --- | --- | --- |
+  | `sqlite3.c` | 8.547 / 8.536 / 8.561 | 8.569 / 8.540 / 8.553 | 1.0007 |
+  | `raddbg_main.c` | 38.451 / 38.491 / 38.571 | 38.491 / 38.359 / 38.413 | 0.9978 |
+  | Lua, 33 units | 7.856 / 7.853 / 7.844 | 7.879 / 7.875 / 7.877 | 1.0033 |
+  | musl, 1,336 units | 25.277 / 25.512 / 25.351 | 25.382 / 25.333 / 25.457 | 1.0004 |
+
+- **Lua batch** read 1.0033 here (1.0004 in round 1, 1.0002 in round 2), and two repeats in both arm orders read
+  1.0042 and 1.0031 (`r3/perf/logs/lua33_r_*.txt`). `wf_pad` moves the hot front end and `.text.unlikely` together,
+  so the batch was timed again at six layouts per arm, each arm with an unused cold function of 8, 24 or 40 bytes
+  (`coldpad.patch.py`) crossed with wf_pad 64 and 1040 (`r3/luacp.sh`, `r3/luacp2.sh`; `wf_bench --pair` takes 8 arms,
+  so the second pair anchors on four base layouts):
+
+  | | main, 6 layouts (ms) | head, 6 layouts (ms) | means |
+  | --- | --- | --- | --- |
+  | wall, after itself | 7.837 7.863 7.839 7.901 7.839 7.867 | 7.852 7.899 7.848 7.869 7.851 7.875 | 7.858, 7.866 (+0.1%) |
+  | `perf stat` cycles:u (M) | 39.516 39.861 39.785 39.776 39.440 39.974 | 40.162 40.292 39.624 39.918 39.872 40.142 | 39.725, 40.002 (+0.7%) |
+  | instructions:u (M) | 94.178 at every layout | 94.170 at every layout | -0.01% |
+
+  In the second pair, head's four layouts read 0.1% faster than its four base anchors. Every range overlaps, and
+  every difference is smaller than the arms' layout spread (wall 0.8%, cycles 1.4% and 1.7%).
+- **PP stage**, `--perf-stages` (millions; `r3/perf/logs/stages_*`): `sqlite3.c` cycles 5.003 to 5.011, instructions
+  10.276 to 10.283; `raddbg_main.c` 22.573 to 22.408, 72.451 to 71.871 (-0.8%); `lvm.c` 3.205 to 3.256, 11.059 to
+  11.066; `lparser.c` 0.321 to 0.317, 0.735 to 0.736; `vfprintf.c` 0.094 to 0.097, 0.318 to 0.318. At the six layouts
+  (`r3/perf/logs/stages8_*`): `lvm.c` 3.194-3.285 vs 3.236-3.303 (+0.9%), `sqlite3.c` 5.013-5.090 vs 4.995-5.021 (-0.5%).
+
+Verdict: no regression beyond code-placement noise.
+
+## Round 2 (`r2/`): main `d2ca3f78` vs head
+
+Wall time, head / main: `sqlite3.c` 1.0004, `raddbg_main.c` 1.0000, Lua 1.0002, musl 1.0025 (spread 0.27%). PP
+instructions as in round 3. `wf_gates` passes 9 of 9 on both arms (`r2/head-gates.log`, `r2/base-gates.log`); a
+first run failed RAD's T7 on both arms because the script ran with `LINK` set in the environment, which radlink reads
+as extra arguments, as MSVC's link.exe does (`r2/*-gates-LINKset.log`). `r2/prof2.sh`: in an unpadded build,
+`wf_pp_compile_tmpl_complex_cold` takes 6,607 samples on main and 6,578 on head.
+
+# Round 1: main `bbaa943b` vs head
+
 - **base:** `main` at `bbaa943bf05dca3a8f22c621fcd3e82b39dbc44d`.
 - **head:** base plus `head.patch` (the PR's commit).
 
 Builds (`bench.sh`): `buster-wf-cc` built with `-O3 -march=znver5 -fno-strict-aliasing`, linked `-static` with the
 two `--wrap` flags and `-e wf_cc_start` after `tools/wavefront/wf_pad.c` at `WF_PAD_BYTES` 64, 1040 and 2112;
-`buster-wf` built with `-O3 -g -march=znver5`. The SHA-256 of every binary is in `binaries.sha256`.
+`buster-wf` built with `-O3 -g -march=znver5`. The SHA-256 of every binary is in `binaries.sha256` (and `r2/`, `r3/`).
 
 ## Correctness
 
