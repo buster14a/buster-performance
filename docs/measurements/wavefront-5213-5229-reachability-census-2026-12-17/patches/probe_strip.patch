@@ -1,0 +1,330 @@
+diff --git a/src/buster/compiler/c_wavefront.c b/src/buster/compiler/c_wavefront.c
+index 21ae611..c3633ff 100644
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -637,6 +637,7 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
+ {
+     return __builtin_expect(eng->struct_count + 1u < eng->struct_cap, 1) || wf_grow_structs_cold(eng);
+ }
++#include "buster/compiler/c_wavefront_strip_probe.h"
+ #include "buster/compiler/c_wavefront_lex.c"
+ #include "buster/compiler/c_wavefront_intern.c"
+ #include "buster/compiler/c_wavefront_pp.c"
+@@ -1312,6 +1313,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+ BUSTER_WF_COLD __attribute__((unused))
+ static bool wf_engine_init(WfEngine* eng, uint64_t slab_bytes)
+ {
++#ifdef BUSTER_STRIP_PROBE
++    wf_strip_init_once();
++#endif
+     return wf_engine_init_ex(eng, slab_bytes, 0u);
+ }
+ 
+diff --git a/src/buster/compiler/c_wavefront_lex.c b/src/buster/compiler/c_wavefront_lex.c
+index 70c72c1..cc16af8 100644
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -4031,9 +4031,51 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+     uint64_t sp_next_pos = 0u;
+     uint32_t sp_lit_off = 0u;
+     uint32_t sp_lit_aux = 0u;
++#ifdef BUSTER_STRIP_PROBE
++    WfStripCursor scur;
++    wf_strip_cursor_bind(&scur, eng, pos);
++#endif
+ 
+     while (pos < len && count < limit)
+     {
++#ifdef BUSTER_STRIP_PROBE
++        uint32_t step_bytes = 64u;
++        if (__builtin_expect(pos + 64u > scur.next_s, 0))
++        {
++            if (pos > scur.next_s)
++            {
++                wf_strip_cursor_advance(&scur, pos);
++            }
++            if (pos == scur.next_s)
++            {
++                if (prev_len != 0u)
++                {
++                    out_len[count - 1u] = (uint8_t)prev_len;
++                    prev_len = 0u;
++                }
++                if (count + 2u > limit)
++                {
++                    break;
++                }
++                out_kind[count] = WF_TOK_LBRACE;
++                out_len[count] = 1u;
++                out_data[count] = (uint32_t)scur.next_s;
++                out_kind[count + 1u] = WF_TOK_RBRACE;
++                out_len[count + 1u] = 1u;
++                out_data[count + 1u] = (uint32_t)scur.next_e;
++                count += 2u;
++                g_wf_strip.total_skips_fired += 1u;
++                g_wf_strip.total_bytes_skipped += (scur.next_e - scur.next_s + 1u);
++                pos = scur.next_e + 1u;
++                wf_strip_cursor_advance(&scur, pos);
++                continue;
++            }
++            if (pos < scur.next_s && pos + 64u > scur.next_s)
++            {
++                step_bytes = (uint32_t)(scur.next_s - pos);
++            }
++        }
++#endif
+         // Note: eng->src has BUSTER_WF_SRC_PAD (256) zero bytes after len; 0x00 maps to cls=0 (ws=1, special=0).
+         _mm_prefetch((const char*)(src + pos + 1024u), _MM_HINT_T0);
+         __m512i v = _mm512_loadu_si512((const void*)(src + pos));
+@@ -4042,6 +4084,16 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+         uint64_t ws = (uint64_t)_mm512_testn_epi8_mask(cls, cls);
+         uint64_t word = (uint64_t)_mm512_mask_cmple_epu8_mask((__mmask64)~ws, cls, v2);
+         uint64_t hi_mask = (uint64_t)_mm512_movepi8_mask(cls);
++#ifdef BUSTER_STRIP_PROBE
++        uint64_t keep_d = ~UINT64_C(0);
++        if (__builtin_expect(step_bytes < 64u, 0))
++        {
++            keep_d = (UINT64_C(1) << step_bytes) - 1u;
++            ws |= ~keep_d;
++            word &= keep_d;
++            hi_mask &= keep_d;
++        }
++#endif
+ 
+         uint64_t skip_m = ~UINT64_C(0);
+         uint64_t bc_pos = 0u;
+@@ -4088,15 +4140,24 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+ 
+         // In-block comment absorption + unified single emit path (halves wf_lex_tile L1I/op-cache footprint!).
+         uint64_t emit_mask = skip_m;
++#ifdef BUSTER_STRIP_PROBE
++        uint64_t emit_op_mask = step_bytes < 64u ? (keep_d >> 1) : ~UINT64_C(0);
++#else
+         uint64_t emit_op_mask = ~UINT64_C(0);
++#endif
+         uint32_t post_special = 0u;
+ 
+         if (__builtin_expect(hi_mask != 0u, 0))
+         {
+             uint64_t rem = hi_mask;
+             uint64_t masked = 0u;
++#ifdef BUSTER_STRIP_PROBE
++            const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/')) & keep_d;
++            const uint64_t star = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*')) & keep_d;
++#else
+             const uint64_t slash = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+             const uint64_t star = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('*'));
++#endif
+             const uint64_t opens = slash & (star >> 1);
+             const uint64_t closes = slash & (star << 1);
+             const uint64_t lines = slash & (slash >> 1);
+@@ -4177,6 +4238,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+                     pos = wf_handle_directive(eng, pos + sp);
+                     count = tile->count;
+                     len = (uint64_t)eng->cur_src_end;
++#ifdef BUSTER_STRIP_PROBE
++                    wf_strip_cursor_bind(&scur, eng, pos);
++#endif
+                     if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0))
+                     {
+                         break;
+@@ -4311,7 +4375,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+                     continue;
+                 }
+                 prev_len = (uint32_t)__builtin_clzll(~word);
++#ifdef BUSTER_STRIP_PROBE
++                pos += step_bytes;
++#else
+                 pos += 64u;
++#endif
+                 continue;
+             }
+         }
+@@ -4363,6 +4431,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+                     pos = wf_handle_directive(eng, pos);
+                     count = tile->count;
+                     len = (uint64_t)eng->cur_src_end;
++#ifdef BUSTER_STRIP_PROBE
++                    wf_strip_cursor_bind(&scur, eng, pos);
++#endif
+                     if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0))
+                     {
+                         goto wf_lex_done;
+@@ -4384,6 +4455,9 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+                 pos = wf_consume_special_rare(eng, pos);
+                 count = tile->count;
+                 len = (uint64_t)eng->cur_src_end;
++#ifdef BUSTER_STRIP_PROBE
++                wf_strip_cursor_bind(&scur, eng, pos);
++#endif
+                 if (__builtin_expect(eng->lex_stopped_at_dir || eng->failed, 0))
+                 {
+                     break;
+diff --git a/tools/wavefront/wf_driver.c b/tools/wavefront/wf_driver.c
+index ad6be91..8ab8a33 100644
+--- a/tools/wavefront/wf_driver.c
++++ b/tools/wavefront/wf_driver.c
+@@ -2709,6 +2709,125 @@ static int wf_bench_restore_cmd(int argc, char** argv)
+     return result;
+ }
+ 
++
++static int wf_run_perf_stages_batch_cmd(int argc, char** argv)
++{
++    if (argc < 5)
++    {
++        fprintf(stderr, "usage: buster-wf --perf-stages-batch <reps> [flags...] -- <files...>\n");
++        return 1;
++    }
++    const uint32_t reps = (uint32_t)strtoul(argv[2], NULL, 10);
++    if (reps == 0u || !wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
++    {
++        return 1;
++    }
++    const char* files[2048];
++    uint32_t file_count = 0u;
++    bool after_sep = false;
++    for (int i = 3; i < argc; i += 1)
++    {
++        const char* const a = argv[i];
++        if (!after_sep && strcmp(a, "--") == 0) { after_sep = true; continue; }
++        if (!after_sep)
++        {
++            if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
++            if (strcmp(a, "-ffreestanding") == 0) { continue; }
++            if (strcmp(a, "--no-preamble-pool") == 0) { eng.pre_pool_off = true; continue; }
++            if (strncmp(a, "-I", 2u) == 0)
++            {
++                const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
++                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) { eng.inc_dirs[eng.inc_dir_count++] = dir; }
++                continue;
++            }
++            if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
++            {
++                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS) { eng.inc_dirs[eng.inc_dir_count++] = argv[++i]; }
++                continue;
++            }
++            if (strncmp(a, "-D", 2u) == 0)
++            {
++                const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
++                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS) { eng.cli_defines[eng.cli_define_count++] = def; }
++                continue;
++            }
++            if (strncmp(a, "-U", 2u) == 0)
++            {
++                const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
++                if (ud != NULL && eng.cli_undef_count < 64u) { eng.cli_undefs[eng.cli_undef_count++] = ud; }
++                continue;
++            }
++            if (strncmp(a, "-std=c", 6u) == 0) { eng.pp_strict_ansi = true; continue; }
++            if (a[0] == '-') { continue; }
++        }
++        if (file_count < 2048u) { files[file_count++] = a; }
++    }
++    if (file_count == 0u) { return 1; }
++    eng.batch_mode = file_count > 1u;
++    for (uint32_t fi = 0u; fi < file_count; fi += 1u)
++    {
++        if (fi != 0u) { wf_engine_reset_warm(&eng); }
++        if (!wf_compile_unit_pooled(&eng, files[fi], false))
++        {
++            fprintf(stderr, "batch perf warmup failed on %s: %s\n", files[fi], eng.fail_reason ? eng.fail_reason : "io");
++            return 1;
++        }
++    }
++    static const WfPerfEvSpec pass0[4] = {
++        { PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES, "cycles:u" },
++        { PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS, "instructions:u" },
++        { PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS, "branches:u" },
++        { PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES, "branch_misses:u" },
++    };
++    if (!wf_perf_open_group(&g_perf_stages, pass0, 4u)) { perror("perf_event_open"); return 1; }
++    eng.perf_stages = &g_perf_stages;
++    const uint64_t t0 = wf_now_ns();
++    for (uint32_t r = 0u; r < reps; r += 1u)
++    {
++        for (uint32_t fi = 0u; fi < file_count; fi += 1u)
++        {
++            wf_engine_reset_warm(&eng);
++            if (!wf_compile_unit_pooled(&eng, files[fi], false))
++            {
++                eng.perf_stages = NULL;
++                wf_perf_close_group(&g_perf_stages);
++                return 1;
++            }
++        }
++    }
++    const uint64_t t1 = wf_now_ns();
++    eng.perf_stages = NULL;
++    double min_run = 100.0;
++    for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
++    {
++        if (g_perf_stages.stage_enabled[s] > 0u)
++        {
++            const double rp = 100.0 * (double)g_perf_stages.stage_running[s] / (double)g_perf_stages.stage_enabled[s];
++            if (rp < min_run) { min_run = rp; }
++        }
++    }
++    printf("=== PERF-STAGES-BATCH (%u units, %u reps, %.3f ms/iter, min_running=%.2f%%) ===\n",
++           file_count, reps, (double)(t1 - t0) / (double)reps / 1e6, min_run);
++    printf("%-11s %9s %9s %6s %9s %9s\n", "STAGE", "CYCLES_M", "INSNS_M", "IPC", "BRANCH_M", "BMISS_K");
++    uint64_t sum[4] = { 0 };
++    for (uint32_t s = 0u; s < WF_STG_COUNT; s += 1u)
++    {
++        for (uint32_t e = 0u; e < 4u; e += 1u) { sum[e] += g_perf_stages.stage_val[s][e]; }
++        const double cyc = (double)g_perf_stages.stage_val[s][0] / (double)reps;
++        const double ins = (double)g_perf_stages.stage_val[s][1] / (double)reps;
++        const double br = (double)g_perf_stages.stage_val[s][2] / (double)reps;
++        const double bm = (double)g_perf_stages.stage_val[s][3] / (double)reps;
++        printf("%-11s %9.3f %9.3f %6.2f %9.3f %9.2f\n", g_wf_stage_names[s], cyc / 1e6, ins / 1e6, cyc > 0.0 ? ins / cyc : 0.0, br / 1e6, bm / 1e3);
++    }
++    const double sc = (double)sum[0] / (double)reps;
++    const double si = (double)sum[1] / (double)reps;
++    const double sb = (double)sum[2] / (double)reps;
++    const double sm = (double)sum[3] / (double)reps;
++    printf("%-11s %9.3f %9.3f %6.2f %9.3f %9.2f\n", "SUM_STAGES", sc / 1e6, si / 1e6, sc > 0.0 ? si / sc : 0.0, sb / 1e6, sm / 1e3);
++    wf_perf_close_group(&g_perf_stages);
++    return min_run < 99.5 ? 1 : 0;
++}
++
+ int main(int argc, char** argv)
+ {
+     int result;
+@@ -2717,6 +2836,10 @@ int main(int argc, char** argv)
+     {
+         result = wf_run_perf_stages_cmd(argc, argv);
+     }
++    else if (argc >= 2 && strcmp(argv[1], "--perf-stages-batch") == 0)
++    {
++        result = wf_run_perf_stages_batch_cmd(argc, argv);
++    }
+     else
+     {
+         if (argc >= 4 && strcmp(argv[1], "--bench-restore") == 0)
+@@ -3292,6 +3415,10 @@ int main(int argc, char** argv)
+                                                             {
+                                                                 preamble_pool = false;
+                                                             }
++                                                            else if (strcmp(a, "--no-hdr-replay") == 0)
++                                                            {
++                                                                eng.dep_track = true;
++                                                            }
+                                                             else if (strcmp(a, "--preamble-stats") == 0)
+                                                             {
+                                                                 preamble_stats = true;
+@@ -3423,6 +3550,15 @@ int main(int argc, char** argv)
+                                                                     if (!done)
+                                                                     {
+                                                                         fflush(stdout);
++#ifdef BUSTER_STRIP_PROBE
++                                                                        if (getenv("WF_STRIP_LOG") != NULL)
++                                                                        {
++                                                                            fprintf(stderr, "[strip-probe] files=%u spans=%u fired=%llu bytes_skipped=%llu\n",
++                                                                                    g_wf_strip.file_cnt, g_wf_strip.span_cnt,
++                                                                                    (unsigned long long)g_wf_strip.total_skips_fired,
++                                                                                    (unsigned long long)g_wf_strip.total_bytes_skipped);
++                                                                        }
++#endif
+                                                                         _exit(0);
+                                                                     }
+                                                                 }
