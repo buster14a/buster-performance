@@ -153,13 +153,13 @@ never lowered are 321,689 in `raddbg_main.c` (8.7% of its expanded tokens), 265,
 (`pairclass.py`, `recount.txt`, `by_predecessor.txt`).
 
 - **A sample depends on what ran before it.** A fresh process is faster after a run of its own binary than after the
-  other arm's: the base by 1.0% to 5.5%, the candidate by 0.2% to 3.1%, and the two differ most where the builds'
+  other arm's: the base by 0.8% to 5.5%, the candidate by 0.2% to 3.1%, and the two differ most where the builds'
   memory differs most (`radbin_main.c`: base 5.3% to 5.5%, candidate 2.5% to 3.1%; musl: 3.0% and 0.3%).
 - **With two arms the round types alternate**, so the per-round ratios fall in two groups (`radbin_main.c` at `p0`:
   0.897 and 0.971), and the median of seven is the lowest of the four rounds in which the base ran first: in these
   receipts round 0, the only round in which each arm follows the other.
 - **Round 0 is still starting up.** Its base sample, the first timed run, reads 0.1% to 2.5% above the base's later
-  samples after the other arm in 20 of 21 cells; the candidate's round-0 sample is within 0.5% of its own in 18.
+  samples after the other arm in 20 of 21 cells; the candidate's round-0 sample is within 0.5% of its own in 17.
 
 Ratios of medians, candidate over base, at `p0`, `p1040`, `p2096`:
 
