@@ -274,11 +274,102 @@ same program that only maps (0.20 M):
   (240 KB), or more than about 115 populated in one call (460 KB); twice to three times that in a unit whose fresh
   memory is past the L3, as `raddbg_main.c`'s is (RSS 89.8 MB).
 
+## 11. A batch divided among cores, with nothing shared (`par/`)
+
+`par/parrun.c` starts N compilers at once, each pinned to its own core (CPUs 0 to N-1) with a contiguous share of the
+batch's unit list and its own output directory, and times from the first `fork` to the last exit: 9 repetitions after
+one warm-up, the median. It is what N engines cost before any of them shares a pool, a queue or memory. Cycles are
+`perf stat`'s over the launcher and its children, a repetition. Every object a split writes is the object the batch
+in one process writes (1,336 and 33 files, at 2, 4 and 8 shares, contiguous and round-robin: `par2.txt`).
+
+CPU 2 runs the `performance` governor; the other CPUs run `powersave` with `balance_performance`. Eight shares
+together averaged 4.8 to 5.3 GHz (cycles over CPU time) against 5.5 to 5.6 GHz for one process.
+
+| musl, 1,336 units | together: elapsed | against one process | user + kernel | the same shares, each alone on CPU 2: user + kernel | longest, mean share alone |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 process | 25.30 ms | | 112.3 + 28.2 | | |
+| 2 | 15.66 ms | 1.62 | 124.3 + 36.5 | 117.9 + 26.4 | 13.68, 12.98 ms |
+| 4 | 10.82 ms | 2.34 | 146.7 + 72.0 | 127.4 + 28.4 | 7.48, 7.00 ms |
+| 8 | 11.18 ms | 2.26 | 181.3 + 216.4 | 136.8 + 36.8 | 5.11, 3.91 ms |
+
+| Lua, 33 units | together: elapsed | against one process | user + kernel | each alone: user + kernel | longest, mean share alone |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 process | 8.04 ms | | 39.6 + 4.8 | | |
+| 2 | 5.89 ms | 1.36 | 47.7 + 11.4 | 45.9 + 7.3 | 5.16, 4.82 ms |
+| 4 | 5.77 ms | 1.39 | 66.5 + 45.7 | 56.3 + 12.6 | 3.62, 3.12 ms |
+| 8 | 7.55 ms | 1.06 | 95.8 + 182.9 | 69.8 + 20.6 | 2.61, 2.05 ms |
+
+- **Alone, a split is cheap.** Eight shares of musl cost 173.6 M cycles one after another against the batch's 140.5 M:
+  3.5 M user cycles more an engine (its own preambles and headers) and 1.2 M kernel cycles. The longest share takes
+  5.11 ms, which would be 4.95 times.
+- **Together, the kernel's cycles are 5.9 times the same shares' alone** (216.4 M against 36.8 M; 8.9 times on Lua)
+  and user's 1.33 times. The eight take 11.18 ms: no better than four.
+- Round-robin shares cost more user cycles than contiguous ones (228.1 M against 181.3 M at eight): neighbours in
+  musl's list share preambles.
+
+**Where the kernel's cycles go** (`par3.txt`, `par/prof/`: `perf record -e cycles -c 200003 -g` following the children,
+and `/proc/vmstat` around ten repetitions; no compaction, no huge-page fallback, no reclaim in any row):
+
+| | kernel's share of all cycles | `clear_page_erms` | huge pages faulted a repetition | cycles a huge page |
+| --- | ---: | ---: | ---: | ---: |
+| musl, one process | 20.4% | 2.37% | 14 | 0.24 M |
+| musl, 8 together | 54.3% | 38.77% | 69 | 2.23 M |
+| Lua, one process | 10.8% | 2.50% | 8 | 0.14 M |
+| Lua, 8 together | 66.3% | 53.48% | 57 | 2.62 M |
+
+The cycles a huge page are the first tables' totals times the share, over the pages. Of musl's 38.77%, 38.33 are under
+`vma_alloc_anon_folio_pmd`, a huge page of anonymous memory (`prof/musl.8.clear_page_callers.txt`): first writes from `wf_engine_init_ex` (8.3% of all cycles),
+`wf_hdr_pool_ensure_cold` (5.7%), `wf_pre_pool_get_cold` (5.4%) and `wf_hdr_rec_start_cold` (5.4%), and first writes
+after a read from `wf_t1s_update_kind` (5.5%) and `wf_populate_t1_l2_from_pool_cold` (5.4%). Eight engines zero
+138 MB at once; one engine's 28 MB fits the 32 MiB L3, where section 10 priced a huge page at 0.11 M cycles.
+
+**The same split with the children's huge pages off** (`PARRUN_THP=off`: `PR_SET_THP_DISABLE` before `exec`, so
+every page is faulted 4 KiB at a time as it is touched; `par4.txt`):
+
+| musl | elapsed, as the engine maps | huge pages off | kernel cycles | sum of peak RSS | page faults |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 process | 25.42 ms | 26.89 ms | 28.3 to 31.8 | 32 to 24 MB | 690 to 6,499 |
+| 2 | 15.71 ms | 16.04 ms | 36.4 to 39.8 | 50 to 32 MB | 1,044 to 8,910 |
+| 4 | 10.84 ms | 9.89 ms | 71.5 to 52.4 | 86 to 44 MB | 1,622 to 13,136 |
+| 8 | 11.19 ms | 8.00 ms | 215.1 to 78.2 | 155 to 67 MB | 2,603 to 20,663 |
+
+| Lua | elapsed, as the engine maps | huge pages off | kernel cycles | sum of peak RSS | page faults |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 process | 8.05 ms | 8.81 ms | 5.0 to 6.9 | 19 to 9 MB | 461 to 2,794 |
+| 2 | 5.92 ms | 5.99 ms | 11.4 to 11.4 | 37 to 16 MB | 816 to 4,983 |
+| 4 | 5.77 ms | 4.66 ms | 45.4 to 22.4 | 72 to 28 MB | 1,432 to 9,279 |
+| 8 | 7.66 ms | 4.50 ms | 182.0 to 47.1 | 127 to 51 MB | 2,448 to 17,052 |
+
+- Eight shares without huge pages take 8.00 ms on musl (3.18 times the one process) and 4.50 ms on Lua (1.79 times).
+  Their CPU time is 49.4 ms and 28.3 ms a repetition: 6.2 ms and 3.5 ms a core if the eight finished together.
+- One process alone is slower without huge pages on every input: `sqlite3.c` 8.46 to 9.17 ms, `shell.c` 3.23 to 3.81,
+  `raddbg_main.c` 34.57 to 38.04, `radbin_main.c` 9.72 to 11.80, `lnk.c` 12.26 to 14.58, musl 25.42 to 26.89, Lua
+  8.05 to 8.81. The engine's layout is right for one engine and wrong for eight that start together.
+
+**What an engine has resident after its last unit** (`smaps.txt`: the last object's name is a FIFO, the compiler
+blocks opening it and `/proc/PID/smaps` is read there; kB, mappings in address order):
+
+| mapping, kB | Lua, first 5 units: as mapped | huge pages off | musl, first 167 units: as mapped | huge pages off |
+| --- | ---: | ---: | ---: | ---: |
+| 4,096 | 4,096 | 776 | 4,096 | 844 |
+| 262,316 | 2,048 | 24 | 2,048 | 480 |
+| 2,048 | 2,048 | 780 | 2,048 | 1,012 |
+| 2,048 | 2,048 | 452 | 2,048 | 380 |
+| 2,048 | 2,048 | 1,884 | 2,048 | 1,896 |
+| 65,536 | 2,048 | 1,044 | 2,048 | 732 |
+| 5,120 | | | 2,056 | at most 60 |
+| all mappings | 16,264 | 6,888 | 19,060 | 8,036 |
+
+An engine with 5 units of Lua or 167 of musl has 14.3 MB or 16.4 MB zeroed in 7 or 8 huge pages and touches 5.0 MB
+or 5.3 MB of them. With all 1,336 units the 262,316 kB mapping holds 14.3 MB as mapped and 13.8 MB touched, and the
+process 32.6 MB against 24.3 MB. `int x;` alone leaves 0.76 MB resident either way.
+
 ## Files
 
 - `provenance.txt`: host, compiler, huge-page settings, binaries' SHA-256, hot symbols, corpus hashes, the segment
   dumps' SHA-256 (the dumps hold corpus text and are not kept; `skip/skip_run.sh` makes them again).
-- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`, `per-unit/`, `zero/`: the receipts
-  named above.
+- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`, `per-unit/`, `zero/`, `par/`: the
+  receipts named above. `par/parrun.c` is the launcher as its last run used it; `par2_run.sh` and `par3_run.sh` ran it
+  before it had the `PARRUN_THP` switch.
 - `scripts/`: every script as it ran. `lock.sh` takes the lock for one command; nothing here holds it around a
   series.
