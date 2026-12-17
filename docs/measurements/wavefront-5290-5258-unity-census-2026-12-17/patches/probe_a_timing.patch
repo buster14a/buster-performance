@@ -1,0 +1,500 @@
+diff -ruN /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront.c /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront.c
+--- /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront.c	2026-12-17 22:03:31.997817280 +0000
++++ /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront.c	2026-12-17 22:59:08.478475235 +0000
+@@ -3673,7 +3673,20 @@
+ // Run Stages 1-5. With elf_direct_data the result is consumed by wf_write_elf_file.
+ static bool wf_compile_memory(WfEngine* eng, bool timed)
+ {
++    const uint64_t pt_t_start = __rdtsc();
++    if (wf_pt_get_proc_start() != 0u) { wf_pt_set_init_tsc(pt_t_start - wf_pt_get_proc_start()); }
+     wf_prepare_unit_cold(eng);
++    eng->inc_stack[0].pt_shard = 0u;
++    wf_pt_init(eng->inc_stack[0].file_path_len > 0u ? (const char*)(eng->src_arena + eng->inc_stack[0].file_path_off) : "<mem>", eng->src_len);
++    eng->pt_tile_shard = 0u;
++    eng->pt_lower_shard = 0u;
++    eng->pt_cur_fill = 0u;
++    eng->pt_lex_io_tsc = 0u;
++    eng->pt_nested_fn_tsc = 0u;
++    eng->pt_nested_enc_tsc = 0u;
++    eng->pt_nested_enc_in_fn_tsc = 0u;
++    eng->pt_in_fn_body = false;
++    eng->pt_in_encode = false;
+     uint32_t fill = 0u;
+     uint32_t pending_exp = 0u;
+     // The default tile holds 49,152 expanded tokens. Each tile runs lexing, interning and preprocessing before the
+@@ -3687,6 +3700,7 @@
+ 
+     while (!eng->failed)
+     {
++        bool pt_did_lex_in_tile = false;
+         if (fill == 0u)
+         {
+             eng->tile->saw_float = false;
+@@ -3735,8 +3749,16 @@
+             {
+                 break;
+             }
+-
++            if (pt_did_lex_in_tile && fill > 0u && !eng->pp_deferred_macro && eng->pp_spill_head == eng->pp_spill_tail)
++            {
++                const uint16_t nxt_sh = wf_pt_active_shard(eng, true);
++                if (nxt_sh != eng->pt_tile_shard)
++                {
++                    break;
++                }
++            }
+             const uint32_t prev_fill = fill;
++            eng->pt_cur_fill = fill;
+             const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
+             const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
+                                   ((uint64_t)eng->cur_src_end - eng->lex_pos >= 4096u || eng->inc_depth != 0u));
+@@ -3746,6 +3768,9 @@
+             uint32_t raw_end = 0u;
+             uint32_t n = fill;
+             const uint32_t ps_lex = wf_perf_push(eng, WF_STG_LEX);
++            const uint16_t pt_pre_sh = wf_pt_active_shard(eng, true);
++            const uint64_t pt_io_before = eng->pt_lex_io_tsc;
++            const uint64_t pt_l0 = __rdtsc();
+             const uint64_t t0 = timed ? wf_now_ns() : 0u;
+             if (use_raw)
+             {
+@@ -3762,8 +3787,17 @@
+                                              ? (fill + BUSTER_WF_PP_SUBTILE_CAP) : lex_cap;
+                 n = wf_lex_tile(eng, fill, sub_cap);
+             }
++            const uint64_t pt_l1 = __rdtsc();
+             const uint64_t t1 = timed ? wf_now_ns() : 0u;
+             wf_perf_pop(eng, ps_lex);
++            const uint16_t pt_post_sh = wf_pt_active_shard(eng, true);
++            const uint32_t pt_raw_got = use_raw ? raw_end : (n > fill ? (n - fill) : 0u);
++            (void)pt_pre_sh; const uint16_t pt_cur_sh = pt_post_sh;
++            if (fill == 0u || !pt_did_lex_in_tile) { eng->pt_tile_shard = pt_cur_sh; }
++            pt_did_lex_in_tile = true;
++            const uint64_t pt_io_d = eng->pt_lex_io_tsc - pt_io_before;
++            const uint64_t pt_lex_pure = (pt_l1 - pt_l0 > pt_io_d) ? (pt_l1 - pt_l0 - pt_io_d) : 0u;
++            wf_pt_add_lex_pure(pt_cur_sh, pt_lex_pure, pt_raw_got);
+             if (timed)
+             {
+                 eng->stats.lex_ns += t1 - t0;
+@@ -3797,6 +3831,7 @@
+             if (use_raw ? (raw_end > 0u) : (n > fill))
+             {
+                 const uint32_t ps_int = wf_perf_push(eng, WF_STG_INTERN);
++                const uint64_t pt_i0 = __rdtsc();
+                 if (use_raw)
+                 {
+                     wf_intern_tile(eng, 0u);
+@@ -3808,14 +3843,17 @@
+                 {
+                     wf_intern_tile(eng, fill);
+                 }
++                const uint64_t pt_i1 = __rdtsc();
+                 const uint64_t t2 = timed ? wf_now_ns() : 0u;
+                 wf_perf_pop(eng, ps_int);
++                wf_pt_add_intern(pt_cur_sh, pt_i1 - pt_i0);
+                 if (timed)
+                 {
+                     eng->stats.intern_ns += t2 - t1;
+                 }
+ 
+                 const uint32_t ps_pp = wf_perf_push(eng, WF_STG_PP);
++                const uint64_t pt_p0 = __rdtsc();
+                 const bool chunk_eof = (eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u);
+                 if (use_raw)
+                 {
+@@ -3825,8 +3863,11 @@
+                 {
+                     fill = wf_pp_expand_tile(eng, pending_exp, chunk_eof);
+                 }
++                const uint64_t pt_p1 = __rdtsc();
+                 const uint64_t t2b = timed ? wf_now_ns() : 0u;
+                 wf_perf_pop(eng, ps_pp);
++                wf_pt_add_pp(pt_cur_sh, pt_p1 - pt_p0, fill > prev_fill ? (fill - prev_fill) : 0u);
++                eng->pt_cur_fill = fill;
+                 if (timed)
+                 {
+                     eng->stats.pp_ns += t2b - t2;
+@@ -3946,6 +3987,7 @@
+         }
+ 
+         const uint32_t ps_st = wf_perf_push(eng, WF_STG_STRUCT);
++        const uint64_t pt_s0 = __rdtsc();
+         const uint64_t t2 = timed ? wf_now_ns() : 0u;
+         tile->count = lower_end;
+         memset(tile->kind + lower_end, 0, BUSTER_WF_TILE_PAD);
+@@ -3953,19 +3995,32 @@
+         eng->carry_paren = 0u;
+         wf_structure_tile(eng);
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
++        const uint64_t pt_s1 = __rdtsc();
+         wf_perf_pop(eng, ps_st);
++        wf_pt_add_struct(eng->pt_tile_shard, pt_s1 - pt_s0);
++        eng->pt_lower_shard = eng->pt_tile_shard;
++        const uint64_t pt_fn0 = eng->pt_nested_fn_tsc;
++        const uint64_t pt_en0 = eng->pt_nested_enc_tsc;
++        const uint64_t pt_lw0 = __rdtsc();
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        const uint64_t pt_lw_tot = __rdtsc() - pt_lw0;
++        const uint64_t pt_lw_sub = (eng->pt_nested_fn_tsc - pt_fn0) + (eng->pt_nested_enc_tsc - pt_en0);
++        wf_pt_add_file_scope(eng->pt_tile_shard, pt_lw_tot > pt_lw_sub ? (pt_lw_tot - pt_lw_sub) : 0u);
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+         if (__builtin_expect(eng->unity_pop_stage != 0u, 0))
+         {
+             if ((eng->unity_pop_stage & 1u) != 0u && eng->ident_count >= 34816u)
+             {
++                const uint64_t p0 = __rdtsc();
+                 wf_pop_unity_wave2_cold(eng);
++                wf_pt_add_unity_pop(__rdtsc() - p0);
+             }
+             if ((eng->unity_pop_stage & 2u) != 0u && eng->data_used >= 65536u)
+             {
++                const uint64_t p0 = __rdtsc();
+                 wf_pop_unity_data_cold(eng);
++                wf_pt_add_unity_pop(__rdtsc() - p0);
+             }
+         }
+ #endif
+@@ -4080,16 +4135,31 @@
+     if (!eng->failed && eng->inl_def_count > 0u)
+     {
+         const uint64_t ti0 = timed ? wf_now_ns() : 0u;
++        const uint64_t pt_dfn0 = eng->pt_nested_fn_tsc;
++        const uint64_t pt_den0 = eng->pt_nested_enc_tsc;
++        const uint64_t pt_def0 = __rdtsc();
+         wf_emit_referenced_inlines_cold(eng);
++        const uint64_t pt_def_tot = __rdtsc() - pt_def0;
++        const uint64_t pt_def_sub = (eng->pt_nested_fn_tsc - pt_dfn0) + (eng->pt_nested_enc_tsc - pt_den0);
++        wf_pt_set_defer_ovh(pt_def_tot > pt_def_sub ? (pt_def_tot - pt_def_sub) : 0u);
+         if (timed)
+         {
+             eng->stats.lower_ns += wf_now_ns() - ti0;
+         }
+     }
+ 
++    const uint64_t pt_e0 = __rdtsc();
+     const uint64_t te0 = timed ? wf_now_ns() : 0u;
+     const bool built = !eng->failed && wf_build_elf(eng);
+     const uint64_t te1 = timed ? wf_now_ns() : 0u;
++    const uint64_t pt_e1 = __rdtsc();
++    wf_pt_set_elf_write(pt_e1 - pt_e0);
++    wf_pt_set_total_tsc(pt_e1 - pt_t_start);
++    if (built && wf_pt_has_out())
++    {
++        wf_libc_need();
++        wf_pt_dump_fd(eng->pt_rep_counter++);
++    }
+     if (timed)
+     {
+         eng->stats.elf_write_ns += te1 - te0;
+@@ -7067,3 +7137,6 @@
+ #endif
+ 
+ #endif
++
++uint32_t wf_pt_get_inc_depth(const WfEngine* eng) { return eng->inc_depth; }
++uint16_t wf_pt_get_inc_shard(const WfEngine* eng, uint32_t depth) { return eng->inc_stack[depth].pt_shard; }
+diff -ruN /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_base.h /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_base.h
+--- /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_base.h	2026-12-17 22:03:31.997817280 +0000
++++ /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_base.h	2026-12-17 22:59:08.451162135 +0000
+@@ -14,6 +14,8 @@
+ #include <fcntl.h>
+ #include <linux/futex.h>
+ #include <nmmintrin.h>
++#include <x86intrin.h>
++#include "probe_a_timing.h"
+ #include <pthread.h>
+ #include <stdbool.h>
+ #include <stddef.h>
+@@ -1159,6 +1161,7 @@
+     uint32_t quoted_file_virt_len;
+     uint32_t if_depth_base;
+     int32_t hdr_idx;
++    uint16_t pt_shard;
+ };
+ 
+ // A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
+@@ -1454,6 +1457,7 @@
+     uint8_t is_variadic;
+     uint8_t is_weak;
+     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
++    uint16_t pt_shard;
+ };
+ 
+ // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
+@@ -1716,6 +1720,16 @@
+     uint32_t pp_dep_capture_mids[64];
+     uint32_t pp_dep_capture_cnt;
+     uint8_t pp_dep_capture_on;
++    uint16_t pt_tile_shard;
++    uint16_t pt_lower_shard;
++    uint32_t pt_cur_fill;
++    uint32_t pt_rep_counter;
++    uint64_t pt_lex_io_tsc;
++    uint64_t pt_nested_fn_tsc;
++    uint64_t pt_nested_enc_tsc;
++    uint64_t pt_nested_enc_in_fn_tsc;
++    bool     pt_in_fn_body;
++    bool     pt_in_encode;
+     WfPpTok* pp_work_in;
+     WfPpTok* pp_work_out;
+     uint32_t pp_work_cap;
+@@ -3006,6 +3020,7 @@
+     bool emitted;
+     bool params_lazy;
+     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
++    uint16_t pt_shard;
+ };
+ 
+ BUSTER_WF_PRESERVE_COLD
+diff -ruN /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_encode.c /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_encode.c
+--- /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_encode.c	2026-12-17 22:03:31.997817280 +0000
++++ /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_encode.c	2026-12-17 22:59:08.459261137 +0000
+@@ -489,6 +489,9 @@
+     if (total != 0u)
+     {
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        const bool pt_top_enc = !eng->pt_in_encode;
++        const uint64_t pt_e0 = pt_top_enc ? __rdtsc() : 0u;
++        if (pt_top_enc) { eng->pt_in_encode = true; }
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+ 
+@@ -870,6 +873,14 @@
+             eng->patch_count = pc;
+             eng->reloc_count = rc;
+             eng->text_used = text_pos;
++        if (pt_top_enc)
++        {
++            const uint64_t de = __rdtsc() - pt_e0;
++            eng->pt_in_encode = false;
++            eng->pt_nested_enc_tsc += de;
++            if (eng->pt_in_fn_body) { eng->pt_nested_enc_in_fn_tsc += de; }
++            wf_pt_add_encode(eng->pt_lower_shard, de, eng->emitting_deferred);
++        }
+             eng->mop_count = 0u;
+             wf_perf_pop(eng, prev_stg);
+         }
+@@ -1062,6 +1073,9 @@
+ static void wf_flush_and_patch_tile(WfEngine* eng)
+ {
+     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++    const bool pt_top_enc = !eng->pt_in_encode;
++    const uint64_t pt_e0 = pt_top_enc ? __rdtsc() : 0u;
++    if (pt_top_enc) { eng->pt_in_encode = true; }
+     wf_encode_flush(eng);
+     uint8_t* const text = eng->text;
+     const uint32_t* const labels = eng->label_off;
+@@ -1114,6 +1128,14 @@
+     eng->label_count = 0u;
+     eng->fn_fixup_count = 0u;
+     eng->label_data_fixup_count = 0u;
++    if (pt_top_enc)
++    {
++        const uint64_t de = __rdtsc() - pt_e0;
++        eng->pt_in_encode = false;
++        eng->pt_nested_enc_tsc += de;
++        if (eng->pt_in_fn_body) { eng->pt_nested_enc_in_fn_tsc += de; }
++        wf_pt_add_encode(eng->pt_lower_shard, de, eng->emitting_deferred);
++    }
+     wf_perf_pop(eng, prev_stg);
+ }
+ 
+diff -ruN /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_lower.c /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_lower.c
+--- /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_lower.c	2026-12-17 22:03:31.997817280 +0000
++++ /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_lower.c	2026-12-17 22:59:08.475700730 +0000
+@@ -16889,6 +16889,11 @@
+                               uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
+ {
+     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
++    const uint64_t pt_f0 = __rdtsc();
++    const uint64_t pt_enc_before = eng->pt_nested_enc_in_fn_tsc;
++    const uint64_t pt_mops_before = eng->stats.total_mops + eng->mop_count;
++    const bool prev_in_fn = eng->pt_in_fn_body;
++    eng->pt_in_fn_body = true;
+     const bool is_static = (flags_nparams & 1u) != 0u;
+     const bool has_special_params = (flags_nparams & 2u) != 0u;
+     const uint32_t nparams = flags_nparams >> 2;
+@@ -17108,6 +17113,15 @@
+ #endif
+ 
+     wf_bind_pop_to(eng, 0u);
++    eng->pt_in_fn_body = prev_in_fn;
++    {
++        const uint64_t df = __rdtsc() - pt_f0;
++        const uint64_t denc = eng->pt_nested_enc_in_fn_tsc - pt_enc_before;
++        const uint64_t pure_fn = (df > denc) ? (df - denc) : 0u;
++        const uint64_t dmops = (eng->stats.total_mops + eng->mop_count) - pt_mops_before;
++        eng->pt_nested_fn_tsc += pure_fn;
++        wf_pt_add_func_body(eng->pt_lower_shard, pure_fn, eng->emitting_deferred, (uint32_t)dmops);
++    }
+     wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
+     wf_perf_pop(eng, prev_stg);
+ }
+@@ -18091,6 +18105,7 @@
+     const uint32_t* pids, const uint32_t* ptys,
+     uint32_t nparams, bool is_variadic, uint32_t body_start, uint32_t body_end)
+ {
++    const uint16_t def_shard = eng->pt_lower_shard;
+     bool result;
+     bool done = false;
+     // In a unity unit wf_flush_queued_fns keeps functions back as well. The ones it still holds were defined
+@@ -18185,6 +18200,7 @@
+                     .emitted = false,
+                     .params_lazy = false,
+                     .pack = eng->pragma_pack,
++                    .pt_shard = def_shard,
+                 };
+                 if (__builtin_expect(eng->decl_keep_fn, 0))
+                 {
+@@ -18316,6 +18332,7 @@
+                         .emitted = false,
+                         .params_lazy = true,
+                         .pack = eng->pragma_pack,
++                        .pt_shard = eng->pt_lower_shard,
+                     };
+                     if (!already_final)
+                     {
+@@ -19142,6 +19159,7 @@
+         const uint32_t saved_vec = eng->decl_vec_size;
+         const uint32_t saved_align = eng->decl_attr_align;
+         const uint8_t saved_extra = eng->last_ty_extra;
++        const uint16_t saved_ps = eng->pt_lower_shard;
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
+         const WfFnJob* const qfn = eng->qfn;
+         const uint32_t* const qpids = eng->qfn_pids;
+@@ -19153,6 +19171,7 @@
+         for (uint32_t i = 0u; i < n; i += 1u)
+         {
+             const WfFnJob job = qfn[i];
++            eng->pt_lower_shard = job.pt_shard;
+             if (__builtin_expect(lazy, 0))
+             {
+                 eng->decl_keep_fn = false;
+@@ -19181,6 +19200,7 @@
+         eng->decl_vec_size = saved_vec;
+         eng->decl_attr_align = saved_align;
+         eng->last_ty_extra = saved_extra;
++        eng->pt_lower_shard = saved_ps;
+     }
+ }
+ 
+@@ -20297,7 +20317,7 @@
+                         }
+                         eng->qfn_pused = job_po + nparams;
+                         const uint32_t qi = eng->qfn_count++;
+-                        eng->qfn[qi] = (WfFnJob){
++                        eng->qfn[qi] = (WfFnJob){ .pt_shard = eng->pt_lower_shard,
+                             .name_id = name_id,
+                             .ret_ty = base_ty,
+                             .fn_flags = fn_flags,
+@@ -20494,6 +20514,7 @@
+                 }
+                 d->emitted = true;
+                 progress = true;
++                eng->pt_lower_shard = d->pt_shard;
+                 if (far_store)
+                 {
+                     // Its bodies come back from memory: ask for the next named one's first lines now.
+diff -ruN /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_pp.c /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_pp.c
+--- /home/david/buster-fast-bench/census-5290-5258/stock/src/buster/compiler/c_wavefront_pp.c	2026-12-17 22:03:31.997817280 +0000
++++ /home/david/buster-fast-bench/census-5290-5258/part_a/src_timing/src/buster/compiler/c_wavefront_pp.c	2026-12-17 22:59:08.457244141 +0000
+@@ -8568,6 +8568,15 @@
+ }
+ 
+ BUSTER_WF_WARM_FE
++static uint32_t wf_pt_calc_brace_depth(const WfEngine* eng)
++{
++    int32_t d = eng->stream_init.active ? 1 : 0;
++    const uint8_t* k = eng->tile->kind_buf0;
++    const uint32_t n = eng->pt_cur_fill;
++    for (uint32_t i = 0u; i < n; i += 1u) { if (k[i] == WF_TOK_LBRACE) d += 1; else if (k[i] == WF_TOK_RBRACE && d > 0) d -= 1; }
++    return (uint32_t)(d > 0 ? d : 0);
++}
++
+ static int wf_pp_open_include_cold(WfEngine* eng, const char* name, bool is_angled, bool is_next,
+                                    char* out_path, uint32_t out_cap, uint32_t* out_dir_idx)
+ {
+@@ -10259,6 +10268,9 @@
+                                             nf->quoted_file_len = 0u;
+                                             nf->if_depth_base = eng->pp_if_depth;
+                                             nf->hdr_idx = -1;
++                                            nf->pt_shard = wf_pt_on_include_enter(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth,
++                                                (const char*)(eng->src_arena + path_off), cur - s0, wf_pt_needs_brace_depth(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth, (const char*)(eng->src_arena + path_off)) ? wf_pt_calc_brace_depth(eng) : 0u);
++                                            wf_pt_note_hdr_hit();
+                                             eng->cur_src_start = s0;
+                                             eng->cur_src_end = cur;
+                                             if (ch->du_count > 0u)
+@@ -10413,6 +10425,9 @@
+                 nf->quoted_file_len = 0u;
+                 nf->if_depth_base = eng->pp_if_depth;
+                 nf->hdr_idx = hit;
++                nf->pt_shard = wf_pt_on_include_enter(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth,
++                    (const char*)(eng->src_arena + ce->path_off), ce->src_end - ce->src_start, wf_pt_needs_brace_depth(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth, (const char*)(eng->src_arena + ce->path_off)) ? wf_pt_calc_brace_depth(eng) : 0u);
++                wf_pt_note_hdr_hit();
+                 eng->cur_src_start = ce->src_start;
+                 eng->cur_src_end = ce->src_end;
+                 if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+@@ -10516,6 +10531,7 @@
+                         plen = ve->path_len;
+                         found_vidx = (int16_t)vhit;
+                         reused_vfs = true;
++                        wf_pt_note_vfs_hit();
+                         wf_hdr_fd_done(eng, fd);
+                     }
+ 
+@@ -10540,6 +10556,7 @@
+                                     start = at;
+                                     got = fsz;
+                                     mapped_inc = true;
++                                    wf_pt_note_mmap(fsz);
+                                     wf_hdr_fd_done(eng, fd);
+                                 }
+                             }
+@@ -10568,6 +10585,7 @@
+                                     }
+                                     got += (uint32_t)r;
+                                 }
++                                wf_pt_note_read(got);
+                                 wf_hdr_fd_done(eng, fd);
+                                 memset(eng->src_arena + start + got, 0, BUSTER_WF_SRC_PAD);
+                             }
+@@ -10630,6 +10648,8 @@
+                         nf->quoted_file_len = 0u;
+                         nf->if_depth_base = eng->pp_if_depth;
+                         nf->hdr_idx = cidx;
++                        nf->pt_shard = wf_pt_on_include_enter(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth,
++                            full_path, got, wf_pt_needs_brace_depth(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth, full_path) ? wf_pt_calc_brace_depth(eng) : 0u);
+                         eng->cur_src_start = start;
+                         eng->cur_src_end = start + got;
+                         result = (uint64_t)start;
+@@ -10892,6 +10912,9 @@
+                                     nf->quoted_file_len = 0u;
+                                     nf->if_depth_base = eng->pp_if_depth;
+                                     nf->hdr_idx = cidx;
++                                    nf->pt_shard = wf_pt_on_include_enter(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth,
++                                        (const char*)(eng->src_arena + ve->path_off), ve->src_end - ve->src_start, wf_pt_needs_brace_depth(eng->inc_stack[eng->inc_depth - 1u].pt_shard, eng->inc_depth, (const char*)(eng->src_arena + ve->path_off)) ? wf_pt_calc_brace_depth(eng) : 0u);
++                                    wf_pt_note_vfs_hit();
+                                     eng->cur_src_start = ve->src_start;
+                                     eng->cur_src_end = ve->src_end;
+                                     if (wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
+@@ -10911,6 +10934,7 @@
+                     {
+                         char resolved[1024];
+                         uint32_t dir_idx = 0u;
++                        const uint64_t pt_io0 = __rdtsc();
+                         const int fd = wf_pp_open_include_cold(eng, name, is_angled, is_next, resolved, (uint32_t)sizeof(resolved), &dir_idx);
+                         if (fd < 0)
+                         {
+@@ -10923,7 +10947,11 @@
+                         {
+                             const uint32_t prev_cnt = eng->hdr_cache_count;
+                             const uint32_t prev_depth = eng->inc_depth;
++                            wf_pt_note_open();
+                             const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, resolved, dir_idx, next, !is_next);
++                            const uint64_t pt_iod = __rdtsc() - pt_io0;
++                            eng->pt_lex_io_tsc += pt_iod;
++                            wf_pt_add_open_read(eng->inc_stack[eng->inc_depth].pt_shard, pt_iod);
+                             if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_ARENA_BASE)
+                             {
+                                 wf_hdr_rec_abort_cold(eng);
