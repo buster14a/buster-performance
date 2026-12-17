@@ -340,3 +340,30 @@ object is byte-identical to the stock driver's.
 **Results:** 61 flushes encode sqlite3.c's 312,732 micro-ops, 5,127 a flush on average and 7,940 at most (8 bytes a
 micro-op); 5 batches have fewer than 1,024. The buffer is flushed when it passes 6,144 micro-ops
 (`BUSTER_WF_MOP_FLUSH_AT`), mostly at a function's start, and at the end of each tile.
+
+## wide/: constant offsets and type sizes of 2 GiB or more (#5310)
+
+**What:** `wide.sh` compiles four units with the production static driver (`buster-wf-cc`, main `972214c8`) and with
+CI's clang at `-std=c17 -O0`, links each with the same clang-built harness and prints what each function returns
+(`wide.txt`). The functions only compute addresses, differences and sizes. Nothing reads or writes an array element,
+so a 4-element array stands in for the large ones. `w.c` has constant subscripts, pointer plus or minus a constant,
+`+=`, a large element size, a member after a subscript and `sizeof`. `s.c` has the sizes and member offsets of large
+structs and arrays. `v.c` has the same arithmetic with run-time indexes, and `g.c` has file-scope arrays of 2, 3 and
+4 GiB.
+
+**Results:** every run-time index form in `v.c` matches clang. Of the constant forms in `w.c`, 11 of 14 differ. Only
+the forms whose scaled offset fits in 31 bits match, plus the two with an `L`/`LL` literal, which take another path:
+- `&p[536870912]`, `p + 536870912`, `536870912[p]` and `q += 536870912` give −2^31 bytes instead of +2^31.
+- `p - 536870912` gives +2^31.
+- `&s[2048]` with a 1 MiB element gives −2^31, as does `&p[524288]` with a 4 KiB row.
+- `&p[89478485].b`, where the scaled index fits but adding the member's offset 20 does not, gives −2,147,483,636.
+- `p[1073741823]` loads from `-0x4(%rbx)`, and the extern `g[536870912]` loads from `-0x80000000(%r8)`.
+
+Sizes:
+- `sizeof` of a type of 2^31 bytes or more is sign-extended (`0xffffffff80000000`), and from 2^32 it is 0.
+- A struct's size wraps at 2^31 (`0x80000004` gives 4).
+- A member at offset 2^31 reads offset 0, or 2^29 when the array before it has 2^31 − 1 bytes.
+- The file-scope `char big4[1ull << 32]` gets symbol size 1. The `.bss` is 0x32d05e20 bytes instead of 0x232d05e10,
+  and the next array starts inside `big4`'s range.
+
+All the compiles exit 0.
