@@ -69,3 +69,16 @@ symbol's binding and by its section:
 
 At 24 bytes an entry, sqlite3.o's 11,443 resolvable entries are 275 KB of its 2,199,488 bytes
 (12.5%).
+
+## functions/: how much code small functions hold, and how often their code repeats (#5260)
+
+**What:** `fnsizes.py` reads an object's sized `FUNC` symbols in `.text`. It prints how many
+functions, and what share of function bytes, fall at or under 32 to 512 bytes. It then groups
+the functions of at most 128 and 256 bytes whose machine code is byte-identical once every
+`.rela.text` field is masked, a proxy for "the same token skeleton with the same types". The
+objects are the ones above (`fnsizes.txt`).
+
+**Results:** in sqlite3.o, functions of at most 128 bytes are 25.7% of functions and 3.5% of
+function bytes, and functions of at most 256 bytes are 52.8% and 11.8%. Only 13 small functions
+fall in groups of eight or more identical bodies (442 bytes, 0.03%), and 49 in groups of four
+or more. The three tool objects have no group of four.
