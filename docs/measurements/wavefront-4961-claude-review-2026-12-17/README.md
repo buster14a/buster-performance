@@ -185,3 +185,14 @@ its first macro test, among them five 64-byte loads and five 64-byte stores.
 **Results:** the batch takes about 14 ms with its objects written and 11 ms without. `llvm-ar rcs` takes about 23 ms,
 1.6 times the batch, and GNU `ar rcs` about 310 ms, 22 times. `llvm-ar` opens, `fstat`s, reads and closes every
 member once, and brackets each with two `rt_sigprocmask` calls.
+
+## gc/: how much of sqlite3.c a small program's link discards (#5229)
+
+**What:** `main.c` opens an in-memory database, runs a `CREATE`, an `INSERT` and a `SELECT`, and closes it.
+`sqlite.txt` links it against sqlite3.c, compiled by clang with one section per function, with
+`--gc-sections --print-gc-sections`, in the default configuration and with `SQLITE_OMIT_LOAD_EXTENSION`.
+`count.py` totals the function sections and the ones removed.
+
+**Results:** section GC removes 8 of 2,630 functions (399 of 907,120 bytes). The extension loader's table of
+API pointers keeps the rest live. Without the loader it removes 185 of 2,617 functions (35,202 of 904,617 bytes,
+3.9%).
