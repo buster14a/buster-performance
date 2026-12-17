@@ -153,6 +153,18 @@ build whose rule passes `-MD -MF $out.d` with `deps = gcc`.
 -fshort-enums` leaves the object byte-identical, where clang's differs. After editing the header,
 Ninja reports `no work to do` and `#deps 0`.
 
+**Include-path options** (`include-options.sh`, output in `include-options.txt`): the driver parses `-I`, `-isystem`,
+`-iquote` and `-include`, but differently from clang, and takes the argument of an option it doesn't know for an input.
+- `-isystem A -I B` with `x.h` in both: the wavefront takes `A/x.h`, clang `B/x.h`. The driver appends the
+  directories in command-line order, where gcc and clang search every `-I` directory before every `-isystem` one.
+- `-iquote Q` with a `Q/time.h`: `#include <time.h>` takes `Q/time.h`. clang searches `-iquote` directories only for
+  `#include "..."`.
+- `-idirafter d1` and `-imacros m.h` take `d1` and `m.h` for inputs. With `-o` that is a usage error; without it,
+  `-imacros m.h imac.c` writes an `m.h.o` and compiles `imac.c` without the macros (`without_macros`, clang
+  `with_macros`).
+- Joined `-isystem../A` is dropped by the catch-all, and `x.h` is then not found, without an error (see
+  `../missing-include/`). Joined `-oorder_joined.o` is dropped too: the object goes to `order.o`.
+
 ## t1m-repeats/: how many lanes of a T1M interning group repeat an earlier lane's key, and whether they hit (#5220)
 
 **What:** `census.patch` (against buster main `972214c8`) counts, after the probe loop of each
@@ -286,6 +298,14 @@ prints the exit status, `.data` and the symbol table of both objects (`results.t
 - Digraphs are not recognized. `%:define X 5` is not a directive, so `int a = X;` is 0. `int b<:2:> = <% 1, 2 %>;` becomes
   a 4-byte zero object, and `int get(int i) <% return b<:i:>; %>` leaves no `get` in the object.
 
+**Digraphs in the preprocessor** (`digraph-pp.sh`, output in `digraph-pp.txt`, same binaries):
+- `#if 0` closed by `%:endif` (GPT-6's case on #5303) and a group switched by `%:  else`: the skipped group runs to the
+  end of the file, so the wavefront's object has no `good`, with exit 0.
+- `#define CAT(a,b) a %:%: b` does not paste: `int CAT(go,od);` defines `go` (clang `good`). `#define STR(x) %:x`
+  does not stringize: the wavefront's `s` holds no `abc`.
+- Inside a string literal, and inside a comment in a skipped group, `%:endif` must stay inert. Both are right today
+  only because no digraph is recognized; a fix needs them as tests.
+
 ## fold/: arithmetic on constants that the wavefront leaves to run time
 
 **What:** `constops.py` walks `objdump -d --no-show-raw-insn` of the objects in `../placement/` and finds integer
@@ -309,6 +329,12 @@ at `-O0` (`fold.txt`).
   the unsigned `x / 8u` into a shift.
 - campaign.o, resources.o and dco.o have 36, 349 and 14 such instructions; resources.o's 214 `shl`s are 64-bit
   `1 << n` constants.
+
+**64-bit literals** (`movabs.py`, output in `movabs.txt`): a `long` literal enters the lowerer as an INT64 pool leaf
+and is loaded with a 10-byte `movabs` (GPT-6 on #5309). sqlite3.o has 126 `movabs`. 28 of them hold a value that fits
+a sign-extended 32-bit immediate and one more fits a zero-extended one: 89 bytes in all. The rest are double
+constants and values such as `INT64_MIN`. resources.o has 224 small ones (682 bytes) and campaign.o 10. The
+leaf costs folds, not encoding size.
 
 ## pointee/: how many register homes the address-taken scan's `&p->f` and `&p[i]` marks cost (#5230, #5302)
 
@@ -491,3 +517,17 @@ size.
 bytes plus 7N/8: 3,627 bytes for 4 KiB, 917,547 for 1 MiB, 14.7 MB for 16 MiB. At 64 MiB the compile fails with
 `text section overflow`. `clang -O0` calls `memset` at every size, in 51 bytes of `.text`. In whole objects
 (`../frame/bounds.txt`), such runs are 65.5% of resources.o's `.text` and 21.0% of campaign.o's.
+
+## missing-include/: an `#include` whose header doesn't exist (#5316)
+
+**What:** `run.sh` compiles a missing angled include, a missing quoted include, a `config.h` that does not exist yet in
+front of an `#ifdef`, autoconf's header probe and a `__has_include` test with `buster-wf-cc` (`main` at `972214c8`)
+and clang 23.1.8, then runs a Ninja 1.11.1 build in which the compile does not wait for the rule that writes
+`config.h` (`results.txt`). `census.patch` adds a print where an include's open fails; `census.txt` runs that build
+on sqlite3.c and on `allhdr.c` (84 glibc, POSIX and clang headers) under four feature-macro settings.
+
+**Results:** every missing header is skipped with exit 0 and no message, where clang stops. The `config.h` case
+compiles the `#else` branch, and the probe passes. `__has_include` answers 0 correctly. The Ninja build with the
+wavefront exits 0 with the `#else` object, and the next `ninja` says `no work to do`; with clang the first build
+fails and the second compiles the right branch. The census finds no failed include in any of those inputs, so making
+the failure fatal changes nothing for them.
