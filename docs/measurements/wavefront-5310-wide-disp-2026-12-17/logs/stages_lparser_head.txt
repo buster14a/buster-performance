@@ -1,0 +1,121 @@
+exclusive.sh: waiting for the 9700X, held by: 2026-12-17T18:56:59+00:00 agy-5315: timeout -k 5 180 bash -c 
+  set -euo pipefail
+  BASE="$1"; HEAD="$2"; CLANG="$3"; CORP="$4"; SPEEDTEST="$5"; LUA_LIST="$6"; LUA_SCRIPTS="$7"; RAD="$8"; HDR="$9"; TMP="${10}"; RES="${11}"
+
+  echo "=== Building SQLite speedtest1 (base vs head) ==="
+  for arm in base head; do
+    cc=$([ "$arm" = base ] && echo "$BASE" || echo "$HEAD")
+    "$cc" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$CORP/sqlite" "$CORP/sqlite/sqlite3.c" -o "$TMP/sqlite3_${arm}.o"
+    "$cc" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$CORP/sqlite" "$SPEEDTEST" -o "$TMP/speedtest1_${arm}.o"
+    "$CLANG" -no-pie "$TMP/sqlite3_${arm}.o" "$TMP/speedtest1_${arm}.o" -lm -ldl -lpthread -o "$TMP/speedtest1_${arm}"
+  done
+  cmp -s "$TMP/sqlite3_base.o" "$TMP/sqlite3_head.o" && echo "speedtest1 sqlite3.o: BYTE-IDENTICAL" || echo "speedtest1 sqlite3.o: CHANGED"
+  cmp -s "$TMP/speedtest1_base.o" "$TMP/speedtest1_head.o" && echo "speedtest1.o: BYTE-IDENTICAL" || echo "speedtest1.o: CHANGED"
+
+  echo "=== Building Lua 5.4.8 (base vs head) ==="
+  mapfile -t LFILES < "$LUA_LIST"
+  for arm in base head; do
+    cc=$([ "$arm" = base ] && echo "$BASE" || echo "$HEAD")
+    mkdir -p "$TMP/lua_${arm}"
+    (cd "$TMP/lua_${arm}" && "$cc" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${LFILES[@]}")
+    "$CLANG" -no-pie "$TMP/lua_${arm}"/*.o -lm -ldl -o "$TMP/lua_${arm}_bin"
+  done
+  diff -rq "$TMP/lua_base" "$TMP/lua_head" && echo "lua33 objects: BYTE-IDENTICAL"
+  cat > "$TMP/lua_suite.lua" << EOF
+for rep = 1, 8 do
+  for _, name in ipairs({"arithmetic", "calls", "closures", "strings", "tables"}) do
+    dofile("$LUA_SCRIPTS/" .. name .. ".lua")
+  end
+end
+EOF
+  "$TMP/lua_base_bin" "$TMP/lua_suite.lua" > "$TMP/lua_base.out"
+  "$TMP/lua_head_bin" "$TMP/lua_suite.lua" > "$TMP/lua_head.out"
+  cmp -s "$TMP/lua_base.out" "$TMP/lua_head.out" && echo "lua suite output: BYTE-EQUAL"
+
+  echo "=== Building radbin, radlink, and raddbg ELF input (base vs head) ==="
+  RAD_FLAGS=(-w -c -D_GNU_SOURCE -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system")
+  for arm in base head; do
+    cc=$([ "$arm" = base ] && echo "$BASE" || echo "$HEAD")
+    "$cc" "${RAD_FLAGS[@]}" -DBUILD_CLI=1 -DBUILD_TITLE_STRING_LITERAL='"radbin"' "$RAD/src/radbin/radbin_main.c" -o "$TMP/radbin_${arm}.o"
+    "$CLANG" -no-pie "$TMP/radbin_${arm}.o" -lm -ldl -lpthread -o "$TMP/radbin_${arm}"
+    "$cc" "${RAD_FLAGS[@]}" -DBUILD_CLI=1 -DBUILD_TITLE_STRING_LITERAL='"radlink"' "$RAD/src/linker/lnk.c" -o "$TMP/radlink_${arm}.o"
+    "$CLANG" -no-pie "$TMP/radlink_${arm}.o" -lm -ldl -lpthread -o "$TMP/radlink_${arm}"
+  done
+  # Build a debug-info ELF target for radbin --rdi (same input for both arms)
+  "$CLANG" -O0 -g -w -D_GNU_SOURCE -DBUILD_CLI=1 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 \
+    -DBUILD_TITLE_STRING_LITERAL='"radbin"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system" \
+    "$RAD/src/radbin/radbin_main.c" -lm -ldl -lpthread -o "$TMP/radbin_dbg_input"
+  "$TMP/radbin_base" --rdi "$TMP/radbin_dbg_input" --out:"$TMP/rb_base.rdi" --thread_count:1 >/dev/null 2>&1
+  "$TMP/radbin_head" --rdi "$TMP/radbin_dbg_input" --out:"$TMP/rb_head.rdi" --thread_count:1 >/dev/null 2>&1
+  cmp -s "$TMP/rb_base.rdi" "$TMP/rb_head.rdi" && echo "radbin --rdi output: BYTE-EQUAL ($(stat -c%s "$TMP/rb_head.rdi") B)"
+
+  # Build 24 Windows COFF objects for radlink /BREPRO benchmark
+  mkdir -p "$TMP/win_objs"
+  for u in $(seq 0 21); do
+    cat > "$TMP/win_objs/u${u}.c" << EOF
+struct S${u} { long a; int b; int c; char pad[64]; };
+int chain${u}(int x) {
+  struct S${u} s = { x + $((u + 1)), x ^ $((u * 17 + 5)), x * 3 };
+  return (int)(s.a * 3 + s.b + s.c);
+}
+EOF
+    "$CLANG" --target=x86_64-pc-windows-msvc -c -O0 -g -gcodeview -fno-builtin -fno-stack-protector -w "$TMP/win_objs/u${u}.c" -o "$TMP/win_objs/u${u}.obj"
+  done
+  {
+    for u in $(seq 0 21); do echo "int chain${u}(int);"; done
+    echo "int mainCRTStartup(void) { int t = 1;"
+    for u in $(seq 0 21); do echo "  t += chain${u}(t);"; done
+    echo "  return t & 0xff; }"
+  } > "$TMP/win_objs/u22.c"
+  echo "int _fltused = 0;" > "$TMP/win_objs/u23.c"
+  "$CLANG" --target=x86_64-pc-windows-msvc -c -O0 -g -gcodeview -fno-builtin -fno-stack-protector -w "$TMP/win_objs/u22.c" -o "$TMP/win_objs/u22.obj"
+  "$CLANG" --target=x86_64-pc-windows-msvc -c -O0 -g -gcodeview -fno-builtin -fno-stack-protector -w "$TMP/win_objs/u23.c" -o "$TMP/win_objs/u23.obj"
+  (cd "$TMP/win_objs" && "$TMP/radlink_base" /BREPRO /NODEFAULTLIB /ENTRY:mainCRTStartup /SUBSYSTEM:CONSOLE /DEBUG:FULL /RAD_DEBUG /RAD_WORKERS:1 /OUT:"$TMP/win_base.exe" u*.obj >/dev/null 2>&1)
+  (cd "$TMP/win_objs" && "$TMP/radlink_head" /BREPRO /NODEFAULTLIB /ENTRY:mainCRTStartup /SUBSYSTEM:CONSOLE /DEBUG:FULL /RAD_DEBUG /RAD_WORKERS:1 /OUT:"$TMP/win_head.exe" u*.obj >/dev/null 2>&1)
+  cmp -s "$TMP/win_base.exe" "$TMP/win_head.exe" && echo "radlink PE output: BYTE-EQUAL ($(stat -c%s "$TMP/win_head.exe") B)"
+
+  sha256sum "$TMP/sqlite3_base.o" "$TMP/sqlite3_head.o" "$TMP/speedtest1_base.o" "$TMP/speedtest1_head.o" "$TMP/radbin_base.o" "$TMP/radbin_head.o" "$TMP/radlink_base.o" "$TMP/radlink_head.o" > "$RES/objs.sha256"
+  cat "$RES/objs.sha256"
+ _ /home/david/buster-fast-bench/5315-agy/bin/buster-wf-cc-base /home/david/buster-fast-bench/5315-agy/bin/buster-wf-cc-head /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang /var/lib/buster-9700x/corpora/preprocessor-391e729af658 /home/david/buster-fast-bench/wf-ceiling-agy/corpora/speedtest1.c /home/david/buster-fast-bench/wf-ceiling-agy/corpora/lua33.list /home/david/buster-fast-bench/4961-fable52/corpora/lua /home/david/buster-fast-bench/wf-ceiling-agy/corpora/rad/raddebugger /home/david/buster-fast-bench/wf-ceiling-agy/corpora/rad/headers /dev/shm/wf_5315_rt_2067626 /home/david/buster-fast-bench/5315-agy/results/runtime_ab
+=== PERF-STAGES (/home/david/buster-fast-bench/wf-ceiling-agy/corpora/lua/lua-5.4.8/src/lparser.c, 5 reps, src=56339 B, toks=19441, funcs=96, mops=6573) ===
+uninstrumented_ref: 0.531 ms/iter | cycles=2.555M insns=6.009M ipc=2.35 branches=1.010M bmiss=31.8K (running=100.00%)
+
+Pass 1 (HW core, per-iter average, transitions/iter=1212, min_running=100.00%):
+STAGE        CYCLES_M   INSNS_M    IPC  BRANCH_M   BMISS_K
+READ            0.000     0.000   0.61     0.000      0.01
+LEX             1.203     2.827   2.35     0.532     13.20
+INTERN          0.221     0.562   2.54     0.057      2.03
+PP              0.317     0.735   2.32     0.131      4.42
+STRUCT          0.012     0.038   3.19     0.000      0.01
+FILE_SCOPE      0.126     0.473   3.74     0.089      1.15
+FUNC_BODY       0.419     1.145   2.73     0.179      5.71
+ENCODE          0.037     0.121   3.27     0.005      0.33
+ELF_WRITE       0.009     0.030   3.13     0.004      0.11
+SUM_STAGES      2.346     5.931   2.53     0.997     26.95
+stage_sum_vs_uninstr_cycles: -8.20%
+
+Pass 2 (L1/TLB caches, per-iter average):
+STAGE        L1D_LD_M  L1D_MS_K  L1I_MS_K DTLB_MS_K
+READ            0.000      0.03      0.01      0.00
+LEX             1.144     19.94     19.01      0.00
+INTERN          0.306      5.45      1.62      0.00
+PP              0.337      6.24      2.51      0.00
+STRUCT          0.005      1.79      0.03      0.00
+FILE_SCOPE      0.198      3.50      0.47      0.00
+FUNC_BODY       0.412      5.11      3.32      0.00
+ENCODE          0.042      1.98      0.09      0.00
+ELF_WRITE       0.016      0.78      0.05      0.00
+SUM_STAGES      2.460     44.81     27.10      0.00
+
+Pass 3 (Zen 5 raw frontend/backend/op-cache, per-iter average):
+STAGE       OC_MISS_M FE_NOOP_M BE_STAL_M  RETOPS_M
+READ            0.000     0.002     0.000     0.000
+LEX             0.234     4.421     1.237     2.512
+INTERN          0.033     0.647     0.193     0.581
+PP              0.057     1.165     0.245     0.660
+STRUCT          0.000     0.005     0.045     0.038
+FILE_SCOPE      0.010     0.270     0.154     0.415
+FUNC_BODY       0.072     1.672     0.146     1.010
+ENCODE          0.001     0.053     0.059     0.133
+ELF_WRITE       0.001     0.020     0.012     0.027
+SUM_STAGES      0.408     8.255     2.090     5.378
