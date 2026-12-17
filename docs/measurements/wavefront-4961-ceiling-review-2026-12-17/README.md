@@ -245,11 +245,31 @@ A unit costs 0.67 M cycles as a process and 0.061 M in a batch on c-testsuite, 1
 process a unit the kernel has 59% to 62% of all cycles on c-testsuite and musl. The last row is the floor of any
 compile that is a process: 0.278 M cycles with its spawn.
 
+## 10. What the kernel charges a fresh process for memory (`zero/`)
+
+`zero/zerocost.c` maps anonymous memory and touches it one way; `perf stat -r 15`, user plus kernel cycles above the
+same program that only maps (0.20 M):
+
+| fresh memory | huge pages, a byte every 2 MiB | 4 KiB pages, a byte each | 4 KiB pages, one `MADV_POPULATE_WRITE` |
+| --- | ---: | ---: | ---: |
+| 2 MB | 0.12 | 0.97 | 0.51 |
+| 8 MB | 0.45 | 3.90 | 2.04 |
+| 32 MB | 3.33 | 18.44 | 11.93 |
+| 64 MB | 11.66 | 40.57 | 27.03 |
+
+- A 2 MiB huge page costs 0.11 M cycles while the process's fresh memory fits the caches, 0.21 M at 32 MB and 0.36 M
+  at 64 MB: past the 32 MiB L3 zeroing runs at memory's speed, about 0.18 M cycles a megabyte.
+- A first touch of a 4 KiB page costs 1,900 cycles (2,500 at 64 MB); the same page populated in one call 1,000
+  (1,650).
+- So a huge page pays for itself when the unit would touch more than about 60 of its 512 small pages one by one
+  (240 KB), or more than about 115 populated in one call (460 KB); twice to three times that in a unit whose fresh
+  memory is past the L3, as `raddbg_main.c`'s is (RSS 89.8 MB).
+
 ## Files
 
 - `provenance.txt`: host, compiler, huge-page settings, binaries' SHA-256, hot symbols, corpus hashes, the segment
   dumps' SHA-256 (the dumps hold corpus text and are not kept; `skip/skip_run.sh` makes them again).
-- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`, `per-unit/`: the receipts named
-  above.
+- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`, `per-unit/`, `zero/`: the receipts
+  named above.
 - `scripts/`: every script as it ran. `lock.sh` takes the lock for one command; nothing here holds it around a
   series.
