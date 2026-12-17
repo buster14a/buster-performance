@@ -1,0 +1,208 @@
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index 97aa14ff..63ed5989 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -1757,6 +1757,7 @@ struct WfEngine
+     uint32_t tile_target;
+     bool pipe_mode;
+     bool pipe_active;
++    bool stack_locals;
+     uint32_t cur_fn_body_start;
+     struct WfCensus* census;
+     struct WfRecorder* rec;
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 8d3e7b2d..02229758 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -12378,8 +12378,18 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
+     return result;
+ }
+ 
++static inline __attribute__((always_inline)) bool wf_is_stack_locals(const WfEngine* eng)
++{
++#ifdef BUSTER_WF_FORCE_STACK_LOCALS
++    (void)eng;
++    return true;
++#else
++    return eng->stack_locals;
++#endif
++}
++
+ BUSTER_WF_WARM_OZ
+-static void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t body_end)
++static __attribute__((unused)) void wf_scan_addr_taken_cold(WfEngine* eng, uint32_t body_start, uint32_t body_end)
+ {
+     bool done = false;
+     const WfTile* const tile = eng->tile;
+@@ -13407,6 +13417,13 @@ static uint32_t wf_stmt_local_decl_warm(WfEngine* eng, uint32_t p)
+             }
+             else
+             {
++#ifdef BUSTER_WF_FORCE_STACK_LOCALS
++                const int32_t nslot = eng->fn_next_slot - 8;
++                eng->fn_next_slot = nslot;
++                slot_off = nslot;
++                preg = 0xffu;
++                nb = wf_bind_local_stack(nslot, ty);
++#else
+                 const uint32_t nc = eng->fn_next_callee;
+                 const uint32_t ur = (uint32_t)(decl_bd == 1u) & (uint32_t)(nc < eng->fn_used_callee) &
+                                     ((uint32_t)(nc < 4u) | (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &
+@@ -13418,6 +13435,7 @@ static uint32_t wf_stmt_local_decl_warm(WfEngine* eng, uint32_t p)
+                 slot_off = nslot;
+                 preg = ur != 0u ? creg : 0xffu;
+                 nb = ur != 0u ? wf_bind_local_reg(creg, ty) : wf_bind_local_stack(nslot, ty);
++#endif
+             }
+             wf_bind_push(eng, vid, nb);
+             if (after == WF_TOK_ASSIGN)
+@@ -14083,31 +14101,35 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+ 
+     eng->fn_at_bloom = 0u;
+     eng->fn_nat = 0u;
+-    if (__builtin_expect(tile->has_amp && body_start + 2u < body_end, 1))
++    uint32_t used_callee = 0u;
++    if (__builtin_expect(!wf_is_stack_locals(eng), 1))
+     {
+-        const uint32_t s = body_start + 1u;
+-        const uint32_t e1 = body_end - 1u;
+-        const uint32_t w0 = s >> 6;
+-        const uint32_t w1 = e1 >> 6;
+-        const uint64_t m0 = ~UINT64_C(0) << (s & 63u);
+-        const uint64_t m1 = ~UINT64_C(0) >> (63u - (e1 & 63u));
+-        uint64_t any;
+-        if (w0 == w1)
++        if (__builtin_expect(tile->has_amp && body_start + 2u < body_end, 1))
+         {
+-            any = tile->amp_mask[w0] & m0 & m1;
++            const uint32_t s = body_start + 1u;
++            const uint32_t e1 = body_end - 1u;
++            const uint32_t w0 = s >> 6;
++            const uint32_t w1 = e1 >> 6;
++            const uint64_t m0 = ~UINT64_C(0) << (s & 63u);
++            const uint64_t m1 = ~UINT64_C(0) >> (63u - (e1 & 63u));
++            uint64_t any;
++            if (w0 == w1)
++            {
++                any = tile->amp_mask[w0] & m0 & m1;
++            }
++            else
++            {
++                any = (tile->amp_mask[w0] & m0) | (tile->amp_mask[w1] & m1);
++                for (uint32_t w = w0 + 1u; w < w1; w += 1u) any |= tile->amp_mask[w];
++            }
++            if (any != 0u) wf_scan_addr_taken_cold(eng, body_start, body_end);
+         }
+-        else
++
++        used_callee = body_len > 32u ? BUSTER_WF_MAX_CALLEE : 4u;
++        if (__builtin_expect(body_len <= 16u && !has_special_params, 0))
+         {
+-            any = (tile->amp_mask[w0] & m0) | (tile->amp_mask[w1] & m1);
+-            for (uint32_t w = w0 + 1u; w < w1; w += 1u) any |= tile->amp_mask[w];
++            used_callee = nparams < 4u ? nparams : 4u;
+         }
+-        if (any != 0u) wf_scan_addr_taken_cold(eng, body_start, body_end);
+-    }
+-
+-    uint32_t used_callee = body_len > 32u ? BUSTER_WF_MAX_CALLEE : 4u;
+-    if (__builtin_expect(body_len <= 16u && !has_special_params, 0))
+-    {
+-        used_callee = nparams < 4u ? nparams : 4u;
+     }
+ 
+     const int32_t align_pad = (used_callee & 1u) != 0u ? 8 : 0;
+@@ -14201,7 +14223,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+     }
+ 
+-    const uint32_t ep_used_callee = eng->fn_used_callee;
++    const uint32_t ep_used_callee = wf_is_stack_locals(eng) ? 0u : eng->fn_used_callee;
+     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
+     const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
+     if (__builtin_expect(needed > initial_stack, 0))
+diff --git a/tools/wavefront/wf_cc.c b/tools/wavefront/wf_cc.c
+index 9abe804e..67b37dd6 100644
+--- a/tools/wavefront/wf_cc.c
++++ b/tools/wavefront/wf_cc.c
+@@ -83,6 +83,7 @@ static int wf_cc_main(int argc, char** argv)
+     bool preamble_stats = false;
+     uint32_t tile_target = 0u;
+     bool pipe_mode = false;
++    bool stack_locals = false;
+     bool hdr_compose = true;
+ 
+     for (int i = 1; i < argc; i += 1)
+@@ -119,6 +120,10 @@ static int wf_cc_main(int argc, char** argv)
+         {
+             pipe_mode = true;
+         }
++        else if (strcmp(a, "--wf-stack-locals") == 0)
++        {
++            stack_locals = true;
++        }
+         else if (strcmp(a, "--no-hdr-compose") == 0)
+         {
+             hdr_compose = false;
+@@ -310,6 +315,7 @@ static int wf_cc_main(int argc, char** argv)
+                 eng.hdr_cache_enabled = hdr_cache_enabled;
+                 eng.tile_target = tile_target;
+                 eng.pipe_mode = pipe_mode;
++                eng.stack_locals = stack_locals;
+                 eng.hdr_compose = hdr_compose;
+                 eng.batch_mode = in_count > 1u;
+                 eng.pre_pool_off = !preamble_pool;
+diff --git a/tools/wavefront/wf_driver.c b/tools/wavefront/wf_driver.c
+index 8f10e197..6241e4cf 100644
+--- a/tools/wavefront/wf_driver.c
++++ b/tools/wavefront/wf_driver.c
+@@ -1777,6 +1777,7 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
+                     {
+                         eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+                     }
++                    else if (strcmp(a, "--wf-stack-locals") == 0) eng.stack_locals = true;
+                     else if (strcmp(a, "-nostdinc") == 0) eng.pp_nostdinc = true;
+                     else if (strncmp(a, "-I", 2u) == 0)
+                     {
+@@ -2022,6 +2023,11 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
+                                                        (double)sum2[3] / (double)reps / 1e6);
+                                             }
+ 
++                                            printf("\nstats: mops=%llu text_bytes=%llu funcs=%llu tokens=%llu\n",
++                                                   (unsigned long long)eng.stats.total_mops,
++                                                   (unsigned long long)eng.stats.total_text_bytes,
++                                                   (unsigned long long)eng.stats.total_funcs,
++                                                   (unsigned long long)eng.stats.total_tokens);
+                                             fflush(stdout);
+                                             _exit(0);
+                                         }
+@@ -2723,6 +2729,10 @@ int main(int argc, char** argv)
+                                                         {
+                                                             eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+                                                         }
++                                                        else if (strcmp(a, "--wf-stack-locals") == 0)
++                                                        {
++                                                            eng.stack_locals = true;
++                                                        }
+                                                         else if (strncmp(a, "-std=c", 6u) == 0)
+                                                         {
+                                                             eng.pp_strict_ansi = true;
+@@ -2816,6 +2826,7 @@ int main(int argc, char** argv)
+                                                                 }
+                                                                 if (strcmp(a, "--no-hdr-cache") == 0) { eng.hdr_cache_dir = NULL; eng.hdr_cache_enabled = false; continue; }
+                                                                 if (strcmp(a, "--no-preamble-pool") == 0) { eng.pre_pool_off = true; continue; }
++                                                                if (strcmp(a, "--wf-stack-locals") == 0) { eng.stack_locals = true; continue; }
+                                                                 if (strcmp(a, "-nostdinc") == 0) { eng.pp_nostdinc = true; continue; }
+                                                                 if (strncmp(a, "-I", 2u) == 0)
+                                                                 {
+@@ -2991,6 +3002,10 @@ int main(int argc, char** argv)
+                                                             {
+                                                                 eng.pipe_mode = true;
+                                                             }
++                                                            else if (strcmp(a, "--wf-stack-locals") == 0)
++                                                            {
++                                                                eng.stack_locals = true;
++                                                            }
+                                                             else if (strcmp(a, "--census") == 0)
+                                                             {
+                                                                 do_census = true;
