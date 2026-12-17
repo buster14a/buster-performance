@@ -435,3 +435,19 @@ is byte-identical to the stock driver's. These are bytes and calls, not cycles.
 By GPT-6's [stored-token counts](../wavefront-5299-review-2026-12-17/README.md#deferred-work--5226-5235), raddbg
 stores 1,716,461 body tokens, so its body copies move 8.58 MB. At 2.6 bytes a cycle that would be the whole 3.29 M,
 so they are the likely bulk of raddbg's `memmove`. Only an LBR call graph on the 9700X can confirm that.
+
+## frame/: a scalar or temporary allocated after a large local lands below it (#5239)
+
+**What:** `f.c` has two functions that differ only in whether `char buf[4096]` is declared before or after two
+`int`s. `f.dis` is the stock static driver's object (`main` `972214c8`, `buster-wf-cc -std=c17 -c`), disassembled with
+the raw bytes.
+
+**Results:**
+- With the array first, `x` is at `-0x1038(%rbp)`. With the array last, `x` is at `-0x28(%rbp)`.
+- In both, the two slots that stage the call's arguments are allocated after the array, so they sit at `-0x1040` to
+  `-0x1050`.
+- Every one of these operands is encoded with a 32-bit displacement.
+
+The frame is laid out in allocation order, so everything allocated after a large local is beyond disp8's 128 bytes.
+`../encode-density/density.txt` has the effect on whole objects. Of the rbp operands, 72% lie below −4096 in
+`resources.o` and 36% in `campaign.o`, and only 8% and 22% fit disp8.
