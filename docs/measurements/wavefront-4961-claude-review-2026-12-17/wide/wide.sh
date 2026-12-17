@@ -8,11 +8,11 @@ set -u
 WF=$1
 echo "# driver sha256 $(sha256sum "$WF" | cut -d' ' -f1)"
 echo "# $(clang --version | head -1)"
-for unit in w s v g; do
+for unit in w s b v g; do
     "$WF" -std=c17 -c $unit.c -o ${unit}_wf.o; echo "# buster-wf-cc $unit.c exit $?"
     clang -std=c17 -O0 -c $unit.c -o ${unit}_clang.o; echo "# clang -O0 $unit.c exit $?"
 done
-for pair in w:h s:hs v:hv; do
+for pair in w:h s:hs b:hb v:hv; do
     unit=${pair%%:*}; harness=${pair#*:}
     clang -O0 -c $harness.c -o $harness.o
     for v in wf clang; do

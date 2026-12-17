@@ -347,8 +347,8 @@ micro-op); 5 batches have fewer than 1,024. The buffer is flushed when it passes
 CI's clang at `-std=c17 -O0`, links each with the same clang-built harness and prints what each function returns
 (`wide.txt`). The functions only compute addresses, differences and sizes. Nothing reads or writes an array element,
 so a 4-element array stands in for the large ones. `w.c` has constant subscripts, pointer plus or minus a constant,
-`+=`, a large element size, a member after a subscript and `sizeof`. `s.c` has the sizes and member offsets of large
-structs and arrays. `v.c` has the same arithmetic with run-time indexes, and `g.c` has file-scope arrays of 2, 3 and
+`+=`, a large element size, a member after a subscript and `sizeof`. `s.c` and `b.c` have the sizes and member offsets of
+large structs and arrays. `v.c` has the same arithmetic with run-time indexes, and `g.c` has file-scope arrays of 2, 3 and
 4 GiB.
 
 **Results:** every run-time index form in `v.c` matches clang. Of the constant forms in `w.c`, 11 of 14 differ. Only
@@ -361,8 +361,10 @@ the forms whose scaled offset fits in 31 bits match, plus the two with an `L`/`L
 
 Sizes:
 - `sizeof` of a type of 2^31 bytes or more is sign-extended (`0xffffffff80000000`), and from 2^32 it is 0.
-- A struct's size wraps at 2^31 (`0x80000004` gives 4).
-- A member at offset 2^31 reads offset 0, or 2^29 when the array before it has 2^31 − 1 bytes.
+- Struct layout counts the running offset in bits in a `uint32_t` (`WfStructFrame.bit_off`, `c_wavefront_lower.c:1617`,
+  2010-2015). So a struct's size and member offsets come out modulo 2^29 bytes (512 MiB). `struct { char a[0x20000000];
+  int x; }` gets size 4 with `x` at offset 0, and 768 MiB plus an `int` gets 256 MiB plus 4 (`b.c`). Structs below
+  512 MiB match clang.
 - The file-scope `char big4[1ull << 32]` gets symbol size 1. The `.bss` is 0x32d05e20 bytes instead of 0x232d05e10,
   and the next array starts inside `big4`'s range.
 
