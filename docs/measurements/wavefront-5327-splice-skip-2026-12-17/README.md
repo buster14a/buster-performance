@@ -48,3 +48,35 @@ is all in the skipped-group scan. An instrumented build counted, on `sqlite3.c`,
 64-byte blocks, 16,534 events and 5,546 line-start candidates. The first version's 0.17 M came from its cold call
 inside the event loop, which made the compiler keep the loop's state on the stack for each event; the final code
 leaves the loop for that call.
+
+## Merge gate: main vs head (`pair/`)
+
+As David asked for #5346: main at the exact merge base `972214c8` vs head `d074660d` (the same code as `b3f5ca75`, with
+reworded commit messages). `pair/build.sh` builds each arm's static `buster-wf-cc` at `wf_pad` 0, 1040 and 2112
+(`nm-*.txt` has the hot symbols' addresses, `sha256.txt` the binaries). `pair/bench.sh` runs `wf_bench --pair`, one
+lock grant per input, all six arms interleaved (`--repeat 2`; the gate uses the after-itself median).
+`pair/stages.sh` runs `--perf-stages 7`, and `pair/muslstat.sh` runs `perf stat` on the musl batch. All on CPU 2.
+
+After-itself medians in ms, per placement, then mean head / mean base:
+
+| Input | base p0 / p1040 / p2112 | head p0 / p1040 / p2112 | head / base |
+| --- | --- | --- | --- |
+| `sqlite3.c` (15 rounds) | 8.540 / 8.553 / 8.531 | 8.505 / 8.515 / 8.524 | 0.9969 |
+| `raddbg_main.c` (15) | 34.319 / 34.327 / 34.570 | 34.273 / 34.294 / 34.474 | 0.9983 |
+| Lua, 33-unit batch (15) | 7.874 / 7.873 / 7.847 | 7.805 / 7.868 / 7.856 | 0.9972 |
+| musl, 1,336-unit batch (9) | 25.114 / 25.176 / 25.057 | 25.208 / 25.243 / 25.180 | 1.0038 |
+
+musl's +0.38% is smaller than base's own placement spread (0.47%). By the guide's rule it is decided on counters:
+user instructions 301.554 M to 301.739 M (+0.06%), user cycles 112.91 M to 112.68 M (median of rounds 2 to 5;
+round 1 is cold), and all 1,336 objects identical (`pair/logs_musl-stat.txt`).
+
+`--perf-stages` (`pair/logs_perf-stages.txt`, 3 interleaved rounds), in millions; LEX holds the skipped-group scan:
+
+| Unit | LEX instructions | LEX branches | LEX cycles (3 rounds) | all stages: instructions, cycles (mean) |
+| --- | --- | --- | --- | --- |
+| `sqlite3.c` base | 19.251 | 2.985 | 9.860, 9.805, 9.856 | 99.400, 43.28 |
+| `sqlite3.c` head | 19.285 | 3.002 | 9.826, 9.802, 9.803 | 99.434, 43.18 |
+| `raddbg_main.c` base | 66.325 | 9.226 | 25.703, 25.704, 25.887 | 491.674, 151.79 |
+| `raddbg_main.c` head | 66.569 | 9.281 | 25.707, 26.278, 25.716 | 491.918, 151.86 |
+
+Both objects are identical between base and head.
