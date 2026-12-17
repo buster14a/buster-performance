@@ -13,6 +13,12 @@ with them.
 
 Cycles are millions unless a unit is given.
 
+[Another record of the same day](../wavefront-5219-coverage-2026-12-17/README.md) has stage counters of the same
+commit from another session, with coverage counts and no timings of a fresh process. Its warm stage cycles agree
+with section 1 within 2.5%. It notes that one of its `sqlite3.c` compiles ran outside the lock at 09:17:14 UTC; the
+run of this record in progress then was `profiles/hello_kernel.txt` (300 profiled runs between 09:15 and 09:24), whose
+shares do not rest on any one run.
+
 ## 1. Stages of a warm compile (`buster-wf --perf-stages 5`, never multiplexed)
 
 | unit | all | `LEX` | `INTERN` | `PP` | `STRUCT` | `FILE_SCOPE` | `FUNC_BODY` | `ENCODE` | `ELF` | instructions | mispredicts |
