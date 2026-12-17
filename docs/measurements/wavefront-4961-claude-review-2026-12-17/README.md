@@ -415,3 +415,23 @@ numbers are followed by `)`, 1,138 by `&&` and 1,031 by `;`.
 | any | 7,893 | 4,415 |
 
 The tokenizer approximates the wavefront's own tokens.
+
+## memmove/: who calls the static driver's out-of-line copy (#5238, #5297)
+
+**What:** `buster-wf-cc` defines its own `memmove`, and `memcpy` is an alias of it (`tools/wavefront/wf_cc_start.c`).
+That is the `memmove` of the cold profiles: 3.29 M cycles, 2.72% of `raddbg_main.c` in the ceiling record. `mm.patch`
+makes it count calls and bytes by return address and print them at exit. `summarize.py` names the callers with
+`addr2line`. The inputs are `sqlite3.c`, `../unity/u.c`, a unity unit that includes two small files and `sqlite3.c`,
+and four buster files. `run.sh` rebuilds everything, and `memmove.txt` is the output. The census object for sqlite3.c
+is byte-identical to the stock driver's. These are bytes and calls, not cycles.
+
+**Results:**
+- On `sqlite3.c` alone, the out-of-line copies total 0.60 MB in 16,316 calls, which is small.
+- In the unity unit they total 3.19 MB. Of that, 2.60 MB in 2,277 calls is `wf_inl_store_body`, the two copies
+  that store each deferred body's data and kinds: 2.08 MB and 0.52 MB.
+- On the buster files the largest callers are the source load (`wf_load_source_buf_into_slab`), `wf_build_elf`
+  and, in `resources.c`, `wf_try_defer_inline_lazy_cold`.
+
+By GPT-6's [stored-token counts](../wavefront-5299-review-2026-12-17/README.md#deferred-work--5226-5235), raddbg
+stores 1,716,461 body tokens, so its body copies move 8.58 MB. At 2.6 bytes a cycle that would be the whole 3.29 M,
+so they are the likely bulk of raddbg's `memmove`. Only an LBR call graph on the 9700X can confirm that.
