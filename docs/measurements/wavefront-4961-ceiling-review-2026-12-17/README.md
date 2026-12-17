@@ -229,10 +229,27 @@ One pass in a fresh process (what a compile pays), then a pass in a loop of 100 
   RAD's long skipped groups are header text too (a directive line every 108 bytes, against every 380 in
   `sqlite3.c`), so the change-over has to follow how often `#` is met, not how far the scan has gone.
 
+## 9. A process a unit against one process for the same units (`per-unit/per_unit.txt`)
+
+`perf stat -r 5` over the whole job, children followed; the per-unit rows start each compiler with `posix_spawn` from
+`wf_bench --run-list-once`, so they hold that launcher's spawns as a build tool's would.
+
+| units | a process a unit: user + kernel | elapsed | one process: user + kernel | elapsed | cycles, ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| c-testsuite, 220 | 56.01 + 91.75 | 27.19 ms | 8.94 + 4.57 | 2.45 ms | 10.9 |
+| musl, 1,336 | 615.19 + 887.59 | 274.50 ms | 111.54 + 26.81 | 24.99 ms | 10.9 |
+| Lua, 33 | 91.76 + 41.96 | 24.25 ms | 39.41 + 4.45 | 7.92 ms | 3.0 |
+| `int x;`, 500 times | 21.76 + 117.46 | 26.06 ms | | | |
+
+A unit costs 0.67 M cycles as a process and 0.061 M in a batch on c-testsuite, 1.12 M and 0.104 M on musl. With a
+process a unit the kernel has 59% to 62% of all cycles on c-testsuite and musl. The last row is the floor of any
+compile that is a process: 0.278 M cycles with its spawn.
+
 ## Files
 
 - `provenance.txt`: host, compiler, huge-page settings, binaries' SHA-256, hot symbols, corpus hashes, the segment
   dumps' SHA-256 (the dumps hold corpus text and are not kept; `skip/skip_run.sh` makes them again).
-- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`: the receipts named above.
+- `stages/`, `profiles/`, `cold/`, `pipe/`, `hdr-cache/`, `pair-recount/`, `skip/`, `per-unit/`: the receipts named
+  above.
 - `scripts/`: every script as it ran. `lock.sh` takes the lock for one command; nothing here holds it around a
   series.
