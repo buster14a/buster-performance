@@ -207,6 +207,21 @@ its first macro test, among them five 64-byte loads and five 64-byte stores.
 1.6 times the batch, and GNU `ar rcs` about 310 ms, 22 times. `llvm-ar` opens, `fstat`s, reads and closes every
 member once, and brackets each with two `rt_sigprocmask` calls.
 
+**Loose files against one archive file** (`arw.c`, `arw.txt`, added later for GPT-6's gate on #5228): 1,336 files of
+2,638 bytes each written to tmpfs, first as new files and then over themselves, against one new file of 3,638,584
+bytes. The sizes are musl's 3,524,496 object bytes over its 1,336 units and its `llvm-ar` archive, from #5228's
+record. In this container, medians of 21 rounds in each of three runs: new files 3.14 to 3.70 ms, overwritten 2.48
+to 2.88 ms, the single file 0.47 to 0.70 ms.
+
+On the 9700X, `wf_write_elf_file` (`c_wavefront.c` at `972214c8`) makes an `openat`, an `fstat`, a `write` or
+`writev` and a `close` for each object, and an `ftruncate` when the old file was longer. Splitting the ceiling review's
+kernel profile of musl's batch (objects overwritten in place; `profiles/cold_musl.txt` scaled to its 26.41 M kernel
+cycles) by call counts puts those at roughly 5.0 M cycles, about 0.9 ms:
+- 3.0 M: the objects' 1,336 of the 3,298 opens, as a share of the at least 7.41 M cycles of path lookup, open and close;
+- 0.41 M: their 5,344 of the 12,444 system call entries;
+- 0.57 M: `fstat`, a third of the 1.7 M cycles the writer's comment gives for `ftruncate` on 1,336 objects;
+- 1.0 M: the tmpfs write path (`shmem_write_end`, `inode_set_ctime_current`, `down_write`, `folio_unlock`).
+
 ## gc/: how much of sqlite3.c a small program's link discards (#5229)
 
 **What:** `main.c` opens an in-memory database, runs a `CREATE`, an `INSERT` and a `SELECT`, and closes it.
@@ -576,14 +591,3 @@ precedence-climb loop test of `wf_eval_expr` in a `buster-wf-cc` built from `972
   group 4 holds 9.9%, led by `wf_emit_call_full_cold` (1.04%).
 - `thresh` is stored once before the loop and reloaded by the loop test, `cmp 0x54(%rsp),%edi`, on every iteration.
   The reload depends only on `rsp`. The branch waits for `otop` in `%edi`.
-
-## archive/: what the batch's loose objects cost against one archive file (#5228)
-
-`arw.c` writes 1,336 files of 2,638 bytes each to tmpfs, first as new files and then overwriting them, and one new
-file of 3,638,584 bytes. The sizes are from the #5228 record: musl's 3,524,496 object bytes over its 1,336 units,
-and its `llvm-ar` archive. In this cloud container (an Intel Xeon, not the 9700X), medians of 21 rounds in each of
-three runs (`arw.txt`): new files 3.14 to 3.70 ms, overwritten 2.48 to 2.88 ms, the single file 0.47 to 0.70 ms.
-
-On the 9700X, the ceiling review's musl batch (objects overwritten in place) made 1,336 `openat`, 1,336 `write` or
-`writev` and 1,336 `close` calls for its objects. At that run's `strace -c` means a call (0.55, 0.41 and 0.30 µs;
-the `openat` mean includes the header opens) they come to about 1.7 ms.
