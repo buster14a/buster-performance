@@ -37,3 +37,40 @@ Depfile cost (only when `-MD`/`-MMD` is passed):
 - head2's user cycles (606–608 K) lie within base's two placements (604–617 K).
 
 `--perf-stages` gives identical per-stage instruction counts for base and head on hello (1.514 M) and sqlite3.c (99.377 M): the engine's paths are unchanged.
+
+## After merging main (base `e1a78d29`, the new merge base)
+
+Arms, built the same way, three placements each:
+- `main` is `e1a78d29`;
+- `pr` is `ac4317cf`, the merge with main;
+- `pr2` is pr with the new engine fields at the end of `WfEngine`, an experiment that wasn't kept;
+- `noreplay` is pr without the `dep_track` test in `wf_hdr_replay_on`, and `nostart` is pr without the `-iquote` search start (isolation builds);
+- `pr3` is `e8cb2a94`, the PR's head: the replay switch moved to the cold `wf_hdr_rec_start_cold`.
+
+Scripts: `bench3.sh`, `bench4.sh`, `bench6.sh` (pair timings), and `pstat3.sh`..`pstat6.sh` (whole-process `perf stat -r 20` on the musl batch).
+
+**Musl batch, user cycles** (`pstat5`, p0):
+
+| arm | user cycles |
+|---|---|
+| main | 113.30 M |
+| pr | 114.03 M |
+| noreplay | 113.40 M |
+| nostart | 113.19 M |
+
+Every non-main arm runs about 250 K more user instructions than main (+0.08%). Removing either change brings pr's cycles back to main's level, and moving the fields to the struct's end (pr2) doesn't. So the 0.7% was code placement in the batch's hot code, not work. pr3 keeps the hot code as in `noreplay`.
+
+| Unit (no depfile) | main p0 / p1040 / p2112 | pr3 p0 / p1040 / p2112 | pr3 vs main (means) |
+|---|---|---|---|
+| hello | 0.305 / 0.304 / 0.302 | 0.300 / 0.298 / 0.304 | −1.0% |
+| sqlite3.c | 8.565 / 8.579 / 8.558 | 8.554 / 8.543 / 8.541 | −0.2% |
+| musl batch | 25.249 / 25.298 / 25.388 | 25.378 / 25.411 / 25.348 | +0.27% (main's spread 0.55%) |
+
+The musl batch's counters (`pstat6`):
+- user cycles: main 113.26 M / 112.74 M, pr3 113.44 M / 113.52 M, +0.4% against main's 0.46% spread;
+- user instructions: +0.08%;
+- branch misses: +1.5%.
+
+**Depfile cost** (`hello6`, `musl1336_dep6`):
+- hello `-MD`: 0.317 / 0.314 ms, about +4%.
+- musl batch `-MD` and `-MMD`: 62.5–62.8 ms against 25.2–25.4 ms, 2.46×. A unit that writes a depfile replays nothing.
