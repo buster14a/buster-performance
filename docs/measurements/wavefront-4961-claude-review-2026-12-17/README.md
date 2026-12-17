@@ -6,7 +6,7 @@ Small measurements behind the review comments posted on
 ## encode-density/: how much `.text` the wavefront's fixed-width encodings cost (#5239, #5240)
 
 **What:** objects compiled by `buster-wf-cc`, built in a cloud container from buster `main` at
-`972214c8` (Ubuntu clang 23.1.8, `cc -O2 -march=znver5` per `docs/commands/wavefront.md`). The
+`972214c8` (Ubuntu clang 23.1.8, with the `clang -O3 -march=znver5 ... -static ... tools/wavefront/wf_cc.c` command in buster's `docs/commands/wavefront.md`). The
 inputs are four C files from that same tree: `tests/ci/campaign.c`, `tests/arena/resources.c`,
 `tools/dco/dco.c` and `tools/ci/single_return.c`, each compiled with `buster-wf-cc -c FILE -o
 NAME.o -I src`. The output bytes depend only on the wavefront's source, not on the host compiler.
