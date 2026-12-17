@@ -364,6 +364,12 @@ An engine with 5 units of Lua or 167 of musl has 14.3 MB or 16.4 MB zeroed in 7 
 or 5.3 MB of them. With all 1,336 units the 262,316 kB mapping holds 14.3 MB as mapped and 13.8 MB touched, and the
 process 32.6 MB against 24.3 MB. `int x;` alone leaves 0.76 MB resident either way.
 
+The one-unit inputs the same way (`smaps1.txt`), for the price list of section 10: `sqlite3.c` has 12.3 MB zeroed in
+6 huge pages and touches 8.0 MB of them, no mapping under 47% (968 kB of 2,048); `raddbg_main.c` has 61.4 MB in 30
+and touches 47.6 MB, no mapping under 61%. Every one of those huge pages is past the 460 kB at which it pays for
+itself in one process. On the batches the pages under it are the one of the 262,316 kB mapping early in a batch (24
+to 480 kB) and the one of the 5,120 kB mapping (at most 60 kB): two huge pages, about 0.3 M cycles a batch.
+
 ## Files
 
 - `provenance.txt`: host, compiler, huge-page settings, binaries' SHA-256, hot symbols, corpus hashes, the segment
