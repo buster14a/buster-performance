@@ -7,8 +7,8 @@
 the DWARF units of `debug.c`, which the first piece deleted: 888 lines, among them `object_debug_valid` and
 `object_fill_debug` in `object_build`'s path and `executable_debug_valid` and `executable_debug_sections` in
 `executable_write`'s. Both option structs get smaller, so every function that reads them has other displacements, and
-`object_build` loses the blocks that tested for a descriptor (6,485 instructions to 4,182 in the measured builds'
-largest copies). Does a benchmark of either writer, of the assembler that calls the object writer, or of the linker
+`object_build` loses the blocks that tested for a descriptor (seven copies of 5,265 to 8,188 instructions in the
+base's units, four of 2,937 to 5,034 in the head's). Does a benchmark of either writer, of the assembler that calls the object writer, or of the linker
 get slower?
 
 **Answer.** No. The object writer's build is faster, as its code is shorter; the rest is within 1.3% of 1 either way.
