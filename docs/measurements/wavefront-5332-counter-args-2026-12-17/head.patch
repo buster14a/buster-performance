@@ -1,0 +1,326 @@
+From b61018e80ae2bb0482ffd687afa59023dd3bba46 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 18:47:08 +0000
+Subject: [PATCH] Wavefront: take each __COUNTER__ value once in macro
+ arguments (#5332)
+
+Part of #5332.
+
+TWO(__COUNTER__, MC), with MC expanding __COUNTER__, gave 1 2 where clang
+gives 0 1. wf_pp_phase2_slow_stop_cold tries the SoA executor first: it
+expanded the first argument's __COUNTER__, refused the nested one in the
+second, dropped its output and expanded the call again in the Prosser
+expander, so the first value was taken twice. A failed SoA attempt now gives
+back the counter values it took.
+
+The Prosser expander also prescanned a parameter's argument again at each
+use, so DUP(MC, 5) with #define DUP(a, b) a, a, b, b gave 0 1 where clang
+gives 0 0. WfPpExpFrame now records each prescanned argument's expansion and
+a later use copies it, since an argument is macro-replaced once (C17
+6.10.3.1).
+
+tests/wavefront/values/counter_args.c holds #5332's rows and nearby shapes
+(nested calls, #, ##, __VA_ARGS__, more than two arguments, a parameter used
+twice); check.sh compares it with clang and at tile targets 16 to 80.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLnwehYEakTBwFmedWdD
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/wavefront.md                 |  6 ++
+ src/buster/compiler/c_wavefront_pp.c       | 36 +++++++-
+ tests/wavefront/values/check.sh            | 10 +--
+ tests/wavefront/values/counter_args.c      | 95 ++++++++++++++++++++++
+ tests/wavefront/values/counter_args_main.c | 32 ++++++++
+ 5 files changed, 173 insertions(+), 6 deletions(-)
+ create mode 100644 tests/wavefront/values/counter_args.c
+ create mode 100644 tests/wavefront/values/counter_args_main.c
+
+diff --git a/docs/commands/wavefront.md b/docs/commands/wavefront.md
+index e37d7047..535fb29a 100644
+--- a/docs/commands/wavefront.md
++++ b/docs/commands/wavefront.md
+@@ -259,6 +259,12 @@ compiled them all.
+     Element types stay below 512 MiB (type sizes are #5311). The functions form addresses that the harness
+     prints as differences from an unmapped base; three loads and a store each use one page mapped where the
+     wide displacement lands. The `san` gate also compiles every value fixture under ASan+UBSan.
++  - `counter_args.c` ([#5332](https://github.com/buster14a/buster/issues/5332)): `__COUNTER__` in macro
++    arguments, directly and through macros, in nested calls, through `#`, `##` and `__VA_ARGS__`, with more than
++    two arguments and with a parameter used twice. Each expansion takes the next value once: a SoA attempt that
++    gives up returns the values it took before the call is expanded again (`wf_pp_phase2_slow_stop_cold`), and
++    the Prosser expander prescans an argument once however many times its parameter is used
++    (`WfPpExpFrame.pre_done`). Verified at every tile target from 16 to 80.
+ 
+   ```sh
+   tests/wavefront/values/check.sh build/buster-wf-cc
+diff --git a/src/buster/compiler/c_wavefront_pp.c b/src/buster/compiler/c_wavefront_pp.c
+index 256b24b3..b2d5c30f 100644
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -5581,6 +5581,13 @@ struct WfPpExpFrame
+     uint32_t arg_tok_base;
+     uint32_t arg_start[64];
+     uint32_t arg_len[64];
++    // Parameters whose argument this call has already prescanned, and where that expansion lies in scratch: a
++    // parameter used again copies it, since an argument is macro-replaced once (C17 6.10.3.1) and a second
++    // expansion would take new __COUNTER__ values (#5332).
++    uint64_t pre_done;
++    uint32_t pre_param;
++    uint32_t pre_start[64];
++    uint32_t pre_len[64];
+     bool is_prescan;
+ };
+ 
+@@ -5625,6 +5632,8 @@ static uint32_t wf_pp_expand_stream_cold(
+         frames[0].cur_body_i = 0u;
+         frames[0].arg_count = 0u;
+         frames[0].arg_tok_base = 0u;
++        frames[0].pre_done = 0u;
++        frames[0].pre_param = 0u;
+         frames[0].is_prescan = false;
+ 
+         uint32_t scr_used = 0u;
+@@ -5715,7 +5724,19 @@ static uint32_t wf_pp_expand_stream_cold(
+                         if (prescan)
+                         {
+                             // Normal parameter: C17 prescan argument tokens first!
+-                            if (al > 0u)
++                            const bool pre_cached = pi < 64u && ((fr->pre_done >> pi) & 1u) != 0u;
++                            if (pre_cached)
++                            {
++                                const uint32_t pl = fr->pre_len[pi];
++                                const uint32_t cp = (su + pl <= scr_cap) ? pl : (scr_cap - su);
++                                if (cp > 0u)
++                                {
++                                    memcpy(scratch + su, scratch + fr->pre_start[pi], (size_t)cp * sizeof(WfPpTok));
++                                    scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
++                                    su += cp;
++                                }
++                            }
++                            else if (al > 0u)
+                             {
+                                 bool has_mac = false;
+                                 for (uint32_t k = 0u; k < al; k += 1u)
+@@ -5756,7 +5777,10 @@ static uint32_t wf_pp_expand_stream_cold(
+                                         frames[fp].cur_body_i = 0u;
+                                         frames[fp].arg_count = 0u;
+                                         frames[fp].arg_tok_base = 0u;
++                                        frames[fp].pre_done = 0u;
++                                        frames[fp].pre_param = 0u;
+                                         frames[fp].is_prescan = true;
++                                        fr->pre_param = pi;
+                                         paused_for_prescan = true;
+                                         break;
+                                     }
+@@ -5977,6 +6001,11 @@ static uint32_t wf_pp_expand_stream_cold(
+                     scratch[fr->out_base].flags = (uint8_t)((scratch[fr->out_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
+                 }
+                 scr_used = fr->out_base + fr->out_cnt;
++                WfPpExpFrame* const parent = &frames[fp - 1u];
++                const uint32_t pp = parent->pre_param;
++                parent->pre_start[pp & 63u] = fr->out_base;
++                parent->pre_len[pp & 63u] = fr->out_cnt;
++                parent->pre_done |= pp < 64u ? UINT64_C(1) << pp : UINT64_C(0);
+                 fp -= 1u;
+                 continue;
+             }
+@@ -6296,6 +6325,7 @@ static uint32_t wf_pp_expand_stream_cold(
+                     wf_pp_hs_intersect_add_fast(eng, tok.hs_off, tok.hs_len, rparen_tok.hs_off, rparen_tok.hs_len, id, &nhs_off, &nhs_len);
+ 
+                     fr->arg_count = (uint16_t)total_args;
++                    fr->pre_done = 0u;
+                     fr->subst_base = scr_used;
+                     fr->macro_id = id;
+                     fr->hs_off = nhs_off;
+@@ -15891,7 +15921,11 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
+         ctx.saw_float = false;
+         ctx.kw_mac = kw_mac;
+         ctx.need_defer = false;
++        const uint32_t counter0 = eng->pp_counter;
+         const uint32_t next_i = wf_pp_exec_mac_soa(&ctx, mid, st->src_k, st->src_d, in_i, st->count);
++        // A failed attempt drops its output and the call is expanded again (#5332): give back the __COUNTER__ values
++        // it took, so that the retry numbers them from the same base.
++        eng->pp_counter = next_i != UINT32_MAX ? eng->pp_counter : counter0;
+         if (next_i != UINT32_MAX)
+         {
+             out_n = ctx.out_n;
+diff --git a/tests/wavefront/values/check.sh b/tests/wavefront/values/check.sh
+index 1a7d9cac..33026189 100755
+--- a/tests/wavefront/values/check.sh
++++ b/tests/wavefront/values/check.sh
+@@ -1,8 +1,8 @@
+ #!/usr/bin/env sh
+ # usage: tests/wavefront/values/check.sh BUSTER_WF_CC [CLANG]
+ # Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
+-# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c and
+-# unity.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
++# with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c, unity.c
++# and counter_args.c every tile target from 16 to 80 must give the default target's object. unity.c links only if the
+ # functions nothing names are left out, and its two `used` functions must be in the object.
+ set -eu
+ cc="$1"; clang="${2:-clang}"
+@@ -10,7 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
+ out=$(mktemp -d)
+ trap 'rm -rf "$out"' EXIT
+ bad=0
+-for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide; do
++for unit in literals cond holes tiles dense pp_tmpl two_phase unity wide counter_args; do
+     "$clang" -w -c "$here/$unit.c" -o "$out/$unit-clang.o"
+     "$clang" -w -c "$here/${unit}_main.c" -o "$out/$unit-main.o"
+     "$clang" "$out/$unit-main.o" "$out/$unit-clang.o" -o "$out/$unit-clang"
+@@ -32,11 +32,11 @@ fi
+ targets=0
+ t=16
+ while [ "$t" -le 80 ]; do
+-    for unit in tiles dense pp_tmpl two_phase unity; do
++    for unit in tiles dense pp_tmpl two_phase unity counter_args; do
+         "$cc" --tile-target "$t" -c -w "$here/$unit.c" -o "$out/$unit-$t.o"
+         if ! cmp -s "$out/$unit-$t.o" "$out/$unit-wf.o"; then echo "$unit.c: tile target $t gives another object"; targets=$((targets + 1)); fi
+     done
+     t=$((t + 1))
+ done
+-echo "value fixtures: $bad of 9 units differ from clang; $targets of 325 tile builds differ from the default"
++echo "value fixtures: $bad of 10 units differ from clang; $targets of 390 tile builds differ from the default"
+ [ "$bad" -eq 0 ] && [ "$targets" -eq 0 ]
+diff --git a/tests/wavefront/values/counter_args.c b/tests/wavefront/values/counter_args.c
+new file mode 100644
+index 00000000..36d41f24
+--- /dev/null
++++ b/tests/wavefront/values/counter_args.c
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// __COUNTER__ in macro arguments (#5332): each expansion takes the next value in source order, exactly once.
++// A direct __COUNTER__ argument before an argument whose macro expands __COUNTER__ took one value twice (a fast path
++// expanded the first argument, gave up on the second and expanded the call again), and a parameter used twice
++// expanded its argument once per use. Rows 0 to 5 are #5332's table; the rest are nearby shapes. The counter runs
++// on from row to row, so the first wrong row shows in the diff and moves every row after it.
++
++#define CA_ONE(a) a
++#define CA_ID(x) x
++#define CA_TWO(a, b) a, b
++#define CA_THREE(a, b, c) a, b, c
++#define CA_FOUR(a, b, c, d) a, b, c, d
++#define CA_MC __COUNTER__
++#define CA_MC2 CA_MC
++#define CA_MF() __COUNTER__
++#define CA_K 7
++#define CA_STR(a) #a
++#define CA_XSTR(a) CA_STR(a)
++#define CA_STRV(...) #__VA_ARGS__
++#define CA_XSTRV(...) CA_STRV(__VA_ARGS__)
++#define CA_CAT(a, b) a##b
++#define CA_XCAT(a, b) CA_CAT(a, b)
++#define CA_STRLEN(a, b) ((int)sizeof(#a) * 100 + (b))
++#define CA_PCAT(a, b) ((a) + CA_CAT(1, b))
++#define CA_VA(...) __VA_ARGS__
++#define CA_VA1(x, ...) x, __VA_ARGS__
++#define CA_GNU(x, ...) x, ##__VA_ARGS__
++#define CA_SWAP(a, b) b, a
++#define CA_DUP(a, b) a, a, b, b
++#define CA_NEST(a, b) CA_TWO(a, b)
++#define CA_NEST3(a, b, c) CA_THREE(CA_ID(a), b, CA_ONE(c))
++
++// #5332's table.
++int ca_r0[] = { CA_TWO(__COUNTER__, CA_MC) };
++int ca_r1[] = { CA_TWO(__COUNTER__, CA_MC + 0) };
++int ca_r2[] = { CA_THREE(__COUNTER__, 1, CA_MC) };
++int ca_r3[] = { CA_TWO(CA_MC, __COUNTER__) };
++int ca_r4[] = { CA_TWO(__COUNTER__, CA_K) };
++int ca_r5[] = { CA_TWO(CA_MC, CA_MC) };
++
++// Both kinds of expansion inside one argument, and through a chain or a function-like macro.
++int ca_r6[] = { CA_ONE(__COUNTER__ + CA_MC) };
++int ca_r7[] = { CA_TWO(__COUNTER__, CA_MC2) };
++int ca_r8[] = { CA_TWO(__COUNTER__, CA_MF()) };
++
++// Nested calls.
++int ca_r9[] = { CA_ID(CA_ID(__COUNTER__) + CA_MC) };
++int ca_r10[] = { CA_TWO(CA_ID(__COUNTER__), CA_MC) };
++int ca_r11[] = { CA_NEST(__COUNTER__, CA_MC) };
++int ca_r12[] = { CA_NEST3(__COUNTER__, CA_MC, CA_MC) };
++int ca_r13[] = { CA_TWO(CA_TWO(__COUNTER__, CA_MC), CA_MC) };
++
++// More than two arguments.
++int ca_r14[] = { CA_THREE(__COUNTER__, __COUNTER__, CA_MC) };
++int ca_r15[] = { CA_FOUR(__COUNTER__, CA_K, CA_MC, __COUNTER__) };
++int ca_r16[] = { CA_VA(__COUNTER__, CA_MC) };
++int ca_r17[] = { CA_VA1(__COUNTER__, CA_MC, CA_MC) };
++int ca_r18[] = { CA_GNU(__COUNTER__, CA_MC) };
++
++// #a and a##b uses of the argument: neither is macro-replaced, so neither takes a value.
++int ca_r19[] = { CA_STRLEN(__COUNTER__, CA_MC) };
++int ca_r20[] = { CA_PCAT(__COUNTER__, CA_MC) };
++int ca_r21[] = { CA_TWO(CA_XCAT(1, __COUNTER__), CA_MC) };
++int ca_r22[] = { CA_TWO((int)sizeof(CA_STR(__COUNTER__)), CA_MC) };
++
++// A parameter used twice, or not in its own place, gets its argument's one expansion.
++int ca_r23[] = { CA_SWAP(__COUNTER__, CA_MC) };
++int ca_r24[] = { CA_DUP(__COUNTER__, CA_MC) };
++int ca_r25[] = { CA_DUP(CA_MC, 5) };
++int ca_r26[] = { CA_DUP(CA_MF(), CA_MC2) };
++int ca_r27[] = { CA_DUP(CA_TWO(CA_MC, __COUNTER__), CA_MC) };
++int ca_r28[] = { CA_TWO(CA_DUP(CA_MC, CA_MC), CA_MC) };
++int ca_r29[] = { CA_DUP(CA_VA(CA_MC), CA_MC) };
++
++#define CA_ROW(r) { r, (int)(sizeof(r) / sizeof(r[0])) }
++
++const struct ca_row
++{
++    const int* v;
++    int n;
++} ca_rows[] = {
++    CA_ROW(ca_r0), CA_ROW(ca_r1), CA_ROW(ca_r2), CA_ROW(ca_r3), CA_ROW(ca_r4), CA_ROW(ca_r5),
++    CA_ROW(ca_r6), CA_ROW(ca_r7), CA_ROW(ca_r8), CA_ROW(ca_r9), CA_ROW(ca_r10), CA_ROW(ca_r11),
++    CA_ROW(ca_r12), CA_ROW(ca_r13), CA_ROW(ca_r14), CA_ROW(ca_r15), CA_ROW(ca_r16), CA_ROW(ca_r17),
++    CA_ROW(ca_r18), CA_ROW(ca_r19), CA_ROW(ca_r20), CA_ROW(ca_r21), CA_ROW(ca_r22), CA_ROW(ca_r23),
++    CA_ROW(ca_r24), CA_ROW(ca_r25), CA_ROW(ca_r26), CA_ROW(ca_r27), CA_ROW(ca_r28), CA_ROW(ca_r29),
++};
++const int ca_row_count = (int)(sizeof(ca_rows) / sizeof(ca_rows[0]));
++
++// The spelling of an argument that expands to __COUNTER__, through #, and of a value taken after it.
++const char ca_s0[] = CA_XSTR(__COUNTER__);
++const char ca_s1[] = CA_XSTRV(CA_TWO(__COUNTER__, CA_MC));
++const char ca_s2[] = CA_XSTRV(CA_DUP(CA_MC, 3));
++const int ca_after = __COUNTER__;
+diff --git a/tests/wavefront/values/counter_args_main.c b/tests/wavefront/values/counter_args_main.c
+new file mode 100644
+index 00000000..030e5152
+--- /dev/null
++++ b/tests/wavefront/values/counter_args_main.c
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++
++#include <stdio.h>
++
++struct ca_row
++{
++    const int* v;
++    int n;
++};
++
++extern const struct ca_row ca_rows[];
++extern const int ca_row_count;
++extern const char ca_s0[];
++extern const char ca_s1[];
++extern const char ca_s2[];
++extern const int ca_after;
++
++int main(void)
++{
++    for (int r = 0; r < ca_row_count; r += 1)
++    {
++        printf("row %d:", r);
++        for (int i = 0; i < ca_rows[r].n; i += 1)
++        {
++            printf(" %d", ca_rows[r].v[i]);
++        }
++        printf("\n");
++    }
++    printf("[%s] [%s] [%s] %d\n", ca_s0, ca_s1, ca_s2, ca_after);
++    return 0;
++}
+-- 
+2.43.0
+
