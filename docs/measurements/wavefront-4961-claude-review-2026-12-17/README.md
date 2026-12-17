@@ -156,3 +156,22 @@ set offset equals an earlier lane's. `sqlite.txt` has the counts on sqlite3.c, t
 misses, a quarter of the 7,558 misses. Only 16 lanes share a set with an earlier lane without
 sharing its key, so the set offsets the hash loop already stores flag repeats almost exactly.
 The probe loop is 25 instructions a lane, the key-load, hash and prefetch block 70 for four lanes.
+
+## inl-store/: how much of a unity unit's kept-body store is padding (#5223)
+
+**What:** `census.patch` counts `wf_inl_store_body`'s bodies and tokens and the store's high-water mark;
+it needs `../t1m-repeats/census.patch` applied too. `unity-sqlite.txt` runs it on `u.c`, which includes
+two one-function `.c` files and the SQLite amalgamation, enough for `wf_unit_is_unity` to turn on
+`lazy_static_fns`, and on `sqlite3.c` alone.
+
+**Results:** as a unity unit, 2,289 bodies of 522,076 tokens fill 743,875 slots: each body starts at a
+64-token boundary and is followed by 64 zero kinds, 97 slots a body, 42.5% on top of the tokens. Alone,
+`sqlite3.c` keeps 12 bodies of 1,508 tokens with no padding.
+
+## pp-windows/: macro stops and the cost of a preprocessor window (#5222)
+
+**What:** `sqlite.txt` has the stock driver's census of macro stops by plan on sqlite3.c and the
+production window head of `wf_pp_expand_raw_to_tile`.
+
+**Results:** 28,613 stops, 868 of them empty object-like macros. A window costs 27 instructions before
+its first macro test, among them five 64-byte loads and five 64-byte stores.
