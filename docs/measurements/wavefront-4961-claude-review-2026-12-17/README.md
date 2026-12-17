@@ -32,10 +32,19 @@ more than 4 KiB below rbp. The last block buckets every rbp displacement.
 | resources.o | 53,436 | 336,298 | 6.29 | 6.3% | 8.0% | 3,660 (1.1%) | 392 |
 | dco.o | 11,606 | 63,664 | 5.49 | 14.6% | 18.7% | 1,459 (2.3%) | 229 |
 | single_return.o | 2,120 | 11,362 | 5.36 | 16.7% | 21.7% | 338 (3.0%) | 17 |
+| sqlite3.o | 285,640 | 1,581,343 | 5.54 | 23.4% | 27.6% | 39,839 (2.5%) | 4,199 |
 
-Only 8-22% of rbp-relative operands fit disp8. In resources.o 72% lie more than 4 KiB below rbp
-(campaign.o 36%), because scalars declared after large local arrays are placed below them
-(`dco_compose`: six `char x[BUSTER_DCO_PATH_BYTES]`). Operands based on rsp or r12, which
+Only 8-22% of rbp-relative operands fit disp8 in the four repo objects. In resources.o 72% lie more than 4 KiB below
+rbp (campaign.o 36%).
+
+**Correction (added later the same day).** The four repo objects are not representative. Most of their far operands
+are the unrolled zeroing of large local arrays (`../zero-fill/`, `../frame/bounds.txt`): one 7-byte store per 8 bytes
+of a `= { 0 }` array, 84% of resources.o's rbp operands and 65.5% of its `.text`. The earlier explanation, scalars
+declared after large local arrays, holds for single cases (`../frame/f.c`) but not for the bulk. `sqlite3.o`
+(`density-sqlite3.txt`, SQLite 3.54.1 with default options, the same object as `../relocations/` and `../flush/`)
+has no such runs. There 67% of the 79,191 rbp operands fit disp8 and 2% lie below −4096. #5239's narrowings save
+23.4% of its `.text`, or 27.6% with the rel8 branches that already fit, not the 6-17% the repo objects gave.
+`buckets.py` buckets the rbp displacements. Operands based on rsp or r12, which
 force `wf_encode_flush_sib_cold`, are rare in these objects: 21, 9, 2 and 0 instructions.
 
 ## relocations/: which `.rela.text` entries an assembler would not have written (#5253)
@@ -436,7 +445,7 @@ By GPT-6's [stored-token counts](../wavefront-5299-review-2026-12-17/README.md#d
 stores 1,716,461 body tokens, so its body copies move 8.58 MB. At 2.6 bytes a cycle that would be the whole 3.29 M,
 so they are the likely bulk of raddbg's `memmove`. Only an LBR call graph on the 9700X can confirm that.
 
-## frame/: a scalar or temporary allocated after a large local lands below it (#5239)
+## frame/: a scalar or temporary allocated after a large local lands below it (#5239, #5314)
 
 **What:** `f.c` has two functions that differ only in whether `char buf[4096]` is declared before or after two
 `int`s. `f.dis` is the stock static driver's object (`main` `972214c8`, `buster-wf-cc -std=c17 -c`), disassembled with
@@ -449,5 +458,36 @@ the raw bytes.
 - Every one of these operands is encoded with a 32-bit displacement.
 
 The frame is laid out in allocation order, so everything allocated after a large local is beyond disp8's 128 bytes.
-`../encode-density/density.txt` has the effect on whole objects. Of the rbp operands, 72% lie below −4096 in
-`resources.o` and 36% in `campaign.o`, and only 8% and 22% fit disp8.
+
+**What that is worth in whole objects** (`bounds.txt`, made by the scripts next to it from the objects of
+`../encode-density/`):
+- `reorder.py` bounds any layout that keeps the callee-save area and gives the 88 bytes down to rbp−128 to each
+  function's 11 most-accessed rbp offsets. It overstates what a real layout reaches, because an aggregate's fields
+  count as separate slots. sqlite3.o goes from 67% of rbp operands in disp8 to 75%: 20.9 KB, 1.3% of `.text`.
+  resources.o goes from 8% to 12% and campaign.o from 22% to 36%: 1.3% and 3.2% of their `.text`.
+- `zerofill.py` finds why the repo objects' frames look so bad. Runs of 8 or more same-register stores 8 bytes apart
+  are the unrolled zeroing of large `= { 0 }` locals (`c_wavefront_lower.c:12229-12235`, and 6474-6479 for compound
+  literals). They are 84% of resources.o's rbp operands and 65.5% of its `.text` (43 runs, the largest 8,192 stores
+  for `memory_log_has`'s `char buffer[65536] = { 0 }`), and 40% and 21.0% in campaign.o, but 24 stores in sqlite3.o.
+  `reorder2.py` recomputes the bound without those stores: resources.o 50% to 77%, campaign.o 35% to 59%, still 1.4%
+  and 3.3% of their `.text`.
+- `reuse.py` models statement-scoped reuse of temporary slots (accessed at most twice, never by `lea`, within W
+  instructions; released LIFO). In sqlite3.o, 9,497 of 16,018 slots below the saves are such temporaries, and reuse
+  shrinks the summed frame depth from 228 KB to 179 KB. But only 3% more operands then fit disp8 (8.6 KB, 0.5%).
+- `slots.py` shows the access pattern. In sqlite3.o, 12,882 of 28,210 (function, offset) slots are accessed once and
+  9,300 exactly twice (`yy_reduce`: 606 of 649). `memory_log_has` has 8,200 distinct offsets for 8,206 operands.
+
+So frame layout is worth about 1-3% of `.text`, and the far operands of the repo objects come from zeroing, not
+layout (#5314 was closed on this). `resources.o` here was recompiled with a different source path on the command
+line, so its SHA-256 differs from `density.txt`'s; its `.text` is byte-identical.
+
+## zero-fill/: what zeroing a large local array costs in code (#5275, #5315)
+
+**What:** `run.sh` compiles `void f(void) { char b[N] = { 0 }; use(b); }` with the stock static driver (`main`
+`972214c8`, sha256 in `zero-fill.txt`) and with `clang -O0`, for N from 64 bytes to 64 MiB, and prints each `.text`
+size.
+
+**Results** (`zero-fill.txt`): `buster-wf-cc` emits one 7-byte `mov %rax, disp32(%rbp)` per 8 bytes of the array, 43
+bytes plus 7N/8: 3,627 bytes for 4 KiB, 917,547 for 1 MiB, 14.7 MB for 16 MiB. At 64 MiB the compile fails with
+`text section overflow`. `clang -O0` calls `memset` at every size, in 51 bytes of `.text`. In whole objects
+(`../frame/bounds.txt`), such runs are 65.5% of resources.o's `.text` and 21.0% of campaign.o's.
