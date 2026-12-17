@@ -232,3 +232,21 @@ callee-saved registers its prologue pushes and looks for each one in the body, l
 - The address-taken scan runs in 908 functions, whose bodies hold 394,638 tokens. It visits only their `&` bits. A
   function with more than 64 distinct address-taken names would put every local in a frame slot; none of the five
   inputs has one.
+
+## macro-spans/: how long the macro environment stays fixed (#5231)
+
+**What:** `spans.py` reads `clang -E -dD` output, which keeps every `#define` and `#undef` in the order the preprocessor
+met them, and counts the expanded tokens between consecutive changes. Its tokenizer is approximate (identifiers, numbers,
+literals, punctuators). `versions.py` counts the macro names that change more than once. `spans.txt` has both for the
+SQLite 3.54.1 amalgamation and for buster's `tests/ci/campaign.c` and `tests/arena/resources.c` (`-I src`).
+
+**Results:**
+
+| input | expanded tokens | `#define`/`#undef` | longest span | tokens in spans of ≥ 8,192 | ≥ 16,384 | names changed more than once |
+|---|---:|---:|---:|---:|---:|---:|
+| sqlite3.c | 709,087 | 5,759 | 45,027 | 47.2% (21 spans) | 22.2% | 140 of 5,362 (2.6%) |
+| campaign.c | 59,225 | 2,608 | 11,819 | 52.4% (3) | 0 | 117 of 2,354 (5.0%) |
+| resources.c | 368,048 | 10,501 | 18,538 | 19.0% (6) | 5.0% | 175 of 9,784 (1.8%) |
+
+No span reaches a 49,152-token tile: every tile of these inputs contains a change to the macro environment. Few names
+ever change twice, so most names have a single definition.
