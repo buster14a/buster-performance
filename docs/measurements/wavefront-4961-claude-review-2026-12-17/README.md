@@ -542,3 +542,15 @@ compiles the `#else` branch, and the probe passes. `__has_include` answers 0 cor
 wavefront exits 0 with the `#else` object, and the next `ninja` says `no work to do`; with clang the first build
 fails and the second compiles the right branch. The census finds no failed include in any of those inputs, so making
 the failure fatal changes nothing for them.
+
+## counter/: `__COUNTER__` read by `#if` next to text that also expands it (#5317)
+
+**What:** `run.sh` compiles six small files with `buster-wf-cc` (`main` at `972214c8`) at its default tile target
+and at `--tile-target` 16 to 80, and with clang 23.1.8, and prints each object's symbols and their 32-bit values
+(`symvals.py`, output in `results.txt`). `ctr.c` is GPT-6's case from #5265.
+
+**Results:** every compile exits 0. When a `#if` reads `__COUNTER__` in the same tile as earlier text that expands
+it, the directive takes its value first. `ctr.c`, `seq.c` and `viamacro.c` drop the guarded definition and shift
+the text's values by one at every target. `far.c` puts 300 declarations between the text and the directive: the
+default target gives the wrong object, and every target from 16 to 80 gives clang's. Counter uses only in text
+(`uniq.c`, unique names through `##`; `ids.c`, sequential ids) match clang at every target.
