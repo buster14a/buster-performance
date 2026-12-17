@@ -121,3 +121,25 @@ All other stages match in instructions and agree within 0.2 M cycles. The all-st
 entirely FUNC_BODY, which the change doesn't touch and whose instructions are identical: code placement in this
 single unpadded binary. The three-placement wall-clock pair above doesn't show it. The change's own cost is LEX's:
 +0.034 M instructions and +0.01 M cycles on sqlite, +0.246 M and +0.18 M on raddbg (0.12% of its cycles).
+
+## Merge gate against main `a006e5cd` (`pair3/`)
+
+Main changed the wavefront engine again: its layout pass (#5353) and #5310's hot loop. The branch was squashed onto
+`a006e5cd` as `130c267f` (same lexer and guard code), and the gate was rerun against that exact merge base
+(`pair3/rebased-all3.sh`). All 9 gates pass for head and base; 2,074 of 2,077 objects are identical (the same three
+differ as above).
+
+| Input | base p0 / p1040 / p2112 | head p0 / p1040 / p2112 | head / base |
+| --- | --- | --- | --- |
+| `sqlite3.c` | 8.544 / 8.522 / 8.538 | 8.532 / 8.538 / 8.523 | 0.9996 |
+| `raddbg_main.c` | 38.528 / 38.463 / 38.514 | 38.481 / 38.557 / 38.492 | 1.0002 |
+| Lua, 33 units | 7.846 / 7.821 / 7.841 | 7.838 / 7.853 / 7.803 | 0.9994 |
+| musl, 1,336 units | 25.351 / 25.159 / 25.207 | 25.238 / 25.265 / 25.249 | 1.0005 |
+
+`--perf-stages` means of 3 rounds (`pair3/logs_perf-stages-all.txt`), in millions: sqlite LEX 19.251 / 9.794 (instructions /
+cycles) to 19.286 / 9.795, FUNC_BODY 20.743 to 20.667 cycles, all stages 43.353 to 43.214 cycles; raddbg LEX 66.989 /
+26.010 to 67.235 / 25.915, FUNC_BODY 58.281 to 58.189, all stages 152.858 to 152.177. Both objects are identical. The
+FUNC_BODY placement difference seen in `pair2` doesn't recur. musl `perf stat`: instructions +0.06%, warm cycles
+(median of the four lowest of five) 113.43 M to 113.16 M, 1,336 objects identical. Main then took #5315 (lowering
+zero-fill) and #5358 (deleting `wf_kernels.c`); #5346's head `8596798f` on main `7281294e` changes no lexer or guard
+code from `130c267f`, only the fixture lists, the san list and the guide.
