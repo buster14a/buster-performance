@@ -146,27 +146,36 @@ With the kept and lowered tokens of the
 never lowered are 321,689 in `raddbg_main.c` (8.7% of its expanded tokens), 265,738 in `radbin_main.c` (27.9%) and
 266,575 in `lnk.c` (23.7%).
 
-## 7. `wf_bench --pair` with two arms reads one round
+## 7. `wf_bench --pair` with two arms reads one round, and not the state a build is in
 
-`pair-recount/recount.txt` recomputes the 21 cells of
+`pair-recount/` recomputes the 21 cells of
 [#5212's record](../wavefront-4961-zen5-throughput-2026-12-16/README.md) from its own samples
-(`pair-recount/pairclass.py`). A fresh process is 1.5% to 7% faster after a run of its own binary than after the
-other arm's (`radbin_main.c`: the candidate reads 9.67 ms after itself and 9.96 after the base). With two arms
-the round types alternate, so the per-round ratios fall in two groups (`radbin_main.c` at `p0`: 0.897 and 0.971),
-and the median of seven is the lowest of the four rounds in which the base ran first: in these receipts round 0,
-the only round in which each arm follows the other.
+(`pairclass.py`, `recount.txt`, `by_predecessor.txt`).
 
-| corpus | reported (p0, p1040, p2096) | both round types, geometric mean |
-| --- | --- | --- |
-| `sqlite3.c` | 0.980, 0.977, 0.971 | 0.990, 0.984, 0.984 |
-| `shell.c` | 0.939, 0.941, 0.930 | 0.950, 0.948, 0.941 |
-| `raddbg_main.c` | 0.981, 0.972, 0.978 | 0.987, 0.977, 0.980 |
-| `radbin_main.c` | 0.923, 0.911, 0.912 | 0.934, 0.928, 0.929 |
-| `lnk.c` | 0.925, 0.915, 0.923 | 0.945, 0.936, 0.939 |
-| Lua batch | 0.900, 0.887, 0.890 | 0.895, 0.887, 0.886 |
-| musl batch | 0.897, 0.893, 0.889 | 0.908, 0.906, 0.900 |
+- **A sample depends on what ran before it.** A fresh process is faster after a run of its own binary than after the
+  other arm's: the base by 1.0% to 5.5%, the candidate by 0.2% to 3.1%, and the two differ most where the builds'
+  memory differs most (`radbin_main.c`: base 5.3% to 5.5%, candidate 2.5% to 3.1%; musl: 3.0% and 0.3%).
+- **With two arms the round types alternate**, so the per-round ratios fall in two groups (`radbin_main.c` at `p0`:
+  0.897 and 0.971), and the median of seven is the lowest of the four rounds in which the base ran first: in these
+  receipts round 0, the only round in which each arm follows the other.
+- **Round 0 is still starting up.** Its base sample, the first timed run, reads 0.1% to 2.5% above the base's later
+  samples after the other arm in 20 of 21 cells; the candidate's round-0 sample is within 0.5% of its own in 18.
 
-#5212 wins in every cell either way; five corpora read about one point smaller.
+Ratios of medians, candidate over base, at `p0`, `p1040`, `p2096`:
+
+| corpus | reported | each arm after itself | each arm after the other |
+| --- | --- | --- | --- |
+| `sqlite3.c` | 0.980, 0.977, 0.971 | 0.992, 0.983, 0.986 | 0.987, 0.985, 0.983 |
+| `shell.c` | 0.939, 0.941, 0.929 | 0.950, 0.946, 0.941 | 0.951, 0.950, 0.944 |
+| `raddbg_main.c` | 0.981, 0.972, 0.978 | 0.989, 0.982, 0.984 | 0.982, 0.973, 0.976 |
+| `radbin_main.c` | 0.923, 0.911, 0.912 | 0.945, 0.942, 0.941 | 0.924, 0.916, 0.917 |
+| `lnk.c` | 0.925, 0.914, 0.923 | 0.954, 0.948, 0.950 | 0.935, 0.923, 0.927 |
+| Lua batch | 0.900, 0.887, 0.889 | 0.892, 0.884, 0.884 | 0.897, 0.889, 0.888 |
+| musl batch | 0.897, 0.892, 0.889 | 0.921, 0.917, 0.912 | 0.895, 0.894, 0.888 |
+
+A build starts the same compiler again and again, which is the middle column. There #5212 wins in every cell, by
+1.3% on `sqlite3.c` (2.4% reported), 5.7% on `radbin_main.c` (8.5%), 4.9% on `lnk.c` (7.9%) and 8.3% on musl
+(10.7%); Lua's 11.3% is above its reported 10.8%.
 
 ## 8. Two scanners for skipped `#if` groups, kernels alone (`skip/`)
 
