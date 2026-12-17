@@ -143,3 +143,16 @@ build whose rule passes `-MD -MF $out.d` with `deps = gcc`.
 `-S` writes an ELF object as `t.s`, and `-MD -MF` writes no depfile. `-funsigned-char
 -fshort-enums` leaves the object byte-identical, where clang's differs. After editing the header,
 Ninja reports `no work to do` and `#deps 0`.
+
+## t1m-repeats/: how many lanes of a T1M interning group repeat an earlier lane's key, and whether they hit (#5220)
+
+**What:** `census.patch` (against buster main `972214c8`) counts, after the probe loop of each
+group of at most 24 identifiers of 9 to 24 bytes in `wf_intern_batch_t1_2w`, the lanes whose
+padded key equals an earlier lane's, split by the fast loop's hit or miss, and the lanes whose
+set offset equals an earlier lane's. `sqlite.txt` has the counts on sqlite3.c, the object's hash
+(identical to the unpatched driver's), and the production build's probe loop.
+
+**Results:** of 55,171 lanes, 18,968 repeat an earlier lane's key (34.4%): 17,119 hits and 1,849
+misses, a quarter of the 7,558 misses. Only 16 lanes share a set with an earlier lane without
+sharing its key, so the set offsets the hash loop already stores flag repeats almost exactly.
+The probe loop is 25 instructions a lane, the key-load, hash and prefetch block 70 for four lanes.
