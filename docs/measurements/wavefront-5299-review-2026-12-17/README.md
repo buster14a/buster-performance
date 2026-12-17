@@ -139,6 +139,48 @@ git -C "$PERFORMANCE" show c90f1c76d3402779e7dcd5e213b8c92174610ed9:docs/measure
 bash spare.sh >spare.txt 2>&1
 ```
 
+## Direct pointee address test
+
+For [#5278](https://github.com/buster14a/buster/issues/5278#issuecomment-7808484920) I applied the reviewer's [direct pointee patch](https://github.com/buster14a/buster-performance/blob/4ad1330d03c807ed1d3f23b51606a4ccecd0a9e4/docs/measurements/wavefront-4961-claude-review-2026-12-17/pointee/pointee.patch) to the above instrumented build. It skips marking a bare name followed by an arrow or subscript in the address scan. It leaves the parenthesized and binary-and cases alone. This is the one **code-changing** diagnostic comparison in this record. [Before](spare.txt) and [after](pointee.txt) are separate invocations with the same clock wrapper. There is no timing claim or production change.
+
+| Input | Address-marked scalar locals | Parameters in registers | Locals in registers | Combined | Unassigned slots | End cap for nested locals |
+|---|---:|---:|---:|---:|---:|---:|
+| sqlite3 | 1,054 → 618 | 5,609 → 5,905 | 2,184 → 2,171 | 7,793 → 8,076 | 3,973 → 3,690 | 559 → 489 |
+| shell | 264 → 226 | 1,136 → 1,168 | 592 → 589 | 1,728 → 1,757 | 811 → 782 | 116 → 109 |
+| lua33 | 359 → 316 | 2,192 → 2,243 | 884 → 895 | 3,076 → 3,138 | 2,056 → 1,994 | 299 → 290 |
+| musl1336 | 276 → 229 | 5,022 → 5,072 | 2,102 → 2,112 | 7,124 → 7,184 | 5,065 → 5,005 | 101 → 97 |
+| raddbg | 4,673 → 3,322 | 3,646 → 3,754 | 2,046 → 2,092 | 5,692 → 5,846 | 6,063 → 5,909 | 1,456 → 1,417 |
+| radbin | 2,626 → 1,740 | 1,180 → 1,211 | 499 → 509 | 1,679 → 1,720 | 1,416 → 1,375 | 291 → 275 |
+| lnk | 2,179 → 1,062 | 3,235 → 3,377 | 1,258 → 1,304 | 4,493 → 4,681 | 3,560 → 3,372 | 597 → 574 |
+
+The parameter column sums the fast and slow parameter register counters. Each combined increase matches the decrease in unassigned slots. Some of the change can come from the address scan overflowing less often. The over-64-name counts fell from 4 to 3 on raddbg, 3 to 2 on radbin and 2 to 1 on lnk. On raddbg 1,351 fewer scalar locals have address marks and 46 more locals get registers. Parameters gain 108. A smaller address set is a poor proxy for a faster binary.
+
+As expected, all five single objects, 13 of 33 Lua objects and 55 of 1,336 musl objects changed. This experiment measured placement only. The changed objects still need semantic, ABI and runtime testing. After spare.sh, reproduce with the same buster-performance checkout.
+
+```bash
+git -C "$PERFORMANCE" show 4ad1330d03c807ed1d3f23b51606a4ccecd0a9e4:docs/measurements/wavefront-4961-claude-review-2026-12-17/pointee/pointee.patch >original-pointee.patch
+bash pointee.sh >pointee.txt 2>&1
+```
+
+## Wide constants and subscript displacements
+
+The [source and commands](widths.sh) compare the stock compiler and CI clang at `-std=c17 -O0`. The [disassembly](widths.txt) confirms two separate constant cases in [#5309](https://github.com/buster14a/buster/issues/5309). The stock `296L % 7L` path materializes both operands with movabs before idiv. The size ratio uses immediate moves followed by div. Clang emits 2 and 74 respectively.
+
+There is also a correctness failure in the existing literal-index path. For a pointer to a sufficiently large array of four-byte ints, these are **byte offsets** seen in the objects.
+
+| Index | Stock | Clang |
+|---:|---:|---:|
+| 536,870,911 | +2,147,483,644 | +2,147,483,644 |
+| 536,870,912 | −2,147,483,648 | +2,147,483,648 |
+| 1,073,741,824 | 0 | +4,294,967,296 |
+
+The [runtime control](run-delta.sh) links each object against the same clang-compiled harness. It reserves a 2 GiB virtual range without access or page reservation and passes its base to `return &p[536870912] - p;`. The one-past pointer is never dereferenced. The [observed element differences](delta.txt) are −536,870,912 for stock and +536,870,912 for clang. Exit 1 from the stock test is the reproduced failure. Only the subtraction function was executed. The larger offsets were checked by disassembly alone.
+
+```bash
+bash widths.sh >widths.txt 2>&1
+bash run-delta.sh >delta.txt 2>&1
+```
+
 ## Object checks and reproductions
 
 [Checks and readelf counts](checked.txt) · [Fixtures and commands](check.sh) · [Time repeat](time-check.txt)
