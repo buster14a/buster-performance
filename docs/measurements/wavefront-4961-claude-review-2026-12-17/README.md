@@ -196,3 +196,37 @@ member once, and brackets each with two `rt_sigprocmask` calls.
 **Results:** section GC removes 8 of 2,630 functions (399 of 907,120 bytes). The extension loader's table of
 API pointers keeps the rest live. Without the loader it removes 185 of 2,617 functions (35,202 of 904,617 bytes,
 3.9%).
+
+## placement/: where the lowerer puts locals and parameters, and which saved registers no one uses (#5230, #5300)
+
+**What:** `census.patch` (against buster main `972214c8`) counts, at each of the lowerer's three placement sites (the warm
+local path, the cold local path and both parameter paths), whether a local or parameter gets a callee-saved register,
+and if not, every condition that failed: declared in a nested block, declared inside parentheses (a `for`), no register
+left, a pointer with only `r12` left (which pointers may not take), or address taken. At each function's end it counts
+the registers the prologue saved against the registers it gave out. `summarize.py` totals the counts. `census.txt` has
+them for SQLite 3.54.1's amalgamation (default options) and four of buster's own files (`tests/ci/campaign.c`,
+`tests/arena/resources.c`, `tools/dco/dco.c`, `tools/ci/single_return.c`), whose objects are byte-identical to the
+unpatched driver's. `unused_push.py` checks the last count on the objects themselves: for each function it lists the
+callee-saved registers its prologue pushes and looks for each one in the body, leaving out the reloads before `leave`.
+
+**Results:**
+
+| input | scalar locals in registers | frame: address taken | frame: nested or `for` (register free) | frame: none left | parameters in registers | saved registers never used |
+|---|---:|---:|---:|---:|---:|---:|
+| sqlite3.c | 2,206 of 8,438 (26.1%) | 1,076 | 3,234 (903) | 1,490 | 5,689 of 6,250 (91.0%) | 4,052 of 11,947 (33.9%) |
+| campaign.c | 185 of 699 (26.5%) | 48 | 412 (287) | 50 | 271 of 312 | 243 of 699 (34.8%) |
+| resources.c | 206 of 622 (33.1%) | 53 | 279 (126) | 77 | 304 of 320 | 344 of 854 (40.3%) |
+| dco.c | 92 of 291 (31.6%) | 13 | 140 (74) | 44 | 115 of 131 | 103 of 310 (33.2%) |
+| single_return.c | 15 of 46 (32.6%) | 1 | 20 (6) | 9 | 38 of 43 | 19 of 72 (26.4%) |
+
+- Registers go first to parameters, then to locals in declaration order, so most of them hold parameters. "Register
+  free" counts the nested or `for` locals that found a register unused when they were declared; it is an upper bound,
+  since giving them one would leave fewer for later locals.
+- Only 9 of sqlite3.c's locals are declared inside parentheses; buster's files declare 117 (campaign.c), 64, 36 and 2.
+- A function whose body is longer than 32 tokens always saves five registers (four for shorter bodies), whatever it uses.
+  In 1,801 of sqlite3.c's 2,636 functions some of them are never given out: 4,052 dead pushes and as many dead reloads,
+  24,268 bytes, 1.5% of `.text` (1,581,343 bytes; 8,104 of its 285,640 instructions). The objects agree:
+  `unused_push.py` finds 4,053 saved registers the body never names. When the epilogue is lowered, the prologue's
+  micro-ops are still in the buffer in 2,629 of the 2,636 functions (126 of 181 in resources.c), so they could still be
+  rewritten.
+- The address-taken scan runs in 908 functions, whose bodies hold 394,638 tokens. It visits only their `&` bits.

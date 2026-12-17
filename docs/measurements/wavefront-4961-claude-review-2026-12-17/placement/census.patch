@@ -1,0 +1,150 @@
+--- /home/user/buster/src/buster/compiler/c_wavefront_lower.c	2026-12-17 11:22:51.900126614 +0000
++++ src/buster/compiler/c_wavefront_lower.c	2026-12-17 13:31:27.645804300 +0000
+@@ -38,6 +38,55 @@
+ };
+ #endif
+ 
++// Placement census (not for main): why each local or parameter got a frame slot.
++// Bits: 1 nested block, 2 inside parentheses, 4 no register left, 8 pointer and only r12 left, 16 address taken.
++static uint64_t wf_loc_cold[32];
++static uint64_t wf_loc_cold_agg;
++static uint64_t wf_loc_warm[32];
++static uint64_t wf_loc_warm_agg;
++static uint64_t wf_par_fast[32];
++static uint64_t wf_par_slow_reg;
++static uint64_t wf_par_slow_stack;
++static uint64_t wf_fn_used[6][6];
++static uint64_t wf_scan_fns;
++static uint64_t wf_scan_toks;
++static uint64_t wf_fn_prolog_in_buffer;
++static uint64_t wf_fn_prolog_flushed;
++static void wf_loc_dump(void)
++{
++    fprintf(stderr, "loccensus addr_scan functions %llu tokens %llu\n", (unsigned long long)wf_scan_fns, (unsigned long long)wf_scan_toks);
++    fprintf(stderr, "loccensus prologue_at_epilogue in_buffer %llu flushed %llu\n", (unsigned long long)wf_fn_prolog_in_buffer, (unsigned long long)wf_fn_prolog_flushed);
++    static const char* const names[5] = { "nested", "paren", "full", "ptr", "addr" };
++    for (uint32_t k = 0u; k < 3u; k += 1u)
++    {
++        const uint64_t* const h = k == 0u ? wf_loc_cold : (k == 1u ? wf_loc_warm : wf_par_fast);
++        const char* const what = k == 0u ? "local_cold" : (k == 1u ? "local_warm" : "param_fast");
++        for (uint32_t m = 0u; m < 32u; m += 1u)
++        {
++            if (h[m] == 0u) continue;
++            fprintf(stderr, "loccensus %s", what);
++            if (m == 0u) fprintf(stderr, " reg");
++            for (uint32_t b = 0u; b < 5u; b += 1u)
++            {
++                if (((m >> b) & 1u) != 0u) fprintf(stderr, " %s", names[b]);
++            }
++            fprintf(stderr, " %llu\n", (unsigned long long)h[m]);
++        }
++    }
++    fprintf(stderr, "loccensus local_cold aggregate %llu\n", (unsigned long long)wf_loc_cold_agg);
++    fprintf(stderr, "loccensus local_warm aggregate %llu\n", (unsigned long long)wf_loc_warm_agg);
++    fprintf(stderr, "loccensus param_slow reg %llu stack %llu\n", (unsigned long long)wf_par_slow_reg, (unsigned long long)wf_par_slow_stack);
++    for (uint32_t u = 0u; u < 6u; u += 1u)
++    {
++        for (uint32_t n = 0u; n < 6u; n += 1u)
++        {
++            if (wf_fn_used[u][n] != 0u) fprintf(stderr, "loccensus fn saved %u assigned %u count %llu\n", u, n, (unsigned long long)wf_fn_used[u][n]);
++        }
++    }
++}
++#undef _exit
++#define _exit(code) (wf_loc_dump(), _exit(code))
++
+ // Disjoint expression temp pool bitmask (R8,R9,R10,RDI,RSI,RAX,RDX = 0x07C5; never R11/RCX/callee-saved).
+ #define BUSTER_WF_TREE_REG_MASK 0x07C5u
+ 
+@@ -12204,6 +12253,17 @@
+                 const bool promote_reg = !is_arr && !is_st && !is_i128 && !is_ld && decl_bd == 1u && pdepths[old_p] == 0u && next_callee < used_callee &&
+                                          (next_callee < 4u || (var_ty & BUSTER_WF_TY_PTR_MASK) == 0u) &&
+                                          !wf_is_addr_taken_fast(eng, vid);
++                if (is_arr || is_st || is_i128 || is_ld)
++                {
++                    wf_loc_cold_agg += 1u;
++                }
++                else
++                {
++                    const uint32_t cm = (decl_bd != 1u ? 1u : 0u) | (pdepths[old_p] != 0u ? 2u : 0u) | (next_callee >= used_callee ? 4u : 0u) |
++                                        (next_callee < used_callee && next_callee >= 4u && (var_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 8u : 0u) |
++                                        (wf_is_addr_taken_fast(eng, vid) ? 16u : 0u);
++                    wf_loc_cold[cm] += 1u;
++                }
+                 uint8_t preg = 0xffu;
+                 int32_t slot_off = 0;
+                 const uint32_t total_sz = (bsz + 7u) & ~7u;
+@@ -13398,6 +13458,7 @@
+             WfBind nb;
+             if (__builtin_expect(is_st, 0))
+             {
++                wf_loc_warm_agg += 1u;
+                 st_bsz = wf_type_byte_size(eng, ty);
+                 const uint32_t total_sz = (st_bsz + 7u) & ~7u;
+                 if (total_sz >= 16u) eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+@@ -13408,6 +13469,12 @@
+             else
+             {
+                 const uint32_t nc = eng->fn_next_callee;
++                {
++                    const uint32_t cm = (decl_bd != 1u ? 1u : 0u) | (nc >= eng->fn_used_callee ? 4u : 0u) |
++                                        (nc < eng->fn_used_callee && nc >= 4u && (ty & BUSTER_WF_TY_PTR_MASK) != 0u ? 8u : 0u) |
++                                        (wf_is_addr_taken_fast(eng, vid) ? 16u : 0u);
++                    wf_loc_warm[cm] += 1u;
++                }
+                 const uint32_t ur = (uint32_t)(decl_bd == 1u) & (uint32_t)(nc < eng->fn_used_callee) &
+                                     ((uint32_t)(nc < 4u) | (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &
+                                     (uint32_t)(!wf_is_addr_taken_fast(eng, vid));
+@@ -14021,6 +14088,7 @@
+                     }
+                     wf_emit_mop_fast(eng, wf_mop_pack(mop, msz, preg, in_reg, 0u, 0u, 0));
+                     binds[pid] = wf_bind_local_reg(preg, pty);
++                    wf_par_slow_reg += 1u;
+                 }
+                 else
+                 {
+@@ -14028,6 +14096,7 @@
+                     const int32_t slot = eng->fn_next_slot;
+                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, in_reg, WF_REG_RBP, 0u, 0u, slot));
+                     binds[pid] = wf_bind_local_stack(slot, pty);
++                    wf_par_slow_stack += 1u;
+                 }
+             }
+         }
+@@ -14101,7 +14170,12 @@
+             any = (tile->amp_mask[w0] & m0) | (tile->amp_mask[w1] & m1);
+             for (uint32_t w = w0 + 1u; w < w1; w += 1u) any |= tile->amp_mask[w];
+         }
+-        if (any != 0u) wf_scan_addr_taken_cold(eng, body_start, body_end);
++        if (any != 0u)
++        {
++            wf_scan_fns += 1u;
++            wf_scan_toks += body_end - body_start;
++            wf_scan_addr_taken_cold(eng, body_start, body_end);
++        }
+     }
+ 
+     uint32_t used_callee = body_len > 32u ? BUSTER_WF_MAX_CALLEE : 4u;
+@@ -14144,6 +14218,12 @@
+             undo[uc].ident_id = pid;
+             undo[uc].prev = binds[pid];
+             uc += 1u;
++            {
++                const uint32_t cm = (next_callee >= used_callee ? 4u : 0u) |
++                                    (next_callee < used_callee && next_callee >= 4u && (pty & BUSTER_WF_TY_PTR_MASK) != 0u ? 8u : 0u) |
++                                    (wf_is_addr_taken_fast(eng, pid) ? 16u : 0u);
++                wf_par_fast[cm] += 1u;
++            }
+             if (__builtin_expect(next_callee < used_callee && (next_callee < 4u || (pty & BUSTER_WF_TY_PTR_MASK) == 0u) &&
+                                  !wf_is_addr_taken_fast(eng, pid),
+                                  1))
+@@ -14202,6 +14282,9 @@
+     }
+ 
+     const uint32_t ep_used_callee = eng->fn_used_callee;
++    wf_fn_used[ep_used_callee][eng->fn_next_callee] += 1u;
++    if (eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count) wf_fn_prolog_in_buffer += 1u;
++    else wf_fn_prolog_flushed += 1u;
+     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
+     const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
+     if (__builtin_expect(needed > initial_stack, 0))
