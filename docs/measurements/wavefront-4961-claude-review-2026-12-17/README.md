@@ -175,3 +175,13 @@ production window head of `wf_pp_expand_raw_to_tile`.
 
 **Results:** 28,613 stops, 868 of them empty object-like macros. A window costs 27 instructions before
 its first macro test, among them five 64-byte loads and five 64-byte stores.
+
+## archive/: what archiving a batch's objects costs next to compiling them (#5228)
+
+**What:** `gen.py` writes 1,336 small units, one to four functions each. `times.txt` has five runs each of one
+`buster-wf` batch with and without writing its objects, `cat` of the objects, GNU `ar rcs` and `llvm-ar rcs`, and
+`strace -c` of the batch and of `llvm-ar`. These were run in a cloud container, so compare the ratios, not the times.
+
+**Results:** the batch takes about 14 ms with its objects written and 11 ms without. `llvm-ar rcs` takes about 23 ms,
+1.6 times the batch, and GNU `ar rcs` about 310 ms, 22 times. `llvm-ar` opens, `fstat`s, reads and closes every
+member once, and brackets each with two `rt_sigprocmask` calls.
