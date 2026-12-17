@@ -97,3 +97,49 @@ Linux has done since 5.8 ("thp: change CoW semantics for anon-THP"). So a pool c
 pages before `fork` does not need small pages for its copies to be 4 KiB (#5268, step 6). The
 ticks are a container's and only order the costs: the first write is tens of thousands of
 ticks, the second a few thousand, the 2 MiB copy hundreds of thousands.
+
+## slots/: what fixed 8-byte instruction slots would cost in `.text` (#5286)
+
+**What:** `lens.py` reads `objdump -d` of `sqlite3.o`, compiled by the same `buster-wf-cc` from
+the SQLite 3.54.1 amalgamation (`-c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION`). It
+counts instructions by length and the bytes the code would take with each instruction in an
+8-byte slot, or two slots past 8 bytes (`sqlite3_lengths.txt`, with the object's SHA-256).
+
+**Results:** 282,095 instructions in 1,562,934 bytes, 5.54 bytes average. 146,992 are seven
+bytes long, and only 126, all ten-byte `movabs`, exceed eight. Fixed slots would take 2,257,768
+bytes, 1.44 times, and 97% of instructions would need a NOP tail.
+
+## coverage/: how many of sqlite3.c's functions a small SQL run executes (#5288)
+
+**What:** `smoke.c` opens an in-memory database, creates a table, inserts 1,000 rows with a
+recursive CTE, builds an index, and runs an aggregate, a `LIKE` with `ORDER BY ... LIMIT`, an
+`UPDATE`, a `DELETE` and a `group_concat`. Built with clang 23.1.8 at `-O0` with source-based
+coverage (`-fprofile-instr-generate -fcoverage-mapping`), with the same SQLite amalgamation and
+defines as above. `fnshare.py` reads `llvm-cov export` and sums the lines inside executed
+functions, from each function's first to last region (`smoke.txt`).
+
+**Results:** 935 of sqlite3.c's 2,576 functions ran (36.3%, `llvm-cov report`), and they
+hold 50.9% of the lines inside functions. A lazily compiled run like this one would still
+compile about half of the bodies, not 5% to 15%.
+
+## nowait/: whether `RWF_NOWAIT` and `RESOLVE_CACHED` report a cold page cache (#5285)
+
+**What:** `nw.c` opens a path with `openat2(..., RESOLVE_CACHED)`, reads it with
+`preadv2(..., RWF_NOWAIT)`, drops its pages with `POSIX_FADV_DONTNEED`, and reads again with
+and without `RWF_NOWAIT` (`nw.txt`; Linux 6.18.44, ext4, a cloud container).
+
+**Results:** on `/usr/include/stdio.h`, `RWF_NOWAIT` returns `EAGAIN` once the pages are
+dropped, and the data again after one blocking read. A file just written behaves the same once
+its pages are clean. In an earlier run the same steps kept such a file cached, because
+`DONTNEED` only starts writeback for dirty pages.
+
+## driver/: what the wavefront driver does with options it does not handle (#5301)
+
+**What:** `options.txt` runs `buster-wf-cc` (SHA-256 at its end) with `-E`, `-S`, `-M`, `-MD -MF`,
+`-funsigned-char -fshort-enums` and `-m32`, next to clang where useful, and a Ninja 1.11.1
+build whose rule passes `-MD -MF $out.d` with `deps = gcc`.
+
+**Results:** every one of these exits 0 and writes an x86-64 object. `-E` and `-M` print nothing,
+`-S` writes an ELF object as `t.s`, and `-MD -MF` writes no depfile. `-funsigned-char
+-fshort-enums` leaves the object byte-identical, where clang's differs. After editing the header,
+Ninja reports `no work to do` and `#deps 0`.
