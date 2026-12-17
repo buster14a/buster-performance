@@ -1,0 +1,689 @@
+diff -ruN stock/src/buster/compiler/c_wavefront.c probe_1c_replay/src/buster/compiler/c_wavefront.c
+--- a/src/buster/compiler/c_wavefront.c	2026-12-17 18:37:24.000000000 +0000
++++ b/src/buster/compiler/c_wavefront.c	2026-12-17 20:20:04.975289151 +0000
+@@ -515,11 +515,26 @@
+ {
+     return __builtin_expect(eng->struct_count + 1u < eng->struct_cap, 1) || wf_grow_structs_cold(eng);
+ }
++#ifdef WF_PROBE_1C_REPLAY
++static void wf_1c_replay_on_subtile(const WfEngine* eng);
++static inline void wf_1c_replay_probe_t1m(const WfEngine* eng, __m256i vk_g, uint32_t len);
++static inline void wf_1c_note_alloc(uint32_t len);
++static void wf_1c_note_t1_grow(void);
++static void wf_1c_note_live_home_hits(uint32_t n);
++static void wf_1c_note_live_reprobe_swap(void);
++static void wf_1c_note_live_dyn_line(void);
++static void wf_1c_note_live_new_alloc(void);
++static uint32_t wf_1c_push_ctx(uint32_t c);
++static void wf_1c_pop_ctx(uint32_t prev);
++static inline void wf_1c_ctx_cleanup(uint32_t* prev) { wf_1c_pop_ctx(*prev); }
++static void wf_1c_note_paste_call(void);
++#endif
+ #include "buster/compiler/c_wavefront_lex.c"
+ #include "buster/compiler/c_wavefront_intern.c"
+ #include "buster/compiler/c_wavefront_pp.c"
+ #include "buster/compiler/c_wavefront_encode.c"
+ #include "buster/compiler/c_wavefront_lower.c"
++#include "buster/compiler/probe_1c_replay.h"
+ 
+ static inline uint64_t wf_now_ns(void)
+ {
+@@ -3344,7 +3359,16 @@
+ // Run Stages 1-5. With elf_direct_data the result is consumed by wf_write_elf_file.
+ static bool wf_compile_memory(WfEngine* eng, bool timed)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_replay_begin_unit();
++#endif
+     wf_prepare_unit_cold(eng);
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_rep.ctx = WF_1C_CTX_PP_OTHER;
++    // Take initial post-predefs snapshot (slot 0) before tile 0
++    wf_1c_ring_snapshot(&wf_1c_rep.outer, eng);
++    wf_1c_ring_snapshot(&wf_1c_rep.sub, eng);
++#endif
+     uint32_t fill = 0u;
+     uint32_t pending_exp = 0u;
+     // The default tile holds 49,152 expanded tokens. Each tile runs lexing, interning and preprocessing before the
+@@ -3358,7 +3382,13 @@
+ 
+     while (!eng->failed)
+     {
+-        if (fill == 0u) eng->tile->saw_float = false;
++#ifdef WF_PROBE_1C_REPLAY
++        wf_1c_replay_on_outer_tile(eng);
++#endif
++        if (fill == 0u)
++        {
++            eng->tile->saw_float = false;
++        }
+         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
+         while (!eng->failed)
+         {
+diff -ruN stock/src/buster/compiler/c_wavefront_intern.c probe_1c_replay/src/buster/compiler/c_wavefront_intern.c
+--- a/src/buster/compiler/c_wavefront_intern.c	2026-12-17 18:37:24.000000000 +0000
++++ b/src/buster/compiler/c_wavefront_intern.c	2026-12-17 19:41:51.078003018 +0000
+@@ -521,6 +521,9 @@
+ BUSTER_WF_PRESERVE_FE_COLD
+ static void wf_t1_grow_cold(WfEngine* eng)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_note_t1_grow();
++#endif
+     const uint32_t old_shift = eng->t1_shift;
+     const uint32_t new_shift = old_shift + 1u;
+     if (new_shift > 20u)
+@@ -683,6 +686,9 @@
+                         pool[soff + len] = 0;
+                         eng->str_pool_used = soff + len + 1u;
+                         eng->ident_count = new_id;
++#ifdef WF_PROBE_1C_REPLAY
++                        wf_1c_note_alloc(len);
++#endif
+                         eng->ident_str_off[new_id] = soff;
+                         eng->ident_str_len[new_id] = (uint16_t)len;
+                         if (__builtin_expect(len == 4u && (uint32_t)_mm_cvtsi128_si32(_mm256_castsi256_si128(vk)) == 0x6e69616du, 0))
+@@ -973,6 +979,9 @@
+                         pool[soff + len] = 0;
+                         eng->str_pool_used = soff + len + 1u;
+                         eng->ident_count = new_id;
++#ifdef WF_PROBE_1C_REPLAY
++                        wf_1c_note_alloc(len);
++#endif
+                         eng->ident_str_off[new_id] = soff;
+                         eng->ident_str_len[new_id] = (uint16_t)len;
+                         if (__builtin_expect(len == 4u && (uint32_t)k == 0x6e69616du, 0))
+@@ -1261,6 +1270,9 @@
+                             str_off[new_id] = soff;
+                         }
+                         eng->ident_count = new_id;
++#ifdef WF_PROBE_1C_REPLAY
++                        wf_1c_note_alloc(len);
++#endif
+                         eng->ident_str_len[new_id] = (uint16_t)len;
+                         set->hash[w] = hash;
+                         if (w == 0u)
+@@ -1907,6 +1919,9 @@
+ BUSTER_WF_WARM_FE
+ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(2u);
++#endif
+     bool done = false;
+     uint32_t hash = 0u;
+     uint32_t id = 0u;
+@@ -2010,6 +2025,9 @@
+ BUSTER_WF_WARM_FE
+ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(2u);
++#endif
+     bool done = false;
+     uint32_t hash = 0u;
+     uint32_t id = 0u;
+@@ -2348,6 +2366,9 @@
+                 eng->ident_str_off[new_id] = soff;
+             }
+             eng->ident_count = new_id;
++#ifdef WF_PROBE_1C_REPLAY
++            wf_1c_note_alloc(l);
++#endif
+             eng->ident_str_len[new_id] = (uint16_t)l;
+             if (__builtin_expect(l == 4u && (uint32_t)k == 0x6e69616du, 0))
+             {
+@@ -2490,10 +2511,16 @@
+             kinds[idx] = hit->kind;
+             if (__builtin_expect((hit->gen & 0x8000u) != 0u, 0))
+             {
++#ifdef WF_PROBE_1C_REPLAY
++                wf_1c_note_live_dyn_line();
++#endif
+                 wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
+             }
+             else if (__builtin_expect(sidx != home_sidx, 1))
+             {
++#ifdef WF_PROBE_1C_REPLAY
++                wf_1c_note_live_reprobe_swap();
++#endif
+                 WfT1Set* const home_st = sets + home_sidx;
+                 const __m256i v_hit = _mm256_load_si256((const __m256i*)hit);
+                 const __m256i v_w0 = _mm256_load_si256((const __m256i*)&home_st->w[0]);
+@@ -2562,6 +2589,10 @@
+                 eng->ident_str_off[new_id] = soff;
+             }
+             eng->ident_count = new_id;
++#ifdef WF_PROBE_1C_REPLAY
++            wf_1c_note_alloc(l);
++            wf_1c_note_live_new_alloc();
++#endif
+             eng->ident_str_len[new_id] = (uint16_t)l;
+             id = new_id;
+             if (__builtin_expect(id <= BUSTER_WF_KW_COUNT, 0))
+@@ -2706,6 +2737,12 @@
+             b_off[j] = o;
+         }
+ 
++#ifdef WF_PROBE_1C_REPLAY
++        for (uint32_t pk = 0u; pk < n; pk += 1u)
++        {
++            wf_1c_replay_probe_t1m(eng, b_vk[pk], lens[ic[pk]]);
++        }
++#endif
+         uint32_t miss_mask = 0u;
+ #pragma clang loop vectorize(disable) unroll(disable)
+         for (uint32_t k = 0u; k < n; k += 1u)
+@@ -2733,6 +2770,9 @@
+         }
+     }
+     eng->stats.l1_hits += (count - mctx.total_misses);
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_note_live_home_hits(count - mctx.total_misses);
++#endif
+ }
+ 
+ // Dedicated 512-bit ZMM Tier-1L batch interner for >24B identifiers (zero T1 pollution!).
+@@ -3748,6 +3788,10 @@
+ BUSTER_WF_HOT_FE
+ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_replay_on_subtile(eng);
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(0u);
++#endif
+     WfTile* const tile = eng->tile;
+     const uint32_t count = tile->count;
+     const bool saw_char = tile->saw_char;
+diff -ruN stock/src/buster/compiler/c_wavefront_pp.c probe_1c_replay/src/buster/compiler/c_wavefront_pp.c
+--- a/src/buster/compiler/c_wavefront_pp.c	2026-12-17 18:37:24.000000000 +0000
++++ b/src/buster/compiler/c_wavefront_pp.c	2026-12-17 19:40:25.617023784 +0000
+@@ -4947,6 +4947,10 @@
+ BUSTER_WF_WARM_FE
+ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpTok* rhs)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_note_paste_call();
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(1u);
++#endif
+     WfPpTok result;
+     bool done = false;
+     if (lhs->kind == WF_TOK_PP_PLACEMARKER)
+@@ -5289,6 +5293,10 @@
+     WfEngine* eng, uint8_t ck, uint8_t cl, uint32_t cd, uint8_t rk, uint8_t rl, uint32_t rd,
+     uint8_t* out_k, uint8_t* out_l, uint32_t* out_d)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    wf_1c_note_paste_call();
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(1u);
++#endif
+     (void)cl;
+     (void)rl;
+     const bool l_id = (ck == WF_TOK_IDENT || ck == WF_TOK_MACRO_IDENT || (ck >= WF_TOK_KW_FIRST && ck <= WF_TOK_KW_LAST));
+@@ -7153,6 +7161,9 @@
+ BUSTER_WF_WARM_FE
+ static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(2u);
++#endif
+     if (__builtin_expect(eng->pp_baked_lazy, 0)) wf_materialize_baked_pp_cold(eng);
+     if (name_len != 0u)
+     {
+@@ -10032,6 +10043,9 @@
+ BUSTER_WF_WARM_FE
+ static bool wf_pp_pop_include_cold(WfEngine* eng)
+ {
++#ifdef WF_PROBE_1C_REPLAY
++    __attribute__((cleanup(wf_1c_ctx_cleanup))) uint32_t _p1c_prev = wf_1c_push_ctx(4u);
++#endif
+     bool result;
+     if (eng->inc_depth == 0u)
+     {
+diff -ruN stock/src/buster/compiler/probe_1c_replay.h probe_1c_replay/src/buster/compiler/probe_1c_replay.h
+--- a/src/buster/compiler/probe_1c_replay.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/buster/compiler/probe_1c_replay.h	2026-12-17 20:06:13.723548111 +0000
+@@ -0,0 +1,406 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Moonshot B Sub-Census 1C-2 (#5231): Frozen-snapshot T1M miss replay at tile distances d in {0, 1, 2, 4, 8}.
++// Tracks BOTH outer (~49K-token) tile boundaries AND sub-tile (wf_intern_tile) boundaries,
++// plus interleaved PP identifier allocations (paste_pair, define, directive, include guard) and live T1M swaps/grows.
++// Zero mutation to WfEngine state -> 100% SHA-256 byte-identical .o output.
++#ifdef WF_PROBE_1C_REPLAY
++
++#define WF_1C_NDIST 5u
++#define WF_1C_RING_SLOTS 9u
++#define WF_1C_MAX_SNAP_SETS 262144u
++#define WF_1C_DEDUP_CAP 262144u
++#define WF_1C_DEDUP_MASK (WF_1C_DEDUP_CAP - 1u)
++
++static const uint32_t wf_1c_dists[WF_1C_NDIST] = { 0u, 1u, 2u, 4u, 8u };
++
++typedef struct Wf1cSnapSlot
++{
++    WfT1Set* sets;
++    uint32_t t1_mask;
++    uint32_t t1_used;
++    uint16_t t1_gen;
++    uint16_t valid;
++} Wf1cSnapSlot;
++
++typedef struct Wf1cDedupEntry
++{
++    uint64_t k[3];
++    uint32_t gen;
++    uint32_t pad;
++} Wf1cDedupEntry;
++
++typedef struct Wf1cDistStats
++{
++    uint64_t lookups;
++    uint64_t home_hits;
++    uint64_t dyn_line_misses;
++    uint64_t reprobe_clean_misses;
++    uint64_t reprobe_dyn_misses;
++    uint64_t reprobe_steps_sum;
++    uint64_t unresolved_lanes;
++    uint64_t distinct_tile_names;
++    uint64_t distinct_unit_names;
++    uint64_t raw_miss_name_bytes;
++    uint64_t tile_dedup_name_bytes;
++    uint64_t unit_dedup_name_bytes;
++    uint32_t tile_gen;
++    uint32_t unit_gen;
++    Wf1cDedupEntry* tile_ht;
++    Wf1cDedupEntry* unit_ht;
++} Wf1cDistStats;
++
++typedef struct Wf1cRing
++{
++    const char* name;
++    Wf1cSnapSlot slots[WF_1C_RING_SLOTS];
++    uint32_t count;      // total snapshots taken so far
++    uint32_t head;       // index of most recent snapshot (d = 0)
++    Wf1cDistStats dist[WF_1C_NDIST];
++} Wf1cRing;
++
++enum
++{
++    WF_1C_CTX_TILE_BATCH = 0,
++    WF_1C_CTX_PP_PASTE = 1,
++    WF_1C_CTX_PP_DEFINE = 2,
++    WF_1C_CTX_PP_OTHER = 3,
++    WF_1C_CTX_HDR_GUARD = 4,
++    WF_1C_CTX_PREDEF = 5,
++    WF_1C_CTX_COUNT = 6,
++};
++
++typedef struct Wf1cReplayState
++{
++    bool enabled;
++    bool initialized;
++    uint32_t ctx;
++    uint32_t outer_tiles;
++    uint32_t sub_tiles;
++    uint64_t t1_grows;
++    uint64_t live_t1m_lookups;
++    uint64_t live_t1m_home_hits;
++    uint64_t live_t1m_reprobe_swaps;
++    uint64_t live_t1m_dyn_lines;
++    uint64_t live_t1m_new_allocs;
++    uint64_t alloc_by_ctx_all[WF_1C_CTX_COUNT];
++    uint64_t alloc_by_ctx_t1m[WF_1C_CTX_COUNT];
++    uint64_t pp_paste_calls;
++    Wf1cRing outer;
++    Wf1cRing sub;
++} Wf1cReplayState;
++
++static Wf1cReplayState wf_1c_rep;
++
++static void wf_1c_ring_init(Wf1cRing* r, const char* name)
++{
++    r->name = name;
++    r->count = 0u;
++    r->head = 0u;
++    for (uint32_t s = 0u; s < WF_1C_RING_SLOTS; s += 1u)
++    {
++        if (r->slots[s].sets == NULL)
++        {
++            r->slots[s].sets = (WfT1Set*)mmap(NULL, (size_t)WF_1C_MAX_SNAP_SETS * sizeof(WfT1Set),
++                                              PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        }
++        r->slots[s].valid = 0u;
++    }
++    for (uint32_t di = 0u; di < WF_1C_NDIST; di += 1u)
++    {
++        Wf1cDistStats* st = &r->dist[di];
++        Wf1cDedupEntry* th = st->tile_ht;
++        Wf1cDedupEntry* uh = st->unit_ht;
++        memset(st, 0, sizeof(*st));
++        if (th == NULL)
++        {
++            th = (Wf1cDedupEntry*)mmap(NULL, (size_t)WF_1C_DEDUP_CAP * sizeof(Wf1cDedupEntry),
++                                       PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        }
++        if (uh == NULL)
++        {
++            uh = (Wf1cDedupEntry*)mmap(NULL, (size_t)WF_1C_DEDUP_CAP * sizeof(Wf1cDedupEntry),
++                                       PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        }
++        st->tile_ht = th;
++        st->unit_ht = uh;
++        st->tile_gen = 1u;
++        st->unit_gen = 1u;
++    }
++}
++
++static void wf_1c_replay_begin_unit(void)
++{
++    if (!wf_1c_rep.enabled) return;
++    wf_1c_rep.ctx = WF_1C_CTX_PREDEF;
++    wf_1c_rep.outer_tiles = 0u;
++    wf_1c_rep.sub_tiles = 0u;
++    wf_1c_rep.t1_grows = 0u;
++    wf_1c_rep.live_t1m_lookups = 0u;
++    wf_1c_rep.live_t1m_home_hits = 0u;
++    wf_1c_rep.live_t1m_reprobe_swaps = 0u;
++    wf_1c_rep.live_t1m_dyn_lines = 0u;
++    wf_1c_rep.live_t1m_new_allocs = 0u;
++    wf_1c_rep.pp_paste_calls = 0u;
++    memset(wf_1c_rep.alloc_by_ctx_all, 0, sizeof(wf_1c_rep.alloc_by_ctx_all));
++    memset(wf_1c_rep.alloc_by_ctx_t1m, 0, sizeof(wf_1c_rep.alloc_by_ctx_t1m));
++    wf_1c_ring_init(&wf_1c_rep.outer, "outer");
++    wf_1c_ring_init(&wf_1c_rep.sub, "subtile");
++    wf_1c_rep.initialized = true;
++}
++
++static void wf_1c_ring_snapshot(Wf1cRing* r, const WfEngine* eng)
++{
++    if (!wf_1c_rep.enabled || !wf_1c_rep.initialized) return;
++    const uint32_t slot = r->count % WF_1C_RING_SLOTS;
++    Wf1cSnapSlot* dst = &r->slots[slot];
++    const uint32_t nsets = eng->t1_mask + 1u;
++    if (nsets <= WF_1C_MAX_SNAP_SETS && dst->sets != NULL)
++    {
++        memcpy(dst->sets, eng->t1_sets, (size_t)nsets * sizeof(WfT1Set));
++        dst->t1_mask = eng->t1_mask;
++        dst->t1_used = eng->t1_used;
++        dst->t1_gen = eng->t1_gen;
++        dst->valid = 1u;
++    }
++    r->head = slot;
++    r->count += 1u;
++    for (uint32_t di = 0u; di < WF_1C_NDIST; di += 1u)
++    {
++        r->dist[di].tile_gen += 1u;
++        if (r->dist[di].tile_gen == 0u)
++        {
++            memset(r->dist[di].tile_ht, 0, (size_t)WF_1C_DEDUP_CAP * sizeof(Wf1cDedupEntry));
++            r->dist[di].tile_gen = 1u;
++        }
++    }
++}
++
++static void wf_1c_replay_on_outer_tile(const WfEngine* eng)
++{
++    if (!wf_1c_rep.enabled || !wf_1c_rep.initialized) return;
++    wf_1c_rep.outer_tiles += 1u;
++    wf_1c_ring_snapshot(&wf_1c_rep.outer, eng);
++}
++
++static void wf_1c_replay_on_subtile(const WfEngine* eng)
++{
++    if (!wf_1c_rep.enabled || !wf_1c_rep.initialized) return;
++    wf_1c_rep.sub_tiles += 1u;
++    wf_1c_ring_snapshot(&wf_1c_rep.sub, eng);
++}
++
++static inline bool wf_1c_dedup_insert(Wf1cDedupEntry* ht, uint32_t gen, const uint64_t k[3], uint32_t h)
++{
++    bool is_new = false;
++    uint32_t p = h & WF_1C_DEDUP_MASK;
++    for (uint32_t step = 0u; step < WF_1C_DEDUP_CAP; step += 1u)
++    {
++        Wf1cDedupEntry* e = &ht[p];
++        if (e->gen != gen)
++        {
++            e->k[0] = k[0];
++            e->k[1] = k[1];
++            e->k[2] = k[2];
++            e->gen = gen;
++            is_new = true;
++            break;
++        }
++        if (e->k[0] == k[0] && e->k[1] == k[1] && e->k[2] == k[2])
++        {
++            is_new = false;
++            break;
++        }
++        p = (p + 1u) & WF_1C_DEDUP_MASK;
++    }
++    return is_new;
++}
++
++static void wf_1c_probe_ring(Wf1cRing* r, __m256i vk_clean, uint32_t len, uint32_t h)
++{
++    if (r->count == 0u) return;
++    uint64_t k64[4] __attribute__((aligned(32)));
++    _mm256_store_si256((__m256i*)k64, vk_clean);
++
++    for (uint32_t di = 0u; di < WF_1C_NDIST; di += 1u)
++    {
++        const uint32_t d = wf_1c_dists[di];
++        const uint32_t avail_back = r->count - 1u;
++        const uint32_t back = d < avail_back ? d : avail_back;
++        const uint32_t slot = (r->head + WF_1C_RING_SLOTS - back) % WF_1C_RING_SLOTS;
++        const Wf1cSnapSlot* snap = &r->slots[slot];
++        if (!snap->valid) continue;
++
++        Wf1cDistStats* st = &r->dist[di];
++        st->lookups += 1u;
++
++        const WfT1Set* const sets = snap->sets;
++        const uint32_t mask = snap->t1_mask;
++        const uint16_t sgen = snap->t1_gen;
++        const uint32_t home = h & mask;
++
++        // 1. Exact 2-way home-set check
++        const WfT1Set* const hset = sets + home;
++        bool found = false;
++        bool is_dyn = false;
++        for (uint32_t w = 0u; w < 2u; w += 1u)
++        {
++            const WfT1Entry* e = &hset->w[w];
++            if ((e->gen & 0x7fffu) == sgen && e->len == (uint8_t)len &&
++                e->k0 == k64[0] && e->k1 == k64[1] && e->k2 == k64[2])
++            {
++                found = true;
++                is_dyn = (e->gen & 0x8000u) != 0u;
++                break;
++            }
++        }
++        if (found)
++        {
++            if (!is_dyn) st->home_hits += 1u;
++            else st->dyn_line_misses += 1u;
++            continue;
++        }
++
++        // 2. Check if either home slot is empty -> immediate unresolved miss without linear reprobe!
++        bool hit_empty = ((hset->w[0].gen & 0x7fffu) != sgen) || ((hset->w[1].gen & 0x7fffu) != sgen);
++        uint32_t sidx = (home + 1u) & mask;
++        uint32_t steps = 0u;
++        while (!hit_empty && !found && steps < mask)
++        {
++            steps += 1u;
++            const WfT1Set* const cur = sets + sidx;
++            for (uint32_t w = 0u; w < 2u; w += 1u)
++            {
++                const WfT1Entry* e = &cur->w[w];
++                if ((e->gen & 0x7fffu) != sgen)
++                {
++                    hit_empty = true;
++                    break;
++                }
++                if (e->len == (uint8_t)len &&
++                    e->k0 == k64[0] && e->k1 == k64[1] && e->k2 == k64[2])
++                {
++                    found = true;
++                    is_dyn = (e->gen & 0x8000u) != 0u;
++                    break;
++                }
++            }
++            sidx = (sidx + 1u) & mask;
++        }
++
++        if (found)
++        {
++            st->reprobe_steps_sum += steps;
++            if (!is_dyn) st->reprobe_clean_misses += 1u;
++            else st->reprobe_dyn_misses += 1u;
++        }
++        else
++        {
++            st->unresolved_lanes += 1u;
++            st->raw_miss_name_bytes += len;
++            if (wf_1c_dedup_insert(st->tile_ht, st->tile_gen, k64, h))
++            {
++                st->distinct_tile_names += 1u;
++                st->tile_dedup_name_bytes += len;
++            }
++            if (wf_1c_dedup_insert(st->unit_ht, st->unit_gen, k64, h))
++            {
++                st->distinct_unit_names += 1u;
++                st->unit_dedup_name_bytes += len;
++            }
++        }
++    }
++}
++
++static inline void wf_1c_replay_probe_t1m(const WfEngine* eng, __m256i vk_g, uint32_t len)
++{
++    (void)eng;
++    if (!wf_1c_rep.enabled || !wf_1c_rep.initialized) return;
++    const __m256i vmask24 = _mm256_setr_epi64x(-1LL, -1LL, -1LL, 0LL);
++    const __m256i vk_clean = _mm256_and_si256(vk_g, vmask24);
++    const uint32_t h = (uint32_t)wf_t1_hash24_ymm(vk_clean);
++    wf_1c_rep.live_t1m_lookups += 1u;
++    wf_1c_probe_ring(&wf_1c_rep.outer, vk_clean, len, h);
++    wf_1c_probe_ring(&wf_1c_rep.sub, vk_clean, len, h);
++}
++
++static inline void wf_1c_note_alloc(uint32_t len)
++{
++    if (!wf_1c_rep.enabled || !wf_1c_rep.initialized) return;
++    const uint32_t c = wf_1c_rep.ctx < WF_1C_CTX_COUNT ? wf_1c_rep.ctx : WF_1C_CTX_PP_OTHER;
++    wf_1c_rep.alloc_by_ctx_all[c] += 1u;
++    if (len >= 9u && len <= 24u) wf_1c_rep.alloc_by_ctx_t1m[c] += 1u;
++}
++
++static void wf_1c_replay_report_ring(const char* workload, const Wf1cRing* r)
++{
++    for (uint32_t di = 0u; di < WF_1C_NDIST; di += 1u)
++    {
++        const Wf1cDistStats* st = &r->dist[di];
++        const uint64_t total_home_miss = st->dyn_line_misses + st->reprobe_clean_misses + st->reprobe_dyn_misses + st->unresolved_lanes;
++        // Two serial replay byte models:
++        //   raw_serial_bytes  = unresolved_lanes * 4B (token slot fixup) + raw_miss_name_bytes + (dyn+reprobe_dyn)*8B
++        //   dedup_replay_bytes = distinct_tile_names * 4B (hdr) + tile_dedup_name_bytes + unresolved_lanes * 4B (slot fixup)
++        //                        + (reprobe_clean_misses + dyn_line_misses + reprobe_dyn_misses) * 4B (if 2-way home-only)
++        const uint64_t raw_unres_bytes = st->raw_miss_name_bytes + st->unresolved_lanes * 4u;
++        const uint64_t dedup_unres_bytes = st->tile_dedup_name_bytes + st->distinct_tile_names * 4u + st->unresolved_lanes * 4u;
++        const uint64_t dedup_home2w_bytes = dedup_unres_bytes + (st->dyn_line_misses + st->reprobe_clean_misses + st->reprobe_dyn_misses) * 8u;
++        fprintf(stderr,
++                "p1c_replay %s\t%s\t%u\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n",
++                workload, r->name, wf_1c_dists[di],
++                (unsigned long long)st->lookups,
++                (unsigned long long)st->home_hits,
++                (unsigned long long)st->dyn_line_misses,
++                (unsigned long long)st->reprobe_clean_misses,
++                (unsigned long long)st->reprobe_dyn_misses,
++                (unsigned long long)st->unresolved_lanes,
++                (unsigned long long)st->distinct_tile_names,
++                (unsigned long long)st->distinct_unit_names,
++                (unsigned long long)total_home_miss,
++                (unsigned long long)raw_unres_bytes,
++                (unsigned long long)dedup_unres_bytes,
++                (unsigned long long)dedup_home2w_bytes,
++                (unsigned long long)st->reprobe_steps_sum);
++    }
++}
++
++static void wf_1c_replay_report(const char* workload, const WfEngine* eng)
++{
++    if (!wf_1c_rep.enabled) return;
++    fprintf(stderr,
++            "p1c_meta %s outer_tiles=%u sub_tiles=%u t1_final_sets=%u t1_final_used=%u t1_grows=%llu "
++            "live(lookups=%llu home_hits=%llu reprobe_swaps=%llu dyn_lines=%llu new_allocs=%llu) "
++            "alloc_all(tile=%llu paste=%llu def=%llu pp_oth=%llu guard=%llu pre=%llu) "
++            "alloc_t1m(tile=%llu paste=%llu def=%llu pp_oth=%llu guard=%llu pre=%llu) paste_calls=%llu\n",
++            workload, wf_1c_rep.outer_tiles, wf_1c_rep.sub_tiles,
++            eng->t1_mask + 1u, eng->t1_used, (unsigned long long)wf_1c_rep.t1_grows,
++            (unsigned long long)wf_1c_rep.live_t1m_lookups,
++            (unsigned long long)wf_1c_rep.live_t1m_home_hits,
++            (unsigned long long)wf_1c_rep.live_t1m_reprobe_swaps,
++            (unsigned long long)wf_1c_rep.live_t1m_dyn_lines,
++            (unsigned long long)wf_1c_rep.live_t1m_new_allocs,
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[0],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[1],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[2],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[3],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[4],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_all[5],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[0],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[1],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[2],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[3],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[4],
++            (unsigned long long)wf_1c_rep.alloc_by_ctx_t1m[5],
++            (unsigned long long)wf_1c_rep.pp_paste_calls);
++    wf_1c_replay_report_ring(workload, &wf_1c_rep.outer);
++    wf_1c_replay_report_ring(workload, &wf_1c_rep.sub);
++}
++
++static void wf_1c_note_t1_grow(void) { if (wf_1c_rep.enabled) wf_1c_rep.t1_grows += 1u; }
++static void wf_1c_note_live_home_hits(uint32_t n) { if (wf_1c_rep.enabled) wf_1c_rep.live_t1m_home_hits += n; }
++static void wf_1c_note_live_reprobe_swap(void) { if (wf_1c_rep.enabled) wf_1c_rep.live_t1m_reprobe_swaps += 1u; }
++static void wf_1c_note_live_dyn_line(void) { if (wf_1c_rep.enabled) wf_1c_rep.live_t1m_dyn_lines += 1u; }
++static void wf_1c_note_live_new_alloc(void) { if (wf_1c_rep.enabled) wf_1c_rep.live_t1m_new_allocs += 1u; }
++static uint32_t wf_1c_push_ctx(uint32_t c) { const uint32_t p = wf_1c_rep.ctx; wf_1c_rep.ctx = c; return p; }
++static void wf_1c_pop_ctx(uint32_t prev) { wf_1c_rep.ctx = prev; }
++static void wf_1c_note_paste_call(void) { if (wf_1c_rep.enabled) wf_1c_rep.pp_paste_calls += 1u; }
++#endif
+diff -ruN stock/tools/wavefront/wf_cc.c probe_1c_replay/tools/wavefront/wf_cc.c
+--- a/tools/wavefront/wf_cc.c	2026-12-17 18:37:24.000000000 +0000
++++ b/tools/wavefront/wf_cc.c	2026-12-17 19:37:58.489711328 +0000
+@@ -84,6 +84,9 @@
+     uint32_t tile_target = 0u;
+     bool pipe_mode = false;
+     bool hdr_compose = true;
++#ifdef WF_PROBE_1C_REPLAY
++    const char* replay_label = NULL;
++#endif
+ 
+     for (int i = 1; i < argc; i += 1)
+     {
+@@ -119,6 +122,13 @@
+         {
+             pipe_mode = true;
+         }
++#ifdef WF_PROBE_1C_REPLAY
++        else if (strncmp(a, "--wf-1c-replay=", 15u) == 0)
++        {
++            wf_1c_rep.enabled = true;
++            replay_label = a + 15;
++        }
++#endif
+         else if (strcmp(a, "--no-hdr-compose") == 0)
+         {
+             hdr_compose = false;
+@@ -372,6 +382,9 @@
+                 }
+                 if (!done)
+                 {
++#ifdef WF_PROBE_1C_REPLAY
++                    if (wf_1c_rep.enabled) wf_1c_replay_report(replay_label != NULL ? replay_label : in_files[0], &eng);
++#endif
+                     if (preamble_stats) wf_pre_pool_report(&eng, stderr);
+                     _exit(0);
+                 }
