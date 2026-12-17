@@ -50,6 +50,25 @@ increase is exact: +12 K and +57 K, which is 0.01% of each compile.
 - `wf_gates --only G`, built from the patched tree, passes self, tile, ctest, sqlite, lua, musl, rad and san
   (`gate-*.log`).
 
+### Decision on counters
+
+Wall differences are under the placement spread, so the decision rests on the counters, with INTERN as the
+control. INTERN's code and instruction counts are identical in both arms, yet on `sqlite3.c` it reads 1.6% higher for
+head (3.731 and 3.753 M cycles against 3.786 and 3.817). In the same runs, LEX reads only 0.45% higher. The
+between-arm noise in a stage that did not change is therefore larger than LEX's difference. That difference is not
+a regression beyond noise.
+
+## After the rebase over #5354: head `5e309503` on main `e994f006` (`final6/`)
+
+`main` gained #5354, a change to `c_wavefront_lower.c` only. In both binaries, the hot front end's offsets in the page
+are the same as `main`'s. `round6.sh` reran the objects and the `sqlite3.c` pairs against the new merge base:
+
+- Objects: 1,615 of 1,615 byte-identical.
+- `sqlite3.c` (41 rounds): head over `main`'s after-itself median is 1.0021 at pad 64, 1.0023 at pad 1040 and
+  0.9997 at pad 2112.
+
+Taken with round 5's 0.9994, 1.0011 and 0.9820 for the same binary pair, these stay within the same noise.
+
 ## How `wf_lex_tile` was moved back into its slot (`final-f6cce776/`)
 
 The previous head, `f6cce776` on `0cbcdf35`, kept `sqlite3.c` 0.3% to 0.7% slower at every placement
