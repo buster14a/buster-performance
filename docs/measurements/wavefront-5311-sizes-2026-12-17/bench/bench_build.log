@@ -1,0 +1,124 @@
+exclusive.sh: waiting for the 9700X, held by: 2026-12-17T18:39:17+00:00 agy-5315: timeout -k 5 180 bash -c 
+  set -euo pipefail
+  BASE="$1"; HEAD="$2"; ZF="$3"; REPO="$4"; CLANG="$5"; CORP="$6"; RAD="$7"; HDR="$8"; LUA_LIST="$9"; MUSL_LIST="${10}"; RES="${11}"; TMP="${12}"
+  echo "[pre] loadavg=$(cat /proc/loadavg)"
+  ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 6
+
+  text_sz() {
+    local hex
+    hex=$(readelf -SW "$1" | sed -n "s/.*\] \.text *PROGBITS *[0-9a-f]* *[0-9a-f]* *\([0-9a-f]*\).*/\1/p")
+    printf "%d" "0x${hex:-0}"
+  }
+
+  cmp_one() {
+    local name="$1"; shift
+    "$BASE" "$@" -o "$TMP/${name}_b.o"
+    "$HEAD" "$@" -o "$TMP/${name}_h.o"
+    local tb th id zf_runs
+    tb=$(text_sz "$TMP/${name}_b.o")
+    th=$(text_sz "$TMP/${name}_h.o")
+    if cmp -s "$TMP/${name}_b.o" "$TMP/${name}_h.o"; then
+      id="BYTE-IDENTICAL"
+    else
+      # Retry once in case __TIME__ ticked on RAD
+      "$BASE" "$@" -o "$TMP/${name}_b.o"
+      "$HEAD" "$@" -o "$TMP/${name}_h.o"
+      tb=$(text_sz "$TMP/${name}_b.o")
+      th=$(text_sz "$TMP/${name}_h.o")
+      if cmp -s "$TMP/${name}_b.o" "$TMP/${name}_h.o"; then id="BYTE-IDENTICAL"; else id="CHANGED"; fi
+    fi
+    zf_runs=$(python3 "$ZF" 64 "$TMP/${name}_h.o")
+    local diff_b=$((th - tb))
+    local pct
+    pct=$(python3 -c "print(f\"{(($th-$tb)/$tb*100) if $tb else 0.0:+.2f}%\")")
+    printf "%-16s base=%8d head=%8d delta=%+8d (%7s) %-14s | %s\n" "$name" "$tb" "$th" "$diff_b" "$pct" "$id" "$zf_runs"
+  }
+
+  {
+    echo "=== Single-TU .text & byte-identity comparison (threshold=512B / 64 qwords) ==="
+    cmp_one sqlite3 -O0 -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "$CORP/sqlite/sqlite3.c"
+    cmp_one sqlite3_default -w -c -I"$CORP/sqlite" "$CORP/sqlite/sqlite3.c"
+    cmp_one shell -O0 -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$CORP/sqlite" "$CORP/sqlite/shell.c"
+    cmp_one raddbg -O0 -c -D_GNU_SOURCE -DBUILD_CLI=0 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 -DBUILD_TITLE_STRING_LITERAL='"raddbg"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system" "$RAD/src/raddbg/raddbg_main.c"
+    cmp_one radbin -O0 -c -D_GNU_SOURCE -DBUILD_CLI=1 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 -DBUILD_TITLE_STRING_LITERAL='"radbin"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system" "$RAD/src/radbin/radbin_main.c"
+    cmp_one lnk -O0 -c -D_GNU_SOURCE -DBUILD_CLI=1 -DBUILD_DEBUG=0 -DBUILD_GIT_HASH=0 -DBUILD_GIT_HASH_FULL=0 -DBUILD_TITLE_STRING_LITERAL='"radlink"' -I"$RAD/src" -I"$HDR/clang" -I"$HDR/gui" -I"$HDR/system" "$RAD/src/linker/lnk.c"
+    cmp_one resources -w -c -I"$REPO/src" "$REPO/tests/arena/resources.c"
+    cmp_one campaign -w -c -I"$REPO/src" "$REPO/tests/ci/campaign.c"
+
+    echo ""
+    echo "=== Batch corpora byte-identity & zerofill.py 64 ==="
+    mkdir -p "$TMP/lua_b" "$TMP/lua_h" "$TMP/musl_b" "$TMP/musl_h"
+    mapfile -t LFILES < "$LUA_LIST"
+    (cd "$TMP/lua_b" && "$BASE" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${LFILES[@]}")
+    (cd "$TMP/lua_h" && "$HEAD" -w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c "${LFILES[@]}")
+    diff -rq "$TMP/lua_b" "$TMP/lua_h" && echo "lua33 (33/33): BYTE-IDENTICAL"
+    lua_nz=$(python3 "$ZF" 64 "$TMP/lua_h"/*.o | grep -v "runs of >= 64 stores: 0," || true)
+    echo "lua33 zerofill.py 64 nonzero: ${lua_nz:-0}"
+
+    mapfile -t MFILES < "$MUSL_LIST"
+    MFLAGS=(-w -std=c99 -D_XOPEN_SOURCE=700
+      -I"$CORP/libc/musl/arch/x86_64" -I"$CORP/libc/musl/arch/generic" -I"$CORP/musl-generated/obj/src/internal"
+      -I"$CORP/libc/musl/src/include" -I"$CORP/libc/musl/src/internal" -I"$CORP/musl-generated/obj/include"
+      -I"$CORP/libc/musl/include")
+    (cd "$TMP/musl_b" && "$BASE" "${MFLAGS[@]}" -c "${MFILES[@]}")
+    (cd "$TMP/musl_h" && "$HEAD" "${MFLAGS[@]}" -c "${MFILES[@]}")
+    diff -rq "$TMP/musl_b" "$TMP/musl_h" && echo "musl1336 (1336/1336): BYTE-IDENTICAL"
+    musl_nz=$(python3 "$ZF" 64 "$TMP/musl_h"/*.o | grep -v "runs of >= 64 stores: 0," || true)
+    echo "musl1336 zerofill.py 64 nonzero: ${musl_nz:-0}"
+
+    echo ""
+    echo "=== Growing N zero-fill ladder (64 B .. 64 MiB) ==="
+    for n in 64 256 504 512 520 4096 65536 1048576 16777216 67108864; do
+      printf "void use(char *p);\nvoid f(void) { char b[%d] = { 0 }; use(b); }\n" "$n" > "$TMP/z$n.c"
+      if "$BASE" -c "$TMP/z$n.c" -o "$TMP/zb$n.o" 2>"$TMP/zb$n.err"; then
+        wb=$(text_sz "$TMP/zb$n.o")
+      else
+        wb="FAIL: $(cat "$TMP/zb$n.err")"
+      fi
+      if "$HEAD" -c "$TMP/z$n.c" -o "$TMP/zh$n.o" 2>"$TMP/zh$n.err"; then
+        wh=$(text_sz "$TMP/zh$n.o")
+      else
+        wh="FAIL: $(cat "$TMP/zh$n.err")"
+      fi
+      printf "N=%9d | base=%-52s | head=%s\n" "$n" "$wb" "$wh"
+    done
+
+    echo ""
+    echo "=== Overflow guard check (2 GiB - 1 local must fail cleanly) ==="
+    printf "void use(char *p);\nvoid f(void) { char b[2147483640] = { 0 }; use(b); }\n" > "$TMP/ovf.c"
+    if "$HEAD" -c "$TMP/ovf.c" -o "$TMP/ovf.o" 2>"$TMP/ovf.err"; then
+      echo "ERROR: expected overflow failure!" >&2
+      exit 1
+    else
+      echo "overflow refused cleanly: $(cat "$TMP/ovf.err")"
+    fi
+
+    echo ""
+    echo "=== zf_check_boundaries rep stos count ==="
+    "$HEAD" -c -w "$REPO/tests/wavefront/values/zero_fill.c" -o "$TMP/zf.o"
+    echo "zf_check_boundaries rep stosq count = $(objdump -d "$TMP/zf.o" | sed -n "/<zf_check_boundaries>:/,/^$/p" | grep -c "rep stos")"
+    echo "zf_check_deep_expr_clit rep stosq count = $(objdump -d "$TMP/zf.o" | sed -n "/<zf_check_deep_expr_clit>:/,/^$/p" | grep -c "rep stos")"
+    echo "zf_check_deep_expr_stmt_expr rep stosq count = $(objdump -d "$TMP/zf.o" | sed -n "/<zf_check_deep_expr_stmt_expr>:/,/^$/p" | grep -c "rep stos")"
+  } | tee "$RES/object_diff.txt"
+  echo "[post] loadavg=$(cat /proc/loadavg)"
+ _ /home/david/buster-fast-bench/5315-agy/bin/buster-wf-cc-base /home/david/buster-fast-bench/5315-agy/bin/buster-wf-cc-head /home/david/buster-fast-bench/5315-agy/scripts/zerofill.py /home/david/buster-fast-bench/5315-agy/new_repo /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang /var/lib/buster-9700x/corpora/preprocessor-391e729af658 /home/david/buster-fast-bench/wf-ceiling-agy/corpora/rad/raddebugger /home/david/buster-fast-bench/wf-ceiling-agy/corpora/rad/headers /home/david/buster-fast-bench/wf-ceiling-agy/corpora/lua33.list /home/david/buster-fast-bench/wf-ceiling-agy/corpora/musl1336.list /home/david/buster-fast-bench/5315-agy/results/verify /dev/shm/wf_5315_verify_2044227
+  title: Wavefront #5315 Phase C.1 object diff + zerofill.py + wf_gates
+  link: https://github.com/buster14a/buster/issues/5315
+clang: /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang clang version 23.1.4 (https://github.com/llvm/llvm-project 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5)
+total 19244
+drwxr-xr-x 1 david david     268 Dec 17 18:39 .
+drwxr-xr-x 1 david david     282 Dec 17 18:39 ..
+-rwxr-xr-x 1 david david 1897584 Dec 17 18:39 cc_base_0
+-rwxr-xr-x 1 david david 1897584 Dec 17 18:39 cc_base_1040
+-rwxr-xr-x 1 david david 1901680 Dec 17 18:39 cc_base_2080
+-rwxr-xr-x 1 david david 1901688 Dec 17 18:39 cc_new_0
+-rwxr-xr-x 1 david david 1901688 Dec 17 18:39 cc_new_1040
+-rwxr-xr-x 1 david david 1901688 Dec 17 18:39 cc_new_2080
+-rw-r--r-- 1 david david     776 Dec 17 18:39 pad_0.o
+-rw-r--r-- 1 david david    1816 Dec 17 18:39 pad_1040.o
+-rw-r--r-- 1 david david    2856 Dec 17 18:39 pad_2080.o
+-rwxr-xr-x 1 david david 2949712 Dec 17 18:39 wf_base
+-rwxr-xr-x 1 david david   48040 Dec 17 18:39 wf_bench
+-rw-r--r-- 1 david david 1145824 Dec 17 18:39 wf_cc_base.o
+-rw-r--r-- 1 david david 1152880 Dec 17 18:39 wf_cc_new.o
+-rwxr-xr-x 1 david david 2966008 Dec 17 18:39 wf_new
