@@ -12,9 +12,32 @@ Main moved twice while the PR waited, so the comparison was run three times, eac
 | 2 | `d2ca3f78` | `0fe542cf` | `r2/` |
 | 3 | `0cbcdf35` | `e85fa002` | `r3/` |
 | 4 | `e994f006` | `7e85ece4` | `r4/` |
+| 5 | `7ea90a90` | `bf8123ec` | `r5/` |
 
-Round 4 is against the PR's merge base, `e994f006`, and decides. Round 3 explains the Lua batch, and round 1 has
-the follow-ups that explain lvm.c's PP cycles.
+Round 5 is against the commit the merge queue's candidate was built on, `7ea90a90`, and decides. Round 3 explains
+the Lua batch, and round 1 has the follow-ups that explain lvm.c's PP cycles.
+
+## Round 5 (`r5/`): main `7ea90a90` vs head `bf8123ec`
+
+- **wf_gates**, default options: all 9 pass on both arms (`r5/head-gates.log`, `r5/base-gates.log`); objects 2,074 of
+  2,077 byte-identical (`wf_cc.o`; the two `rad_radlink` objects differ in `__TIME__` alone).
+- **Wall time**, after-itself median at wf_pad 64/1040/2112:
+
+  | input | main (ms) | head (ms) | head / main | spread main, head |
+  | --- | --- | --- | --- | --- |
+  | `sqlite3.c` | 8.506 / 8.516 / 8.528 | 8.518 / 8.545 / 8.601 | 1.0045 | 0.26%, 0.97% |
+  | `raddbg_main.c` | 38.470 / 38.450 / 38.424 | 38.285 / 38.502 / 38.563 | 1.0000 | 0.12%, 0.73% |
+  | Lua, 33 units | 7.833 / 7.835 / 7.801 | 7.817 / 7.855 / 7.859 | 1.0027 | 0.44%, 0.54% |
+  | musl, 1,336 units | 25.421 / 25.356 / 25.323 | 25.200 / 25.370 / 25.422 | 0.9986 | 0.39%, 0.88% |
+
+  `sqlite3.c` (1.0012, 1.0004, 1.0007, 0.9994 in rounds 1 to 4) and Lua sit inside head's spread, so the counters
+  decide them.
+- **Counters** (`r5/perf/logs/stages_*`, `stages8_*`, millions): `sqlite3.c` PP instructions 10.276 to 10.283 and
+  all stages' cycles 43.355 to 43.282; at six layouts its PP cycles are 5.028-5.306 on main and 5.047-5.053 on head.
+  `lvm.c` PP instructions 11.059 to 11.066, six layouts 3.211-3.269 vs 3.236-3.286 (+0.6%). `raddbg_main.c` PP
+  instructions 72.451 to 71.871 (-0.8%).
+
+Verdict: no regression beyond code-placement noise.
 
 ## Round 4 (`r4/`): main `e994f006` vs head `7e85ece4`
 
