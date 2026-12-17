@@ -576,3 +576,14 @@ precedence-climb loop test of `wf_eval_expr` in a `buster-wf-cc` built from `972
   group 4 holds 9.9%, led by `wf_emit_call_full_cold` (1.04%).
 - `thresh` is stored once before the loop and reloaded by the loop test, `cmp 0x54(%rsp),%edi`, on every iteration.
   The reload depends only on `rsp`. The branch waits for `otop` in `%edi`.
+
+## archive/: what the batch's loose objects cost against one archive file (#5228)
+
+`arw.c` writes 1,336 files of 2,638 bytes each to tmpfs, first as new files and then overwriting them, and one new
+file of 3,638,584 bytes. The sizes are from the #5228 record: musl's 3,524,496 object bytes over its 1,336 units,
+and its `llvm-ar` archive. In this cloud container (an Intel Xeon, not the 9700X), medians of 21 rounds in each of
+three runs (`arw.txt`): new files 3.14 to 3.70 ms, overwritten 2.48 to 2.88 ms, the single file 0.47 to 0.70 ms.
+
+On the 9700X, the ceiling review's musl batch (objects overwritten in place) made 1,336 `openat`, 1,336 `write` or
+`writev` and 1,336 `close` calls for its objects. At that run's `strace -c` means a call (0.55, 0.41 and 0.30 µs;
+the `openat` mean includes the header opens) they come to about 1.7 ms.
