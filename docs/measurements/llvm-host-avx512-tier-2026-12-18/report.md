@@ -27,6 +27,16 @@ Where the text below says x86-64-v1 or `ISA=x86-64` for the baseline, read **x86
 
 ---
 
+## Result of the kill test (measured, 9700X, 2026-12-18)
+
+**The AVX-512 build does not pay; drop it.** Builds: x86-64-v4 against the x86-64-v3 baseline, `-mtune=generic`, no PGO or LTO. One core, 11 paired rounds.
+- **SQLite `-O2`:** `cycles:u` v4/v3 = **0.9983** [0.9910, 1.0017].
+- **LLD relink of clang:** v4/v3 = **1.0046** [0.9969, 1.0129].
+- **Precise IBS samples of v4:** only **0.189%** (SQLite) and **0.526%** (LLD) land on AVX-512 instructions. Both are under the 1% kill threshold.
+- **Layout:** a random `.text` shuffle of the same v4 code costs **7.0%** on SQLite. Code layout (PGO ordering, BOLT) is worth about 40× the host ISA.
+
+Record: buster-performance `docs/measurements/llvm-host-avx512-tier-2026-12-18`; issue buster14a/buster#5446. Everything below labelled projected is superseded where this measurement covers it.
+
 ## 0. Recommendation (short)
 
 1. **Ship design (a):** one baseline x86-64-v3 binary set, built with IR PGO, ThinLTO and BOLT, and linked statically against a pinned libc++, zlib and zstd. Build it against a glibc 2.28 sysroot. This is what upstream's own Linux release cache already does (`clang/cmake/caches/Release.cmake`: `LLVM_RELEASE_ENABLE_PGO ON`, `LLVM_RELEASE_ENABLE_LTO THIN`, `CLANG_BOLT INSTRUMENT` on Linux) **[source]**.
@@ -436,7 +446,7 @@ BOLT is optional, as a second pass on A and C, each with its own BOLT profile.
 
 ## 5. Cheapest experiment that could kill the AVX-512 tier
 
-**Arms:** B (v3) and C (v4), plus L (v4 with shuffled layout). All `-O3`, with no PGO, no LTO and no BOLT, `-mtune=generic`, built by the same clang 23.1.8. That is 2 builds; L relinks C's objects with `--shuffle-sections`. **Status (2026-12-18):** built in a cloud container and staged as the buster-performance record `llvm-host-avx512-tier-2026-12-18`, with the 9700X run still to do. Static census of that build: the v3 arm's only AVX-512 is BLAKE3's 2,880 assembly instructions. The v4 arm's clang-23 has 118,794 AVX-512 instructions in 6,280 functions, mostly 64-byte `vmovups`/`vmovdqu64` ZMM copies and zeroing of objects. The SQLite object and the linked clang are byte-identical across all three arms.
+**Arms:** B (v3) and C (v4), plus L (v4 with shuffled layout). All `-O3`, with no PGO, no LTO and no BOLT, `-mtune=generic`, built by the same clang 23.1.8. That is 2 builds; L relinks C's objects with `--shuffle-sections`. **Status (2026-12-18):** built in a cloud container and staged as the buster-performance record `llvm-host-avx512-tier-2026-12-18`, run on the 9700X the same day (results above). Static census of that build: the v3 arm's only AVX-512 is BLAKE3's 2,880 assembly instructions. The v4 arm's clang-23 has 118,794 AVX-512 instructions in 6,280 functions, mostly 64-byte `vmovups`/`vmovdqu64` ZMM copies and zeroing of objects. The SQLite object and the linked clang are byte-identical across all three arms.
 
 **Workloads:** SQLite `-O2 -c` on one core, and the LLD link of clang with `--threads=1 --build-id=none`. 11 interleaved rounds, measuring `cycles:u`, plus one IBS capture of arm C.
 

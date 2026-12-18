@@ -8,7 +8,29 @@ Issue: [buster14a/buster#5446](https://github.com/buster14a/buster/issues/5446)
 - The baseline CPU is **x86-64-v3** and the glibc floor is **2.33+**, so the AVX-512 question is exactly v4 against v3.
 - The kill test is built in a cloud container and run on the 9700X later.
 
-**Status: built and verified in a cloud container; not yet run on the 9700X.** Nothing in this record is a timing. The timed run is `scripts/run-9700x.sh`; see "Running it" below.
+**Status: run on the 9700X on 2026-12-18. Verdict: the AVX-512 build does not pay. Both kill criteria hold; drop it.** The full results are in [`run-2026-12-18/`](run-2026-12-18/) and summarised in the next section.
+
+## Result (measured on benchpress, Ryzen 7 9700X, glibc 2.44, CPU 2, 11 counted rounds)
+
+| Workload, one core | v3 `cycles:u` (median) | **v4/v3** `cycles:u`: paired median [min, max] | v4/v3 `instructions:u` | v4s/v4 layout control | v4/v3 wall | v4/v3 peak RSS |
+|---|---:|---|---:|---|---:|---:|
+| SQLite 3.55.0 `-O2 -c` | 45.656 G (8.265 s) | **0.9983** [0.9910, 1.0017] | 0.9985 | 1.0698 [1.0670, 1.0757] | 0.9983 | 1.0000 |
+| LLD relink of clang, `--threads=1` | 1.838 G (0.428 s) | **1.0046** [0.9969, 1.0129] | 1.0023 | 1.0028 [0.9966, 1.0061] | 1.0031 | 1.0000 |
+
+**Precise samples of v4** (`ibs_op//`, every 20,011 cycles, [`run-2026-12-18/ibs/`](run-2026-12-18/ibs/)):
+- **SQLite:** of the samples in clang-23, **0.189% land on an AVX-512 instruction** (999 of 528,906). 14.6% fall in functions that contain any AVX-512 code. The top function is `ReachingDefInfo::processBasicBlock`, with 381 samples.
+- **LLD:** of the samples in lld, **0.526%** land on one (95 of 18,063). The top function is the auto-vectorized `XXH3_hashLong_64b`, with 75 samples.
+
+**Criterion 1 (Amdahl):** both shares are under 1%. Even free AVX-512 instructions could not pay.
+
+**Criterion 2:** v4 against v3 moves SQLite −0.17% and LLD +0.46%. Each [min, max] range straddles 1.0, and each change is no larger than the layout control's: the v4s/v4 shift is 7.0% on SQLite and its range is ±0.4% on LLD. Instruction counts agree (−0.15% and +0.23%).
+
+What else the run showed:
+- **Outputs:** byte-identical in all 12 rounds (no `errors.txt`), and all 310 staged files verified against `staged-SHA256SUMS`.
+- **Layout matters far more than ISA:** shuffling `.text` sections at random costs **7.0% cycles and 11% peak RSS** on SQLite, with the same instructions. That is about 40× the v4 effect, and it is the kind of cost PGO ordering and BOLT recover. Effort belongs in the report's design (a), not in an ISA build.
+- **Analysis bug:** `kt_summary` first printed zero counters, because `strtok` merges perf's empty unit column. That printout is kept as `summary-as-printed-strtok-bug.txt`; `summary.txt` is recomputed with the fixed `kt_summary.c` from the same raw files in `rounds/`.
+- **IBS rerun:** the first IBS hold produced no symbols, because its event probe wrote to `/dev/null` and its `perf script` field list printed only the command name. `ibs.sh` is fixed, and the IBS figures above come from a second hold.
+- **Raw samples:** the IBS sample lists (89 MB) are not committed; `ibs/samples-SHA256SUMS` lists their hashes.
 
 ## Arms
 

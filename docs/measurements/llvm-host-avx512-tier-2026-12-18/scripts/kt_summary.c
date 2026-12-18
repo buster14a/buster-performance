@@ -1,5 +1,6 @@
 /* kt_summary OUTDIR ROUNDS: medians per arm and paired per-round ratios against v3,
    from round.sh's perf stat (-x,) and rusage_run files. Round 0 (warm-up) is skipped. */
+#define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,13 +35,12 @@ static void read_round(const char *dir, int round, int arm, int workload)
     FILE *perf = fopen(path, "r");
     while (perf != NULL && fgets(line, sizeof(line), perf) != NULL)
     {
-        char *value = strtok(line, ",");
-        char *unit = strtok(NULL, ",");
-        char *event = unit != NULL ? strtok(NULL, ",") : NULL;
-        if (unit != NULL && event == NULL)
-        {
-            event = unit;
-        }
+        /* perf stat -x, fields: value,unit,event,... ; unit is often empty, so no strtok. */
+        char *cursor = line;
+        char *value = strsep(&cursor, ",");
+        char *unit = cursor != NULL ? strsep(&cursor, ",") : NULL;
+        char *event = cursor != NULL ? strsep(&cursor, ",") : NULL;
+        (void)unit;
         for (int m = 0; event != NULL && value != NULL && m < 5; m += 1)
         {
             if (strcmp(event, metric_names[m]) == 0)
