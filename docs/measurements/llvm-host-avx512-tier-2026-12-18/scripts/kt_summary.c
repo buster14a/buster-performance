@@ -1,16 +1,17 @@
-/* kt_summary OUTDIR ROUNDS: medians per arm and paired per-round ratios against v3,
+/* kt_summary OUTDIR ROUNDS [ARM...]: medians per arm and paired per-round ratios between arms,
    from round.sh's perf stat (-x,) and rusage_run files. Round 0 (warm-up) is skipped. */
 #define _DEFAULT_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { ARMS = 3, WORKLOADS = 2, METRICS = 7, MAX_ROUNDS = 64 };
-static const char *const arm_names[ARMS] = {"v3", "v4", "v4s"};
+enum { MAX_ARMS = 8, WORKLOADS = 2, METRICS = 7, MAX_ROUNDS = 64 };
+static const char *arm_names[MAX_ARMS] = {"v3", "v4", "v4s"};
+static int ARMS = 3;
 static const char *const workload_names[WORKLOADS] = {"sqlite", "lld"};
 static const char *const metric_names[METRICS] = {"task-clock", "cycles:u", "cycles:k", "instructions:u", "instructions:k", "wall_ms", "maxrss_kib"};
 
-static double values[ARMS][WORKLOADS][METRICS][MAX_ROUNDS];
+static double values[MAX_ARMS][WORKLOADS][METRICS][MAX_ROUNDS];
 
 static int compare_doubles(const void *a, const void *b)
 {
@@ -72,7 +73,15 @@ static void read_round(const char *dir, int round, int arm, int workload)
 int main(int argc, char **argv)
 {
     int result = 1;
-    int rounds = argc == 3 ? atoi(argv[2]) : 0;
+    int rounds = argc >= 3 ? atoi(argv[2]) : 0;
+    if (argc > 3 && argc - 3 <= MAX_ARMS)
+    {
+        ARMS = argc - 3;
+        for (int a = 0; a < ARMS; a += 1)
+        {
+            arm_names[a] = argv[3 + a];
+        }
+    }
     if (rounds > 0 && rounds <= MAX_ROUNDS)
     {
         for (int r = 1; r <= rounds; r += 1)
@@ -103,8 +112,18 @@ int main(int argc, char **argv)
                 printf("\n");
             }
             printf("paired per-round ratios: median [min, max]\n");
-            const int pairs[3][2] = {{1, 0}, {2, 0}, {2, 1}};
-            for (int p = 0; p < 3; p += 1)
+            int pairs[MAX_ARMS * MAX_ARMS][2];
+            int pair_count = 0;
+            for (int i = 1; i < ARMS; i += 1)
+            {
+                for (int j = 0; j < i; j += 1)
+                {
+                    pairs[pair_count][0] = i;
+                    pairs[pair_count][1] = j;
+                    pair_count += 1;
+                }
+            }
+            for (int p = 0; p < pair_count; p += 1)
             {
                 for (int m = 1; m < METRICS; m += 1)
                 {

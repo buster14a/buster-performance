@@ -1,10 +1,10 @@
 #!/bin/bash
-# ibs.sh OUTDIR: precise samples of arm v4 on both workloads (one hold).
+# ibs.sh OUTDIR [ARM]: precise samples of ARM (default v4) on both workloads (one hold).
 set -u
 OUT=$1
 KT=${KT:-$HOME/llvm-host-isa-kt}
 CPU=${CPU:-2}
-bin=$KT/arms/v4/bin
+bin=$KT/arms/${2:-v4}/bin
 EV=cycles:upp                       # on AMD, precise cycles are taken with IBS
 probe=/dev/shm/kt-ibs-probe.data    # perf record cannot write its file to /dev/null
 perf record -q -e $EV -c 20011 -o $probe -- true 2>/dev/null || EV=ibs_op//

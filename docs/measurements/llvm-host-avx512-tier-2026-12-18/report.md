@@ -35,6 +35,8 @@ Where the text below says x86-64-v1 or `ISA=x86-64` for the baseline, read **x86
 - **Precise IBS samples of v4:** only **0.189%** (SQLite) and **0.526%** (LLD) land on AVX-512 instructions. Both are under the 1% kill threshold.
 - **Layout:** a random `.text` shuffle of the same v4 code costs **7.0%** on SQLite. Code layout (PGO ordering, BOLT) is worth about 40× the host ISA.
 
+**With PGO** (one shared IR profile, measured the same day): v4p/v3p `cycles:u` = **1.0018** [1.0003, 1.0077] on SQLite and **1.0035** [0.9968, 1.0075] on LLD. AVX-512 instructions take 0.433% and 0.648% of v4p's samples. PGO alone saves **15.5%** of SQLite cycles: v3 without PGO is 1.1830× v3p.
+
 Record: buster-performance `docs/measurements/llvm-host-avx512-tier-2026-12-18`; issue buster14a/buster#5446. Everything below labelled projected is superseded where this measurement covers it.
 
 ## 0. Recommendation (short)

@@ -8,7 +8,33 @@ Issue: [buster14a/buster#5446](https://github.com/buster14a/buster/issues/5446)
 - The baseline CPU is **x86-64-v3** and the glibc floor is **2.33+**, so the AVX-512 question is exactly v4 against v3.
 - The kill test is built in a cloud container and run on the 9700X later.
 
-**Status: run on the 9700X on 2026-12-18. Verdict: the AVX-512 build does not pay. Both kill criteria hold; drop it.** The full results are in [`run-2026-12-18/`](run-2026-12-18/) and summarised in the next section.
+**Status: run on the 9700X on 2026-12-18, without PGO and then with PGO. Verdict: the AVX-512 build does not pay in either; drop it.** The full results are in [`run-2026-12-18/`](run-2026-12-18/) and summarised in the next section.
+
+## PGO matrix (measured on benchpress, 2026-12-18): still no gain from v4
+
+Requested after the first run. All PGO arms use **one** IR-PGO profile, from an instrumented v3 build (`build-v3i`) trained on a corpus that shares no input with the benchmarks ([`scripts/train.sh`](scripts/train.sh), [`scripts/container-build-pgo.sh`](scripts/container-build-pgo.sh)):
+- 30 LLVM/Clang/LLD C++ translation units ([`run-pgo-2026-12-18/train-cmds.txt`](run-pgo-2026-12-18/train-cmds.txt));
+- Lua 5.4.7 at `-O2` and at `-O0 -g` (SHA-256 `9fbf5e28…1e30`, matching lua.org), linked with the instrumented `ld.lld`;
+- LLD relinking lld itself, at `--threads=1` and `--threads=4`, and with `--build-id=sha1`.
+
+The profile's SHA-256 is `949b8333…675b`. Compiled under v3 and under v4 flags with `-Wbackend-plugin -Wprofile-instr-out-of-date`, Lexer.cpp, StringMap.cpp and ValueTracking.cpp reported **0** profile mismatches either way. Both ISAs define `__SSE4_2__`, so the lexer's source is the same.
+
+**Arms:** `v3p` (reference), `v4p`, `v4ps` (v4p's objects relinked with shuffled `.text`), and the non-PGO `v3` from the first run. Same harness, 11 counted rounds. Outputs were byte-identical to v3p's in every round, and all 313 staged files verified. Full results: [`run-pgo-2026-12-18/`](run-pgo-2026-12-18/).
+
+| One core | v3p `cycles:u` | **v4p/v3p** `cycles:u`: median [min, max] | v4p/v3p instructions | v4ps/v4p | **v3 (no PGO)/v3p** |
+|---|---:|---|---:|---|---|
+| SQLite `-O2` | 38.512 G (6.974 s) | **1.0018** [1.0003, 1.0077] | 0.9989 | 0.9999 [0.9971, 1.0038] | **1.1830** [1.1797, 1.1879] |
+| LLD relink of clang | 1.845 G (0.428 s) | **1.0035** [0.9968, 1.0075] | 0.9987 | 1.0026 [0.9972, 1.0118] | 1.0034 [0.9902, 1.0108] |
+
+- **v4 against v3 under PGO:** v4p is no faster. On SQLite it is slightly slower: +0.18% cycles, with every round ≥ 1.0003. On LLD it is +0.35%, inside the noise.
+- **AVX-512 share of v4p's precise samples:** **0.433%** on SQLite and **0.648%** on LLD, still under the 1% kill threshold. The top functions are `ReachingDefInfo::processBasicBlock`, `LiveIntervals::checkRegMaskInterference` and `SUnit::ComputeHeight` for SQLite, and `XXH3_hashLong_64b` for LLD.
+- **Fewer AVX-512 instructions under PGO:** v4p's clang-23 has 53,570 in 4,612 functions, against v4's 118,794 in 6,280. PGO compiles cold code for size, which removes many wide copies ([`census/`](census/)).
+- **What PGO itself is worth:**
+  - SQLite: the same v3 code without PGO takes **18.3% more cycles** and 18.4% more instructions. PGO saves 15.5% of cycles: about 85 times the v4 effect, in the opposite direction.
+  - LLD: no measurable PGO gain with this training.
+- **Layout under PGO:** with PGO, the random `.text` shuffle costs nothing measurable on SQLite (0.9999), against 7.0% without PGO, though peak RSS still rises 11%.
+
+**Verdict, unchanged:** do not maintain an x86-64-v4 build. Put the effort into PGO for the v3 baseline (and BOLT, per the report's design (a)).
 
 ## Result (measured on benchpress, Ryzen 7 9700X, glibc 2.44, CPU 2, 11 counted rounds)
 
