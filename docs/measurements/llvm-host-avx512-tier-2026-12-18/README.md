@@ -69,6 +69,8 @@ So the v4 build does execute AVX-512 *somewhere*; the question for the 9700X is 
 
 ## Running it
 
+**Staged 2026-12-18:** the tree described by `staged-SHA256SUMS` was copied to `~/llvm-host-isa-kt` on benchpress, so steps 1–2 can be skipped while it is there. `run-9700x.sh` checks every staged file against `SHA256SUMS` before its first hold.
+
 1. **Rebuild the binaries.** They lived only in the session's container, which is gone once the session is reclaimed. Rebuild them in any Linux container with clang 23.1.8, CMake, Ninja and zstd (about 50 min per arm on 4 CPUs):
 
    ```bash
