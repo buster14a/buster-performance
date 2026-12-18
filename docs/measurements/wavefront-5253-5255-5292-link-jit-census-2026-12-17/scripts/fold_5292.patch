@@ -1,0 +1,144 @@
+--- /home/david/buster-fast-bench/census-5253-5255-5292/src_stock/src/buster/compiler/c_wavefront_encode.c	2026-12-17 23:04:29.000000000 +0000
++++ /home/david/buster-fast-bench/census-5253-5255-5292/src_5292/src/buster/compiler/c_wavefront_encode.c	2026-12-17 23:20:13.256778323 +0000
+@@ -1214,6 +1214,132 @@
+     }
+ }
+ 
++// #5292 (0C in-contract): resolve PC-relative relocations to local defined .text symbols
++// directly into eng->text before ELF layout, compacting surviving relocations in order.
++static void wf_fold_local_text_relocs(WfEngine* eng)
++{
++    const uint32_t sym_end = eng->sym_count;
++    const uint32_t nrel = eng->reloc_count;
++    if (nrel != 0u && sym_end > 1u && eng->text_used >= 4u)
++    {
++        uint32_t* const loc_off = eng->sym_remap;
++        loc_off[0] = UINT32_MAX;
++        const WfObjSym* const syms = eng->syms;
++        for (uint32_t i = 1u; i < sym_end; i += 1u)
++        {
++            const WfObjSym* const s = syms + i;
++            loc_off[i] = (s->bind == STB_LOCAL && s->shndx == BUSTER_WF_SH_TEXT) ? s->value : UINT32_MAX;
++        }
++
++        WfObjReloc* const relocs = eng->relocs;
++        uint8_t* const text = eng->text;
++        const uint32_t text_lim = eng->text_used - 4u;
++        uint32_t out_pos = 0u;
++        uint32_t i = 0u;
++
++        const __m512i v_plt32 = _mm512_set1_epi32((int)R_X86_64_PLT32);
++        const __m512i v_pc32 = _mm512_set1_epi32((int)R_X86_64_PC32);
++        const __m512i v_sym_end = _mm512_set1_epi32((int)sym_end);
++        const __m512i v_zero = _mm512_setzero_si512();
++        const __m512i v_max = _mm512_set1_epi32(-1);
++        const __m512i v_tlim = _mm512_set1_epi32((int)text_lim);
++        const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
++        const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
++
++        for (; i + 16u <= nrel; i += 16u)
++        {
++            const __m512i r0 = _mm512_loadu_si512((const void*)(relocs + i));
++            const __m512i r1 = _mm512_loadu_si512((const void*)(relocs + i + 4u));
++            const __m512i r2 = _mm512_loadu_si512((const void*)(relocs + i + 8u));
++            const __m512i r3 = _mm512_loadu_si512((const void*)(relocs + i + 12u));
++
++            const __m512i t01 = _mm512_permutex2var_epi32(r0, idx_01, r1);
++            const __m512i t23 = _mm512_permutex2var_epi32(r2, idx_01, r3);
++            const __m512i u01 = _mm512_permutex2var_epi32(r0, idx_23, r1);
++            const __m512i u23 = _mm512_permutex2var_epi32(r2, idx_23, r3);
++
++            const __m512i v_off = _mm512_shuffle_i32x4(t01, t23, 0x44);
++            const __m512i v_sym = _mm512_shuffle_i32x4(t01, t23, 0xEE);
++            const __m512i v_typ = _mm512_shuffle_i32x4(u01, u23, 0xEE);
++
++            const __mmask16 m_type = (__mmask16)(_mm512_cmpeq_epi32_mask(v_typ, v_plt32) | _mm512_cmpeq_epi32_mask(v_typ, v_pc32));
++            const __mmask16 m_sym = (__mmask16)(_mm512_cmplt_epu32_mask(v_sym, v_sym_end) & _mm512_cmpneq_epu32_mask(v_sym, v_zero));
++            const __mmask16 m_inb = _mm512_cmple_epu32_mask(v_off, v_tlim);
++            const __mmask16 m_cand = (__mmask16)(m_type & m_sym & m_inb);
++
++            uint32_t m_fold = 0u;
++            if (m_cand != 0u)
++            {
++                const __m512i v_tval = _mm512_mask_i32gather_epi32(v_max, m_cand, v_sym, loc_off, 4);
++                m_fold = (uint32_t)_mm512_mask_cmpneq_epu32_mask(m_cand, v_tval, v_max);
++                for (uint32_t m = m_fold; m != 0u; m &= m - 1u)
++                {
++                    const uint32_t lane = (uint32_t)__builtin_ctz(m);
++                    const WfObjReloc* const r = relocs + i + lane;
++                    const int64_t disp = (int64_t)loc_off[r->sym_idx] + (int64_t)r->addend - (int64_t)r->offset;
++                    if (__builtin_expect(disp >= INT32_MIN && disp <= INT32_MAX, 1))
++                    {
++                        const int32_t d32 = (int32_t)disp;
++                        memcpy(text + r->offset, &d32, 4u);
++                    }
++                    else
++                    {
++                        m_fold &= ~(1u << lane);
++                    }
++                }
++            }
++
++            uint32_t m_keep = (~m_fold) & 0xFFFFu;
++            if (m_keep == 0xFFFFu)
++            {
++                if (out_pos != i)
++                {
++                    _mm512_storeu_si512((void*)(relocs + out_pos), r0);
++                    _mm512_storeu_si512((void*)(relocs + out_pos + 4u), r1);
++                    _mm512_storeu_si512((void*)(relocs + out_pos + 8u), r2);
++                    _mm512_storeu_si512((void*)(relocs + out_pos + 12u), r3);
++                }
++                out_pos += 16u;
++            }
++            else
++            {
++                while (m_keep != 0u)
++                {
++                    const uint32_t lane = (uint32_t)__builtin_ctz(m_keep);
++                    relocs[out_pos++] = relocs[i + lane];
++                    m_keep &= m_keep - 1u;
++                }
++            }
++        }
++
++        for (; i < nrel; i += 1u)
++        {
++            const WfObjReloc r = relocs[i];
++            bool folded = false;
++            if ((r.type == R_X86_64_PLT32 || r.type == R_X86_64_PC32) &&
++                r.sym_idx > 0u && r.sym_idx < sym_end && r.offset <= text_lim)
++            {
++                const uint32_t tval = loc_off[r.sym_idx];
++                if (tval != UINT32_MAX)
++                {
++                    const int64_t disp = (int64_t)tval + (int64_t)r.addend - (int64_t)r.offset;
++                    if (disp >= INT32_MIN && disp <= INT32_MAX)
++                    {
++                        const int32_t d32 = (int32_t)disp;
++                        memcpy(text + r.offset, &d32, 4u);
++                        folded = true;
++                    }
++                }
++            }
++            if (!folded)
++            {
++                relocs[out_pos++] = r;
++            }
++        }
++        eng->reloc_count = out_pos;
++    }
++}
++
+ // The file driver can supply .data directly from its slab at write time.
+ // Memory consumers always get the contiguous SysV x86-64 ET_REL object.
+ __attribute__((noinline))
+@@ -1269,6 +1395,8 @@
+             }
+         }
+ 
++        wf_fold_local_text_relocs(eng);
++
+         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
+         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
+         const uint32_t sym_end = eng->sym_count;
