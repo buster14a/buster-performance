@@ -52,6 +52,6 @@ patches and full relinks, as the issue reported.
 
 `container-gen.sh` / `container-run.sh`: small C programs (TLS, no external symbols, constructors/destructors with
 data pointers), seed + equal-size edit through the daemon, `-no-pie`/`-pie`, plain/`--incremental`: base crashed or
-printed wrong output in 7 of 12 cases and every `--incremental` seed crashed; head matched fresh links byte for byte in
+printed wrong output in 4 of the 6 plain cases, and every `--incremental` seed crashed; head matched fresh links byte for byte in
 all 12, each edit served by the patch path. `test-foreign-corpus`'s new `--incremental` arm fails every link on base and
 passes on head (with ld.lld; mold isn't in the container).
