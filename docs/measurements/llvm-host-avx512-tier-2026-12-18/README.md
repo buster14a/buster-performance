@@ -1,5 +1,7 @@
 # Does an AVX-512 build of Clang/LLD pay? Kill test, staged (2026-12-18)
 
+Issue: [buster14a/buster#5446](https://github.com/buster14a/buster/issues/5446)
+
 **Question.** Is a separate x86-64-v4 build of the toolchain (clang + lld) worth maintaining next to an x86-64-v3 baseline, for the speed of the compiler and linker processes themselves (not of the code they generate)? The full research report, with the LLVM 23.1.8, glibc 2.44 and Linux source audit and the recipe, is in [`report.md`](report.md).
 
 **Owner decisions (2026-12-18):**

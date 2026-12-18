@@ -8,7 +8,7 @@ mkdir -p $OUT
 export KT
 export EXCLUSIVE_OWNER=${EXCLUSIVE_OWNER:-llvm-host-isa-kt}
 export EXCLUSIVE_TITLE=${EXCLUSIVE_TITLE:-"LLVM host AVX-512 tier kill test"}
-export EXCLUSIVE_LINK=${EXCLUSIVE_LINK:-https://github.com/buster14a/buster-performance/tree/main/docs/measurements/llvm-host-avx512-tier-2026-12-18}
+export EXCLUSIVE_LINK=${EXCLUSIVE_LINK:-https://github.com/buster14a/buster/issues/5446}
 for arm in v3 v4 v4s; do
     chmod +x $KT/arms/$arm/bin/clang-23 $KT/arms/$arm/bin/lld
     $KT/arms/$arm/bin/clang-23 --version > /dev/null || { echo "arm $arm does not run"; exit 1; }
