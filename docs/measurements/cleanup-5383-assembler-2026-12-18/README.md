@@ -4,10 +4,9 @@
 
 **Question.** The first piece of [buster#5383](https://github.com/buster14a/buster/issues/5383)
 ([buster#5387](https://github.com/buster14a/buster/pull/5387)) deletes five components neither the linker nor the
-wavefront compiler uses, 45,661 lines. None of the linker's code changes in source, but `build/compiler`'s units get
-smaller (17 units to 14, 43.1 MB to 34.2 MB in a cloud build), so the functions that remain are inlined and laid out
-differently: 92 function names' code differs between the two builds, the lanes', `foreign_parse`, `foreign_load`,
-`executable_write` and `executable_chunks` among them. Does a benchmark of the linker get slower?
+wavefront compiler uses, 45,661 lines. None of the linker's code changes in source, but `build/compiler` gets
+smaller (17 units to 14, 43.1 MB to 34.2 MB in a cloud build), so the code that remains is placed elsewhere and its
+thread-local variables sit at other offsets. Does a benchmark of the linker get slower?
 
 **Answer.** No. Every benchmark's median ratio is at or under 1, and `benchmark-foreign`, the production linker's
 resolution, is at or under 1 on all eight rows.
@@ -57,7 +56,10 @@ rows are a few of twenty rows of 1 ms links, whose neighbours moved the other wa
 - **Reading**: `awk -f rows.awk out/*.base.?.txt out/*.head.?.txt`; `-v verbose=1` prints every row (`rows.txt`),
   `-v metric=instructions` compares the instruction counts of the rows that print one.
 - **Code**: the function-by-function comparison (objdump, addresses normalized) was of the two trees built in a cloud
-  container with its own clang, not of these two binaries: 3,617 function instances before, 3,279 after.
+  container with its own clang, not of these two binaries: 3,617 function instances before, 3,279 after. 92 names'
+  code differs as disassembled; with thread-local offsets normalized too (`%fs:` displacements and negative register
+  displacements, which also hides a changed stack slot) 10 do, none of them the linker's: `main`, the command
+  dispatch, the bake, the encoder's template builders and three of its tests' helpers.
 
 ## Files
 
