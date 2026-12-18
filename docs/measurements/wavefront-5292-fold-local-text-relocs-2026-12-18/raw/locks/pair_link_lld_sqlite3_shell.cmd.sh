@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+{ echo "=== BEFORE $(date -u +%FT%TZ) cpu10=$(cat /sys/devices/system/cpu/cpu10/online 2>/dev/null || echo ?) gov=$(cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor 2>/dev/null || echo ?) ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 10; } > /home/david/buster-fast-bench/5292-agy/final/locks/pair_link_lld_sqlite3_shell.host.txt
+rc=0
+( /home/david/buster-fast-bench/5292-agy/final/bin/wf_bench --cpu 2 --reps 15 --repeat 2 --raw /home/david/buster-fast-bench/5292-agy/final/out/ab/pair_link/lld_sqlite3_shell.raw --pair -- base /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang -no-pie -fuse-ld=lld /home/david/buster-fast-bench/5292-agy/final/work/obj_base/sqlite3.o /home/david/buster-fast-bench/5292-agy/final/work/obj_base/shell.o -lm -lpthread -ldl -o /dev/shm/wf5292_final_link/ext/sq_lld_b ::: head /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang -no-pie -fuse-ld=lld /home/david/buster-fast-bench/5292-agy/final/work/obj_head/sqlite3.o /home/david/buster-fast-bench/5292-agy/final/work/obj_head/shell.o -lm -lpthread -ldl -o /dev/shm/wf5292_final_link/ext/sq_lld_h ) || rc=$?
+{ echo "=== AFTER $(date -u +%FT%TZ) rc=$rc ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 10; } >> /home/david/buster-fast-bench/5292-agy/final/locks/pair_link_lld_sqlite3_shell.host.txt
+exit "$rc"
