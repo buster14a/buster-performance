@@ -1,0 +1,68 @@
+exclusive.sh: waiting for the 9700X, held by: 2026-12-18T16:38:33+00:00 agy-5272-5273: timeout -k 5 300 bash -c 
+set -euo pipefail
+BASE_SHA=$(git -C "$ROOT/base" rev-parse HEAD)
+CAND_SHA=$(git -C "$ROOT/cand" rev-parse HEAD)
+{
+    echo "=== HOST PROVENANCE ==="
+    date -u +%Y-%m-%dT%H:%M:%SZ
+    uname -a
+    "$CLANG" --version | head -n 2
+    echo "cpu2_gov=$(cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor)"
+    echo "cpu10_online=$(cat /sys/devices/system/cpu/cpu10/online)"
+    echo "perf_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid)"
+    perf --version
+    echo "lua_count=$(wc -l < "$ROOT/lua33.list")"
+    echo "musl_count=$(wc -l < "$ROOT/musl1336.list")"
+    echo "base_sha=$BASE_SHA"
+    echo "cand_sha=$CAND_SHA"
+} > "$RES/provenance.txt"
+
+# Policy tools (single_return, style, dco)
+"$CLANG" -std=c17 -O2 -Wall -Wextra -Werror "$ROOT/cand/tools/ci/single_return.c" -o "$BIN/single_return"
+"$CLANG" -std=c17 -O2 -Wall -Wextra -Werror "$ROOT/cand/tools/ci/style.c" -o "$BIN/style"
+"$CLANG" -std=c17 -O2 -Wall -Wextra -Werror "$ROOT/cand/tools/dco/dco.c" -o "$BIN/dco"
+(
+    cd "$ROOT/cand"
+    git ls-files -z -- "src/*.c" "src/*.h" "tools/*.c" "tools/*.h" | "$BIN/single_return" check
+    "$BIN/style" self-test
+    git ls-files -z | "$BIN/style" check tools/ci/style-allowed.txt
+    "$BIN/dco" audit --base "$BASE_SHA" --head "$CAND_SHA"
+) > "$RES/policy_checks.txt" 2>&1
+
+"$CLANG" -O2 -Wall -Wextra -Werror "$ROOT/cand/tools/wavefront/wf_gates.c" -o "$BIN/wf_gates"
+"$CLANG" -O2 -Wall -Wextra -Werror "$ROOT/cand/tools/wavefront/wf_bench.c" -o "$BIN/wf_bench" -lm
+"$BIN/wf_bench" --self-test > "$RES/wf_bench_selftest.txt"
+
+# Build 3 standard wf_pad.c objects (WF_PAD_BYTES={0,1040,2096})
+"$CLANG" -O2 -c -DWF_PAD_BYTES=0    "$ROOT/cand/tools/wavefront/wf_pad.c" -o "$BIN/pad_p0.o"
+"$CLANG" -O2 -c -DWF_PAD_BYTES=1040 "$ROOT/cand/tools/wavefront/wf_pad.c" -o "$BIN/pad_p1040.o"
+"$CLANG" -O2 -c -DWF_PAD_BYTES=2096 "$ROOT/cand/tools/wavefront/wf_pad.c" -o "$BIN/pad_p2096.o"
+
+: > "$RES/nm_placements.txt"
+: > "$RES/bin_sha256.txt"
+for arm in base cand; do
+    SRC="$ROOT/$arm"
+    "$CLANG" -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$SRC/src" -c "$SRC/tools/wavefront/wf_cc.c" -o "$BIN/wf_cc_${arm}.o"
+    "$CLANG" -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$SRC/src" -c "$SRC/tools/wavefront/wf_cc.c" -o "$BIN/wf_cc_${arm}_g.o"
+    "$CLANG" -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$SRC/src" "$SRC/tools/wavefront/wf_driver.c" -o "$BIN/buster-wf-${arm}" -lm
+    "$CLANG" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start \
+        "$BIN/pad_p0.o" "$BIN/wf_cc_${arm}_g.o" -o "$BIN/cc_${arm}_g"
+    for p in p0 p1040 p2096; do
+        OUTB="$BIN/cc_${arm}_${p}"
+        "$CLANG" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start \
+            "$BIN/pad_${p}.o" "$BIN/wf_cc_${arm}.o" -o "$OUTB"
+        sha256sum "$OUTB" >> "$RES/bin_sha256.txt"
+        echo "=== nm ${arm} ${p} ===" >> "$RES/nm_placements.txt"
+        nm -nS "$OUTB" | grep -E " (wf_text_pad|wf_lex_tile|wf_intern_tile|wf_lex_tile_core|wf_hdr_try_match_cold|wf_hdr_seg_ok_cold|wf_hdr_replay_seg_cold|wf_hdr_bake_mac_seg_cold|wf_hdr_bake_val_seg_cold|wf_hdr_check_fast_id_scalar_cold|wf_hdr_check_slow_val_cold)$" >> "$RES/nm_placements.txt"
+    done
+done
+objdump -d --disassemble=wf_hdr_seg_ok_cold "$BIN/cc_cand_p0" > "$RES/disasm_cand_seg_ok.txt"
+objdump -d --disassemble=wf_hdr_try_match_cold "$BIN/cc_cand_p0" > "$RES/disasm_cand_try_match.txt"
+nm -u "$BIN/wf_cc_base.o" > "$RES/nm_u_base.txt"
+nm -u "$BIN/wf_cc_cand.o" > "$RES/nm_u_cand.txt"
+diff -u "$RES/nm_u_base.txt" "$RES/nm_u_cand.txt"
+echo "PHASE1_BUILD_OK"
+
+  title: #5272+#5273 build base & cand (3 pads) + policy
+  link: https://github.com/buster14a/buster/issues/5272
+exclusive.sh: settle: 0.72 s (sync 0.21 s), quiet, last window 0.00 busy CPUs
