@@ -239,10 +239,14 @@ jobs listing; the per-run table is [coverage/execution.tsv](coverage/execution.t
   bench-run checks; 128 measurement-bundle checks; 369 bench-request checks).
   Because Phase 6 merged at 12:48 UTC, after that day's 02:00–08:00
   Europe/Madrid nightly window closed, no post-Phase-6 9700X nightly run exists
-  at the 13:30 UTC cutoff; the full-dispatch verification run
+  at the 13:30 UTC cutoff. The separate full-dispatch verification run
   [50494019583](https://github.com/buster14a/buster/actions/runs/50494019583)
-  was dispatched separately to exercise the native `wf_gates` and `wf_bench`
-  path (its result is outside the PR/queue cohorts).
+  was started after the cutoff to exercise the native `wf_gates` and `wf_bench`
+  path; it stopped in the 100,000-input `fw1` campaign on a UBSan signed
+  integer overflow at `c_wavefront_pp.c:384`
+  ([#5527](https://github.com/buster14a/buster/issues/5527)) before any hardware
+  job could start. That finding is outside the PR/queue cohorts; the native
+  `wf_gates`/`wf_bench` path still awaits a post-Phase-6 hardware run.
 
 ## ci-timings receipts
 
