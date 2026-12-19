@@ -3,14 +3,14 @@
 Raw measurement, gate, parity, section-size, and 4-PMC hardware-counter receipts for
 implementing locked `GO` mechanism **M6** from census
 [wavefront-5489-pp-bucket-d-census-2026-12-18](../wavefront-5489-pp-bucket-d-census-2026-12-18/README.md)
-(`95368fea8`) on `buster14a/buster#5489`.
+(`95368fea8`) on `buster14a/buster#5489` (PR #5507).
 
 ## Provenance
 
 - **Host:** `benchpress` — AMD Ryzen 7 9700X, Linux `6.18.50-2-lts`, `taskset -c 2`, SMT sibling `cpu10` offline (`online=0`), governor `performance`, `THROTTLE=0`, per-command `~/buster-fast-bench/exclusive.sh` lock holds.
 - **Compiler:** Pinned CI Clang `23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`), `-O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror`, linked statically as `buster-wf-cc` (`-static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start`) with `tools/wavefront/wf_pad.c` (`WF_PAD_BYTES={0,1040,2096}`).
 - **Base commit (`origin/main`):** `8750b16e449257b0c5149062126446fc64707897`
-- **Head commit (`issue5489_locked_go_mechanism_m6`):** `a73e68c1025ad77ba139e75da3f3f8a4237973e5`
+- **Head commit (`issue5489_locked_go_mechanism_m6`, PR #5507):** `2edbadc05faca453eed12249fc943d95b5353e64`
 - **Scope:** Strictly lower half of `src/buster/compiler/c_wavefront_pp.c` (original lines `L16066–20409`) plus C17 variadic/wrapper torture coverage in `tests/wavefront/values/pp_tmpl.c` and `tests/wavefront/values/pp_tmpl_main.c`.
 
 ## Section Sizes (`readelf -SW wf_cc.o`) and Static Checks
@@ -24,27 +24,28 @@ implementing locked `GO` mechanism **M6** from census
 | `.text.wf_warm_be` | 27,683 | 27,683 | **+0** |
 | `.text.wf_cold` | 13,571 | 13,571 | **+0** |
 | `.text.wf_cold_tail` | 198 | 198 | **+0** |
-| `.text.wf_warm_fe` | 230,323 | 232,003 | +1,680 |
-| `.text.unlikely.` | 348,639 | 357,281 | +8,642 |
+| `.text.wf_warm_fe` | 230,323 | 232,067 | +1,744 |
+| `.text.unlikely.` | 348,639 | 356,965 | +8,326 |
 
 - `nm -u head_wf_cc.o` vs `tools/wavefront/wf_cc_glibc.allow`: **0 unexpected symbols (PASS)**
+- `build.sh check-call-graph --config Release`: **0 cycles** on `wf_cc.ll` and `wf_driver.ll` (`call_graph.c` untouched)
 - `single_return check`: **0 functions break the rule**
 - `style check tools/ci/style-allowed.txt`: **0 failures, 0 entries the allowlist could lower**
-- `dco audit`: **1 signed, 0 missing, 0 findings**
+- `dco audit`: **2 signed, 0 missing, 0 findings**
 
 ## Correctness, Parity, and `wf_gates`
 
 - **Exact `.o` SHA-256 parity across all 7 corpora:** **`1,374 / 1,374` bit-identical (`fail=0`)** (`sqlite3` 1, `shell` 1, `lua` 33, `musl` 1,336, `radbin` 1, `lnk` 1, `raddbg` 1; runtime delta = `0.00%`, `<= 2%` gate satisfied identically).
 - **Full `wf_gates` (9/9 PASS, tree-built `buster-ld`):**
-  - `build`: PASS (`34.43s`)
-  - `self`: PASS (`12.11s`, including new `pp_va_spec` and `pp_cm3_wrappers` value fixtures at all 65 tile targets vs Clang)
+  - `build`: PASS (`34.45s`)
+  - `self`: PASS (`12.17s`, including new `pp_va_spec` and `pp_cm3_wrappers` value fixtures at all 65 tile targets vs Clang)
   - `tile`: PASS (`0.19s`)
   - `ctest`: PASS (`0.34s`, `220/220` single==batch, link+run==expected)
-  - `sqlite`: PASS (`1.29s`, sys0 + cli14 byte-equal vs clang `-O0`)
-  - `lua`: PASS (`0.48s`, 33 units × 3 link orders × 5 scripts byte-equal)
-  - `musl`: PASS (`0.11s`, `1,336/1,336` compiled, batch==single + run set PASS)
-  - `rad`: PASS (`6.11s`, 5/5 unity builds + `raddbg-assets` + 8/8 official RAD tests byte-equal)
-  - `san`: PASS (`0.56s`, ASan + UBSan + `BUSTER_WF_CHECK_LABELS`)
+  - `sqlite`: PASS (`1.30s`, sys0 + cli14 byte-equal vs clang `-O0`)
+  - `lua`: PASS (`0.49s`, 33 units × 3 link orders × 5 scripts byte-equal)
+  - `musl`: PASS (`0.10s`, `1,336/1,336` compiled, batch==single + run set PASS)
+  - `rad`: PASS (`6.10s`, 5/5 unity builds + `raddbg-assets` + 8/8 official RAD tests byte-equal)
+  - `san`: PASS (`0.57s`, ASan + UBSan + `BUSTER_WF_CHECK_LABELS`)
 
 ## Prosser Fallback Reduction (`buster-wf --census`)
 
@@ -62,25 +63,25 @@ implementing locked `GO` mechanism **M6** from census
 
 | Corpus | `pad=0` (`base -> head`, ratio) | `pad=1040` (`base -> head`, ratio) | `pad=2096` (`base -> head`, ratio) | 3-Placement Median Ratio |
 |---|---|---|---|---:|
-| **`musl` (1,336)** | `24.855 -> 24.209 ms` (**0.9740**, `-2.60%`) | `24.750 -> 24.322 ms` (**0.9827**, `-1.73%`) | `24.806 -> 24.319 ms` (**0.9804**, `-1.96%`) | **0.9804 (-1.96%)** |
-| **`radbin`** | `9.049 -> 8.983 ms` (**0.9927**, `-0.73%`) | `9.012 -> 8.981 ms` (**0.9965**, `-0.35%`) | `9.041 -> 9.001 ms` (**0.9955**, `-0.45%`) | **0.9955 (-0.45%)** |
-| **`lnk`** | `11.532 -> 11.499 ms` (**0.9971**, `-0.29%`) | `11.530 -> 11.501 ms` (**0.9975**, `-0.25%`) | `11.538 -> 11.531 ms` (**0.9994**, `-0.06%`) | **0.9975 (-0.25%)** |
-| **`raddbg`** | `33.450 -> 33.362 ms` (**0.9974**, `-0.26%`) | `33.396 -> 33.322 ms` (**0.9978**, `-0.22%`) | `33.483 -> 33.423 ms` (**0.9982**, `-0.18%`) | **0.9978 (-0.22%)** |
-| `shell` | `3.187 -> 3.189 ms` (`1.0005`, `+0.05%`) | `3.186 -> 3.193 ms` (`1.0022`, `+0.22%`) | `3.197 -> 3.192 ms` (`0.9985`, `-0.15%`) | `1.0005 (+0.05%)` |
-| `lua` (33) | `7.715 -> 7.733 ms` (`1.0024`, `+0.24%`) | `7.715 -> 7.715 ms` (`1.0000`, `+0.00%`) | `7.748 -> 7.752 ms` (`1.0006`, `+0.06%`) | `1.0006 (+0.06%)` |
-| `sqlite3` | `8.416 -> 8.423 ms` (`1.0008`, `+0.08%`) | `8.397 -> 8.426 ms` (`1.0034`, `+0.34%`) | `8.413 -> 8.442 ms` (`1.0034`, `+0.34%`) | `1.0034 (+0.34%)` |
+| **`musl` (1,336)** | `24.802 -> 24.255 ms` (**0.9780**, `-2.20%`) | `24.828 -> 24.117 ms` (**0.9714**, `-2.86%`) | `24.742 -> 24.146 ms` (**0.9759**, `-2.41%`) | **0.9759 (-2.41%)** |
+| **`radbin`** | `9.030 -> 8.976 ms` (**0.9940**, `-0.60%`) | `9.016 -> 8.973 ms` (**0.9951**, `-0.49%`) | `9.069 -> 8.957 ms` (**0.9878**, `-1.22%`) | **0.9940 (-0.60%)** |
+| **`raddbg`** | `33.252 -> 33.098 ms` (**0.9954**, `-0.46%`) | `33.305 -> 33.244 ms` (**0.9982**, `-0.18%`) | `34.609 -> 34.368 ms` (**0.9930**, `-0.70%`) | **0.9954 (-0.46%)** |
+| **`lua` (33)** | `7.708 -> 7.681 ms` (**0.9965**, `-0.35%`) | `7.702 -> 7.691 ms` (**0.9986**, `-0.14%`) | `7.747 -> 7.680 ms` (**0.9913**, `-0.87%`) | **0.9965 (-0.35%)** |
+| **`lnk`** | `11.527 -> 11.488 ms` (**0.9967**, `-0.33%`) | `11.527 -> 11.508 ms` (**0.9984**, `-0.16%`) | `11.588 -> 11.488 ms` (**0.9914**, `-0.86%`) | **0.9967 (-0.33%)** |
+| **`shell`** | `3.180 -> 3.187 ms` (`1.0022`, `+0.22%`) | `3.184 -> 3.184 ms` (**1.0000**, `0.00%`) | `3.201 -> 3.172 ms` (**0.9909**, `-0.91%`) | **1.0000 (0.00%)** |
+| `sqlite3` | `8.392 -> 8.407 ms` (`1.0019`, `+0.19%`) | `8.398 -> 8.428 ms` (`1.0035`, `+0.35%`) | `8.431 -> 8.408 ms` (**0.9974**, `-0.26%`) | `1.0019 (+0.19%)` |
 
 ## Cold 3×4-PMC `perf stat -j -r 9` (`<= 4` PMCs/pass, `100.00%` on 42/42 JSONs, `THROTTLE=0`, `pad=0`)
 
 | Corpus | `cycles:u` Δ | `%` | `instructions:u` Δ | `bmiss:u` Δ | `L1I miss:u` Δ | `L2DC` (`0x64/0x08`) Δ | `OC_MISS:u` Δ | `cycles:k` Δ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`musl` (1,336)** | **`-2,542,053`** | **`-2.27%`** | **`-7,042,401`** | **`-41,182`** | **`-131,480`** | **`-18,053`** | **`-249,665`** | **`-435,729`** |
-| **`raddbg`** | **`-646,925`** | **`-0.41%`** | **`-1,725,122`** | **`-2,941`** | **`-35,440`** | **`-1,186`** | **`-94,315`** | **`-35,596`** |
-| **`radbin`** | **`-308,187`** | **`-0.74%`** | **`-1,536,279`** | **`-173`** | **`-48,457`** | `+175` | **`-49,968`** | `+48,003` |
-| **`lnk`** | **`-124,901`** | **`-0.23%`** | **`-1,281,536`** | `+667` | **`-32,618`** | `+222` | `+28,745` | **`-9,268`** |
-| **`shell`** | **`-107,531`** | **`-0.70%`** | **`-34,497`** | `+1,120` | **`-17,816`** | `+58` | `+5,532` | `+18,132` |
-| **`sqlite3`** | **`-52,945`** | **`-0.12%`** | `+1,002` (`+0.001%`) | `+2,524` | **`-26,728`** | `+978` | **`-18,187`** | **`-5,700`** |
-| **`lua` (33)** | `+5,225` (`+0.01%`) | `+0.01%` | **`-108,588`** (`-0.12%`) | `+1,693` | **`-16,812`** | `+440` | `+37,151` | **`-79,161`** |
+| **`musl` (1,336)** | **`-3,006,967`** | **`-2.67%`** | **`-7,056,382`** | **`-46,114`** | **`-127,161`** | `+20,950` | **`-351,450`** | **`-2,839`** |
+| **`raddbg`** | **`-1,164,953`** | **`-0.74%`** | **`-1,713,090`** | **`-5,623`** | **`-14,686`** | **`-3,273`** | **`-115,509`** | **`-102,687`** |
+| **`radbin`** | **`-290,194`** | **`-0.70%`** | **`-1,565,633`** | **`-1,530`** | **`-4,992`** | **`-1,806`** | **`-40,503`** | **`-68,176`** |
+| **`lua` (33)** | **`-141,850`** | **`-0.36%`** | **`-129,369`** | **`-4,226`** | `+10,253` | **`-919`** | `+72,739` | **`-103,516`** |
+| **`shell`** | **`-124,561`** | **`-0.81%`** | **`-31,683`** | `+1,046` | `+499` | `+279` | `+37,063` | **`-1,641`** |
+| **`lnk`** | **`-27,683`** | **`-0.05%`** | **`-1,298,483`** | **`-728`** | **`-2,205`** | **`-201`** | `+22,208` | **`-43,089`** |
+| `sqlite3` | `+86,006` | `+0.20%` | `+701` (`+0.0007%`) | `+2,286` | `+11` | **`-993`** | `+91,966` | `+41,561` |
 
 ## Contents
 
