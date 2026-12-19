@@ -1,0 +1,130 @@
+--- /home/david/buster-fast-bench/5505-agy/src/src/buster/compiler/c_wavefront_lower.c	2026-12-19 08:04:05.000000000 +0000
++++ /home/david/buster-fast-bench/5505-agy/src_p2/src/buster/compiler/c_wavefront_lower.c	2026-12-19 08:33:37.902929105 +0000
+@@ -10073,6 +10073,8 @@
+ // Op-cache-locked, sentinel-terminated, zero-end-param single-pass Pratt expression evaluator (#5098).
+ // d_osp packs: osp[5:0] | comma_ok[6] | has_ol[7] | dst_reg[11:8] | vtop_cc[15:12] | reg_base[19:16] | cast_sp[23:20] | rel_p[31:24].
+ // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
++#include "c5505_proto.h"
++
+ BUSTER_WF_HOT_BE_PM
+ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ {
+@@ -10086,6 +10088,40 @@
+     }
+     else
+     {
++#if WF_C5505_ARM == 2 || WF_C5505_ARM == 3
++        {
++            const uint32_t wb = p & ~UINT32_C(63);
++            if (BUSTER_UNLIKELY(wb != g_wf_c5505.win_base || kinds != g_wf_c5505.win_kinds))
++            {
++                wf_c5505_refresh_win(kinds, wb);
++            }
++            const uint32_t lane = p & 63u;
++            const uint64_t dm = g_wf_c5505.m_delim >> lane;
++            if (BUSTER_LIKELY(dm != 0u))
++            {
++                const uint32_t elen = (uint32_t)__builtin_ctzll(dm);
++                if (elen >= 2u && (kinds[p + elen] != WF_TOK_COMMA || (d_osp & 0x40u) == 0u))
++                {
++                    const uint64_t smask = (UINT64_C(1) << elen) - 1u;
++                    if (((g_wf_c5505.m_bad >> lane) & smask) == 0u)
++                    {
++#if WF_C5505_ARM == 2
++                        if (wf_c5505_eval_tree_arm2(eng, p, elen, d_osp, &result))
++                        {
++                            return result;
++                        }
++#else
++                        const uint64_t opm = ((g_wf_c5505.m_asg | g_wf_c5505.m_alu) >> lane) & smask;
++                        if (wf_c5505_eval_flat_arm3(eng, p, elen, opm, d_osp, &result))
++                        {
++                            return result;
++                        }
++#endif
++                    }
++                }
++            }
++        }
++#endif
+         uint32_t vsp = 0u;
+         uint32_t otop = 0u;
+         const uint32_t sb = eng->expr_stk_top;
+@@ -10108,8 +10144,56 @@
+                 if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+                 {
+                     const uint32_t id = eng->tok_data[p];
+-                    const uint8_t k1 = kinds[p + 1u];
+                     d_osp &= ~UINT32_C(0xf000);
++#if WF_C5505_ARM == 1 || WF_C5505_ARM == 2
++                    {
++                        const uint32_t wb = p & ~UINT32_C(63);
++                        if (BUSTER_UNLIKELY(wb != g_wf_c5505.win_base || kinds != g_wf_c5505.win_kinds))
++                        {
++                            wf_c5505_refresh_win(kinds, wb);
++                        }
++                        const uint32_t lane = p & 63u;
++                        if (((g_wf_c5505.m_mem_start >> lane) & 1u) != 0u)
++                        {
++                            const WfBind bv = eng->binds[id];
++                            if (BUSTER_LIKELY(wf_bind_is_fast(bv)))
++                            {
++                                vtop = bv;
++                                p += 1u;
++                                const uint8_t sv = wf_sreg[((d_osp >> 16) & 7u) + vsp];
++                                do
++                                {
++                                    const uint32_t ml = p & 63u;
++                                    const bool is_arr = ((g_wf_c5505.m_is_arrow >> ml) & 1u) != 0u;
++                                    if (BUSTER_UNLIKELY(is_arr && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u))
++                                    {
++                                        goto wf_postfix_cold;
++                                    }
++                                    uint8_t base_reg = wf_val_reg(vtop);
++                                    const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
++                                    const uint32_t need_ld = (uint32_t)(is_arr && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
++                                    wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
++                                    mc += need_ld;
++                                    base_reg = need_ld ? sv : base_reg;
++                                    const uint32_t add_disp = is_arr ? 0u : (uint32_t)wf_val_disp(vtop);
++                                    const uint32_t add_fl = is_arr ? 0u : ((uint32_t)vtop & BUSTER_WF_VAL_STACK);
++                                    vtop = (uint64_t)((uint32_t)mf | (uint32_t)base_reg | add_fl) | ((uint64_t)((uint32_t)wf_val_disp(mf) + add_disp) << 32);
++                                    p += 2u;
++                                }
++                                while ((p & ~UINT32_C(63)) == g_wf_c5505.win_base &&
++                                       ((g_wf_c5505.m_mem_tok >> (p & 63u)) & 1u) != 0u &&
++                                       kinds[p + 1u] == WF_TOK_IDENT);
++                                if ((p & ~UINT32_C(63)) == g_wf_c5505.win_base &&
++                                    ((g_wf_c5505.m_no_other_post >> (p & 63u)) & 1u) != 0u)
++                                {
++                                    goto wf_infix;
++                                }
++                                break;
++                            }
++                        }
++                    }
++#endif
++                    const uint8_t k1 = kinds[p + 1u];
+                     if (BUSTER_UNLIKELY(k1 == WF_TOK_LPAREN))
+                     {
+                         eng->expr_io[0] = (uint64_t)p;
+@@ -19002,6 +19086,9 @@
+     eng->ctrl[0].target_bdepth = 0u;
+     eng->ctrl[0].kind = 0u;
+     uint32_t ctrl_st = UINT32_C(1) << 8; // (ctrl_sp << 8) | top_ctrl_bd; sentinel ctrl[0] eliminates csp>0 branches!
++#if WF_C5505_ARM != 0
++    g_wf_c5505.win_base = UINT32_MAX;
++#endif
+ 
+     while (p < body_end)
+     {
+@@ -19562,6 +19649,9 @@
+     const WfTile* const tile = eng->tile;
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
++#if WF_C5505_ARM != 0
++    g_wf_c5505.win_base = UINT32_MAX;
++#endif
+     const uint32_t body_len = body_end - body_start;
+ 
+     if (BUSTER_UNLIKELY(body_len > 4096u ||
