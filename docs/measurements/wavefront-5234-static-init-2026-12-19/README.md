@@ -5,7 +5,7 @@
 - **Host:** `benchpress` — AMD Ryzen 7 9700X 8-Core Processor, Linux `6.18.50-2-lts`, `governor=performance`, `boost=1`, pinned CPU 2 (`taskset -c 2` / `wf_bench --cpu 2`) under `exclusive.sh`
 - **Compiler:** Pinned CI Clang `23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`), `-O3 -march=znver5 -fno-strict-aliasing`
 - **Base commit:** `3f705f862a800bc0884186dfbfaa880befe84221` (post-PR `#5519` / `#5371`)
-- **Contract (`0C`):** Strictly single-threaded, cold fresh process, full C17 conformance, standalone `.o` output, **`1,374/1,374` exact SHA-256 `.o` parity** (`0.00%` runtime-quality delta), **`+0 B`** in all hot/warm/cold named sections (`.text.wf_hot_{fe,be,enc}`, `.text.wf_warm_{fe,be}`, `.text.wf_cold`, `.text.wf_cold_tail`), **`-7,568 B`** in `.text`, `0` unexpected glibc symbols vs `tools/wavefront/wf_cc_glibc.allow`, `wf_gates` **`9/9 PASS`**, `clang --analyze` clean, `check-call-graph` **`0 cycles`**, `single_return` = `0`, `style` = `0`.
+- **Contract (`0C`):** Strictly single-threaded, cold fresh process, full C17 conformance, standalone `.o` output, **`1,374/1,374` exact SHA-256 `.o` parity** (`0.00%` runtime-quality delta), **`+0 B`** in all hot/warm/cold named sections (`.text.wf_hot_{fe,be,enc}`, `.text.wf_warm_{fe,be}`, `.text.wf_cold`, `.text.wf_cold_tail`), `.text` `-7,568 B` and `.text.unlikely.` `+28,624 B` (**net `+21,056 B`** across those two executable sections), `0` unexpected glibc symbols vs `tools/wavefront/wf_cc_glibc.allow`, `wf_gates` **`9/9 PASS`**, `clang --analyze` clean, `check-call-graph` **`0 cycles`**, `single_return` = `0`, `style` = `0`.
 
 ## Summary of Changes (`patch_5234.diff`)
 
@@ -28,7 +28,7 @@ Guided by the 7-corpus static-initializer shape census ([census_7corpora.txt](ce
    - Non-recursive depth-4 register packer `wf_try_pack_small_struct_u64` for `<= 8 B` scalar/designated/nested sub-structs/unions (`{ .encoding = ... }` and `{ .reg = { ..., { .reg = ... } } }` in `OPERAND_DEFINITIONS[]`), emitting a single `wf_store_u64_le8` store (zero `memset`, zero STLF).
    - Consecutive row chaining across `}, {` for non-flat struct arrays (`complete & 4` or non-scalar field 0 — never stealing flat-struct tiles from `wf_init_flat_struct_array_avx512`), with 4 KiB chunk pre-zeroing for `root_unbounded` and pure 1-byte bitfield flush (`eng->data_sec[bf_off] = bf_acc`) on fresh zeroed rows (eliminating per-row 12 B `memset` -> 1 B RMW STLF stalls).
 4. **Code-placement isolation (`BUSTER_WF_PRESERVE_UNLIKELY`):**
-   - Placed the four `-O3` static-init kernels in `.text.unlikely.` without `cold`/`minsize` and kept `wf_init_global_step_cold` and `wf_init_flat_struct_bitor_scalar_row_cold` in `BUSTER_WF_PRESERVE_COLD_OZ`, shrinking `.text` by **`-7,568 B`** below `base` while preserving **`+0 B`** in every `.text.wf_*` named section.
+   - Placed the four `-O3` static-init kernels in `.text.unlikely.` without `cold`/`minsize` and kept `wf_init_global_step_cold` and `wf_init_flat_struct_bitor_scalar_row_cold` in `BUSTER_WF_PRESERVE_COLD_OZ`, moving `7,568 B` out of `.text` into `.text.unlikely.` (`+28,624 B` in `.text.unlikely.`, net **`+21,056 B`** across `.text` + `.text.unlikely.`) while preserving **`+0 B`** in every `.text.wf_*` named section.
 
 ## Section Sizes (`readelf -SW` on `wf_cc.o`)
 
@@ -41,8 +41,9 @@ Guided by the 7-corpus static-initializer shape census ([census_7corpora.txt](ce
 | `.text.wf_warm_fe` | `236,917 B` | `236,917 B` | **`+0 B`** |
 | `.text.wf_cold` | `13,621 B` | `13,621 B` | **`+0 B`** |
 | `.text.wf_cold_tail` | `198 B` | `198 B` | **`+0 B`** |
-| `.text` | `88,795 B` | `81,227 B` | **`-7,568 B`** |
+| `.text` | `88,795 B` | `81,227 B` | `-7,568 B` |
 | `.text.unlikely.` | `377,077 B` | `405,701 B` | `+28,624 B` |
+| **`.text` + `.text.unlikely.` (net)** | `465,872 B` | `486,928 B` | **`+21,056 B`** |
 
 ## 7-Corpus 9700X Cold Paired & 4-PMC Results (`base` vs `head`, `#5266` 3-Placement)
 
