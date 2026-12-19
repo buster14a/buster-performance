@@ -126,15 +126,15 @@ Anchored strictly to the pinned `d5a07e542` cold `sqlite3_wf` measurement (`8.55
 
 Captured with `buster-wf --census --census-fns <path.tsv>` (`raw/census/*_fns.tsv`, `*.txt`, `*.json`), `.text` bytes from `readelf -SW` (`raw/census/text_bytes.tsv`), and exact logical x86-64 instructions decoded via `/usr/bin/llvm-objdump -d` (`raw/census/logical_insns.tsv`, plus `sqlite3_wf` verified directly in Hold 3a: `259,743` logical insns).
 
-> **Post-#5535 review correction:** Following [PR #5535 review (`#issuecomment-7869757424`)](https://github.com/buster14a/buster/pull/5535#issuecomment-7869757424), `raw/census/` and the table below were re-collected using the exact lowered-CFG analyzer (`4c8a55508`, iterative Cooper-Harvey-Kennedy immediate dominators + Hecht-Ullman dominator-back-edge DAG reducibility + Kahn exact acyclicity directly over emitted `WF_MOP_LABEL`/`JMP`/`JCC`/`RET`/`IND_JMP` control-flow events), replacing the initial token-level heuristic. All 21 archived `M0.4a` compile A/A raw files were also re-verified under the strict round-keyed `wob_parse_wf_bench_raw` parser (21/21 PASS, zero missing/duplicate rounds, zero change to any `M0.4a` figure).
+> **Post-#5535/#5536 review correction:** Following [PR #5535 review (`#issuecomment-7869757424`)](https://github.com/buster14a/buster/pull/5535#issuecomment-7869757424) and [PR #5536 review (`#issuecomment-7870117673`)](https://github.com/buster14a/buster/pull/5536#issuecomment-7870117673), `raw/census/` and the table below were re-collected using the exact lowered-CFG analyzer (`9500f5769`, iterative Cooper-Harvey-Kennedy immediate dominators + Hecht-Ullman dominator-back-edge DAG reducibility + Kahn exact acyclicity directly over emitted direct-branch `WF_MOP_LABEL`/`JMP`/`JCC`/`RET` events), replacing the initial token-level heuristic. Functions containing lowered computed-goto indirect jumps (`WF_CFG_EV_IND_JMP`) are reported separately as `cfg_status=unresolved_indirect` (`irreducible=-1`, `is_acyclic=-1`, never given fabricated cross-edges or counted as exact), and any OOM or missing direct-branch label reports `cfg_status=incomplete` (`0` across all 9 corpora). All 21 archived `M0.4a` compile A/A raw files were also re-verified under the strict round-keyed `wob_parse_wf_bench_raw` parser (21/21 PASS, zero missing/duplicate rounds, zero change to any `M0.4a` figure).
 
-| Corpus | Funcs | Body Tokens | Expanded Tokens | `-O0` Mops (census) | Logical x86-64 Insns | `.text` Bytes | `Insns/Mop` | `B/Insn` | Struct Loops | Bwd Gotos (`no_struct`) | Comp. `goto *` | Exact Irred. CFGs | Exact Lowered Acyclic | True Leaf | Acyclic + Leaf |
+| Corpus | Funcs | Body Tokens | Expanded Tokens | `-O0` Mops (census) | Logical x86-64 Insns | `.text` Bytes | `Insns/Mop` | `B/Insn` | Struct Loops | Bwd Gotos (`no_struct`) | Unresolved Indirect (`goto *`) | Exact Irred. CFGs | Exact Lowered Acyclic | True Leaf | Acyclic + Leaf |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **`sqlite3_wf`** (`#5505` / `10097b6735` flags) | **2,544** | **542,731** | 689,267 *(671,739 ps)* | 290,040 *(289,450 ps)* | **259,743** | 1,097,494 | 0.896 | 4.23 | 779 | 11 (**5**) | 0 | **1** | **1,761 (69.2%)** | **456 (17.9%)** | **343 (13.5%)** |
 | `sqlite3_plain` (`-I` only, M1 flags) | 2,602 | 549,647 | 702,361 | 293,534 | 262,849 | 1,109,826 | 0.895 | 4.22 | 787 | 11 (**5**) | 0 | **1** | 1,811 (69.6%) | 447 (17.2%) | 337 (13.0%) |
 | `sqlite3_136` (`+MEMSYS5 +RTREE`, `#136` flags) | 2,668 | 563,033 | 712,295 | 303,539 | 271,551 | 1,145,746 | 0.895 | 4.22 | 819 | 11 (**5**) | 0 | **1** | 1,845 (69.2%) | 483 (18.1%) | 364 (13.6%) |
 | `shell.c` | 546 | 149,566 | 199,242 | 81,776 | 73,510 | 320,527 | 0.899 | 4.36 | 186 | 2 (**1**) | 0 | **1** | 359 (65.8%) | 58 (10.6%) | 37 (6.8%) |
-| `lua33` (33u) | 1,088 | 194,944 | 554,920 | 82,814 | 73,262 | 291,490 | 0.885 | 3.98 | 237 | 4 (**1**) | **1** | **1** | 850 (78.1%) | 119 (10.9%) | 88 (8.1%) |
+| `lua33` (33u) | 1,088 | 194,944 | 554,920 | 82,814 | 73,262 | 291,490 | 0.885 | 3.98 | 237 | 4 (**1**) | **1** | **0** | 850 (78.1%) | 119 (10.9%) | 88 (8.1%) |
 | `musl1336` (1,336u) | 2,946 | 299,210 | 5,047,506 | 269,018 | 220,717 | 939,570 | 0.820 | 4.26 | 521 | 13 (**4**) | 0 | **3** | 2,542 (86.3%) | 1,286 (43.7%) | 1,204 (40.9%) |
 | `raddbg` | 2,465 | 1,444,566 | 3,724,055 | 882,331 | 796,231 | 4,187,942 | 0.902 | 5.26 | 840 | 1 (0) | 0 | **0** | 1,691 (68.6%) | 600 (24.3%) | 538 (21.8%) |
 | `lnk` | 1,670 | 479,842 | 1,126,784 | 303,931 | 273,034 | 1,336,994 | 0.898 | 4.90 | 641 | 3 (0) | 0 | **0** | 1,173 (70.2%) | 365 (21.9%) | 317 (19.0%) |
@@ -142,16 +142,16 @@ Captured with `buster-wf --census --census-fns <path.tsv>` (`raw/census/*_fns.ts
 
 **Key Census Discoveries:**
 1. **Exact denominator reconciliation across all three historical `sqlite3.c` counts on one revision:** `sqlite3_wf` (`2,544` funcs, `542,731` body toks — `#5505` / `10097b6735`), `sqlite3_plain` (`2,602` funcs, `549,647` body toks — M1), and `sqlite3_136` (`2,668` funcs, `563,033` body toks — `#136` `speedtest1`). B1 (`#5523`) is anchored strictly to **`542,731` body tokens** on `sqlite3_wf`.
-2. **Exact lowered-CFG irreducibility & acyclicity (`#5520`, `#5523`) empirically validated:**
-   - **6 genuinely irreducible functions across the real-world corpora** (including the single hottest VM loop in BOTH SQLite and Lua!):
-     - `sqlite3.c`: **`sqlite3VdbeExec`** (`28,593` body toks, `12,132` mops — nested multi-entry cycle inside its main opcode loop; missed by the earlier token heuristic).
-     - `shell.c`: **`quickscan`**.
-     - `lua33`: **`luaV_execute`** (`43,368` body toks, `9,154` mops — computed `goto *` dispatch across VM opcodes).
-     - `musl1336`: **`iconv`** (`3,288` body toks), **`mbsrtowcs`**, and **`tre_tnfa_run_backtrack`**.
-     - `raddbg` / `lnk` / `radbin`: **0** genuinely irreducible functions (`raddbg_vsprintfcb` was a false positive in the prior token heuristic due to a `do { ... } while (0)` macro whose lowered CFG is reducible).
+2. **Exact lowered-CFG irreducibility & acyclicity (`#5520`, `#5523`) empirically validated (`0` `incomplete` across all 9 corpora):**
+   - **5 exact direct-branch irreducible functions + 1 `unresolved_indirect` computed-goto VM dispatcher across the real-world corpora:**
+     - `sqlite3.c`: **`sqlite3VdbeExec`** (`28,593` body toks, `12,132` mops — exact irreducible direct-branch CFG: nested multi-entry cycle inside its main opcode loop; missed by the earlier token heuristic).
+     - `shell.c`: **`quickscan`** (exact irreducible direct-branch CFG).
+     - `musl1336`: **`iconv`** (`3,288` body toks), **`mbsrtowcs`**, and **`tre_tnfa_run_backtrack`** (all exact irreducible direct-branch CFGs).
+     - `lua33`: **`luaV_execute`** (`43,368` body toks, `9,154` mops, `78` computed `goto *` dispatch sites — reported separately as `cfg_status=unresolved_indirect` rather than fabricating conservative cross-edges; `0` exact direct-branch irreducible functions in the remaining `1,087` Lua functions).
+     - `raddbg` / `lnk` / `radbin`: **0** irreducible functions and **0** unresolved indirect jumps (`raddbg_vsprintfcb` was a false positive in the prior token heuristic due to a `do { ... } while (0)` macro whose lowered CFG is reducible).
    - **Real-world backward-`goto` cycles with zero structured loops:** `sqlite3.c` (`5` syntactic: `vdbeRecordCompareString`, `sqlite3Step`, `sqlite3ExprDeleteNN`, `jsonParseFuncArg` are cyclic; `sqlite3BeginTrigger`'s backward `goto` reaches exit without forming a cycle -> lowered CFG acyclic), `shell.c` (`qrfInitialize`), `lua33` (`match`), `musl1336` (`mbrtowc`, `mseek`, `ms_seek`, `wms_seek`).
    - **`do { ... } while (0)` macro folding:** Exact lowered-CFG acyclicity recovers genuinely acyclic functions wrapped in `do { ... } while (0)` macros (`+121` in `musl1336` -> `86.3%`, `+66` in `raddbg` -> `68.6%`, `+144` in `lnk` -> `70.2%`, `+19` in `radbin` -> `68.4%`).
-3. **Mandatory B1/B2 hard-function sizes:** `sqlite3VdbeExec` (`28,593` body toks, `12,132` mops, **irreducible**), `yy_reduce` (`15,704` body toks, `6,798` mops), `luaV_execute` (`43,368` body toks, `9,154` mops, **irreducible**), and RAD's largest unit `rd_frame` (`159,584` body toks, `92,485` mops).
+3. **Mandatory B1/B2 hard-function sizes:** `sqlite3VdbeExec` (`28,593` body toks, `12,132` mops, **exact irreducible**), `yy_reduce` (`15,704` body toks, `6,798` mops), `luaV_execute` (`43,368` body toks, `9,154` mops, **unresolved indirect / 78 computed gotos**), and RAD's largest unit `rd_frame` (`159,584` body toks, `92,485` mops).
 
 ---
 
