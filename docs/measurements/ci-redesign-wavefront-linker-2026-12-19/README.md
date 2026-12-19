@@ -239,14 +239,40 @@ jobs listing; the per-run table is [coverage/execution.tsv](coverage/execution.t
   bench-run checks; 128 measurement-bundle checks; 369 bench-request checks).
   Because Phase 6 merged at 12:48 UTC, after that day's 02:00–08:00
   Europe/Madrid nightly window closed, no post-Phase-6 9700X nightly run exists
-  at the 13:30 UTC cutoff. The separate full-dispatch verification run
-  [50494019583](https://github.com/buster14a/buster/actions/runs/50494019583)
-  was started after the cutoff to exercise the native `wf_gates` and `wf_bench`
-  path; it stopped in the 100,000-input `fw1` campaign on a UBSan signed
-  integer overflow at `c_wavefront_pp.c:384`
-  ([#5527](https://github.com/buster14a/buster/issues/5527)) before any hardware
-  job could start. That finding is outside the PR/queue cohorts; the native
-  `wf_gates`/`wf_bench` path still awaits a post-Phase-6 hardware run.
+  at the 13:30 UTC cutoff. Three post-cutoff verification attempts exposed and
+  fixed prerequisites: [50494019583](https://github.com/buster14a/buster/actions/runs/50494019583)
+  stopped in the 100,000-input `fw1` campaign on a UBSan signed integer overflow
+  at `c_wavefront_pp.c:384`
+  ([#5527](https://github.com/buster14a/buster/issues/5527), fixed by
+  [#5528](https://github.com/buster14a/buster/pull/5528), including the
+  follow-up lookup-order review);
+  [50497898992](https://github.com/buster14a/buster/actions/runs/50497898992)
+  reached `benchmark-prepare` but the workflow had no staged Wavefront corpora
+  ([#5532](https://github.com/buster14a/buster/pull/5532)); and
+  [50501094187](https://github.com/buster14a/buster/actions/runs/50501094187)
+  reached `wf_gates` but `wf_driver --test` collided with a stale
+  `/tmp/wf_test_unit.c` ([#5534](https://github.com/buster14a/buster/pull/5534)).
+  All three findings are outside the PR/queue cohorts. **Post-cutoff hardware
+  verification:** full dispatch
+  [50504747375](https://github.com/buster14a/buster/actions/runs/50504747375)
+  on main `7794e6a89` succeeded end to end (created 15:26:00Z, updated
+  15:45:51Z). `Prepare native campaign on Benchpress (Ryzen 7 9700X)`
+  (job [155838951860](https://github.com/buster14a/buster/actions/runs/50504747375/job/155838951860))
+  passed native vector correctness and ran
+  `./build/wf_gates --inputs "$BUSTER_CAMPAIGN_DIRECTORY/wavefront-inputs"` to
+  **ALL PASS** in 20.31 s: build 7.78 s, self 3.22 s, tile 0.19 s, ctest
+  220/220 0.35 s, sqlite sys0+cli14 1.30 s, lua 33u×3 link orders×5 scripts
+  1.79 s, musl 1,336u 0.11 s, RAD 5/5+8/8 4.39 s and san 1.17 s, on host
+  `9700X/6.18.50-2-lts/0xb404038/gcc-16.2.1/glibc_2.44/sw-5de23515e945f0a3`.
+  `Native measurement block (wavefront)`
+  (job [155839431756](https://github.com/buster14a/buster/actions/runs/50504747375/job/155839431756))
+  ran `Benchmark Wavefront throughput` (`c030`) in 19 s; its unpaired medians
+  were sqlite3 8.637 ms (1.101 GB/s), lua33 7.756 ms, musl1336 24.422 ms,
+  ctest220 2.294 ms, raddbg 32.137 ms, radbin 8.923 ms and lnk 11.406 ms
+  ([sample log](coverage/native-wavefront-50504747375.txt)). The
+  `Native tests and benchmarks on Benchpress (Ryzen 7 9700X)` aggregate and
+  `Integration qualification` passed; these native runs are verification of
+  the Phase-6 path after the cutoff, not part of the before/after cohorts.
 
 ## ci-timings receipts
 
@@ -328,7 +354,8 @@ no-split fix; replay makes no network calls.
   every currently listed artifact of the runs.
 - [logs/](logs/): upload lines, builders, fuzz campaign lines, headings and
   warnings from the sampled run logs; [coverage/](coverage/): diffs, heading and
-  execution audits plus the P6 sample excerpts.
+  execution audits plus the P6 sample excerpts and the native post-cutoff
+  hardware sample.
 - [ci-timings/](ci-timings/): the two `timings-worker` receipts.
 - Scripts: [collect.sh](collect.sh), [classify.sh](classify.sh),
   [normalize.sh](normalize.sh), [runlogs.sh](runlogs.sh),
