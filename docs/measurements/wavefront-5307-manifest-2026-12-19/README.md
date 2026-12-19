@@ -1,6 +1,6 @@
 # Wavefront #5307 production manifest measurements (2026-12-19)
 
-- **Head:** `buster14a/buster` branch `opencode/5307-manifest-batch`, commit `ad4361c78` (including the review-fix preflight that also checks the report and input paths).
+- **Head:** `buster14a/buster` branch `opencode/5307-manifest-batch`, commit `ad4361c78` (including the review-fix preflight that also checks the report and input paths); rebased onto `origin/main` `fff702767` as `0aca8bd13` with identical driver/manifest code (merge conflict only in `wf_gates.c`'s pass text and docs).
 - **Base:** `4e277e0ed` (`origin/main` at measurement time), built with the same staged Clang 23.1.4 and flags.
 - **Host:** benchpress Ryzen 7 9700X, CPU 2 pinned with `taskset -c 2`, every measurement under `~/buster-fast-bench/exclusive.sh`; work outputs and GNU Make trees on `/dev/shm` tmpfs, inputs in the page cache.
 - **Arms:** `edge` = one fresh `buster-wf-cc` process per unit with `-MD -MF dep -MQ target -o obj`; `manual` = existing multi-input `buster-wf-cc` process with all source paths; `manifest` = one fresh process receiving a WFMAN001 manifest written in the timed region, explicit per-entry object/dep/target/request ID, `--manifest-report` written and parsed, `#5301` per-unit depfiles, and destination/input preflight; both drivers also passed identical objects/depfiles/report byte comparison in `tests/wavefront/driver/check.sh`.
