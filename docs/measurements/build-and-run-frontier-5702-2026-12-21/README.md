@@ -89,6 +89,11 @@ Every point links with `buster-ld` (`main`'s `src/buster/compiler/buster_ld.c`, 
 
 ## Method
 
+- **Host.** AMD Ryzen 7 9700X, Linux 6.18.50-2-lts, transparent huge pages `always`, the `performance` governor with
+  boost on, glibc 2.44, perf 7.2.9. `logs/cleanup.log` has these, the tools' versions and the SHA-256 of every binary and
+  of SQLite's `sqlite3.c` (`0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d`) and `shell.c`
+  (`b8af27d9d4ec694ee8a204fd1b4ce13990c50d3d42ebd1ce0dde50724b523b36`), recorded in the hold that then removed the
+  census's work files (`scripts/cleanup.sh`).
 - **One job a lock hold.** `scripts/queue.sh` and `scripts/queue_jobs.sh` ran each job (one item's compile at one
   group of points, a workload's links, or one run) as its own `exclusive.sh` hold: 132 jobs from 09:33 to 11:31 UTC,
   a few seconds to a minute each, after the setup (`scripts/setup.sh`, three holds) and the smoke tests
@@ -149,6 +154,7 @@ controls. The RAD queue's plan (`logs/plan.rad`) also has the RAD compiles measu
 - `results/raw.jsonl`: every count, a row each (job, workload, item, point, repetition, events, revision).
 - `results/analysis.md`: `scripts/analyze.py`'s output; `results/raw.jsonl.summary.json`: its numbers.
 - `results/state/`: c-testsuite's per-point pass lists, the linked points and every run's output hashes.
-- `logs/`: the queue logs, plans and setup log; `jobs.tar.xz` has each job's log (every repetition's numbers and
-  the machine's load before and after), with other sessions' lock-wait lines removed.
-- `scripts/`: `frontier.py` (the jobs), `runlist.c`, the queues, `setup.sh`, the smoke tests and `analyze.py`.
+- `logs/`: the queue logs, plans, setup log and `cleanup.log` (versions and hashes); `jobs.tar.xz` has each job's log
+  (every repetition's numbers and the machine's load before and after), with other sessions' lock-wait lines removed.
+- `scripts/`: `frontier.py` (the jobs), `runlist.c`, the queues, `setup.sh`, the smoke tests, `analyze.py` and
+  `cleanup.sh`.
