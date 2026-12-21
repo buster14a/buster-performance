@@ -6,9 +6,9 @@ which rule?
 
 ## Answer
 
-Yes, with a floor of **48 cases** instead of the issue's 4. With the issue's rule (4 cases, span at most 10 times the
+Partly. With a floor of **48 cases** instead of the issue's 4, acceptance 1 to 3 hold; acceptance 4's compile-cycle threshold is placement-sensitive and inconclusive (below). With the issue's rule (4 cases, span at most 10 times the
 values covered) speedtest1 gains as the issue predicted, but radbin loses 1.5% of its user cycles to 12% more
-mispredicts, which fails acceptance 3. With 48 cases every criterion holds.
+mispredicts, which fails acceptance 3. With 48 cases criteria 1 to 3 hold and compile instructions are flat; compile cycles at the shipping placement exceed 1.003 on sqlite3.c.
 
 Final A/B (`results/final.txt`, `results/out5.tar.xz`): 9 interleaved rounds, one lock hold each, CPU 2, user-mode
 counters; `same` is `main`'s binary copied to a second path (the copy control). Ratios are medians over `main`'s.
@@ -18,10 +18,11 @@ counters; `same` is `main`'s binary copied to a second path (the copy control). 
 | 1. speedtest1 user cycles ≤ 0.88, instructions ≤ 0.80 | **0.851** (1,401.2 → 1,191.9 M), **0.787** (5,589.2 → 4,396.3 M); control 0.9995 | met |
 | 2. speedtest1 mispredicts ≤ main + 0.3 M | 3.454 → 3.426 M (−0.03 M) | met |
 | 3. Lua and radbin user cycles ≤ 1.005 | Lua 0.991 (its binary is byte-identical to main's: copy noise; control 1.0003), radbin 0.992 (control 0.997), radbin mispredicts 0.992 | met |
-| 4. compile cycles of sqlite3.c and raddbg ≤ 1.003; gates; identical outputs | instructions 1.0001 / 1.0001; cycles across five code placements 0.997–1.008 / 0.997–1.002 against main's own 0.8% / 0.5% placement spread (`results/placements.txt`); `wf_gates` all pass; speedtest1 hash, Lua's five outputs and radbin's `.rdi` identical | met |
+| 4. compile cycles of sqlite3.c and raddbg ≤ 1.003; gates; identical outputs | cycles at the shipping placement (pad 0): sqlite3.c **1.0076**, raddbg 1.0014; other placements 0.997–1.000 / 0.997–1.002, against main's own 0.8% / 0.5% placement spread (`results/placements.txt`); instructions 1.0001 / 1.0001; `wf_gates` all pass; speedtest1 hash, Lua's five outputs and radbin's `.rdi` identical | cycles: **not met at pad 0, placement-sensitive, inconclusive** (no decision statistic was fixed beforehand; the post-hoc geometric mean over five placements is 1.0008 / 0.9994); gates and outputs: met |
 
-The issue's "abandon if" conditions do not apply: speedtest1 gains 14.9% (needs ≥ 8%), its mispredicts fall, and
-compile instructions rise 0.01%.
+Rows 1 to 3 are the runtime of programs Wavefront generates, not compiler throughput; only row 4 measures the compiler.
+The issue's "abandon if" conditions do not apply on speedtest1 (gains 14.9%, needs ≥ 8%; mispredicts fall); its
+compile-cost condition holds on instructions (+0.01%) and on the placement mean, not on the pad-0 sqlite3.c cycle cell.
 
 ## The rule: why 48 cases
 
@@ -84,7 +85,9 @@ for both arms):
 | raddbg_main.c instructions | 1.0001 | 1.0001 | 1.0001 | 1.0001 | 1.0001 | 1.0000 |
 
 The sign does not hold across placements, and the only +0.76% cell is p0, where branch misses read +1.1% against
-−0.4% to +0.0% elsewhere: placement, not work.
+−0.4% to +0.0% elsewhere. That points at placement rather than work, but it does not meet the 1.003 threshold at the
+shipping placement, and no statistic over placements was fixed before the measurement: the row is inconclusive.
+(Review: [buster#5773 comment](https://github.com/buster14a/buster/pull/5773#issuecomment-7913041253).)
 
 ## Method
 
