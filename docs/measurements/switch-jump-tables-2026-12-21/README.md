@@ -116,6 +116,9 @@ that much, and the page-aligned hot sections move one page (same offsets within 
 At the same addresses the head compiles sqlite3.c about 0.35% faster than main (1.0070 against 1.0106); the shift of
 warm code by 1,188 bytes, not the page shift (1.0014), costs main 1.1%.
 
+Decision: the owner accepted this layout cost for buster#5773 on 2026-12-21
+([comment](https://github.com/buster14a/buster/pull/5773#issuecomment-7915422553)).
+
 ## Method
 
 - **Programs** (`tool/build.sh`): every unit compiled by `buster-wf-cc` as the
