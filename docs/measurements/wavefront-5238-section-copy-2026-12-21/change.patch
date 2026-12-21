@@ -1,0 +1,239 @@
+diff --git a/docs/commands/wavefront.md b/docs/commands/wavefront.md
+index b8a80b770..42165a522 100644
+--- a/docs/commands/wavefront.md
++++ b/docs/commands/wavefront.md
+@@ -249,8 +249,8 @@ single-TU and unity compiles targeting regular `tmpfs` files, the file drivers r
+ chunked `MADV_POPULATE_WRITE` when extending or creating fresh unity objects) so `.text`
+ and ELF tail tables emit straight into the destination file without an anonymous output
+ buffer or `write()` copy; batches, dense initializers, non-`tmpfs` filesystems, `/dev/null`,
+-FIFOs and `-o -` fall back to the slab path (which passes large `.data` sections straight to
+-`writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
++FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.data` and
++`.tdata` sections straight to `writev`). Stores through the mapping leave the file's mtime alone, so when the object keeps its size (no
+ `ftruncate`) the driver sets its times with `utimensat(fd, NULL, NULL, 0)`; otherwise make, ninja and
+ `buster-ld --daemon` would take the rewritten object for the old one (#5399). The in-memory driver keeps a
+ contiguous ELF image.
+diff --git a/src/buster/compiler/c_wavefront.c b/src/buster/compiler/c_wavefront.c
+index 1378475fb..b5b7b2294 100644
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -3071,29 +3071,72 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+             }
+             uint32_t sent = 0u;
+             ok = true;
+-            if (eng->elf_data_off != 0u)
+-            {
+-                const uint32_t off = eng->elf_data_off;
+-                const uint32_t end = off + eng->data_used;
+-                const struct iovec vec[3] = {
+-                    { eng->elf_out, off },
+-                    { eng->data_sec, eng->data_used },
+-                    { eng->elf_out + end, eng->elf_out_size - end },
++            const bool mapped = eng->elf_map != NULL;
++            const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
++            const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
++            if (eng->elf_data_off != 0u || direct_rodata || direct_tdata)
++            {
++                // Up to three section slabs replace spans of elf_out; each can add a prefix and the slab, plus the
++                // final suffix: 2 * 3 + 1 spans. Large sections stay in their slabs until the writev (#5238).
++                const uint32_t sec_off[3] = {
++                    wf_elf_rodata_offset(eng),
++                    eng->elf_data_off != 0u ? eng->elf_data_off : wf_elf_data_offset(eng),
++                    wf_elf_tdata_offset(eng),
+                 };
++                const uint32_t sec_len[3] = {
++                    direct_rodata ? eng->rodata_used : 0u,
++                    eng->elf_data_off != 0u ? eng->data_used : 0u,
++                    direct_tdata ? eng->tdata_used : 0u,
++                };
++                uint8_t* const sec_src[3] = { eng->rodata, eng->data_sec, eng->tdata };
++                struct iovec vec[7];
++                uint32_t nvec = 0u;
++                uint32_t cursor = 0u;
++                for (uint32_t si = 0u; si < 3u; si += 1u)
++                {
++                    const uint32_t len = sec_len[si];
++                    if (len != 0u)
++                    {
++                        const uint32_t off = sec_off[si];
++                        if (off > cursor)
++                        {
++                            vec[nvec].iov_base = eng->elf_out + cursor;
++                            vec[nvec].iov_len = off - cursor;
++                            nvec += 1u;
++                        }
++                        vec[nvec].iov_base = sec_src[si];
++                        vec[nvec].iov_len = len;
++                        nvec += 1u;
++                        cursor = off + len;
++                    }
++                }
++                if (cursor < eng->elf_out_size)
++                {
++                    vec[nvec].iov_base = eng->elf_out + cursor;
++                    vec[nvec].iov_len = eng->elf_out_size - cursor;
++                    nvec += 1u;
++                }
+                 long w = 0;
+                 do
+                 {
+-                    w = wf_sys_writev_raw(fd, vec, 3);
++                    w = wf_sys_writev_raw(fd, vec, (int)nvec);
+                 }
+                 while (w == -EINTR);
+                 ok = w > 0;
+                 if (ok)
+                 {
+                     sent = (uint32_t)w;
+-                    // A short write can end in any of the three spans.
+-                    if (sent < end)
++                    // A short write can end in any span: materialize every direct slab in elf_out and write the rest
++                    // from the contiguous image.
++                    if (sent < cursor)
+                     {
+-                        memcpy(eng->elf_out + off, eng->data_sec, eng->data_used);
++                        for (uint32_t si = 0u; si < 3u; si += 1u)
++                        {
++                            if (sec_len[si] != 0u)
++                            {
++                                memcpy(eng->elf_out + sec_off[si], sec_src[si], sec_len[si]);
++                            }
++                        }
+                     }
+                 }
+             }
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index a47d6c96e..c6a3b0ccc 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -2371,7 +2371,7 @@ struct WfEngine
+     uint32_t tbss_used;
+     bool decl_is_tls;
+     bool decl_is_packed;
+-    bool elf_direct_data;  // File consumer permits writev from data_sec.
++    bool elf_direct_data;  // File consumer permits writev from section slabs.
+     uint32_t elf_data_off; // Zero for a contiguous object in elf_out.
+     uint8_t* elf_out;
+     uint32_t elf_out_cap;
+diff --git a/src/buster/compiler/c_wavefront_encode.c b/src/buster/compiler/c_wavefront_encode.c
+index c2f6022ea..dcd72692e 100644
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -21,6 +21,31 @@
+ #define BUSTER_WF_SH_TDATA 12u
+ #define BUSTER_WF_SH_TBSS 13u
+ 
++// Section layout offsets shared by wf_build_elf and the slab writev emitter (#5238). Large .rodata, .data and .tdata
++// sections (at least BUSTER_WF_DIRECT_SECTION_MIN bytes) are sent straight from their slabs on the file path; memory
++// consumers still get a contiguous image.
++#define BUSTER_WF_DIRECT_SECTION_MIN 4096u
++
++static inline uint32_t wf_elf_rodata_offset(const WfEngine* eng)
++{
++    return (64u + eng->text_used + 15u) & ~15u;
++}
++
++static inline uint32_t wf_elf_data_offset(const WfEngine* eng)
++{
++    return (wf_elf_rodata_offset(eng) + eng->rodata_used + 15u) & ~15u;
++}
++
++static inline uint32_t wf_elf_tdata_offset(const WfEngine* eng)
++{
++    return (wf_elf_data_offset(eng) + eng->data_used + 15u) & ~15u;
++}
++
++static inline bool wf_elf_section_direct(const WfEngine* eng, bool mapped, uint32_t used)
++{
++    return !mapped && eng->elf_direct_data && used >= BUSTER_WF_DIRECT_SECTION_MIN;
++}
++
+ enum WfEncFmt
+ {
+     WF_FMT_RR_SD = 0,
+@@ -2640,9 +2665,9 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+         sh_count += xl != NULL ? xl->sh_count : 0u;
+ 
+         const uint32_t text_off = 64u;
+-        const uint32_t rodata_off = (text_off + eng->text_used + 15u) & ~15u;
+-        const uint32_t data_off = (rodata_off + eng->rodata_used + 15u) & ~15u;
+-        const uint32_t tdata_off = (data_off + eng->data_used + 15u) & ~15u;
++        const uint32_t rodata_off = wf_elf_rodata_offset(eng);
++        const uint32_t data_off = wf_elf_data_offset(eng);
++        const uint32_t tdata_off = wf_elf_tdata_offset(eng);
+         const uint32_t rela_off = (tdata_off + eng->tdata_used + 7u) & ~7u;
+         const uint32_t rela_size = eng->reloc_count * (uint32_t)sizeof(Elf64_Rela);
+         const uint32_t data_rela_off = (rela_off + rela_size + 7u) & ~7u;
+@@ -2666,6 +2691,8 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+ 
+         ok = ok && strtab_off + 1u + tail_reserve <= eng->elf_out_cap;
+         const bool mapped = eng->elf_map != NULL;
++        const bool direct_rodata = wf_elf_section_direct(eng, mapped, eng->rodata_used);
++        const bool direct_tdata = wf_elf_section_direct(eng, mapped, eng->tdata_used);
+         if (ok && mapped && (strtab_off + 1u > eng->elf_map_file_size || strtab_off + 1u > eng->elf_map_pop_end))
+         {
+             ok = wf_elf_map_ensure_cold(eng, strtab_off + 1u, 4096u);
+@@ -2699,7 +2726,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+             {
+                 memset(out + text_off + eng->text_used, 0, rodata_off - (text_off + eng->text_used));
+             }
+-            if (eng->rodata_used != 0u)
++            if (eng->rodata_used != 0u && !direct_rodata)
+             {
+                 memcpy(out + rodata_off, eng->rodata, eng->rodata_used);
+             }
+@@ -2707,7 +2734,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+             {
+                 memset(out + rodata_off + eng->rodata_used, 0, data_off - (rodata_off + eng->rodata_used));
+             }
+-            eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= 4096u) ? data_off : 0u;
++            eng->elf_data_off = (!mapped && eng->elf_direct_data && eng->data_used >= BUSTER_WF_DIRECT_SECTION_MIN) ? data_off : 0u;
+             if (eng->elf_data_off == 0u && eng->data_used != 0u)
+             {
+                 memcpy(out + data_off, eng->data_sec, eng->data_used);
+@@ -2716,7 +2743,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+             {
+                 memset(out + data_off + eng->data_used, 0, tdata_off - (data_off + eng->data_used));
+             }
+-            if (eng->tdata_used != 0u)
++            if (eng->tdata_used != 0u && !direct_tdata)
+             {
+                 memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
+             }
+diff --git a/tests/wavefront/driver/check.sh b/tests/wavefront/driver/check.sh
+index 305560316..037098a36 100755
+--- a/tests/wavefront/driver/check.sh
++++ b/tests/wavefront/driver/check.sh
+@@ -363,7 +363,8 @@ fi
+ #  - symlinked directory + `..` include resolves against physical target directory (never textual collapse), matching clang in single and batch modes with -MD/-MMD;
+ #  - fresh vs overwrite (including shrinking an existing larger .o) and batch fresh+overwrite in a subdirectory produce byte-identical objects;
+ #  - boundary TU sizes (0 B, exact 8,192 B, exact 65,536 B) compile identically across single and batch modes;
+-#  - #include_next across a batch matches clang values and -MD depfiles.
++#  - #include_next across a batch matches clang values and -MD depfiles;
++#  - large .rodata, .data and .tdata sections emitted through writev spans match the contiguous memory image (#5238).
+ mkdir -p sym/real/sub sym/fake
+ printf 'int which = 11;\n' > sym/real/x.h
+ printf 'int which = 22;\n' > sym/fake/x.h
+@@ -422,6 +423,22 @@ for drv in "$cc" "$wf"; do
+     "$drv" -c io/sz64k.c -o io/sz64k_s.o && cmp -s io/sz64k_s.o io/bsz/sz64k.o || fail "$name 65536 B single vs batch differs"
+ done
+ 
++# Large .rodata, .data and .tdata sections travel as writev spans on the file path; the object matches buster-wf's
++# (which never sets elf_direct_data), a batch unit, and stdout.
++mkdir -p spans spans/batch
++{
++    printf 'const char* big_ro = "'
++    awk 'BEGIN { for (i = 0; i < 6000; i += 1) printf "a" }'
++    printf '";\nunsigned char big_data[5000] = {1};\n__thread unsigned char big_tls[5000] = {2};\nint get(void) { return big_ro[0] + big_data[0] + big_tls[0]; }\n'
++} > spans/big.c
++"$cc" -c spans/big.c -o spans/big_cc.o || fail "buster-wf-cc failed on large sections"
++"$wf" -c spans/big.c -o spans/big_wf.o || fail "buster-wf failed on large sections"
++cmp -s spans/big_cc.o spans/big_wf.o || fail "large-section writev object differs from buster-wf's"
++(cd spans/batch && "$cc" -c ../big.c) || fail "buster-wf-cc batch failed on large sections"
++cmp -s spans/big_cc.o spans/batch/big.o || fail "large-section batch object differs from single"
++"$cc" -c spans/big.c -o - > spans/big_stdout.o || fail "buster-wf-cc large-section stdout failed"
++cmp -s spans/big_cc.o spans/big_stdout.o || fail "large-section stdout object differs from the file object"
++
+ # UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over
+ # 64 KiB and a batch whose preamble pool restores the BOM source.
+ mkdir -p bom/batch
