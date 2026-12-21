@@ -1,0 +1,502 @@
+diff --git a/docs/commands/wavefront.md b/docs/commands/wavefront.md
+index 3b764ec..3430b2a 100644
+--- a/docs/commands/wavefront.md
++++ b/docs/commands/wavefront.md
+@@ -655,6 +655,9 @@ compiled them all.
+     partial and designated initializers, string-array and struct-array initializers, and deep expressions
+     preserving live `wf_sreg[]` registers across large compound literals and GNU statement-expressions.
+     Verified against clang and at every tile target from 16 to 80.
++  - `agg_copy.c` (#5287): aggregate copies of 8 to 72 bytes at every copy site (assignment through pointers and
++    locals, initializers, array elements, by-value arguments in registers and on the stack, returns, `__int128`,
++    `long double`) and zeroing of 8 to 504 bytes, with guard bytes around each destination.
+   - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
+     ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
+     function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
+@@ -1088,6 +1091,23 @@ assembly`, naming the template, and a file-scope `__asm__` (or GNU `asm`) does t
+ `tests/wavefront/values/check.sh` refuses bswap, `xchgl`, `cpuid` with in-out operands and `addl`, plus both
+ file-scope spellings, while the GNU/strict keyword fixtures and the musl gate keep the supported forms.
+ 
++## Aggregate zeroing through xmm15, copies through r11 (#5287)
++
++Zeroing of 16 to 504 bytes (`wf_emit_zero_slot_cold`) is `xorps xmm15, xmm15` and one SSE2 `movups` store per 16
++bytes, the last ending at the slot's end; 512 bytes and more keep `rep stosq`. `movups` is baseline x86-64 (no ISA
++flag); `xmm15` is caller-saved and the engine's floating-point code uses `xmm0`..`xmm7` only. The store is
++`WF_MOP_MOVUPS_STORE` in the encoder's `0F_DS` format (`REX 0F 11 ModRM disp`, with its disp8 and disp0 narrowing and
++the SIB fallback). Copies of 9 to 64 bytes (`wf_emit_rep_movsb_cold`) are 8-byte moves through `r11`, a 4-byte
++remainder moved alone and any other as an 8-byte move ending at the size; an `[rsp+disp]` operand (stack arguments)
++is raw bytes. A copy whose destination starts inside its source on the same base, or with an overlapping remainder
++ends inside it, and copies past 64 bytes keep `rep movsb`.
++
++Copies stay out of `xmm15`: the engine writes most aggregates field by field with 8-byte stores, and on Zen 5 a
++16-byte load spanning two of them doesn't forward. `radbin --rdi raddbg` (one thread, radbin built by the engine) ran
++16.4% slower with `movups` copies of 16 to 64 bytes, with `ls_bad_status2.stli_other` up from 53 M to 137 M; with these
++8-byte copies and `movups` zeroing it ran 5.7% faster than before (9700X, buster-performance
++`wavefront-5287-zero-copy-2026-12-21`).
++
+ ## Unsupported complex types (#5562)
+ 
+ C17 6.10.8.3 makes complex types conditional. The engine defines `__STDC_NO_COMPLEX__` to `1` in its seeded and baked
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index b9c248d..48fec7d 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -973,7 +973,7 @@ enum WfMopOp
+     WF_MOP_LEA_DISP = 39,
+     WF_MOP_LEA_RIP = 40,
+     WF_MOP_LOAD_RIP = 41,
+-    WF_MOP_STORE_RIP = 42,
++    WF_MOP_MOVUPS_STORE = 42, // movups [base+disp], xmmD (0F 11; dst = the xmm register, sz = 2; #5287)
+     WF_MOP_ADD_MEM = 43,
+     WF_MOP_SUB_MEM = 44,
+     WF_MOP_AND_MEM = 45,
+diff --git a/src/buster/compiler/c_wavefront_c17_cold.c b/src/buster/compiler/c_wavefront_c17_cold.c
+index 8a705af..8ad1f12 100644
+--- a/src/buster/compiler/c_wavefront_c17_cold.c
++++ b/src/buster/compiler/c_wavefront_c17_cold.c
+@@ -86,6 +86,69 @@ static inline WfVal wf_pack_or_emit_i64(WfEngine* eng, uint32_t ty, uint64_t val
+     return result;
+ }
+ 
++// Aggregate zeroing of 16 bytes or more stores xmm15 with SSE2 movups (#5287): baseline x86-64, caller-saved in the SysV
++// ABI, and never used by the engine's floating-point code (xmm0..xmm7), so it holds nothing across these sequences.
++#define BUSTER_WF_XMM_SCRATCH 15u
++// Largest copy done with 8-byte moves through r11; longer ones keep rep movsb (#5287).
++#define BUSTER_WF_GP_COPY_MAX 64u
++
++// mov r11/r11d, [base+disp] or mov [base+disp], r11/r11d (size_log2 3 or 2). An RSP base (stack arguments) is two raw
++// mops, REX 89/8B ModRM SIB then the displacement, as wf_call_emit_stack_args_cold's stores avoid the encoder's km_sib
++// fallback; the caller leaves room in the mop ring.
++static inline __attribute__((always_inline)) void wf_emit_r11_mem(WfEngine* eng, bool is_store, uint32_t size_log2, uint8_t base, int32_t disp)
++{
++    if (base == WF_REG_RSP)
++    {
++        const bool d8 = disp >= -128 && disp <= 127;
++        const uint32_t w0 = (size_log2 == 3u ? 0x4Cu : 0x44u) | ((is_store ? 0x89u : 0x8Bu) << 8) | ((d8 ? 0x5Cu : 0x9Cu) << 16) | (0x24u << 24);
++        const uint32_t mc = eng->mop_count;
++        wf_store_mop32(eng, mc, (4u << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), w0);
++        wf_store_mop32(eng, mc + 1u, ((d8 ? 1u : 4u) << 16) | (BUSTER_WF_MOP_FLAG_RAW << 20), d8 ? (uint32_t)(uint8_t)disp : (uint32_t)disp);
++        eng->mop_count = mc + 2u;
++    }
++    else
++    {
++        const uint32_t op = is_store ? WF_MOP_STORE_DISP : WF_MOP_LOAD_DISP;
++        wf_emit_mop_fast(eng, wf_mop_pack(op, size_log2, WF_REG_R11, base, 0u, 0u, disp));
++    }
++}
++
++// Copies of 9..64 bytes that wf_emit_rep_movsb_cold's 12/16/24/32-byte path leaves out (other sizes, an [rsp+disp]
++// operand) as 8-byte moves through r11 (#5287): a 4-byte remainder moves alone, any other as an 8-byte move ending at
++// nbytes that overlaps the one before it. GP loads of the source's own 8-byte stores forward on Zen 5, where a 16-byte
++// movups load spanning two of them does not (radbin --rdi raddbg ran 16% slower with movups copies, 5% faster than
++// rep movsb with these). On one base, the destination may not start inside the source (a forward copy would read what
++// it wrote) nor, with an overlapping remainder, end inside it. Returns false, emitting nothing, for a copy it leaves to
++// rep movsb.
++BUSTER_WF_PRESERVE_COLD
++static bool wf_emit_copy_gp_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
++{
++    const uint32_t rem = nbytes & 7u;
++    const uint64_t gap = (uint64_t)((int64_t)dst_disp - (int64_t)src_disp);
++    const bool ahead = gap - 1u < (uint64_t)nbytes - 1u;
++    const bool behind = gap + nbytes - 1u < (uint64_t)nbytes - 1u && rem != 0u && rem != 4u;
++    const bool ok = nbytes - 9u < BUSTER_WF_GP_COPY_MAX - 8u && dst_base != WF_REG_R11 && src_base != WF_REG_R11 &&
++                    (dst_base != src_base || !(ahead || behind));
++    if (ok)
++    {
++        wf_maybe_flush_mops(eng);
++        uint32_t off = 0u;
++        for (; off + 8u <= nbytes; off += 8u)
++        {
++            wf_emit_r11_mem(eng, false, 3u, src_base, src_disp + (int32_t)off);
++            wf_emit_r11_mem(eng, true, 3u, dst_base, dst_disp + (int32_t)off);
++        }
++        if (rem != 0u)
++        {
++            const int32_t tail = rem == 4u ? (int32_t)off : (int32_t)nbytes - 8;
++            const uint32_t tail_log2 = rem == 4u ? 2u : 3u;
++            wf_emit_r11_mem(eng, false, tail_log2, src_base, src_disp + tail);
++            wf_emit_r11_mem(eng, true, tail_log2, dst_base, dst_disp + tail);
++        }
++    }
++    return ok;
++}
++
+ BUSTER_WF_PRESERVE_COLD
+ static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
+ {
+@@ -120,7 +183,7 @@ static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_
+                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_R11, dst_base, 0u, 0u, dst_disp + (int32_t)off));
+                 }
+             }
+-            else
++            else if (!wf_emit_copy_gp_cold(eng, dst_base, dst_disp, src_base, src_disp, nbytes))
+             {
+                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RDI, 0u, 0u, 0u, 0));
+                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_PUSH_R, 3u, WF_REG_RSI, 0u, 0u, 0u, 0));
+diff --git a/src/buster/compiler/c_wavefront_encode.c b/src/buster/compiler/c_wavefront_encode.c
+index bf62f21..66433f2 100644
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -28,7 +28,7 @@ enum WfEncFmt
+     WF_FMT_MEM_DS = 2,
+     WF_FMT_CTRL = 3,    // Branch-free RET / LEAVE_RET / JMP / CALL / JCC!
+     WF_FMT_PUSHPOP = 4, // Branch-free PUSH_R / POP_R!
+-    WF_FMT_0F_DS = 5,   // Guarded via bit 7: IMUL_RR / LOAD_DISP8/16 / MOVZX / MOVSX!
++    WF_FMT_0F_DS = 5,   // Guarded via bit 7: IMUL_RR / LOAD_DISP8/16 / MOVZX / MOVSX / MOVUPS!
+     WF_FMT_RARE = 6,    // Truly rare formats (bit 7 == 1 -> single vpmovmskb guard)!
+ };
+ 
+@@ -58,7 +58,7 @@ static const uint8_t wf_enc_lwfmt[64] __attribute__((aligned(64))) = {
+     [WF_MOP_STORE_DISP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),  [WF_MOP_STORE_DISP8] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+     [WF_MOP_STORE_DISP16] = BUSTER_WF_LF(8, WF_FMT_RARE),  [WF_MOP_LEA_DISP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+     [WF_MOP_LEA_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_LOAD_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+-    [WF_MOP_STORE_RIP] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),   [WF_MOP_ADD_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
++    [WF_MOP_MOVUPS_STORE] = BUSTER_WF_LF(8, WF_FMT_0F_DS), [WF_MOP_ADD_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+     [WF_MOP_SUB_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_AND_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+     [WF_MOP_OR_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),      [WF_MOP_XOR_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),
+     [WF_MOP_CMP_MEM] = BUSTER_WF_LF(7, WF_FMT_MEM_DS),     [WF_MOP_CDQ_IDIV] = BUSTER_WF_LF(5, WF_FMT_RARE),
+@@ -103,7 +103,7 @@ static const uint8_t wf_enc_op0[64] __attribute__((aligned(64))) = {
+     [WF_MOP_XOR_RI] = 0x81,       [WF_MOP_CMP_RI] = 0x81,       [WF_MOP_LOAD_DISP] = 0x8B,    [WF_MOP_LOAD_DISP8U] = 0xB6,
+     [WF_MOP_LOAD_DISP8S] = 0xBE,  [WF_MOP_LOAD_DISP16U] = 0xB7, [WF_MOP_LOAD_DISP16S] = 0xBF, [WF_MOP_LOAD_DISP32S] = 0x63,
+     [WF_MOP_STORE_DISP] = 0x89,   [WF_MOP_STORE_DISP8] = 0x88,  [WF_MOP_STORE_DISP16] = 0x89, [WF_MOP_LEA_DISP] = 0x8D,
+-    [WF_MOP_LEA_RIP] = 0x8D,      [WF_MOP_LOAD_RIP] = 0x8B,     [WF_MOP_STORE_RIP] = 0x89,    [WF_MOP_ADD_MEM] = 0x03,
++    [WF_MOP_LEA_RIP] = 0x8D,      [WF_MOP_LOAD_RIP] = 0x8B,     [WF_MOP_MOVUPS_STORE] = 0x11, [WF_MOP_ADD_MEM] = 0x03,
+     [WF_MOP_SUB_MEM] = 0x2B,      [WF_MOP_AND_MEM] = 0x23,      [WF_MOP_OR_MEM] = 0x0B,       [WF_MOP_XOR_MEM] = 0x33,
+     [WF_MOP_CMP_MEM] = 0x3B,      [WF_MOP_JCC_REL32] = 0x0F,    [WF_MOP_JMP_REL32] = 0xE9,    [WF_MOP_CALL_REL32] = 0xE8,
+     [WF_MOP_CALL_REG] = 0xFF,     [WF_MOP_MOVSXD_RR] = 0x63,    [WF_MOP_LEA_SIB] = 0x8D,      [WF_MOP_ADD_MI8] = 0x83,
+@@ -122,7 +122,7 @@ static const uint8_t wf_enc_op1[64] __attribute__((aligned(64))) = {
+     [WF_MOP_CMP_RI] = 0xF8,       [WF_MOP_LOAD_DISP] = 0x80,    [WF_MOP_LOAD_DISP8U] = 0x80,  [WF_MOP_LOAD_DISP8S] = 0x80,
+     [WF_MOP_LOAD_DISP16U] = 0x80, [WF_MOP_LOAD_DISP16S] = 0x80, [WF_MOP_LOAD_DISP32S] = 0x80, [WF_MOP_STORE_DISP] = 0x80,
+     [WF_MOP_STORE_DISP8] = 0x80,  [WF_MOP_STORE_DISP16] = 0x80, [WF_MOP_LEA_DISP] = 0x80,     [WF_MOP_LEA_RIP] = 0x05,
+-    [WF_MOP_LOAD_RIP] = 0x05,     [WF_MOP_STORE_RIP] = 0x05,    [WF_MOP_ADD_MEM] = 0x80,      [WF_MOP_SUB_MEM] = 0x80,
++    [WF_MOP_LOAD_RIP] = 0x05,     [WF_MOP_MOVUPS_STORE] = 0x80, [WF_MOP_ADD_MEM] = 0x80,      [WF_MOP_SUB_MEM] = 0x80,
+     [WF_MOP_AND_MEM] = 0x80,      [WF_MOP_OR_MEM] = 0x80,       [WF_MOP_XOR_MEM] = 0x80,      [WF_MOP_CMP_MEM] = 0x80,
+     [WF_MOP_JCC_REL32] = 0x80,    [WF_MOP_CALL_REG] = 0xD0,     [WF_MOP_MOVSXD_RR] = 0xC0,    [WF_MOP_LEA_SIB] = 0x44,
+     [WF_MOP_ADD_MI8] = 0x80,      [WF_MOP_MOVZX8_RR] = 0xC0,    [WF_MOP_MOVSX8_RR] = 0xC0,    [WF_MOP_MOVZX16_RR] = 0xC0,
+@@ -166,6 +166,7 @@ static const uint8_t wf_enc_flags[64] __attribute__((aligned(64))) = {
+     [WF_MOP_STORE_DISP8] = WF_EF_MEM_DISP | WF_EF_SIB_OP | WF_EF_BYTE_DST,
+     [WF_MOP_STORE_DISP16] = WF_EF_MEM_DISP | WF_EF_SIB_OP | WF_EF_NO_DROP_REX,
+     [WF_MOP_LEA_DISP] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
++    [WF_MOP_MOVUPS_STORE] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
+     [WF_MOP_ADD_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
+     [WF_MOP_SUB_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
+     [WF_MOP_AND_MEM] = WF_EF_MEM_DISP | WF_EF_SIB_OP,
+@@ -486,6 +487,7 @@ static uint32_t wf_encode_flush_sib_cold(
+         {
+             const uint32_t mpos = ((op == WF_MOP_LOAD_DISP8U || op == WF_MOP_LOAD_DISP8S ||
+                                     op == WF_MOP_LOAD_DISP16U || op == WF_MOP_LOAD_DISP16S ||
++                                    op == WF_MOP_MOVUPS_STORE ||
+                                     op == WF_MOP_STORE_DISP16) ? 3u : 2u) - drop_rex;
+             const uint32_t pre = mpos + 1u;
+             memcpy(text_base + text_pos, insn, pre);
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index d71ffcb..c3f7545 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -10532,11 +10532,26 @@ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz
+     else if (nbytes64 < (uint64_t)BUSTER_WF_ZERO_REP_THRESHOLD)
+     {
+         const uint32_t nbytes = (uint32_t)nbytes64;
+-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
+-        for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
++        if (nbytes >= 16u)
+         {
++            // xorps xmm15, xmm15, then a movups store per 16 bytes; a multiple of 8 that is not one of 16 ends with a
++            // store overlapping the one before it (#5287).
++            wf_emit_raw_u32(eng, UINT32_C(0xFF570F45), 4u);
++            for (uint32_t zo = 0u; zo + 16u < nbytes; zo += 16u)
++            {
++                wf_maybe_flush_mops(eng);
++                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
++            }
+             wf_maybe_flush_mops(eng);
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOVUPS_STORE, 2u, BUSTER_WF_XMM_SCRATCH, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)(nbytes - 16u)));
++        }
++        else
++        {
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
++            for (uint32_t zo = 0u; zo < nbytes; zo += 8u)
++            {
++                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_off + (int32_t)zo));
++            }
+         }
+     }
+     else if (slot_off >= 0 || (int64_t)slot_off + (int64_t)nbytes64 > 0)
+diff --git a/tests/wavefront/values/agg_copy.c b/tests/wavefront/values/agg_copy.c
+new file mode 100644
+index 0000000..985759b
+--- /dev/null
++++ b/tests/wavefront/values/agg_copy.c
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Regression fixture for #5287: aggregate copies of 9..64 bytes are 8-byte moves through r11, a remainder that is not 4
++// bytes moving as an 8-byte move that ends at the size and overlaps the one before it; aggregate zeroing of 16..511
++// bytes is xorps xmm15 plus a movups store per 16 bytes, ending with an overlapping store. The cases cover every size
++// class around those bounds (8, 12, 16, 17, 24, 31, 32, 40, 48, 56, 63, 64, 65, 72), each copy site (assignment
++// through pointers and locals, a local's initializer, by-value arguments in registers and on the stack, returns,
++// array elements, __int128 and long double), and the bytes just past each destination, which must keep their guard
++// values.
++
++#include <stdint.h>
++
++#define AC_SIZES(X) X(8) X(12) X(16) X(17) X(24) X(31) X(32) X(40) X(48) X(56) X(63) X(64) X(65) X(72)
++
++#define AC_TYPE(N)                 \
++    typedef struct AcT##N          \
++    {                              \
++        unsigned char b[N];        \
++    } AcT##N;
++AC_SIZES(AC_TYPE)
++
++typedef struct AcGuarded72
++{
++    unsigned char lead[8];
++    unsigned char body[72];
++    unsigned char tail[8];
++} AcGuarded72;
++
++static uint64_t ac_hash(const void* p, uint32_t n, uint64_t h)
++{
++    const unsigned char* c = (const unsigned char*)p;
++    for (uint32_t i = 0u; i < n; i += 1u)
++    {
++        h = (h ^ c[i]) * 1099511628211ULL;
++    }
++    return h;
++}
++
++static void ac_fill(void* p, uint32_t n, unsigned seed)
++{
++    unsigned char* c = (unsigned char*)p;
++    for (uint32_t i = 0u; i < n; i += 1u)
++    {
++        c[i] = (unsigned char)(seed + i * 37u);
++    }
++}
++
++// Copies through pointers, into a local, from a local's initializer, and between array elements.
++#define AC_COPY_FN(N)                                                        \
++    uint64_t ac_copy_##N(unsigned seed)                                      \
++    {                                                                        \
++        union                                                                \
++        {                                                                    \
++            AcGuarded72 g;                                                   \
++            AcT##N t;                                                        \
++        } dst;                                                               \
++        AcT##N src;                                                          \
++        AcT##N arr[4];                                                       \
++        ac_fill(&dst, sizeof(dst), 0xA5u);                                   \
++        ac_fill(&src, N, seed);                                              \
++        ac_fill(arr, sizeof(arr), seed ^ 0x5Au);                             \
++        AcT##N* const dp = (AcT##N*)dst.g.body;                              \
++        *dp = src;                                                           \
++        AcT##N loc = *dp;                                                    \
++        loc.b[N - 1] ^= 0x33u;                                               \
++        arr[1] = loc;                                                        \
++        arr[3] = arr[1];                                                     \
++        arr[0] = arr[3];                                                     \
++        arr[2] = arr[2];                                                     \
++        uint64_t h = ac_hash(&dst, sizeof(dst), 1469598103934665603ULL);     \
++        h = ac_hash(&loc, N, h);                                             \
++        return ac_hash(arr, sizeof(arr), h);                                 \
++    }
++AC_SIZES(AC_COPY_FN)
++
++// By-value arguments: six in registers or memory by size, the rest on the stack, then a return.
++#define AC_ARG_FN(N)                                                                                     \
++    AcT##N ac_args_##N(AcT##N a, AcT##N b, AcT##N c, AcT##N d, AcT##N e, AcT##N f, AcT##N g, AcT##N h) \
++    {                                                                                                    \
++        AcT##N r = h;                                                                                    \
++        for (uint32_t i = 0u; i < N; i += 1u)                                                            \
++        {                                                                                                \
++            r.b[i] = (unsigned char)(r.b[i] + a.b[i] * 3u + b.b[i] * 5u + c.b[i] * 7u + d.b[i] * 11u +   \
++                                     e.b[i] * 13u + f.b[i] * 17u + g.b[i] * 19u);                        \
++        }                                                                                                \
++        return r;                                                                                        \
++    }                                                                                                    \
++    uint64_t ac_call_##N(unsigned seed)                                                                  \
++    {                                                                                                    \
++        AcT##N v[8];                                                                                     \
++        for (uint32_t i = 0u; i < 8u; i += 1u)                                                           \
++        {                                                                                                \
++            ac_fill(&v[i], N, seed + i * 29u);                                                           \
++        }                                                                                                \
++        AcT##N r = ac_args_##N(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);                          \
++        AcT##N s;                                                                                        \
++        s = ac_args_##N(r, v[7], r, v[6], r, v[5], r, v[4]);                                             \
++        return ac_hash(&s, N, ac_hash(&r, N, 1469598103934665603ULL));                                   \
++    }
++AC_SIZES(AC_ARG_FN)
++
++// Zero initializers on a dirty stack, with live values around them.
++#define AC_ZERO_FN(N)                                                 \
++    uint64_t ac_zero_##N(unsigned seed)                               \
++    {                                                                 \
++        volatile uint64_t before = seed * 3u;                         \
++        AcT##N z = { 0 };                                             \
++        volatile uint64_t mid = seed * 5u;                            \
++        AcT##N w = { };                                               \
++        volatile uint64_t after = seed * 7u;                          \
++        uint64_t h = ac_hash(&z, N, before);                          \
++        h = ac_hash(&w, N, h ^ mid);                                  \
++        return h ^ after ^ (AcT##N){ { 0 } }.b[N - 1];                \
++    }
++AC_SIZES(AC_ZERO_FN)
++
++// Zero initializers from 8 to 504 bytes, every multiple of 8, each tested for nonzero bytes inside and for the guard
++// words on both sides.
++#define AC_ZERO_BIG(K)                                                          \
++    typedef struct AcZ##K                                                       \
++    {                                                                           \
++        uint64_t w[K];                                                          \
++    } AcZ##K;                                                                   \
++    static uint64_t ac_zero_big_##K(void)                                       \
++    {                                                                           \
++        struct                                                                  \
++        {                                                                       \
++            uint64_t lo;                                                        \
++            AcZ##K z;                                                           \
++            uint64_t hi;                                                        \
++        } s;                                                                    \
++        s.lo = 0x1111111111111111ULL;                                           \
++        s.hi = 0x2222222222222222ULL;                                           \
++        for (uint32_t i = 0u; i < K; i += 1u)                                   \
++        {                                                                       \
++            s.z.w[i] = ~0ULL;                                                   \
++        }                                                                       \
++        AcZ##K fresh = { { 0 } };                                               \
++        s.z = fresh;                                                            \
++        uint64_t bad = 0u;                                                      \
++        for (uint32_t i = 0u; i < K; i += 1u)                                   \
++        {                                                                       \
++            bad |= s.z.w[i] | fresh.w[i];                                       \
++        }                                                                       \
++        return bad ^ s.lo ^ s.hi;                                               \
++    }
++
++AC_ZERO_BIG(1)
++AC_ZERO_BIG(2)
++AC_ZERO_BIG(3)
++AC_ZERO_BIG(4)
++AC_ZERO_BIG(5)
++AC_ZERO_BIG(6)
++AC_ZERO_BIG(7)
++AC_ZERO_BIG(8)
++AC_ZERO_BIG(9)
++AC_ZERO_BIG(15)
++AC_ZERO_BIG(16)
++AC_ZERO_BIG(17)
++AC_ZERO_BIG(31)
++AC_ZERO_BIG(32)
++AC_ZERO_BIG(33)
++AC_ZERO_BIG(62)
++AC_ZERO_BIG(63)
++
++uint64_t ac_zero_big(void)
++{
++    return ac_zero_big_1() ^ ac_zero_big_2() ^ ac_zero_big_3() ^ ac_zero_big_4() ^ ac_zero_big_5() ^ ac_zero_big_6() ^
++           ac_zero_big_7() ^ ac_zero_big_8() ^ ac_zero_big_9() ^ ac_zero_big_15() ^ ac_zero_big_16() ^
++           ac_zero_big_17() ^ ac_zero_big_31() ^ ac_zero_big_32() ^ ac_zero_big_33() ^ ac_zero_big_62() ^
++           ac_zero_big_63();
++}
++
++// 16-byte scalars: __int128 and long double copies (assignment, initializer, argument, return).
++__int128 ac_i128(__int128* p, __int128 q)
++{
++    __int128 a = *p;
++    __int128 b;
++    b = a;
++    *p = q;
++    return b + q;
++}
++
++long double ac_ldouble(long double* p, long double q)
++{
++    long double a = *p;
++    long double b;
++    b = a;
++    *p = q;
++    return b * 2.0L + q;
++}
+diff --git a/tests/wavefront/values/agg_copy_main.c b/tests/wavefront/values/agg_copy_main.c
+new file mode 100644
+index 0000000..83731a0
+--- /dev/null
++++ b/tests/wavefront/values/agg_copy_main.c
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Harness for agg_copy.c (#5287): prints every result so check.sh compares wavefront against clang.
++
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++#define AC_SIZES(X) X(8) X(12) X(16) X(17) X(24) X(31) X(32) X(40) X(48) X(56) X(63) X(64) X(65) X(72)
++
++#define AC_DECL(N)                         \
++    uint64_t ac_copy_##N(unsigned seed);   \
++    uint64_t ac_call_##N(unsigned seed);   \
++    uint64_t ac_zero_##N(unsigned seed);
++AC_SIZES(AC_DECL)
++
++uint64_t ac_zero_big(void);
++__int128 ac_i128(__int128* p, __int128 q);
++long double ac_ldouble(long double* p, long double q);
++
++// Leaves nonzero bytes in the stack below the caller, where the next call's locals will be.
++static void ac_dirty_stack(void)
++{
++    volatile unsigned char junk[4096];
++    memset((void*)junk, 0xC3, sizeof(junk));
++}
++
++int main(void)
++{
++#define AC_RUN(N)                                                                                    \
++    for (unsigned seed = 1u; seed < 4u; seed += 1u)                                                  \
++    {                                                                                                \
++        ac_dirty_stack();                                                                            \
++        const uint64_t c = ac_copy_##N(seed);                                                        \
++        ac_dirty_stack();                                                                            \
++        const uint64_t a = ac_call_##N(seed);                                                        \
++        ac_dirty_stack();                                                                            \
++        const uint64_t z = ac_zero_##N(seed);                                                        \
++        printf("%2u seed %u copy %016llx call %016llx zero %016llx\n", (unsigned)(N), seed,          \
++               (unsigned long long)c, (unsigned long long)a, (unsigned long long)z);                 \
++    }
++    AC_SIZES(AC_RUN)
++    ac_dirty_stack();
++    printf("zero_big %016llx\n", (unsigned long long)ac_zero_big());
++    __int128 p = ((__int128)0x0123456789ABCDEFLL << 64) | 0x0FEDCBA987654321ULL;
++    const __int128 r = ac_i128(&p, (__int128)0x55);
++    printf("i128 %016llx%016llx %016llx%016llx\n", (unsigned long long)(r >> 64), (unsigned long long)r,
++           (unsigned long long)(p >> 64), (unsigned long long)p);
++    long double l = 1.5L;
++    const long double m = ac_ldouble(&l, 0.25L);
++    printf("ldouble %.21Lg %.21Lg\n", m, l);
++    return 0;
++}
+diff --git a/tests/wavefront/values/check.sh b/tests/wavefront/values/check.sh
+index a210b41..867193f 100755
+--- a/tests/wavefront/values/check.sh
++++ b/tests/wavefront/values/check.sh
+@@ -11,6 +11,9 @@
+ # tile target too.
+ # scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+ # anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
++# agg_copy.c copies aggregates of 8 to 72 bytes at every copy site and zeroes 8 to 504 bytes, with guard bytes around
++# each destination: copies of 9 to 64 bytes are 8-byte moves and zeroing of 16 to 504 goes through xmm15, both with
++# overlapping tails (#5287).
+ # macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+ # nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+ # instead of compiling an argument cut short. A function-like macro's '#' without a parameter is refused with clang's
+@@ -188,6 +191,7 @@ here=$(cd "$(dirname "$0")" && pwd)
+ out=$(mktemp -d)
+ trap 'rm -rf "$out"' EXIT
+ units="
++agg_copy
+ anon_member
+ array_param
+ atomic_layout
