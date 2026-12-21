@@ -1,0 +1,210 @@
+--- a/src/buster/compiler/c_wavefront_opt_b1_common.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_common.c
+@@ -1267,13 +1267,102 @@
+     return id;
+ }
+ 
++// Gate-1 census switch (buster#5701), never part of the product. WF_B1_LEAF_MODE: 0 stock. 1: an ICONST or SYMADDR
++// already emitted in the current run of the current block is reused (valid IR, fewer leaf rows). 2: no row is written;
++// the operand is a tagged word carrying the type (the IR is not valid; B1 timing only). 3: every ICONST and SYMADDR
++// row is written twice, the first copy with no reader (valid IR, more leaf rows).
++static uint32_t wf_b1_leaf_mode;
++static uint64_t wf_b1_leaf_stat[4];
++typedef struct WfB1LeafSlot WfB1LeafSlot;
++struct WfB1LeafSlot
++{
++    uint64_t imm;
++    uint32_t id;
++    uint8_t op;
++    uint8_t ty;
++};
++static WfB1LeafSlot wf_b1_leaf_cache[64];
++static uint32_t wf_b1_leaf_epoch;
++static uint32_t wf_b1_leaf_bb;
++static uint32_t wf_b1_leaf_last_dc;
++static uint32_t wf_b1_leaf_run_start;
++static uint32_t wf_b1_leaf_seq;
++
++static inline uint32_t wf_b1_leaf_tag(uint8_t ty)
++{
++    wf_b1_leaf_seq += 1u;
++    return UINT32_C(0x80000000) | ((uint32_t)ty << 24) | (wf_b1_leaf_seq & UINT32_C(0xFFFFFF));
++}
++
++// Modes 1 and 3, out of line so that modes 0 and 2 keep the stock function's shape. The caller has checked that the
++// stock fast path applies.
++static __attribute__((noinline, cold)) uint32_t wf_b1_emit_imm_g1(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint64_t imm_u64)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    const uint32_t dc = ssa->draft_count;
++    const uint32_t bb = ssa->cur_bb;
++    uint32_t id = BUSTER_WF_IR_VAL_NONE;
++    WfB1LeafSlot* slot = NULL;
++    if (wf_b1_leaf_mode == 1u)
++    {
++        wf_b1_leaf_stat[0] += 1u;
++        if (ssa->cur_bb_epoch != wf_b1_leaf_epoch || bb != wf_b1_leaf_bb || dc < wf_b1_leaf_last_dc)
++        {
++            wf_b1_leaf_epoch = ssa->cur_bb_epoch;
++            wf_b1_leaf_bb = bb;
++            wf_b1_leaf_run_start = dc;
++        }
++        wf_b1_leaf_last_dc = dc;
++        slot = &wf_b1_leaf_cache[(uint32_t)((imm_u64 * UINT64_C(0x9E3779B97F4A7C15)) >> 58) ^ (uint32_t)(op & 1u)];
++        const uint32_t sid = slot->id;
++        if (sid >= wf_b1_leaf_run_start && sid < dc && slot->op == op && slot->ty == ty && slot->imm == imm_u64 &&
++            ssa->draft_inst[sid].op == op && ssa->draft_inst[sid].ty == ty && ssa->draft_aux[sid].imm_u64 == imm_u64)
++        {
++            id = sid;
++            wf_b1_leaf_stat[1] += 1u;
++        }
++    }
++    if (id == BUSTER_WF_IR_VAL_NONE)
++    {
++        uint32_t at = dc;
++        if (wf_b1_leaf_mode == 3u && dc + 1u < ssa->draft_cap)
++        {
++            ssa->draft_inst[at] = (WfOptInst){ op, ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
++            ssa->draft_aux[at] = (WfOptInstAux){ imm_u64, 0u, 0u };
++            ssa->bb_count[bb] += 1u;
++            at += 1u;
++            wf_b1_leaf_stat[2] += 1u;
++        }
++        if (slot != NULL)
++        {
++            slot->imm = imm_u64;
++            slot->id = at;
++            slot->op = op;
++            slot->ty = ty;
++        }
++        id = at;
++        ssa->draft_count = at + 1u;
++        ssa->draft_inst[at] = (WfOptInst){ op, ty, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE };
++        ssa->draft_aux[at] = (WfOptInstAux){ imm_u64, 0u, 0u };
++        ssa->bb_tail[bb] = at;
++        ssa->bb_count[bb] += 1u;
++    }
++    return id;
++}
++
+ BUSTER_WF_OPT_B1_HOT
+ static uint32_t wf_b1_emit_imm(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint64_t imm_u64)
+ {
+     WfOptSsaBuilder* const ssa = fc->ssa;
+     const uint32_t dc = ssa->draft_count;
+     uint32_t id = BUSTER_WF_IR_VAL_NONE;
+-    if (BUSTER_LIKELY(fc->refused == WF_B1_OK && ssa->cur_bb_contig && dc < ssa->draft_cap &&
++    const uint32_t leaf_mode = wf_b1_leaf_mode;
++    if (BUSTER_UNLIKELY(leaf_mode != 0u) && (op == WF_IR_OP_ICONST || op == WF_IR_OP_SYMADDR) && fc->refused == WF_B1_OK &&
++        ssa->cur_bb_contig && dc < ssa->draft_cap)
++    {
++        id = leaf_mode == 2u ? wf_b1_leaf_tag(ty) : wf_b1_emit_imm_g1(fc, op, ty, imm_u64);
++    }
++    else if (BUSTER_LIKELY(fc->refused == WF_B1_OK && ssa->cur_bb_contig && dc < ssa->draft_cap &&
+                       op != WF_IR_OP_BLOCKADDR))
+     {
+         id = dc;
+@@ -1501,7 +1590,14 @@
+     uint32_t out = base_ptr;
+     if (disp != 0 && BUSTER_LIKELY(wf_b1_ok(fc)))
+     {
+-        const uint32_t off_v = wf_opt_ssa_emit(fc->ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
++        if (BUSTER_UNLIKELY(wf_b1_leaf_mode == 3u))
++        {
++            (void)wf_opt_ssa_emit(fc->ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
++                                  BUSTER_WF_IR_VAL_NONE, (uint64_t)disp, 0u, 0u);
++            wf_b1_leaf_stat[2] += 1u;
++        }
++        const uint32_t off_v = BUSTER_UNLIKELY(wf_b1_leaf_mode == 2u) ? wf_b1_leaf_tag(WF_IR_TY_I64) :
++                               wf_opt_ssa_emit(fc->ssa, WF_IR_OP_ICONST, WF_IR_TY_I64, 0u,
+                                                BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                BUSTER_WF_IR_VAL_NONE, (uint64_t)disp, 0u, 0u);
+         out = wf_opt_ssa_emit(fc->ssa, WF_IR_OP_PTRADD, WF_IR_TY_PTR, 0u, base_ptr, off_v,
+@@ -1657,13 +1753,25 @@
+         }
+         else if (vk == WF_B1_V_FN_SYM)
+         {
+-            ptr = wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
++            if (BUSTER_UNLIKELY(wf_b1_leaf_mode == 3u))
++            {
++                (void)wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
++                                         BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(vid, 0u), 0u, 0u);
++                wf_b1_leaf_stat[2] += 1u;
++            }
++            ptr = BUSTER_UNLIKELY(wf_b1_leaf_mode == 2u) ? wf_b1_leaf_tag(WF_IR_TY_PTR) : wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
+                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                      wf_ir_aux_pack(vid, 0u), 0u, 0u);
+         }
+         else if (vk == WF_B1_V_SYM || vk == WF_B1_V_BF_SYM)
+         {
+-            const uint32_t base = wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
++            if (BUSTER_UNLIKELY(wf_b1_leaf_mode == 3u))
++            {
++                (void)wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
++                                         BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(vid, 0u), 0u, 0u);
++                wf_b1_leaf_stat[2] += 1u;
++            }
++            const uint32_t base = BUSTER_UNLIKELY(wf_b1_leaf_mode == 2u) ? wf_b1_leaf_tag(WF_IR_TY_PTR) : wf_b1_emit_checked(fc, WF_IR_OP_SYMADDR, WF_IR_TY_PTR, 0u,
+                                                      BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+                                                      wf_ir_aux_pack(vid, 0u), 0u, 0u);
+             ptr = wf_b1_emit_ptradd_const(fc, base, (int64_t)disp);
+--- a/src/buster/compiler/c_wavefront_opt_ir.c
++++ b/src/buster/compiler/c_wavefront_opt_ir.c
+@@ -1685,9 +1685,11 @@
+ 
+ static inline uint8_t wf_opt_ssa_val_ty(const WfOptSsaBuilder* b, uint32_t id)
+ {
+-    return (id & BUSTER_WF_IR_SSA_READ_TAG) != 0u
+-               ? b->ssa_read_ty[id & ~BUSTER_WF_IR_SSA_READ_TAG]
+-               : b->draft_inst[id].ty;
++    return (id & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
++               ? (uint8_t)((id >> 24) & 0x1Fu)
++               : (id & BUSTER_WF_IR_SSA_READ_TAG) != 0u
++                     ? b->ssa_read_ty[id & ~BUSTER_WF_IR_SSA_READ_TAG]
++                     : b->draft_inst[id].ty;
+ }
+ 
+ // Fused zero-tail AVX-512 copy for inst[] + aux[] pairs + branch-free masked ramp fill (1 call per block!).
+@@ -2252,7 +2254,7 @@
+ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_write_var(WfOptSsaBuilder* b, uint32_t var_id, uint32_t val_inst, uint16_t mem_flags, uint32_t alias_id)
+ {
+     bool ok = false;
+-    const bool valid_val = (val_inst < b->draft_count) ||
++    const bool valid_val = (val_inst < b->draft_count) || ((val_inst & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)) ||
+                            ((val_inst & BUSTER_WF_IR_SSA_READ_TAG) != 0u &&
+                             (val_inst & ~BUSTER_WF_IR_SSA_READ_TAG) < b->ssa_read_count);
+     if (BUSTER_LIKELY(var_id < b->var_count && valid_val))
+@@ -3472,7 +3474,7 @@
+                 var_is_complex[v] == 0u && b->vars[v].def_count != 0u)
+             {
+                 const uint32_t dv = b->vars[v].last_def_val;
+-                cur_val[v] = draft_is_identity ? dv : id_map[dv];
++                cur_val[v] = (draft_is_identity || (dv & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)) ? dv : id_map[dv];
+             }
+         }
+ 
+--- a/tools/wavefront/wf_opt_b1_test.c
++++ b/tools/wavefront/wf_opt_b1_test.c
+@@ -825,8 +825,22 @@
+     return ok;
+ }
+ 
++static void g1_leaf_stats(void)
++{
++    fprintf(stderr, "[g1] leaf_mode=%u reuse_candidates=%llu reused=%llu doubled=%llu tagged=%u\n", wf_b1_leaf_mode, (unsigned long long)wf_b1_leaf_stat[0], (unsigned long long)wf_b1_leaf_stat[1], (unsigned long long)wf_b1_leaf_stat[2], wf_b1_leaf_seq);
++}
++
+ int main(int argc, char** argv)
+ {
++    {
++        const char* const leaf_env = getenv("WF_B1_LEAF_MODE");
++        wf_b1_leaf_mode = leaf_env != NULL ? (uint32_t)atoi(leaf_env) : 0u;
++    }
++    if (getenv("WF_B1_LEAF_STATS") != NULL)
++    {
++        atexit(g1_leaf_stats);
++    }
++
+     int rc = 0;
+     const char* ctest_dir = NULL;
+     const char* only_test = NULL;
