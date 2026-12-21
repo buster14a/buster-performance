@@ -132,7 +132,7 @@ Misses per body token, merged classes (the one-pass rows for exact kinds are wit
 
 ## What would settle it
 
-A dispatch skeleton on the 9700X over the engine's real kind column: the same class stream through a compare-and-branch
+[buster#5725](https://github.com/buster14a/buster/issues/5725): a dispatch skeleton on the 9700X over the engine's real kind column: the same class stream through a compare-and-branch
 cascade in today's test order, through one central indirect jump, and through per-state tables with tail calls, each
 handler carrying a filler body of the lowerer's size and branch density. The cascade must land near 0.46 for the
 skeleton to mean anything; the threaded form at or under 0.36 is a go, at or over 0.42 closes the syntax term for
