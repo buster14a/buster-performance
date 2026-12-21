@@ -76,8 +76,10 @@ Debugger no longer exist on the host. Those five say nothing about the change; t
 
 ## Setup
 
-- Ryzen 7 9700X (`benchpress`), SMT off, every run inside one hold of the shared lock (`scripts/lock.sh`);
-  `raw/*/hold.txt` lists the busiest processes before and after each hold.
+- Ryzen 7 9700X (`benchpress`), every run inside one hold of the shared lock (`scripts/lock.sh`);
+  `raw/*/hold.txt` lists the busiest processes before and after each hold. SMT is on, with CPU 10, CPU 2's sibling,
+  offline: the holds list processes on CPUs 8 to 15 but 10, and the cohorts' CPUs 0 to 7 are one thread of each core.
+  (This line said "SMT off" until the header-remap record found otherwise; no figure depends on it.)
 - Base and head are `git archive`s of `da64b94016ebf1955bc159c2084f91431dac440a` and
   `b58eadf3bc020156f34ef377dc6c32bbf73bd691`, built by `scripts/build.sh` with the 9700X job's clang 23.1.4
   (`host/toolchain.txt`): `buster-wf` at `-O3 -g -march=znver5` and static `buster-wf-cc`, the guide's lines.
@@ -92,6 +94,8 @@ Debugger no longer exist on the host. Those five say nothing about the change; t
 ## Limits
 
 - One unit, eight workers in phase, the test driver: the eight-workers record's limits apply.
-- The remap of the header range above `src_map_limit`, when a batch's include set changes, drops the same marks and
-  is neither measured nor changed here.
+- The remap of the header range above `src_map_limit`, when an engine's include set changes, drops the same marks and
+  is neither measured nor changed here. A batch never makes it: it reads its headers and maps none.
+  [wavefront-5709-header-remap-2026-12-21](../wavefront-5709-header-remap-2026-12-21/README.md) measures it, at no
+  cost.
 - The memory-controller counts are one window a cohort a round; the rest are medians over the rounds' processes.
