@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Run one command under the 9700X lock, with this session's owner lines.
+export EXCLUSIVE_OWNER="claude-5669"
+export EXCLUSIVE_TITLE="Wavefront call-boundary conversions (#5557, #5669)"
+export EXCLUSIVE_LINK="https://claude.ai/code/session_01TiDLnsTZTo2ZZH498uufqP"
+exec ~/buster-fast-bench/exclusive.sh "$@"

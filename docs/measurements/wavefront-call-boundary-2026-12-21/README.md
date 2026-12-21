@@ -98,11 +98,11 @@ Scorecard ([`trial/scorecard.csv`](trial/scorecard.csv), in the kit's columns):
 | Change | [buster#5691](https://github.com/buster14a/buster/pull/5691), merged 10:44 UTC as `c6e9b9b` |
 | Time to the frozen head | 2 h 09 min |
 | Contestant's models | `claude-mythos-5-2` made `29e93c4` and `5815cc6`; David then switched the session to `claude-opus-5-5` at effort xhigh, which made `d4945f9`, the merge `6d7ef94` and `f5f0aa3` |
-| Model cost | 34.24 USD by 11:13 UTC (255 K output tokens, 66 M cache-read tokens): the session's total so far, including work after the freeze |
+| Model cost | 35.03 USD for the whole PR (262 K output tokens, 69 M cache-read tokens), including the measurements after the freeze; the session went idle at 11:33 UTC |
 | Owner's part | answered the plan's questions, switched the contestant's model, and queued the PR at 10:39, before the frozen head's 9700X numbers were in; review minutes were not measured |
 | Contestant's own tests | `narrow_call`: each side built by wavefront and by clang and gcc at `-O0` and `-O2`, all 25 pairings, 407 values by its count; CI's wavefront gates run it |
-| Performance | pending: the two earlier heads read 0.5% to 1.9% slower in `wf_bench --pair`; `f5f0aa3` moved narrow calls back onto the hot direct-call path, and its paired 9700X runs were still queued when it merged |
-| Worker | still running at 11:13 UTC, waiting on the 9700X lock for those runs |
+| Performance | `f5f0aa3` against `main`, net of the A/A control: +0.23% to +0.31% on `sqlite3.c`, Lua, musl and c-testsuite, level on the RAD units; +0.87 instructions per body token on `sqlite3.c`. The two earlier heads read 0.5% to 1.9% slower. The runs finished after the merge ([record](../wavefront-narrow-call-5691-2026-12-21/README.md)), and the cost is being followed up in buster |
+| Worker | finished: all nine `wf_gates` gates passed on the 9700X for `f5f0aa3`, and it went idle at 11:33 UTC after posting its numbers |
 
 What this shows, and what it does not:
 
