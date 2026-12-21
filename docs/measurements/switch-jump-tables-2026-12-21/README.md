@@ -6,7 +6,7 @@ which rule?
 
 ## Answer
 
-Partly. With a floor of **48 cases** instead of the issue's 4, acceptance 1 to 3 hold; acceptance 4's compile-cycle threshold is placement-sensitive and inconclusive (below). With the issue's rule (4 cases, span at most 10 times the
+Partly. With a floor of **48 cases** instead of the issue's 4, acceptance 1 to 3 hold. Acceptance 4's compile-cycle threshold **fails** at the shipping layout under a rule fixed before the rerun (sqlite3.c 1.0072); a layout control shows the cost is the 1,188-byte shift of every warm function, not work: main at the head's addresses reads 1.0106 (below). With the issue's rule (4 cases, span at most 10 times the
 values covered) speedtest1 gains as the issue predicted, but radbin loses 1.5% of its user cycles to 12% more
 mispredicts, which fails acceptance 3. With 48 cases criteria 1 to 3 hold and compile instructions are flat; compile cycles at the shipping placement exceed 1.003 on sqlite3.c.
 
@@ -18,7 +18,7 @@ counters; `same` is `main`'s binary copied to a second path (the copy control). 
 | 1. speedtest1 user cycles ≤ 0.88, instructions ≤ 0.80 | **0.851** (1,401.2 → 1,191.9 M), **0.787** (5,589.2 → 4,396.3 M); control 0.9995 | met |
 | 2. speedtest1 mispredicts ≤ main + 0.3 M | 3.454 → 3.426 M (−0.03 M) | met |
 | 3. Lua and radbin user cycles ≤ 1.005 | Lua 0.991 (its binary is byte-identical to main's: copy noise; control 1.0003), radbin 0.992 (control 0.997), radbin mispredicts 0.992 | met |
-| 4. compile cycles of sqlite3.c and raddbg ≤ 1.003; gates; identical outputs | cycles at the shipping placement (pad 0): sqlite3.c **1.0076**, raddbg 1.0014; other placements 0.997–1.000 / 0.997–1.002, against main's own 0.8% / 0.5% placement spread (`results/placements.txt`); instructions 1.0001 / 1.0001; `wf_gates` all pass; speedtest1 hash, Lua's five outputs and radbin's `.rdi` identical | cycles: **not met at pad 0, placement-sensitive, inconclusive** (no decision statistic was fixed beforehand; the post-hoc geometric mean over five placements is 1.0008 / 0.9994); gates and outputs: met |
+| 4. compile cycles of sqlite3.c and raddbg ≤ 1.003; gates; identical outputs | cycles at the shipping placement (pad 0): sqlite3.c **1.0076**, raddbg 1.0014; other placements 0.997–1.000 / 0.997–1.002, against main's own 0.8% / 0.5% placement spread (`results/placements.txt`); instructions 1.0001 / 1.0001; `wf_gates` all pass; speedtest1 hash, Lua's five outputs and radbin's `.rdi` identical | cycles: **fails** under the pre-registered rule (sqlite3.c 1.0072, raddbg 1.0012; see "Pad-0 rerun"); placement, not work; gates and outputs: met |
 
 Rows 1 to 3 are the runtime of programs Wavefront generates, not compiler throughput; only row 4 measures the compiler.
 The issue's "abandon if" conditions do not apply on speedtest1 (gains 14.9%, needs ≥ 8%; mispredicts fall); its
@@ -88,6 +88,33 @@ The sign does not hold across placements, and the only +0.76% cell is p0, where 
 −0.4% to +0.0% elsewhere. That points at placement rather than work, but it does not meet the 1.003 threshold at the
 shipping placement, and no statistic over placements was fixed before the measurement: the row is inconclusive.
 (Review: [buster#5773 comment](https://github.com/buster14a/buster/pull/5773#issuecomment-7913041253).)
+
+## Pad-0 rerun (pre-registered) and layout control
+
+The rule was posted before the run ([buster#5773](https://github.com/buster14a/buster/pull/5773#issuecomment-7913104830)):
+for each unit, the median `cycles:u` of head over main's, pooled over 15 rounds of 20 compiles per arm (300 each), pass
+if ≤ 1.003 for both, inconclusive if the `same` control is off by more than 0.003 (`bp/round8.sh`, `bp/queue8.sh`,
+`tool/pad0.py`, `results/pad0-rerun.txt`, `results/out8a.tar.xz` and `out8b.tar.xz`).
+
+| head / main at pad 0 | cycles | control | instructions | branch misses | verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| sqlite3.c | **1.0072** (every round 1.0052–1.0089) | 1.0012 | 1.0001 | 1.0103 | fail |
+| raddbg_main.c | 1.0012 | 1.0002 | 1.0001 | 1.0071 | pass |
+
+Verdict: **fail**. The change adds 1,188 bytes of cold code to `.text` ahead of the warm functions, which all move by
+that much, and the page-aligned hot sections move one page (same offsets within the page). Main built with
+`tools/wavefront/wf_pad.c` linked first puts its functions at the head's addresses (`wf_flush_and_patch_tile` and
+`wf_encode_flush` identical) and compiles the same objects. Layout control, 10 rounds of 10 (`bp/round9.sh`,
+`bp/queue9.sh`, `results/out9.tar.xz`):
+
+| over main at pad 0 | main + pad 0 | main + pad 1188 (head's layout) | main + pad 4096 | head |
+| --- | ---: | ---: | ---: | ---: |
+| sqlite3.c cycles | 0.9990 | **1.0106** | 1.0014 | 1.0070 |
+| sqlite3.c branch misses | 1.0000 | 1.0115 | 1.0026 | 1.0093 |
+| raddbg_main.c cycles | 1.0000 | 1.0050 | 1.0041 | 1.0008 |
+
+At the same addresses the head compiles sqlite3.c about 0.35% faster than main (1.0070 against 1.0106); the shift of
+warm code by 1,188 bytes, not the page shift (1.0014), costs main 1.1%.
 
 ## Method
 
