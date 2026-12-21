@@ -9,7 +9,8 @@ with explicit stacks, one family of cycles per pull request. This record holds t
 - **g5** (family 5), branch `claude/vigilant-franklin-gchlur-5443-global-init`: static compound literals
   (`(T){...}`, `&(T){...}`) initialized from an explicit level stack (`wf_init_global_run_cold`) instead of
   `wf_init_global_step_cold` → `wf_eval_global_scalar_cold` → `wf_init_global_mem_cold` → step. First series at
-  `a409214`, second at `0e5e41b` (levels cleared without their frames).
+  `a409214`, second at `0e5e41b` (levels cleared without their frames), which the branch then reverted
+  (`e841d87`): its code is `a409214`'s.
 
 Both against `main` `52cba96`. Session: [private session](https://claude.ai/code/session_01TiDLnuZhrbEzhBsdGRHFgw)
 (Anthropic / claude-opus-5-5).
@@ -63,5 +64,28 @@ The cells move with placement by more than either change could cost, so the coun
 
 inline does the same work as main (it adds one call per static inline definition a declaration defers), and its
 cycles match main's. g5 retires 0.03% to 0.06% more instructions, the driver's loop and the level push around each
-static initializer, with no more cycles. Its second commit stops clearing each level's 512 bytes of frames; the
-second series is below once it has run.
+static initializer, with no more cycles.
+
+## Second series and the revert
+
+`0e5e41b` stopped clearing each level's 512 bytes of frames. It retired exactly as many instructions as `a409214`
+(sqlite3 102,872,950, musl 296,503,271, lua 94,630,022; [`perf2.log`](perf2.log)), but read more user cycles on
+`sqlite3.c` at pad 0, 45.43 M and 45.65 M against main's 45.12 M and 45.20 M (+0.85%), where `a409214` read level,
+and 45.53 M / 45.51 M against 45.28 M / 45.06 M in [`kperf2.log`](kperf2.log). The code moved and nothing was
+saved, so the branch reverted it. The paired runs of this series ([`pair2/`](pair2/)), inline / g5 at `0e5e41b`
+(A/A), net of A/A and averaged over placements: sqlite3 +0.37% / +0.32%, lua33 +0.45% / +0.58%, musl1268 +0.43% /
++0.49%, ctest220 +0.11% / +0.28%, raddbg -0.05% / +0.11%, radbin +0.02% / +0.41%, lnk +0.11% / +0.43%.
+
+The inline head reads slower in both series' wall-clock cells while doing the same work. The kernel counters
+(`kperf2.log`, `perf stat -r 20`, pad 0, the arms alternated twice) show no kernel or fault cost either:
+
+| | main | inline | g5 (`0e5e41b`) |
+| --- | --- | --- | --- |
+| sqlite3 task-clock | 8.74 / 8.68 ms | 8.71 / 8.71 ms | 8.78 / 8.78 ms |
+| sqlite3 cycles:k | 3.15 M / 3.02 M | 3.02 M / 3.05 M | 3.05 M / 3.04 M |
+| sqlite3 page faults | 292 / 293 | 292 / 292 | 293 / 293 |
+| musl1268 task-clock | 24.22 / 24.16 ms | 24.08 / 24.20 ms | 24.30 / 24.20 ms |
+| musl1268 cycles:k | 24.95 M / 24.64 M | 24.55 M / 25.13 M | 24.98 M / 24.72 M |
+| musl1268 page faults | 668 / 667 | 668 / 667 | 669 / 669 |
+
+So inline's paired cells are placement and the order of the arms, not its code.
