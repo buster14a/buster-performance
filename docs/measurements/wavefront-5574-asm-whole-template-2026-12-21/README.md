@@ -8,7 +8,7 @@ Head `5cb1edcfd` (branch `claude/nice-darwin-9gq90q`) against main `e5323c4`. Th
 - musl 1.2.5's 1,268 selected units (the musl gate's selection and flags), main vs head: 1,253 byte-identical;
   15 differ, all in the same place: musl's `a_store` (`mov %1, %0 ; lock ; orl $0,(%%rsp)`) contains
   `lock ; or`, so main's substring chain compiled it as `lock or %eax,(p)` (an atomic OR; a store of 0 leaves the
-  value). Head emits `mov %eax,(p)` + `lock orl $0x0,(%rsp)`. Units: aio, dcngettext, sigaction, ftrylockfile,
+  value; ordinary mutex unlock uses `a_swap` and is not among them). Head emits `mov %eax,(p)` + `lock orl $0x0,(%rsp)`. Units: aio, dcngettext, sigaction, ftrylockfile,
   pthread_barrier_wait, pthread_cancel, pthread_cond_timedwait, pthread_create, pthread_mutex_timedlock,
   pthread_mutex_unlock, pthread_mutexattr_setprotocol, pthread_mutexattr_setrobust, pthread_spin_unlock,
   timer_create, timer_delete.
@@ -47,3 +47,21 @@ e7fb6882a0f36c285223d1e7a2c8a41f4373efe20697ac305e4355264f94f3ef  wf-head-p0
 3e095e344b6cea121c5957fcdb5d6ef9295ef6c986b8119b8d52d8551b5a0baf  wf-head-p1040
 2ba942e8fb95117cd19062595436ea249e035a427b410956a2e415f74ce7c0ab  wf-head-p16
 ```
+
+## Exact PR head `a551463` against main `e8d332a` (`head-a551463/`)
+
+After review: the PR's head (main `e8d332a` merged, plus the musl run set's mutex/spin smoke test in `wf_gates.c`) against
+the main it merged, same builds and placements, one lock hold per cell (`run5574c.sh`), each hold also running
+`perf stat -r 15` pinned to CPU 2 for both arms. Every cell's objects are identical.
+
+| unit | p0 | p16 | p1040 |
+| --- | --- | --- | --- |
+| sqlite3.c (head/base, after itself) | 0.9967 | 0.9986 | 0.9983 |
+| shell.c (head/base, after itself) | 0.9976 | 0.9971 | 1.0002 |
+
+| unit | base instructions:u | head instructions:u |
+| --- | --- | --- |
+| sqlite3.c (p0/p16/p1040) | 102,804,443 / 102,804,570 / 102,804,567 | 102,804,407 / 102,804,535 / 102,804,531 |
+| shell.c (p0/p16/p1040) | 36,737,517 / 36,737,518 / 36,737,517 | 36,737,516 / 36,737,517 / 36,737,516 |
+
+The first run's shell.c p0 cell (1.0101) reads 0.9976 here: placement, as its equal instruction counts said.
