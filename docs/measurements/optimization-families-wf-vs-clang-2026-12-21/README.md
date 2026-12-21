@@ -167,6 +167,8 @@ any inlining; `P.KRM`, the part they would deliver, closes 0.77 / 0.83 / 0.67 of
 
 ## The experiment: dense jump tables in Wavefront's switch dispatch
 
+Filed as [buster#5744](https://github.com/buster14a/buster/issues/5744).
+
 **Change.** In `wf_emit_switch_dispatch_cold` (`c_wavefront_lower.c`), when a switch has ≥ 4 cases and its value
 range is ≤ 10 × its case count (`case a ... b` ranges count their span), emit
 `lea -lo(%rax),%eax; cmp $(hi-lo),%eax; ja default; lea table(%rip),%r11; movslq (%r11,%rax,4),%rax; add %r11,%rax;
