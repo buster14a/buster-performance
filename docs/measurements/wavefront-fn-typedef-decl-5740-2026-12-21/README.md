@@ -8,7 +8,18 @@ Binaries: static `buster-wf-cc` built in a cloud container with clang 23.1.8:
 Inputs: `sqlite3.c` from the frozen corpus (`tools/ci/fetch-corpus.sh`) and Lua 5.4.8's 32 library/interpreter-core units (`src/*.c` without `lua.c` and `luac.c`) as one batch.
 Every head gave byte-identical objects to its main on both inputs (logged at the top of each run).
 
-## Final (head `03cb617` vs its merge base `e2096eb`)
+## After review (head `7e3b809`, binding from #5598's descriptor, vs merge base `e2096eb`)
+
+| | main `wf-main3` | head `wf-head10` | delta |
+|---|---|---|---|
+| sqlite3.c, user instructions | 105,487,002 | 105,620,918 | +0.13% |
+| Lua batch, user instructions | 91,368,283 | 91,467,077 | +0.11% |
+| sqlite3.c wall, `wf_bench --pair` (after itself / after other) | | | 0.9943 / 0.9936 |
+| Lua batch wall, `wf_bench --pair` | | | 1.0004 / 0.9994 |
+
+SHA-256 `wf-head10` c142533347d860ac381bb9a713a6893a406a3e0ed5aac7da21fb285828fa660b. Log: `logs/bench12.log`.
+
+## Before review (head `03cb617` vs its merge base `e2096eb`)
 
 | | main `wf-main3` | head `wf-head9` | delta |
 |---|---|---|---|
