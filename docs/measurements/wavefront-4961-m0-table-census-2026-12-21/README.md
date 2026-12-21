@@ -101,6 +101,12 @@ addresses are the same in every compile of a unit (`res/*.log`). Thousands of lo
   - source text from memory under the lexer, `raddbg_main.c` only: `wf_lex_tile_core` 70.3 K and
     `wf_lex_hex_bytes` 69.3 K, on `raddbg.meta.h` (70.0 K) and `zydis.c` (52.0 K).
   - deferred bodies, `raddbg_main.c`: `wf_inl_expand_data_cold` 15.7 K, `wf_emit_referenced_inlines_cold` 14.3 K.
+- **Spelled literals** (`out/spelled-literals.txt`, `scripts/spelled.py` over the full samples; buster#5704):
+  `wf_pp_spell_lit_value_cold` makes 3.50 M loads a `raddbg_main.c` compile and 0.19 M a `sqlite3.c` compile, of which
+  128, 149 and 133 K (three sessions) and 9.2, 8.0 and 10.5 K are served from L3, median latency 39 to 42 cycles, none
+  over 1,000. 94% of `raddbg_main.c`'s fall in `zydis.c`. The calls were not counted; the stores put them near 105 K
+  and 6.6 K a compile (the function's stores, if one a call; the restore loop's 332 K and 20.9 K, if three a
+  literal, give 111 K and 7.0 K), so a call has about 1.3 loads waiting on a line from L3 and 32 loads in all.
 - **Session to session** on `sqlite3.c` (`res/sqlite.ibs[123].misses.txt`): name store 44.9, 47.0 and 44.9 K from
   L3; source text 33.8, 56.6 and 36.9 K; per-identifier columns 8.1 to 11.1 K.
 
