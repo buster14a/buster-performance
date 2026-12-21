@@ -1,9 +1,10 @@
 # C semantics as class bytes: check programs (buster#4961, 2026-12-21)
 
-The two programs behind `docs/c-semantics-bytes.md`, which [buster#5682](https://github.com/buster14a/buster/pull/5682) adds: one checks the
-byte rules for integer promotion, the usual arithmetic conversions and code-free integer conversions; another checks
-the three gadgets that prove which operations stay ordered. These are correctness checks, not timings: nothing here
-was measured on the 9700X and the document claims no throughput.
+The programs behind `docs/c-semantics-bytes.md`, which [buster#5682](https://github.com/buster14a/buster/pull/5682)
+adds: one checks the byte rules for integer promotion, the usual arithmetic conversions and code-free integer
+conversions; one checks the three gadgets that prove which operations stay ordered; one holds design oracles for
+scopes and pointer pairs. These are correctness checks, not timings: nothing here was measured on the 9700X and the
+document claims no throughput.
 
 ## Environment
 
