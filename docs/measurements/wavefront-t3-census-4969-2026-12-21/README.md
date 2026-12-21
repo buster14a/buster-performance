@@ -6,7 +6,9 @@ histogram of trip counts on speedtest1 and Lua's scripts. Gate: counts by predic
 64 bytes. Refuted if the scans end inside the first block.
 
 **Result: the refutation holds.** Of 1,110,857 scan executions in a speedtest1 run, 51 (0.005%) examined more than
-64 bytes; 1,001,964 (90.2%) examined 8 bytes or fewer. Lua's scripts never run the one scan Lua has. By the
+64 bytes; 1,001,964 (90.2%) examined 8 bytes or fewer. By bytes, those 51 executions examined 7,091–14,080 of the
+run's 4,501,055 bytes scanned (0.16–0.31%; bucket bounds, since the counts keep powers of two), all at one site,
+`sqlite3_str_vappendf`'s precision-bounded string length; the hottest sites (below) never pass 32 bytes. Lua's scripts never run the one scan Lua has. By the
 milestone's own row, the transform is a benchmark feature, and whether to go on to T3.2 is the owner's decision.
 
 Everything here is counts, not timings: no 9700X lock time was needed. They were taken in a cloud container
@@ -51,7 +53,7 @@ than one element), `cond` (a branch on something else), `counted` (no exit depen
 | Lua 5.4.8 (32 units) | 295 | 276 | 1 | 112 | 113 | 12 | 12 | 6 | 15 | 2 | 3 | 0 | 0 | 0 |
 | musl 1.2.5 (1,267 units) | 1,082 | 965 | 50 | 341 | 385 | 79 | 38 | 31 | 13 | 11 | 16 | 0 | 1 | 0 |
 | RAD `raddbg_main.c` | 5,460 | 3,471 | 37 | 1,314 | 1,618 | 255 | 161 | 16 | 50 | 12 | 6 | 0 | 2 | 0 |
-| buster `main.c` | 1,620 | 1,259 | 21 | 321 | 672 | 160 | 50 | 21 | 0 | 10 | 3 | 0 | 1 | 0 |
+| buster `main.c` (unverified IR, `--no-verify`) | 1,620 | 1,259 | 21 | 321 | 672 | 160 | 50 | 21 | 0 | 10 | 3 | 0 | 1 | 0 |
 
 Scans by predicate form, bounded or sentinel, and element size:
 
@@ -61,7 +63,7 @@ Scans by predicate form, bounded or sentinel, and element size:
 | Lua 5.4.8 (32 units) | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | musl 1.2.5 (1,267 units) | 7 | 12 | 5 | 6 | 0 | 20 | 0 | 0 | 21 | 0 | 23 | 6 |
 | RAD `raddbg_main.c` | 19 | 5 | 7 | 0 | 4 | 1 | 1 | 0 | 17 | 2 | 9 | 9 |
-| buster `main.c` | 18 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 19 | 0 | 1 | 1 |
+| buster `main.c` (unverified IR, `--no-verify`) | 18 | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 19 | 0 | 1 | 1 |
 
 The issue's bound from clang's "not countable" remarks was 321 loops in `sqlite3.c` and 207 in the compiler's main
 unit; the recognizer finds 76 and 21 scans. Lua has one (`iter_aux` in `lutf8lib.c`, skipping UTF-8 continuation
@@ -100,11 +102,23 @@ hit element included; a bounded scan that runs out tests the bound once more). s
 | sentinel | 685,737 | 2,685,300 | 615,531 | 9,233 | 60,905 | 68 | 0 | 0 | 0 | 0 | 0% |
 | all | 1,110,857 | 3,306,260 | 1,001,964 | 38,807 | 69,486 | 549 | 28 | 19 | 3 | 1 | 0.005% |
 
-The heaviest scans are `sqlite3BtreeTableMoveto`'s varint skip, `sqlite3GetToken`'s identifier, digit and blank
-runs, and `memsys5MallocUnsafe`'s free-list search; the 51 executions past 64 bytes are all equality scans. The
-whole run makes 3.3 M element tests; at the issue's one cycle a byte for the plain loop, that is a few million
-cycles in a run whose instrumented total was 0.30 s here, so even a free scan would change speedtest1 by well under
-1% (an estimate from counts, not a measurement). Lua: the one scan never ran (`trips/lua-counts.tsv` is empty).
+Bytes examined by site (tests times element size; `trips/speedtest1-counts.tsv` joined with the map):
+
+| site (function:loop) | form | element | executions | bytes | share of bytes | executions past 64 B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3GetToken:16` | table | 1 | 149,009 | 1,453,598 | 32.3% | 0 |
+| `memsys5MallocUnsafe:1` | range | 4 | 189,078 | 1,279,588 | 28.4% | 0 |
+| `sqlite3GetToken:13` | table | 1 | 164,404 | 679,384 | 15.1% | 0 |
+| `sqlite3GetToken:10` | table | 1 | 103,609 | 240,350 | 5.3% | 0 |
+| `sqlite3GetToken:0` | table | 1 | 198,363 | 215,146 | 4.8% | 0 |
+| `sqlite3BtreeTableMoveto:2` | range | 1 | 198,816 | 208,929 | 4.6% | 0 |
+| `sqlite3_str_vappendf:13` | eq | 1 | 188 | 15,025 | 0.3% | 51 (7,091–14,080 B) |
+| all 38 sites that ran | | | 1,110,857 | 4,501,055 | 100% | 51 |
+
+The six hottest sites hold 90.5% of the bytes, and none of their executions passes 32 bytes. The whole run scans
+4.5 M bytes; at the issue's one cycle a byte for the plain loop, that is a few million cycles in a run whose
+instrumented total was 0.30 s here, so even a free scan would change speedtest1 by well under 1% (an estimate from
+counts, not a measurement). Lua: the one scan never ran (`trips/lua-counts.tsv` is empty).
 
 A second run of `trips.sh` (`trips/speedtest1-report-run2.txt`) counted 1,110,793 executions and 3,306,571 tests
 (speedtest1 does not repeat itself exactly: about 0.01% of executions move), with the same 51 past 64 bytes.
