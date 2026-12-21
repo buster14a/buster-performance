@@ -12,7 +12,7 @@ for flag in $(pkg-config --cflags freetype2 2>/dev/null || true); do rad_inc+=("
 rad_inc+=(-isystem "$(clang -print-resource-dir)/include" -isystem /usr/include/x86_64-linux-gnu -isystem /usr/include)
 rad_flags=(-c -w -O0 -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '-DBUILD_GIT_HASH="5b0d5f6"' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 "${rad_inc[@]}")
 mkdir -p /dev/shm/wf_copies_5298 /dev/shm/wf_out_5298
-raw="$W/results4/final_pair_${c}_p${pad}.raw"
+raw="$W/results5/final_pair_${c}_p${pad}.raw"
 common=(--cpu 2 --reps "$reps" --repeat 2 --sibling-max 2 --copies 4 --copy-dir /dev/shm/wf_copies_5298 --raw "$raw" --pair --)
 case "$c" in
   sqlite3)
