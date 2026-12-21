@@ -445,6 +445,12 @@ change reaches.
 
 ## Files
 
+The tracer's maintained version is in buster: `tools/wavefront/wf_memtrace.c` builds the stage-marked driver and the
+Pin tool, runs the trace and prints `report.tsv`'s tables
+([buster#5716](https://github.com/buster14a/buster/pull/5716), its guide's "Data movement by stage and buffer"). `tool/`
+below is the version that made this record's numbers; the new harness reproduces `units/h_sqlite3` to 13 loads in
+18.28 M with the same stores.
+
 - `tool/memtrace.cpp`, `tool/makefile`: the Pin tool (`make PIN_ROOT=.../pinkit obj-intel64/memtrace.so`). Per
   (cache line, stage) it keeps bytes loaded and stored, read and write byte masks, operation counts and the fills of a
   modelled Zen 5 hierarchy (L1D 48 KiB 12-way, L2 1 MiB 16-way, L3 32 MiB 16-way, LRU, each level seeing the misses of
