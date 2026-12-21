@@ -31,9 +31,10 @@ classified defect; `scripts/classify.sh` prints them so the reading can be check
 | `H` | 2 | Undefined behaviour inside the compiler itself, found by the sanitizer fuzzer |
 
 The classes are this session's reading, one class an issue; several issues sit on a border (`#5570`, `_Atomic`, is both
-`D` and `S`; `#5602`, enumerators past `int`, both `S` and `C`). None of the 100 is a defect a check of the emitted
-machine code alone would see (an unplaced label, an unbalanced stack, a frame operand outside the frame, a relocation
-outside its field): each needs the meaning of the C source, or the fact that input was accepted that should not be.
+`D` and `S`; `#5602`, enumerators past `int`, both `S` and `C`). None of the 100 is a broken invariant of the emitted
+machine code (an unplaced label, an unbalanced stack, a frame operand outside the frame, a relocation outside its
+field): each needs the meaning of the C source, or the fact that input was accepted that should not be. One, `#5615`
+(objects without `.eh_frame`), was a missing table that an object-level coverage rule would have reported.
 
 ## 2. `sqlite3.c` in units (`results/census_sqlite3.txt`, `scripts/census.sh`)
 
