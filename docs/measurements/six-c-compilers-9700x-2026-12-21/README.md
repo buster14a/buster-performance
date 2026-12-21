@@ -35,8 +35,8 @@ On every complete non-unity project row, Buster Wavefront 0C has the lowest medi
 36.38 ms; `shell` 3.98 ms (0.297 GB/s) against Clang 163.24 ms (41.1×); Lua fresh 26.80 ms against Clang
 579.28 ms (21.6×) and Lua batch 8.62 ms against 572.49 ms (66.4×); c-testsuite fresh 32.56 ms against
 1,747.45 ms (53.7×) and batch 3.36 ms against 1,661.44 ms (494.9×); musl fresh 334.46 ms against
-12,173.28 ms (36.4×) and batch 28.40 ms against 11,838.90 ms (416.8×). (One Buster musl-batch round read
-53.56 ms; the other three read 28.04–28.40 ms.) GCC is faster than Clang on musl
+12,173.28 ms (36.4×) and batch 28.40 ms against 11,838.90 ms (416.8×). (The three Buster musl-batch
+measured rounds read 28.04, 28.40 and 53.56 ms; the discarded warmup read 31.78 ms.) GCC is faster than Clang on musl
 fresh/batch (0.72×/0.71× wall) and on the matched c-testsuite subset (0.70×), but slower on SQLite, the
 shell and Lua; TCC is faster than Clang on every complete row (0.10× down to 0.02×).
 
