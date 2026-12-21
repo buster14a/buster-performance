@@ -1,0 +1,243 @@
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index b9c248d..3a70b2b 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -1679,6 +1679,45 @@ struct WfMacroSaved
+     WfMacro saved;
+ };
+ 
++#if defined(BUSTER_WF_CENSUS)
++// #5685 census only (never built into a product): each SSA draft instruction is tagged with the sink's token cursor
++// (body-relative token index) active when it was emitted; wf_opt_ssa_finalize keeps the tag of each block's first
++// draft instruction, so a block maps to the source token where its code starts.
++#define BUSTER_WF_CENSUS_CAP (UINT32_C(1) << 22)
++static uint32_t wf_census_cur;
++static uint32_t wf_census_done;
++static const uint32_t* wf_census_dc;
++static uint32_t wf_census_draft_tok[BUSTER_WF_CENSUS_CAP];
++static uint32_t wf_census_bb_tok[BUSTER_WF_CENSUS_CAP];
++static uint32_t wf_census_fn_bb_off[65536];
++static uint32_t wf_census_fn_bb_cnt[65536];
++static const uint8_t* wf_census_fn_kinds[65536];
++static uint32_t wf_census_fn_ntok[65536];
++static uint32_t wf_census_bb_used;
++static const uint8_t* wf_census_cur_kinds;
++static uint32_t wf_census_cur_ntok;
++static inline void wf_census_at(uint32_t p)
++{
++    if (wf_census_dc != NULL)
++    {
++        const uint32_t n = *wf_census_dc;
++        if (n < wf_census_done)
++        {
++            wf_census_done = n;
++        }
++        for (uint32_t i = wf_census_done; i < n && i < BUSTER_WF_CENSUS_CAP; i += 1u)
++        {
++            wf_census_draft_tok[i] = wf_census_cur;
++        }
++        wf_census_done = n;
++    }
++    wf_census_cur = p;
++}
++#define BUSTER_WF_CENSUS_AT(p) wf_census_at(p)
++#else
++#define BUSTER_WF_CENSUS_AT(p) ((void)0)
++#endif
++
+ // 32,768-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
+ #define BUSTER_WF_TILE_WORDS (BUSTER_WF_TILE_MAX / 64u)
+ typedef struct WfTile WfTile;
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index d71ffcb..306796c 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -12004,6 +12004,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+             // 1. Atom (sentinel-terminated: WF_TOK_RBRACE / WF_TOK_EOF exits cleanly!)
+             for (;;)
+             {
++                BUSTER_WF_CENSUS_AT(p);
+                 const uint8_t k = kinds[p];
+                 if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+                 {
+@@ -12178,6 +12179,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ 
+                 // 4. Precedence-climb reduction straight into WfOptSsaBuilder!
+                 const uint32_t thresh = push_op & UINT32_C(0xffff8000);
++                BUSTER_WF_CENSUS_AT(p);
+ #pragma clang loop vectorize(disable) unroll(disable)
+                 while (otop > thresh)
+                 {
+@@ -12307,6 +12309,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+             // 1. Atom (sentinel-terminated: WF_TOK_RBRACE / WF_TOK_EOF exits cleanly!)
+             for (;;)
+             {
++                BUSTER_WF_CENSUS_AT(p);
+                 const uint8_t k = kinds[p];
+                 if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+                 {
+@@ -12498,6 +12501,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ 
+                 // 4. Precedence-climb reduction (unified branchless assign + ALU + CMP + ptr1 + constfold + inline unary!)
+                 const uint32_t thresh = push_op & UINT32_C(0xffff8000);
++                BUSTER_WF_CENSUS_AT(p);
+ #pragma clang loop vectorize(disable) unroll(disable)
+                 while (otop > thresh)
+                 {
+@@ -24182,6 +24186,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+ 
+     while (p < body_end && BUSTER_LIKELY(!sink->failed && *sink->refused_ptr == 0u))
+     {
++        BUSTER_WF_CENSUS_AT(p);
+         const uint8_t k = kinds[p];
+ 
+         // #1 hottest: IDENT (label, typedef/_Atomic decl, fast `x = imm/y;`, or general expr stmt)
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_sink.c b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+index a96eb0c..501b354 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_sink.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+@@ -126,6 +126,7 @@ static inline WfB1ModuleCtx* wf_sink_mc(WfB1SinkCtx* sink)
+ 
+ static inline WfB1Val wf_sink_eval_expr_val(WfB1SinkCtx* sink, uint32_t p, uint32_t d_osp, uint32_t* out_next_p)
+ {
++    BUSTER_WF_CENSUS_AT(p);
+     WfB1FnCtx* const fc = wf_sink_fc(sink);
+     const WfExprOut er = wf_eval_expr(fc->eng, p, d_osp);
+     if (out_next_p != NULL)
+@@ -1251,6 +1252,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
+                             uint32_t sb, WfB1Val vtop, uint32_t push_op)
+ {
+     bool ok = true;
++    BUSTER_WF_CENSUS_AT(*p_io);
+     WfB1FnCtx* const fc = wf_sink_fc(sink);
+     WfEngine* const eng = fc->eng;
+     WfOptSsaBuilder* const ssa = fc->ssa;
+@@ -2895,6 +2897,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+     tile->count = fn->tok_count;
+     eng->tok_kind = kinds;
+     eng->tok_data = datas;
++#if defined(BUSTER_WF_CENSUS)
++    wf_census_cur_kinds = kinds;
++    wf_census_cur_ntok = fn->tok_count;
++#endif
+ 
+     // 1. Single-pass AVX-512 prescan: computes amp_mask + brace_depth + tight caps!
+     const WfB1SinkPrescan ps = wf_b1_sink_prescan(tile, kinds, fn->tok_count);
+diff --git a/src/buster/compiler/c_wavefront_opt_ir.c b/src/buster/compiler/c_wavefront_opt_ir.c
+index bbc3c78..9020a6b 100644
+--- a/src/buster/compiler/c_wavefront_opt_ir.c
++++ b/src/buster/compiler/c_wavefront_opt_ir.c
+@@ -1891,6 +1891,11 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
+     b->cur_bb_contig = false;
+     b->has_ind_br = false;
+     b->has_addr_bb = false;
++#if defined(BUSTER_WF_CENSUS)
++    wf_census_dc = &b->draft_count;
++    wf_census_done = 0u;
++    wf_census_cur = 0u;
++#endif
+ 
+     if (BUSTER_LIKELY(b->slab_end_used != 0u && max_blocks <= b->slab_block_cap &&
+                       max_insts <= b->slab_draft_cap && max_vars <= b->slab_var_cap))
+@@ -3816,6 +3821,32 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
+         mod->param_used + param_count <= mod->param_cap)
+     {
+         const uint32_t fn_idx = mod->func_count;
++#if defined(BUSTER_WF_CENSUS)
++        wf_census_at(wf_census_cur);
++        if (fn_idx < 65536u && wf_census_bb_used + nb <= BUSTER_WF_CENSUS_CAP)
++        {
++            wf_census_fn_bb_off[fn_idx] = wf_census_bb_used;
++            wf_census_fn_bb_cnt[fn_idx] = nb;
++            wf_census_fn_kinds[fn_idx] = wf_census_cur_kinds;
++            wf_census_fn_ntok[fn_idx] = wf_census_cur_ntok;
++            for (uint32_t cb = 0u; cb < nb; cb += 1u)
++            {
++                // The block's first draft that is not a phi; its terminator if it holds nothing else.
++                uint32_t hd = b->bb_head[cb];
++                uint32_t pick = hd;
++                uint32_t seen = 0u;
++                while (hd < nd && seen < b->bb_count[cb] &&
++                       (b->draft_inst[hd].op == WF_IR_OP_PHI || b->draft_inst[hd].op == WF_IR_OP_PHI2))
++                {
++                    seen += 1u;
++                    hd = b->bb_contig[cb] != 0u ? hd + 1u : b->draft_next[hd];
++                    pick = hd;
++                }
++                wf_census_bb_tok[wf_census_bb_used + cb] = (pick < nd && pick < BUSTER_WF_CENSUS_CAP) ? wf_census_draft_tok[pick] : UINT32_MAX;
++            }
++            wf_census_bb_used += nb;
++        }
++#endif
+         WfOptFunc* const fn = &mod->funcs[fn_idx];
+         memset(fn, 0, sizeof(*fn));
+         fn->sym_id = sym_id;
+diff --git a/tools/wavefront/wf_opt_b1_test.c b/tools/wavefront/wf_opt_b1_test.c
+index a5c1fb6..d281230 100644
+--- a/tools/wavefront/wf_opt_b1_test.c
++++ b/tools/wavefront/wf_opt_b1_test.c
+@@ -683,6 +683,10 @@ static bool b1_run_ctest(const char* ctest_dir, const char* only_test, bool dump
+ // Suite 3: Single File / Corpus Verification, Coverage & Dump Helper
+ // ---------------------------------------------------------------------------
+ 
++#if defined(BUSTER_WF_CENSUS)
++static const char* b1_census_path;
++#endif
++
+ static bool b1_run_single_unit(const char* label, const char* path, char* const* extra_args, uint32_t extra_argc,
+                                bool unity_lazy_static, const char* const* req_fns, uint32_t req_fn_cnt,
+                                double min_tok_cov_pct, const char* dump_fn_name, const char* dump_fn_path,
+@@ -798,6 +802,40 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
+                     free(txt);
+                 }
+             }
++#if defined(BUSTER_WF_CENSUS)
++            if (ok && b1_census_path != NULL)
++            {
++                FILE* const cf = fopen(b1_census_path, "w");
++                if (cf == NULL)
++                {
++                    ok = false;
++                }
++                else
++                {
++                    for (uint32_t fi = 0u; fi < mod.func_count && fi < 65536u; fi += 1u)
++                    {
++                        const WfOptFunc* const fn = &mod.funcs[fi];
++                        const WfOptSymbol* const sy = &mod.syms[fn->sym_id];
++                        const uint32_t nb = wf_census_fn_bb_cnt[fi];
++                        fprintf(cf, "F %u %.*s %u %u %u\n", fi, (int)sy->name_len, mod.str_pool + sy->name_off,
++                                fn->block_count, nb, wf_census_fn_ntok[fi]);
++                        for (uint32_t bb = 0u; bb < nb && nb == fn->block_count; bb += 1u)
++                        {
++                            fprintf(cf, "B %u %d\n", bb, (int)wf_census_bb_tok[wf_census_fn_bb_off[fi] + bb]);
++                        }
++                        const uint8_t* const kk = wf_census_fn_kinds[fi];
++                        fprintf(cf, "K");
++                        for (uint32_t t = 0u; kk != NULL && t < wf_census_fn_ntok[fi]; t += 1u)
++                        {
++                            fprintf(cf, " %u", (unsigned)kk[t]);
++                        }
++                        fprintf(cf, "\n");
++                    }
++                    fclose(cf);
++                    printf("  census -> %s\n", b1_census_path);
++                }
++            }
++#endif
+             if (ok && dump_bin_path != NULL)
+             {
+                 const size_t bcap = UINT64_C(128) << 20;
+@@ -904,6 +942,12 @@ int main(int argc, char** argv)
+             dump_fn_name = argv[++i];
+             dump_fn_path = argv[++i];
+         }
++#if defined(BUSTER_WF_CENSUS)
++        else if (strcmp(argv[i], "--census-out") == 0 && i + 1 < argc)
++        {
++            b1_census_path = argv[++i];
++        }
++#endif
+         else if (strcmp(argv[i], "--dump-bin") == 0 && i + 1 < argc)
+         {
+             dump_bin_path = argv[++i];
