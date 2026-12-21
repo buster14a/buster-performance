@@ -165,7 +165,7 @@ matched-musl1336 musl1336: clang-control/clang = 0.9650
 
 `cells.tsv` contains all 85 full-manifest compiler/row/mode cells (49 single-TU cells + 21 fresh
 many-TU cells + 15 native batch cells, from 10 source rows × 7 compiler arms) plus the 21 matched-subset
-cells (106 rows in total). The same-binary control arm
+cells plus 6 explicit batch-unsupported limitation rows (112 rows in total). The same-binary control arm
 (`clang-control`) is the same `/usr/bin/clang` executable as `clang`, in its own output directories; its
 ratios to `clang` show the noise floor of this run.
 

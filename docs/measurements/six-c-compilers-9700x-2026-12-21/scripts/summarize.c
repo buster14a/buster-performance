@@ -592,11 +592,58 @@ static void collect_plan_stats(PlanCell* cell, OutRow* out)
     }
 }
 
+static bool has_batch_cell(const char* group, const char* row, const char* compiler)
+{
+    bool result = false;
+    for (uint32_t i = 0; i < qual_count && !result; i += 1)
+    {
+        if (strcmp(quals[i].group, group) == 0 && strcmp(quals[i].row, row) == 0 &&
+            strcmp(quals[i].compiler, compiler) == 0 && strcmp(quals[i].mode, "batch") == 0)
+        {
+            result = true;
+        }
+    }
+    return result;
+}
+
+static bool row_has_batch(const char* group, const char* row)
+{
+    bool result = false;
+    for (uint32_t i = 0; i < qual_count && !result; i += 1)
+    {
+        if (strcmp(quals[i].group, group) == 0 && strcmp(quals[i].row, row) == 0 &&
+            strcmp(quals[i].mode, "batch") == 0)
+        {
+            result = true;
+        }
+    }
+    return result;
+}
+
 static void build_outputs(void)
 {
     for (uint32_t i = 0; i < qual_count; i += 1)
     {
         QualCell* qual = &quals[i];
+        if (strcmp(qual->mode, "fresh") == 0 && row_has_batch(qual->group, qual->row) &&
+            !has_batch_cell(qual->group, qual->row, qual->compiler))
+        {
+            OutRow* limit = &outputs[output_count++];
+            memset(limit, 0, sizeof(*limit));
+            limit->group = qual->group;
+            limit->row = qual->row;
+            limit->compiler = qual->compiler;
+            limit->mode = "batch";
+            limit->status = "batch-unsupported";
+            limit->tu_total = qual->tu_total;
+            limit->tu_run = qual->tu_run;
+            ManifestEntry* row_manifest = find_manifest(qual->row);
+            limit->source_bytes_total = row_manifest != NULL ? row_manifest->source_bytes : 0;
+            limit->source_bytes_run = limit->source_bytes_total;
+            snprintf(limit->validation, sizeof(limit->validation), "%s", "none");
+            snprintf(limit->detail, sizeof(limit->detail), "%s",
+                "compiler has no multi-input -c mode; explicit unsupported batch status (see README)");
+        }
         OutRow* out = &outputs[output_count++];
         memset(out, 0, sizeof(*out));
         out->group = qual->group;
