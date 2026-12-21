@@ -1,5 +1,5 @@
 diff --git a/docs/commands/wavefront.md b/docs/commands/wavefront.md
-index b8a80b770..42165a522 100644
+index a1913d144..122ca271b 100644
 --- a/docs/commands/wavefront.md
 +++ b/docs/commands/wavefront.md
 @@ -249,8 +249,8 @@ single-TU and unity compiles targeting regular `tmpfs` files, the file drivers r
@@ -14,10 +14,55 @@ index b8a80b770..42165a522 100644
  `buster-ld --daemon` would take the rewritten object for the old one (#5399). The in-memory driver keeps a
  contiguous ELF image.
 diff --git a/src/buster/compiler/c_wavefront.c b/src/buster/compiler/c_wavefront.c
-index 1378475fb..b5b7b2294 100644
+index 391da53ab..5e576eb3e 100644
 --- a/src/buster/compiler/c_wavefront.c
 +++ b/src/buster/compiler/c_wavefront.c
-@@ -3071,29 +3071,72 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+@@ -27,6 +27,11 @@
+ // c_wavefront_base.h, so that a tool including only the header sees no unused static declaration.
+ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
+ 
++#if BUSTER_WF_ENABLE_TRACE
++// Test hook: wf_driver's --short-write N makes the direct writev span path write only N bytes first.
++static uint32_t wf_test_short_write;
++#endif
++
+ BUSTER_WF_COLD
+ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
+ {
+@@ -3016,6 +3021,32 @@ static int wf_open_elf_out_cold(WfEngine* eng, const char* out_path, bool* out_i
+     return fd;
+ }
+ 
++#if BUSTER_WF_ENABLE_TRACE
++// Test hook: write exactly LIMIT bytes across the direct spans so short-write recovery runs deterministically.
++static long wf_test_short_writev_cold(int fd, const struct iovec* vec, uint32_t nvec, uint32_t limit)
++{
++    uint32_t left = limit;
++    long total = 0;
++    for (uint32_t vi = 0u; vi < nvec && left != 0u; vi += 1u)
++    {
++        const uint32_t len = vec[vi].iov_len < (size_t)left ? (uint32_t)vec[vi].iov_len : left;
++        long w = 0;
++        do
++        {
++            w = wf_sys_write_raw(fd, vec[vi].iov_base, (size_t)len);
++        }
++        while (w == -EINTR);
++        if (w <= 0)
++        {
++            break;
++        }
++        total += w;
++        left -= (uint32_t)w;
++    }
++    return total;
++}
++#endif
++
+ BUSTER_WF_COLD
+ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+ {
+@@ -3087,29 +3118,81 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
              }
              uint32_t sent = 0u;
              ok = true;
@@ -75,12 +120,23 @@ index 1378475fb..b5b7b2294 100644
 +                    nvec += 1u;
 +                }
                  long w = 0;
-                 do
+-                do
++#if BUSTER_WF_ENABLE_TRACE
++                if (wf_test_short_write != 0u)
                  {
 -                    w = wf_sys_writev_raw(fd, vec, 3);
-+                    w = wf_sys_writev_raw(fd, vec, (int)nvec);
++                    w = wf_test_short_writev_cold(fd, vec, nvec, wf_test_short_write);
++                }
++                else
++#endif
++                {
++                    do
++                    {
++                        w = wf_sys_writev_raw(fd, vec, (int)nvec);
++                    }
++                    while (w == -EINTR);
                  }
-                 while (w == -EINTR);
+-                while (w == -EINTR);
                  ok = w > 0;
                  if (ok)
                  {
@@ -201,7 +257,7 @@ index c2f6022ea..dcd72692e 100644
                  memcpy(out + tdata_off, eng->tdata, eng->tdata_used);
              }
 diff --git a/tests/wavefront/driver/check.sh b/tests/wavefront/driver/check.sh
-index 305560316..037098a36 100755
+index 305560316..261f7a08b 100755
 --- a/tests/wavefront/driver/check.sh
 +++ b/tests/wavefront/driver/check.sh
 @@ -363,7 +363,8 @@ fi
@@ -214,12 +270,12 @@ index 305560316..037098a36 100755
  mkdir -p sym/real/sub sym/fake
  printf 'int which = 11;\n' > sym/real/x.h
  printf 'int which = 22;\n' > sym/fake/x.h
-@@ -422,6 +423,22 @@ for drv in "$cc" "$wf"; do
+@@ -422,6 +423,26 @@ for drv in "$cc" "$wf"; do
      "$drv" -c io/sz64k.c -o io/sz64k_s.o && cmp -s io/sz64k_s.o io/bsz/sz64k.o || fail "$name 65536 B single vs batch differs"
  done
  
 +# Large .rodata, .data and .tdata sections travel as writev spans on the file path; the object matches buster-wf's
-+# (which never sets elf_direct_data), a batch unit, and stdout.
++# (which never sets elf_direct_data), a batch unit, stdout, and forced short-write recovery.
 +mkdir -p spans spans/batch
 +{
 +    printf 'const char* big_ro = "'
@@ -233,7 +289,52 @@ index 305560316..037098a36 100755
 +cmp -s spans/big_cc.o spans/batch/big.o || fail "large-section batch object differs from single"
 +"$cc" -c spans/big.c -o - > spans/big_stdout.o || fail "buster-wf-cc large-section stdout failed"
 +cmp -s spans/big_cc.o spans/big_stdout.o || fail "large-section stdout object differs from the file object"
++for limit in 128 8192; do
++    "$wf" --short-write "$limit" -c spans/big.c -o "spans/big_short_$limit.o" || fail "buster-wf short-write $limit failed"
++    cmp -s spans/big_cc.o "spans/big_short_$limit.o" || fail "short-write $limit fallback object differs from the file object"
++done
 +
  # UTF-8 byte order marks (#5608) are skipped in the main file and in included files, including mapped files over
  # 64 KiB and a batch whose preamble pool restores the BOM source.
  mkdir -p bom/batch
+diff --git a/tools/wavefront/wf_driver.c b/tools/wavefront/wf_driver.c
+index 351e1d1c2..55a1791b5 100644
+--- a/tools/wavefront/wf_driver.c
++++ b/tools/wavefront/wf_driver.c
+@@ -4405,6 +4405,14 @@ int main(int argc, char** argv)
+                                                             {
+                                                                 no_write = true;
+                                                             }
++                                                            else if (strcmp(a, "--short-write") == 0 && i + 1 < argc)
++                                                            {
++                                                                i += 1;
++#if BUSTER_WF_ENABLE_TRACE
++                                                                wf_test_short_write = (uint32_t)strtoul(argv[i], NULL, 10);
++                                                                eng.elf_direct_data = true;
++#endif
++                                                            }
+                                                             else if (strcmp(a, "--no-preamble-pool") == 0)
+                                                             {
+                                                                 preamble_pool = false;
+@@ -4438,7 +4446,7 @@ int main(int argc, char** argv)
+                                                         const char* const out_path = cli->out_path;
+                                                         if (!wf_cli_check(cli))
+                                                         {
+-                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] -c input.c [-o output.o] [@manifest]\n");
++                                                            fprintf(stderr, "usage: buster-wf [-nostdinc] [-I dir] [-D NAME[=VAL]] [-U NAME] [--tile-target N] [--census] [--census-json out.json] [--census-skip-tsv out.tsv] [--census-skip-expect reviewed.tsv] [--record out.wfr] [--no-write] [--short-write N] -c input.c [-o output.o] [@manifest]\n");
+                                                             result = 1;
+                                                         }
+                                                         else if (cli->manifest_path != NULL)
+@@ -4547,7 +4555,11 @@ int main(int argc, char** argv)
+                                                                     snprintf(obuf, sizeof(obuf), "%.*s.o", (int)blen, base);
+                                                                     dst_o = obuf;
+                                                                 }
+-                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL)
++                                                                if (in_count == 1u && !no_write && !do_census && record_path == NULL && dst_o != NULL
++#if BUSTER_WF_ENABLE_TRACE
++                                                                    && wf_test_short_write == 0u
++#endif
++                                                                )
+                                                                 {
+                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
+                                                                 }
