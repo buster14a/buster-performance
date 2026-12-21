@@ -13,7 +13,7 @@ ever loaded and stored whole at the `ALLOCA` itself. Those need no memory tier a
 them into values. And that class is large: loads from whole-object private **scalars** are **6.89%** (sqlite3),
 **31.24%** (lvm) and **9.54%** (raddbg) of all loop-weighted loads. B1 leaves them in memory because its address-taken
 test is keyed by identifier per function, not by declaration (probe below), and because `*(T*)&x` punning keeps a
-scalar stack-homed. Recommendation: drop the middle tier; promote whole-object private locals instead (follow-up issue).
+scalar stack-homed. Recommendation: drop the middle tier; promote whole-object private locals instead ([buster#5759](https://github.com/buster14a/buster/issues/5759)).
 
 ## Inputs
 
