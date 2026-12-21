@@ -14,3 +14,12 @@ function pointer.
   (8.813 ms against 8.822 ms), 1.0064 after the other arm. [run.log](run.log), [sqlite.raw](sqlite.raw).
 - In the container, base and head objects of `sqlite3.c`, `shell.c` and Lua 5.4.8's 34 units are byte-identical,
   and `wf_gates --arch native` passes all nine gates on head.
+
+## At the PR head after merging main
+
+- Base: buster main `2f984f11673aa54055d4bb2e9d4b9d42fbac3691` (built from a separate worktree), head: PR head
+  `90c6629b84fb`, which merges that main. Base SHA-256 `a7e8de680cda39e8f3c4816dd97a9ca4926d98059936b5c58645f0b793ae8209`,
+  head `922119dbec0173613535fb1d814c5b77c3c60da2b7c9d0e7b1340bbeee406eec`, same flags.
+- [head-90c6629/run.sh](head-90c6629/run.sh) on the 9700X under `exclusive.sh`: `sqlite3.o` byte-identical; `wf_bench
+  --pair` (21 rounds) head/base **0.9977** after itself (8.805 ms against 8.826 ms), 1.0016 after the other arm.
+  [run.log](head-90c6629/run.log), [sqlite.raw](head-90c6629/sqlite.raw).
