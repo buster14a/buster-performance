@@ -1,0 +1,281 @@
+--- a/src/buster/compiler/c_wavefront_lower.c	2026-12-21 09:36:05.000000000 +0000
++++ b/src/buster/compiler/c_wavefront_lower.c	2026-12-21 10:05:08.150314801 +0000
+@@ -23655,6 +23655,10 @@
+     return result;
+ }
+ 
++#if BUSTER_WF_UNIT_DUMP && !(defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK)
++#include <buster/compiler/c_wavefront_unit_dump.h>
++#endif
++
+ // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
+ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+@@ -23857,13 +23861,23 @@
+     eng->ctrl[0].target_bdepth = 0u;
+     eng->ctrl[0].kind = 0u;
+     uint32_t ctrl_st = UINT32_C(1) << 8; // (ctrl_sp << 8) | top_ctrl_bd; sentinel ctrl[0] eliminates csp>0 branches!
++#if BUSTER_WF_UNIT_DUMP
++    wf_ud.depth += 1u;
++    if (wf_ud.depth == 1u) wf_ud.fn_seq += 1u;
++#endif
+ 
+     while (p < body_end)
+     {
++#if BUSTER_WF_UNIT_DUMP
++        if (wf_ud.depth == 1u) wf_ud_end(eng, tile, p);
++#endif
+         if (check_flush && BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
+         {
+             wf_flush_mops_cold(eng);
+         }
++#if BUSTER_WF_UNIT_DUMP
++        if (wf_ud.depth == 1u) wf_ud_begin(eng, p, ctrl_st);
++#endif
+ 
+         const uint8_t k = kinds[p];
+ 
+@@ -24176,6 +24190,10 @@
+             }
+         }
+     }
++#if BUSTER_WF_UNIT_DUMP
++    if (wf_ud.depth == 1u) wf_ud_end(eng, tile, p);
++    wf_ud.depth -= 1u;
++#endif
+ #endif
+ }
+ 
+--- a/src/buster/compiler/c_wavefront_sys.h	2026-12-21 09:36:05.000000000 +0000
++++ b/src/buster/compiler/c_wavefront_sys.h	2026-12-21 10:05:08.151929188 +0000
+@@ -355,8 +355,18 @@
+     return (pid_t)wf_sys_call3(SYS_getpid, 0, 0, 0);
+ }
+ 
++#ifndef BUSTER_WF_UNIT_DUMP
++#define BUSTER_WF_UNIT_DUMP 0
++#endif
++#if BUSTER_WF_UNIT_DUMP
++static void (*wf_ud_exit_hook)(void);
++#endif
++
+ __attribute__((noreturn)) static inline void wf_sys_exit(int code)
+ {
++#if BUSTER_WF_UNIT_DUMP
++    if (wf_ud_exit_hook != NULL) wf_ud_exit_hook();
++#endif
+ #if BUSTER_WF_LEAK_CHECK
+     __lsan_do_leak_check();
+ #endif
+--- /dev/null	2026-12-20 19:01:34.495737380 +0000
++++ b/src/buster/compiler/c_wavefront_unit_dump.h	2026-12-21 10:19:25.810718976 +0000
+@@ -0,0 +1,209 @@
++// Unit dump census (#4961). Experiment only: -DBUSTER_WF_UNIT_DUMP=1. Not for main.
++// For every unit of the statement loop at depth 1 (one turn of wf_lower_function_body_impl's loop) it writes the
++// unit's token kinds, token data, each identifier's binding word and the micro-ops the unit emitted, with a flag that
++// says whether the unit changed anything but micro-ops, labels and its control frame. An offline analyzer keys the
++// units at several levels and asks which repeat with the same micro-op skeleton. Counts only: no timing.
++// The state fingerprint is the replay census's (buster-performance, wavefront-4961-replay-bound-2026-12-21).
++#pragma once
++#if BUSTER_WF_UNIT_DUMP
++#include <stdio.h>
++#include <stdlib.h>
++
++#define BUSTER_WF_UD_SNAP 48u
++#define BUSTER_WF_UD_MAX_TOKS 16384u
++
++typedef struct WfUdState WfUdState;
++struct WfUdState
++{
++    uint32_t depth;
++    uint32_t open;
++    uint32_t p0;
++    uint32_t mc0;
++    uint32_t lbl0;
++    uint32_t ctrl_st0;
++    uint32_t fn_seq;
++    uint32_t registered;
++    uint64_t snap0[BUSTER_WF_UD_SNAP];
++    uint8_t* buf;
++    uint64_t used;
++    uint64_t cap;
++    uint64_t units;
++    uint64_t dropped;
++};
++
++static WfUdState wf_ud;
++
++static void wf_ud_fill(const WfEngine* eng, uint64_t* s)
++{
++    uint32_t n = 0u;
++    s[n++] = eng->undo_count;
++    s[n++] = (uint64_t)(uint32_t)eng->fn_next_slot;
++    s[n++] = eng->fn_next_callee;
++    s[n++] = eng->rodata_used;
++    s[n++] = eng->data_used;
++    s[n++] = eng->bss_used;
++    s[n++] = eng->tdata_used;
++    s[n++] = eng->tbss_used;
++    s[n++] = eng->sym_count;
++    s[n++] = eng->local_sym_count;
++    s[n++] = eng->reloc_count;
++    s[n++] = eng->data_reloc_count;
++    s[n++] = eng->raw_reloc_count;
++    s[n++] = eng->tls_reloc_count;
++    s[n++] = eng->flush_gen;
++    s[n++] = eng->goto_label_count;
++    s[n++] = eng->switch_depth;
++    s[n++] = eng->switch_case_count;
++    s[n++] = eng->text_used;
++    s[n++] = eng->label_data_fixup_count;
++    s[n++] = eng->patch_count;
++    s[n++] = eng->fn_fixup_count;
++    s[n++] = eng->sym_alias_count;
++    s[n++] = eng->keep_fn_count;
++    s[n++] = eng->qfn_count;
++    s[n++] = eng->qfn_pused;
++    s[n++] = eng->struct_field_count;
++    s[n++] = eng->arr_count;
++    s[n++] = eng->fn_sig_count;
++    s[n++] = eng->fn_sig_ext_used;
++    s[n++] = eng->i64_count;
++    s[n++] = eng->f64_count;
++    s[n++] = eng->str_pool_used;
++    s[n++] = eng->asm_str_top;
++    s[n++] = eng->struct_count;
++    s[n++] = eng->ident_count;
++    s[n++] = eng->vec_type_count;
++    s[n++] = eng->inl_def_count;
++    s[n++] = eng->inl_tok_used;
++    s[n++] = eng->inl_data_used;
++    s[n++] = eng->inl_param_used;
++    s[n++] = eng->lazy_proto_count;
++    s[n++] = eng->lazy_tok_used;
++    s[n++] = eng->raw_bytes_count;
++    s[n++] = eng->raw_byte_buf_used;
++    s[n++] = eng->tag_undo_count;
++    s[n++] = eng->local_scope_depth;
++    s[n++] = eng->enum_const_count;
++    _Static_assert(BUSTER_WF_UD_SNAP == 48u, "snapshot size");
++    (void)n;
++}
++
++static void wf_ud_write(void)
++{
++    const char* const path = getenv("WF_UD_OUT");
++    if (path != NULL && wf_ud.buf != NULL)
++    {
++        FILE* const f = fopen(path, "ab");
++        if (f != NULL)
++        {
++            (void)fwrite(wf_ud.buf, 1u, wf_ud.used, f);
++            (void)fclose(f);
++        }
++    }
++    fprintf(stderr, "unit dump: %llu units, %llu bytes, %llu dropped\n", (unsigned long long)wf_ud.units,
++            (unsigned long long)wf_ud.used, (unsigned long long)wf_ud.dropped);
++}
++
++static void wf_ud_begin(const WfEngine* eng, uint32_t p, uint32_t ctrl_st)
++{
++    if (wf_ud.registered == 0u)
++    {
++        wf_ud.registered = 1u;
++        wf_ud_exit_hook = wf_ud_write;
++    }
++    wf_ud.open = 1u;
++    wf_ud.p0 = p;
++    wf_ud.mc0 = eng->mop_count;
++    wf_ud.lbl0 = eng->label_count;
++    wf_ud.ctrl_st0 = ctrl_st;
++    wf_ud_fill(eng, wf_ud.snap0);
++}
++
++// Record layout: 8 x uint32 header {p0, ntok, nmop, lbl0, nlbl, flags, fn_seq, ctrl_st0}, then ntok kinds (padded to a
++// multiple of 8 bytes), ntok uint32 data (padded to 8), ntok uint64 binding words (0 for a token that is no
++// identifier), nmop uint64 micro-ops. flags bit 0: nothing changed but micro-ops, labels and the control frame;
++// bit 1: the ring was flushed inside the unit, so its micro-ops are not all here (nmop is 0 then). From bit 8, which
++// kinds of state changed: 8 local declarations and scopes, 9 frame slots, 10 read-only data and constants, 11 data,
++// 12 symbols, 13 relocations, 14 goto and switch, 15 patches and function fixups, 16 function signatures and lazy
++// prototypes, 17 types, 18 identifiers, 19 inline definitions, 20 raw bytes and assembly, 21 flushes.
++static void wf_ud_end(const WfEngine* eng, const WfTile* tile, uint32_t p1)
++{
++    if (wf_ud.open != 0u)
++    {
++        wf_ud.open = 0u;
++        uint64_t snap1[BUSTER_WF_UD_SNAP];
++        wf_ud_fill(eng, snap1);
++        const bool same = memcmp(snap1, wf_ud.snap0, sizeof(snap1)) == 0;
++        const bool flushed = snap1[14] != wf_ud.snap0[14] || snap1[18] != wf_ud.snap0[18] || eng->mop_count < wf_ud.mc0;
++        const uint32_t ntok = p1 - wf_ud.p0;
++        const uint32_t nmop = flushed ? 0u : eng->mop_count - wf_ud.mc0;
++        if (ntok == 0u || ntok > BUSTER_WF_UD_MAX_TOKS || p1 < wf_ud.p0)
++        {
++            wf_ud.dropped += 1u;
++        }
++        else
++        {
++            const uint64_t kbytes = ((uint64_t)ntok + 7u) & ~UINT64_C(7);
++            const uint64_t dbytes = (((uint64_t)ntok * 4u) + 7u) & ~UINT64_C(7);
++            const uint64_t need = 32u + kbytes + dbytes + (uint64_t)ntok * 8u + (uint64_t)nmop * 8u;
++            if (wf_ud.used + need > wf_ud.cap)
++            {
++                uint64_t ncap = wf_ud.cap == 0u ? (UINT64_C(64) << 20) : wf_ud.cap * 2u;
++                while (ncap < wf_ud.used + need) ncap *= 2u;
++                uint8_t* const nb = (uint8_t*)realloc(wf_ud.buf, ncap);
++                if (nb != NULL)
++                {
++                    wf_ud.buf = nb;
++                    wf_ud.cap = ncap;
++                }
++            }
++            if (wf_ud.used + need <= wf_ud.cap)
++            {
++                uint8_t* w = wf_ud.buf + wf_ud.used;
++                // Which kinds of state changed: one bit a category, from bit 8.
++                static const uint8_t cat[BUSTER_WF_UD_SNAP] = {
++                    0, 1, 1, 2, 3, 3, 3, 3, 4, 4, 5, 3, 5, 5, 13, 6, 6, 6, 13, 6, 7, 7, 4, 4,
++                    8, 8, 9, 9, 8, 8, 2, 2, 2, 12, 9, 10, 9, 11, 11, 11, 11, 8, 8, 12, 12, 0, 0, 0,
++                };
++                uint32_t changed = 0u;
++                for (uint32_t ci = 0u; ci < BUSTER_WF_UD_SNAP; ci += 1u)
++                {
++                    changed |= snap1[ci] != wf_ud.snap0[ci] ? 1u << (8u + cat[ci]) : 0u;
++                }
++                const uint32_t hdr[8] = {
++                    wf_ud.p0, ntok, nmop, wf_ud.lbl0, eng->label_count - wf_ud.lbl0,
++                    (same ? 1u : 0u) | (flushed ? 2u : 0u) | changed, wf_ud.fn_seq, wf_ud.ctrl_st0,
++                };
++                memcpy(w, hdr, 32u);
++                w += 32u;
++                memset(w, 0, kbytes);
++                memcpy(w, tile->kind + wf_ud.p0, ntok);
++                w += kbytes;
++                memset(w, 0, dbytes);
++                memcpy(w, tile->data + wf_ud.p0, (size_t)ntok * 4u);
++                w += dbytes;
++                for (uint32_t i = 0u; i < ntok; i += 1u)
++                {
++                    uint64_t b = 0u;
++                    if (tile->kind[wf_ud.p0 + i] == WF_TOK_IDENT && tile->data[wf_ud.p0 + i] < eng->ident_count)
++                    {
++                        b = eng->binds[tile->data[wf_ud.p0 + i]];
++                    }
++                    memcpy(w, &b, 8u);
++                    w += 8u;
++                }
++                if (nmop != 0u)
++                {
++                    memcpy(w, eng->mops + wf_ud.mc0, (size_t)nmop * 8u);
++                }
++                wf_ud.used += need;
++                wf_ud.units += 1u;
++            }
++            else
++            {
++                wf_ud.dropped += 1u;
++            }
++        }
++    }
++}
++#endif
