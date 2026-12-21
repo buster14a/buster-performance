@@ -46,7 +46,7 @@ and 15 rounds of `wait4` `ru_maxrss` (`results/rss-5349.tsv`), medians:
 | `med16.c` (16.5 KiB + headers) | 3,843,459 -> 3,758,683 | 0.9779 | 175 -> 165 | 778 -> 687 | 5,820 -> 5,620 |
 | `med48.c` (49.5 KiB + headers) | 4,363,012 -> 4,266,181 | 0.9778 | 212 -> 208 | 939 -> 849 | 6,108 -> 5,780 |
 
-The 28 removed `BUSTER_WF_FIRST` table ranges were already prefaulted by `process_madvise` on base, so the minor-fault
+The 29 removed `BUSTER_WF_FIRST` table ranges were already prefaulted by `process_madvise` on base, so the minor-fault
 event mainly reflects the four compact tables that were not in that list plus header spill on `hello.c`; the TLB and
 cycle wins are the larger effect. `hello.c` keeps its 145 KiB of header spill in 4 KiB pages (RSS +56 KiB), while
 the 16-49 KiB units fit headers in the shared THP and drop RSS by 200-328 KiB.
