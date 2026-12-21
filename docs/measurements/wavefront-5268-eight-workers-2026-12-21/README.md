@@ -300,6 +300,12 @@ is clearing them every process, which step 2 removes; buster#5267); threads (abo
   as it would be written, which has no switch.
 - **The split of the old record** is arithmetic on its published figures, not a new measurement.
 - **The power fit** is two points; the package limit was read from `energy-pkg`, not from firmware.
+- **The queue logs' `exit 0` lines are not checks** (found 2026-12-21, after this record): `scripts/queue.sh` prints
+  the status of the `date` in the same `echo`, always 0, not the command's. The runs' statuses are the `failed`
+  columns of `tables/*.tsv` (0 in every cohort) and the `.done` file each script writes only on success (all 30 rounds
+  and all 16 profile, IBS and ceiling runs have one).
+  [wavefront-5709-warm-reset-page-policy-2026-12-21](../wavefront-5709-warm-reset-page-policy-2026-12-21/README.md)
+  has the corrected script and the merged fix measured base against head.
 
 ## Files
 
