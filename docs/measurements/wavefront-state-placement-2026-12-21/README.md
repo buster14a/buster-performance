@@ -295,6 +295,8 @@ What the runs say:
 
 ## Experiment: the exchange rate between state instructions and cycles
 
+Filed as [buster#5746](https://github.com/buster14a/buster/issues/5746).
+
 The bound, #5687's design item 1 and every step of the algorithm rest on one unmeasured number: the cycles the 9700X
 returns for a removed save, restore or reload. The builds above are an instrument for it: `none`, `ipra` and `most`
 differ by 4.4 to 4.6% of executed instructions, all of them register saves, restores and reloads, with the same
