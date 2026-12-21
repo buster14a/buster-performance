@@ -42,6 +42,36 @@ same loop-invariant address (memory sum, as in `c[i][j] += a[i][k] * b[k][j]`). 
 | M0 suite (`track2_plain.c`, `track2_legality.c`) | 44/44 | 9 | 8 | 0 | 0 | 0 | 0 | 1 | **7** | 8 |
 | PolyBench/C 4.2.1, 30 kernels × {double, float} | 62 builds | | 66 | 0 | 0 | 8 | 16 | 8 | **34** | 54 |
 
+### Coverage: what each row scanned
+
+A count is over the IR B1 built, and a `0` on a partial scan says nothing about the rest. Per corpus (`raw/*.t1.txt`
+holds B1's `[b1_sink_refuse]` line for every refused function):
+
+| corpus | units attempted / built | functions built / total | refused by B1 | built but rejected by B1's verifier (scanned with `--no-verify`) | scan |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite3.c` | 1 / 1 | 2,544 / 2,544 | 0 | 0 | full |
+| Lua 5.4.8 | 33 / 33 | 1,092 / 1,092 | 0 | 0 | full |
+| musl 1.2.5 | 1,268 / 1,267 (`locale/iconv.c` fails B1's front end) | 2,733 / 2,817 (iconv.c's functions not in the total) | 84 | 0 | partial |
+| RAD `raddbg_main.c` | 1 / 1 | 3,359 / 3,416 | 57 | 1 (`str8_cstring_capped`) | partial |
+| compiler's main unit `main.c` | 1 / 1 | 1,226 / 1,439 | 213 | 1 (`lane_test_cost_lane`) | partial |
+| `wf_driver.c` (wavefront compiler unit) | 1 / 0 (file-scope `asm`) | 0 | all | 0 | **none** |
+| M0 suite | 2 / 2 | 44 / 44 | 0 | 0 | full |
+| PolyBench/C 4.2.1 | 62 / 62 | 252 / 252 | 0 | 0 | full |
+
+What the unscanned part can hold:
+
+- **musl:** the 84 refused functions are 79 `__syscall4`/`__syscall5`/`__syscall6` inline-asm wrappers (41, 14 and 24) (one copy per
+  unit that includes them), `__res_msend_rc`, `strspn`, `strcspn`, `twoway_memmem` and `twoway_strstr`. None has
+  floating code. `iconv.c` converts characters, and clang has no remark in it.
+- **RAD:** 57 refused (builtins, address of a non-lvalue, vector conversions: CPUID, SHA-NI, DWARF and COFF
+  parsing, `rb_thread_entry_point`, `e_interpret`, ...). The rejected function `str8_cstring_capped` has no loop.
+  clang's only remark in the unit (`draw/draw.c:678`) is in `dr_truncated_fancy_run_fuzzy_matches`, which was scanned.
+  clang's remark is not a full oracle (its legality checks stop some loops first), so RAD's `0` covers 98.3% of its
+  functions, not all of them.
+- **`main.c`:** 213 refused (vector ops, builtins). The rejected function `lane_test_cost_lane` has no loop. clang has no
+  remark anywhere in the unit, refused functions included, nor in `wf_driver.c`, which B1 refuses whole.
+- **Clang remarks against scanned functions:** in musl and RAD, every remark falls in a scanned function.
+
 `raw/*.t1.txt` lists every sum (`t1-sum`, unit, function, shape, `reg`/`mem`, type); `raw/clang.*.txt` lists every
 remark's location.
 
@@ -84,7 +114,8 @@ forest is M3's loop engine's; T1.4 gates compile time.
 - B1 builds with this container's headers. RAD and the compiler's unit need two shadow copies of clang 23.1.8's
   `avx512fp16intrin.h` / `avx512vlfp16intrin.h` with `_Float16 _Complex` replaced (the optimizing path refuses
   `_Complex`; no loop reads those functions), and run with `--no-verify`: B1's verifier rejects one function in each,
-  neither with a loop (raddbg `str8_cstring_capped`, call signature; `main.c` `lane_test_cost_lane`, leaf flag).
+  neither with a loop (raddbg `str8_cstring_capped`, call signature; `main.c` `lane_test_cost_lane`, leaf flag). See
+  "Coverage" for everything B1 did not build.
   musl's `src/locale/iconv.c` fails B1's front end. These are B1's, not the recognizer's.
 - The compiler's unit is built with the host ISA macros defined by hand (`-D__AVX512F__=1` ...), as B1's default
   configuration has no `-march`; 213 of its 1,439 functions are refused (vector ops, builtins).
