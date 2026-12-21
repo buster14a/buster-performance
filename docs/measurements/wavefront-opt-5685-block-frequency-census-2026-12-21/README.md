@@ -12,8 +12,8 @@
 - **Verdict: drop the rules.** No static rule set gets near the issue's kill criterion. On `sqlite3VdbeExec`, laying
   out by counts takes the blocks that run 1,000 times or more from 490 to 360 lines (Cuik's trace placement), or to 339
   (#3894's hot-first). The best static rule set saves 12 lines (9% of 130), and the full set saves none. On
-  `luaV_execute` the best saves 16 of 75 (21%), and the full set adds 6. Rank correlation with the counts is 0.18 to 0.29
-  on SQLite and −0.21 to 0.11 on Lua. #5680's fan-out rule on its own never lays out better than depth alone. Whether
+  `luaV_execute` the best saves 16 of 75 (21%), and the full set adds 6. Rank correlation with the counts is 0.08 to 0.26
+  on SQLite (0.23 to 0.29 over executed blocks) and −0.21 to 0.11 on Lua. #5680's fan-out rule on its own never lays out better than depth alone. Whether
   its K-RA weights help is #5680's own `w_spills` measurement; this census gives no reason to expect a gain.
 
 ## Method
