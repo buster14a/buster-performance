@@ -150,15 +150,19 @@ Counts a compile (`counts.tsv`, from `strace` and the fault log):
    exit. Three things here are not needed:
    - *4 KiB pages next to a huge page with room.* hello writes 1,312 kB in all, less than the one 2 MiB page it
      already has zeroed, and still takes 66 4 KiB faults and 120 K of populate calls for the rest. `lvm.c` writes
-     3,484 kB, has two huge pages and 239 such faults; the Lua batch has 447, musl 627. This is
+     3,484 kB, has two huge pages and 239 such faults; the Lua batch has 447 and musl 627, of which 298 and 408 are
+     in the batch's header pool (`wf_hdr_pool_ensure_cold`), whose 2.1 MB and 2.9 MB written would fit the two huge
+     pages it already has. This is
      [buster#5349](https://github.com/buster14a/buster/issues/5349)'s finding, for every arena, `.bss` and the stack.
-   - *`MADV_COLLAPSE` of `data_sec`* on the unity tier (`wf_pop_unity_data_cold`): about 1.0 M of raddbg's 1,483 K
-     `madvise` row (zeroing a page 410 K, copying into it 297 K, the IPI 72 K), where a first-touch huge page costs
-     0.22 M.
+   - *`MADV_COLLAPSE` of `data_sec`* on the unity tier (`wf_pop_unity_data_cold`): raddbg writes `.data` into 4 KiB
+     pages (326 faults in `memmove`) and then collapses its first 2 MiB: about 1.0 M of the 1,483 K `madvise` row
+     (zeroing the new page 410 K, copying into it 297 K, the IPI 72 K). A huge page at the first write costs 0.22 M
+     there; the code's own fallback, populating the rest, would cost 0.5 M to 0.65 M at the price list.
    - *Scattered pages.* A 4 KiB page far from any other needs its own page-table page; a dense run costs 1.15 K a page
      in the kernel.
-4. **Inputs mapped.** A header or source of 64 KiB or more is mapped and faulted 16 pages at a time: 461 to 506
-   cycles a page with fault-around, 393 with `MAP_POPULATE` (75 more kernel cycles, 143 fewer user cycles).
+4. **Inputs mapped.** A header or source of 64 KiB or more is mapped and faulted 16 pages at a time (fault-around):
+   297 to 315 kernel cycles a page alone, 213 in place on `sqlite3.c`. `MAP_POPULATE` costs 372 in the kernel, which
+   is why the source path touches one byte a window instead (`BUSTER_WF_USE_MMAP`). Nothing is left here.
 5. **Files.** Each header costs `openat` (1.7 K to 4.2 K in place, 1.5 K alone), `fstat` (0.44 K), `read` and, at
    exit, the close of its descriptor (0.6 K to 0.7 K; 1.9 K on raddbg, whose 800 open files have gone cold by then).
    Failed opens cost 0.8 K. The include search lists each directory once (`getdents64`: 104 K for `/usr/include`'s 504
@@ -221,9 +225,9 @@ therefore start from the measured rows and remove operations, and price what the
 3. **Inputs: ask instead of open.** Cold, without state: a header's device and inode are already in the directory
    listing (`d_ino`), and a file below 64 KiB tells its size by its `read`, so the `fstat` between `openat` and `read`
    goes. With state: a snapshot file of the include tree's headers and directory listings
-   ([buster#5254](https://github.com/buster14a/buster/issues/5254)), mapped once with `MAP_POPULATE`, each header
+   ([buster#5254](https://github.com/buster14a/buster/issues/5254)), mapped once, each header
    checked by one `fstatat(dirfd, name)` (0.89 K, against 3.5 K for `openat` + `fstat` + `read` + close alone) and
-   each directory by one `statx` (0.40 K, against 104 K for listing `/usr/include`). Mapped inputs use `MAP_POPULATE`.
+   each directory by one `statx` (0.40 K, against 104 K for listing `/usr/include`).
 4. **Output.** Unchanged cold: write over what exists, `writev` what is new. Warm: the object's mapping is kept and
    the next compile copies into it, or builds the sections in it; the kernel's part is one `utimensat`.
 5. **The image.** One read-only segment for code and constants, linked at a 2 MiB boundary and padded to 2 MiB
@@ -283,7 +287,10 @@ How each row is priced:
 `scripts/thp_build.sh` links the same objects with one read-only segment at `0x400000` padded to 2 MiB;
 `scripts/thpfile.c` collapses the file's first 2 MiB in the page cache. Whole-core cycles a compile, three rounds of
 three, the stock executable against the collapsed copy (`text-2m-page.tsv`; `FilePmdMapped: 2048 kB` in
-`raw/thp/*_smaps_2m.txt`; objects identical):
+`raw/thp/*_smaps_2m.txt`; objects identical). The
+[layout census of buster#5248](../wavefront-5248-layout-pgo-census-2026-12-17/README.md) measured the same idea on a
+PGO build, collapsed copy against uncollapsed copy, by wall time: −0.12% to −1.07% on the large corpora and −9.6% on
+`<stdio.h>`. This run counts the whole core and compares with the executable as shipped:
 
 | a compile | stock: all cycles | 2 MiB text: all cycles | difference | faults |
 |---|---:|---:|---:|---|
@@ -312,7 +319,7 @@ A warm compile today (`warm.tsv`, `warm-rows.md`, `floors-warm.md`):
 | kernel K cycles | 6.5 | 38.6 | 324 | 1,271 | 344 | 666 | 3,971 |
 | of them: `write` of the object over the old one | | 5 | 100 | 249 | 161 | 287 | 3,546 |
 | the source mapped again (`mmap`, its faults) | | | 171 | 912 | | 165 | |
-| a 2 MiB page faulted by the source's first `read`, then discarded | | | | 105 | | | |
+| a 2 MiB page faulted by the source's first `read`, then discarded ([buster#5709](https://github.com/buster14a/buster/issues/5709)) | | | | 105 | | | |
 | `faccessat` | | 8 | 25 | 12 | 45 | 35 | 31 |
 | kernel K cycles at the floor, the source changed | 5.8 | 5.8 | 119 | 918 | 5.8 | 37.3 | 5.8 |
 | kernel K cycles at the floor, one small header changed | 5.8 | 5.8 | 5.8 | 5.8 | 5.8 | 5.8 | 5.8 |
@@ -348,11 +355,11 @@ In the order of what each is worth cold (objects written over, all cycles):
 | header snapshot with `fstatat` checks (B − A) | −10.1% | −3.6% | −1.3% | −4.0% | −1.4% | estimate; [buster#5254](https://github.com/buster14a/buster/issues/5254) |
 | text as one 2 MiB file page | −3.2% | −0.8% | −0.4% | | | measured |
 | header `fstat` removed (in A) | −0.9% | −0.6% | −0.1% | −0.2% | −0.2% | estimate |
-| `MAP_POPULATE` for mapped inputs | | | −0.3% | −0.3% | | estimate from prices (68 cycles a page) |
 | close header descriptors at once on the unity tier | | | | −0.6% | | estimate (1.9 K at exit against 0.65 K) |
 
 Warm, the three recurring costs are the object's `write` (kept mapping), the source's remapping (keep it while the
-file is unchanged; do not fault a 2 MiB page for its first `read`) and header validation, which does not exist yet.
+file is unchanged; the 2 MiB page its first `read` faults is
+[buster#5709](https://github.com/buster14a/buster/issues/5709)) and header validation, which does not exist yet.
 
 ## Limits
 
