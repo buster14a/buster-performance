@@ -49,3 +49,10 @@ main's objects. `ab-after-merge.txt` (`binaries-after-merge.sha256`), medians, h
 | sqlite3.c | 1.0029 | 1.0036 |
 | raddbg_main.c | 0.9952 | 1.0024 |
 | Lua, 33 units | 0.9988 | 1.0005 |
+
+## Iterative evaluator (head `d54eaf355` on main `e4ad6501d`)
+
+`check-call-graph` refused the recursive descent, and review asked that the arm `?:` does not select stay
+unevaluated; the evaluator now uses explicit stacks. `ab-iterative.txt` (`binaries-iterative.sha256`), medians,
+head/main: instructions 1.0036 sqlite3.c, 0.9956 raddbg_main.c, 0.9995 Lua; cycles 1.0025, 1.0001, 1.0015.
+sqlite3.c, Lua and musl objects are main's.
