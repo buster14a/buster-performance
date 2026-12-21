@@ -9,8 +9,9 @@ alone: this build still holds the Zen 5 version only. The question here is what 
 9700X, and whether adding it moves anything else.
 
 - **Base:** buster `a83656758` (main).
-- **Head:** buster `2e3c0cf57` on `claude/adoring-heisenberg-woggd0`, the commit "Ask the CPU which version of the
-  engine it runs before running any".
+- **Head:** the commit "Ask the CPU which version of the engine it runs before running any" of
+  [buster#5703](https://github.com/buster14a/buster/pull/5703), measured on that base (as `2e3c0cf57`). On the
+  pull request's branch it is `9fb8916c8`, the same diff rebased onto main `0c82cfd`.
 - **Builds** (`scripts/build.sh`): the 9700X job's clang 23.1.4, `-O3 -march=znver5 -fno-strict-aliasing`, static
   `buster-wf-cc` linked with `-Wl,-e,wf_cc_start`, at three placements of the hot sections
   (`-DBUSTER_WF_HOT_PAD_BYTES=` 0, 16 and 1040; `wf_bench --check-placements` passes for both arms). Both arms from
