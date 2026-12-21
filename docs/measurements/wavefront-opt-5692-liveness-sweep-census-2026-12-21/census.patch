@@ -1,0 +1,421 @@
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_soa.c b/src/buster/compiler/c_wavefront_opt_b2_soa.c
+index 4e31a07..5521e99 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_soa.c
++++ b/src/buster/compiler/c_wavefront_opt_b2_soa.c
+@@ -252,6 +252,293 @@ static inline void wf_b2_soa_rec_wl(uint64_t* live_bits, uint32_t* wl, uint32_t*
+ }
+ 
+ // Fast Tier A: ni <= 64 functions (63.1% of SQLite!). Native uint64_t bitset live_in + clzll bit-skip!
++#ifdef BUSTER_B2_LIVE_CENSUS
++// Counting-only census for buster#5692 (not part of the engine): sweeps of the liveness fixpoints and loop shape.
++#include <stdio.h>
++#include <stdlib.h>
++#define WF_B2_CENSUS(x) x
++typedef struct
++{
++    uint64_t fixpoints;
++    uint64_t sweeps;
++    uint64_t block_sweeps;
++    uint64_t first_block_sweeps;
++    uint64_t hist_fix[40];
++    uint64_t hist_blocks[40];
++    uint64_t max_sweeps;
++    uint64_t ticks_first;
++    uint64_t ticks_later;
++} WfB2LiveCensusRow;
++typedef struct
++{
++    uint64_t fns;
++    uint64_t fns_single_bb;
++    uint64_t blocks;
++    uint64_t reach_blocks;
++    uint64_t insts;
++    uint64_t loops;
++    uint64_t loops_contig;
++    uint64_t loop_blocks;
++    uint64_t loop_blocks_contig;
++    uint64_t fns_all_contig;
++    uint64_t fns_with_loops;
++} WfB2LiveCensusCls;
++static WfB2LiveCensusRow wf_b2_census_rows[4][3];
++static WfB2LiveCensusCls wf_b2_census_cls[3];
++static bool wf_b2_census_reg;
++static const WfOptFunc* wf_b2_census_cur_fn;
++static uint32_t wf_b2_census_cur[4]; // retreating edges, headers, max nest, retreating edges whose target does not dominate
++static uint64_t wf_b2_census_call_ticks[3];
++static uint64_t wf_b2_census_rpo_ticks;
++static uint64_t wf_b2_census_depth_ticks;
++static WfOptIrArena wf_b2_census_arena;
++static uint32_t wf_b2_census_class(uint32_t flags)
++{
++    return (flags & BUSTER_WF_IR_FN_ACYCLIC) != 0u ? 0u : ((flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u ? 2u : 1u);
++}
++static void wf_b2_census_print(void)
++{
++    static const char* const cls[3] = {"acyclic", "cyclic_reducible", "cyclic_irreducible"};
++    static const char* const rt[4] = {"le64_mark", "le64_live", "dataflow_le64x", "zmm_strip"};
++    printf("CENSUS_CLS\tclass\tfns\tfns_single_bb\tblocks\treach_blocks\tinsts\tfns_with_loops\tfns_all_contig\tloops\tloops_contig\tloop_blocks\tloop_blocks_contig\n");
++    for (uint32_t c = 0u; c < 3u; c += 1u)
++    {
++        const WfB2LiveCensusCls* const k = &wf_b2_census_cls[c];
++        printf("CENSUS_CLS\t%s\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", cls[c],
++               (unsigned long long)k->fns, (unsigned long long)k->fns_single_bb, (unsigned long long)k->blocks,
++               (unsigned long long)k->reach_blocks, (unsigned long long)k->insts,
++               (unsigned long long)k->fns_with_loops, (unsigned long long)k->fns_all_contig,
++               (unsigned long long)k->loops, (unsigned long long)k->loops_contig, (unsigned long long)k->loop_blocks,
++               (unsigned long long)k->loop_blocks_contig);
++    }
++    printf("CENSUS_TSC\tle64_incl\t%llu\tdataflow_incl\t%llu\tzmm\t%llu\trpo\t%llu\tloop_depth\t%llu\n",
++           (unsigned long long)wf_b2_census_call_ticks[0], (unsigned long long)wf_b2_census_call_ticks[1],
++           (unsigned long long)wf_b2_census_call_ticks[2], (unsigned long long)wf_b2_census_rpo_ticks,
++           (unsigned long long)wf_b2_census_depth_ticks);
++    printf("CENSUS_FIX\troutine\tclass\tfixpoints\tsweeps\tblock_sweeps\tfirst_block_sweeps\tmax_sweeps\tticks_first\tticks_later\tfix_by_sweeps_1..39,40+\tblocks_by_sweeps_1..39,40+\n");
++    for (uint32_t r = 0u; r < 4u; r += 1u)
++    {
++        for (uint32_t c = 0u; c < 3u; c += 1u)
++        {
++            const WfB2LiveCensusRow* const w = &wf_b2_census_rows[r][c];
++            printf("CENSUS_FIX\t%s\t%s\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t", rt[r], cls[c],
++                   (unsigned long long)w->fixpoints, (unsigned long long)w->sweeps,
++                   (unsigned long long)w->block_sweeps, (unsigned long long)w->first_block_sweeps,
++                   (unsigned long long)w->max_sweeps, (unsigned long long)w->ticks_first,
++                   (unsigned long long)w->ticks_later);
++            for (uint32_t h = 0u; h < 40u; h += 1u)
++            {
++                printf("%llu%s", (unsigned long long)w->hist_fix[h], h == 39u ? "\t" : ",");
++            }
++            for (uint32_t h = 0u; h < 40u; h += 1u)
++            {
++                printf("%llu%s", (unsigned long long)w->hist_blocks[h], h == 39u ? "\n" : ",");
++            }
++        }
++    }
++}
++static void wf_b2_census_register(void)
++{
++    if (!wf_b2_census_reg)
++    {
++        wf_b2_census_reg = true;
++        if (!wf_opt_ir_arena_init(&wf_b2_census_arena, 256u * 1024u * 1024u))
++        {
++            abort();
++        }
++        atexit(wf_b2_census_print);
++    }
++}
++static void wf_b2_live_census_add(uint32_t routine, uint32_t flags, uint32_t blocks, uint32_t sweeps)
++{
++    wf_b2_census_register();
++    WfB2LiveCensusRow* const w = &wf_b2_census_rows[routine][wf_b2_census_class(flags)];
++    const uint32_t h = (sweeps == 0u ? 1u : (sweeps > 40u ? 40u : sweeps)) - 1u;
++    w->max_sweeps = sweeps > w->max_sweeps ? sweeps : w->max_sweeps;
++    w->fixpoints += 1u;
++    if (sweeps >= 10u && wf_b2_census_cur_fn != NULL)
++    {
++        const WfOptFunc* const f = wf_b2_census_cur_fn;
++        uint32_t maxd = 0u;
++        for (uint32_t b = 0u; b < f->block_count; b += 1u)
++        {
++            maxd = f->blocks[b].loop_depth > maxd ? f->blocks[b].loop_depth : maxd;
++        }
++        printf("CENSUS_BIG\troutine\t%u\tsweeps\t%u\tblocks\t%u\tinsts\t%u\tloop_count\t%u\tmax_ir_loop_depth\t%u\tsym\t%u\tretreat\t%u\theaders\t%u\tnest\t%u\tnondom\t%u\n",
++               routine, sweeps, blocks, f->inst_count, f->loop_count, maxd, f->sym_id, wf_b2_census_cur[0],
++               wf_b2_census_cur[1], wf_b2_census_cur[2], wf_b2_census_cur[3]);
++    }
++    w->sweeps += sweeps;
++    w->block_sweeps += (uint64_t)sweeps * blocks;
++    w->first_block_sweeps += blocks;
++    w->hist_fix[h] += 1u;
++    w->hist_blocks[h] += blocks;
++}
++static void wf_b2_live_census_fn(const WfOptFunc* fn)
++{
++    wf_b2_census_register();
++    wf_b2_census_cur_fn = fn;
++    memset(wf_b2_census_cur, 0, sizeof(wf_b2_census_cur));
++    const uint32_t nb = fn->block_count;
++    const uint32_t cl = wf_b2_census_class(fn->flags);
++    WfB2LiveCensusCls* const k = &wf_b2_census_cls[cl];
++    k->fns += 1u;
++    k->blocks += nb;
++    k->insts += fn->inst_count;
++    if (nb <= 1u)
++    {
++        k->fns_single_bb += 1u;
++        k->reach_blocks += nb;
++    }
++    else
++    {
++        const size_t saved = wf_b2_census_arena.used;
++        uint32_t* const order = (uint32_t*)malloc((size_t)nb * 4u);
++        uint32_t* const num = (uint32_t*)malloc((size_t)nb * 4u);
++        uint32_t* const mark = (uint32_t*)calloc(nb, 4u);
++        uint32_t* const wl = (uint32_t*)malloc((size_t)nb * 4u);
++        uint32_t cnt = 0u;
++        if (order == NULL || num == NULL || mark == NULL || wl == NULL ||
++            !wf_b2_compute_rpo(&wf_b2_census_arena, fn, order, num, &cnt))
++        {
++            abort();
++        }
++        k->reach_blocks += cnt;
++        uint32_t* const nest = (uint32_t*)calloc(nb, 4u);
++        if (nest == NULL)
++        {
++            abort();
++        }
++        for (uint32_t b = 0u; b < nb; b += 1u)
++        {
++            const WfOptBlock* const bb = &fn->blocks[b];
++            for (uint32_t e = 0u; num[b] != UINT32_MAX && e < bb->succ_count; e += 1u)
++            {
++                const uint32_t t = fn->succs[bb->succ_off + e];
++                if (t < nb && num[t] != UINT32_MAX && num[t] <= num[b])
++                {
++                    wf_b2_census_cur[0] += 1u;
++                    uint32_t a = b;
++                    uint32_t guard = 0u;
++                    while (a != t && a < nb && fn->blocks[a].dom_parent != a && guard <= nb)
++                    {
++                        a = fn->blocks[a].dom_parent;
++                        guard += 1u;
++                    }
++                    wf_b2_census_cur[3] += (a == t ? 0u : 1u);
++                }
++            }
++        }
++        if (cl == 1u)
++        {
++            uint64_t loops = 0u;
++            uint64_t contig = 0u;
++            for (uint32_t ri = 0u; ri < cnt; ri += 1u)
++            {
++                const uint32_t h = order[ri];
++                const WfOptBlock* const hb = &fn->blocks[h];
++                const uint32_t stamp = h + 1u;
++                uint32_t top = 0u;
++                bool back = false;
++                mark[h] = stamp;
++                for (uint32_t e = 0u; e < hb->pred_count; e += 1u)
++                {
++                    const uint32_t p = fn->preds[hb->pred_off + e];
++                    if (p < nb && num[p] != UINT32_MAX && num[p] >= num[h])
++                    {
++                        back = true;
++                        if (mark[p] != stamp)
++                        {
++                            mark[p] = stamp;
++                            wl[top] = p;
++                            top += 1u;
++                        }
++                    }
++                }
++                if (back)
++                {
++                    uint32_t size = 1u;
++                    uint32_t lo = num[h];
++                    uint32_t hi = num[h];
++                    while (top > 0u)
++                    {
++                        top -= 1u;
++                        const uint32_t b = wl[top];
++                        const WfOptBlock* const bb = &fn->blocks[b];
++                        size += 1u;
++                        lo = num[b] < lo ? num[b] : lo;
++                        hi = num[b] > hi ? num[b] : hi;
++                        for (uint32_t e = 0u; e < bb->pred_count; e += 1u)
++                        {
++                            const uint32_t q = fn->preds[bb->pred_off + e];
++                            if (q < nb && num[q] != UINT32_MAX && mark[q] != stamp)
++                            {
++                                mark[q] = stamp;
++                                wl[top] = q;
++                                top += 1u;
++                            }
++                        }
++                    }
++                    loops += 1u;
++                    wf_b2_census_cur[1] += 1u;
++                    for (uint32_t b = 0u; b < nb; b += 1u)
++                    {
++                        if (mark[b] == stamp)
++                        {
++                            nest[b] += 1u;
++                            wf_b2_census_cur[2] = nest[b] > wf_b2_census_cur[2] ? nest[b] : wf_b2_census_cur[2];
++                        }
++                    }
++                    k->loop_blocks += size;
++                    if (lo == num[h] && hi - lo + 1u == size)
++                    {
++                        contig += 1u;
++                        k->loop_blocks_contig += size;
++                    }
++                }
++            }
++            k->loops += loops;
++            k->loops_contig += contig;
++            k->fns_with_loops += (loops > 0u ? 1u : 0u);
++            k->fns_all_contig += (loops > 0u && contig == loops ? 1u : 0u);
++        }
++        free(nest);
++        free(order);
++        free(num);
++        free(mark);
++        free(wl);
++        wf_b2_census_arena.used = saved;
++    }
++}
++static void wf_b2_live_census_time(uint32_t routine, uint32_t flags, uint64_t first, uint64_t later)
++{
++    WfB2LiveCensusRow* const w = &wf_b2_census_rows[routine][wf_b2_census_class(flags)];
++    w->ticks_first += first;
++    w->ticks_later += later;
++}
++static bool wf_b2_census_rpo_timed(WfOptIrArena* scratch, const WfOptFunc* fn, uint32_t* restrict rpo_order,
++                                   uint32_t* restrict rpo_num, uint32_t* out_rpo_count)
++{
++    const uint64_t t0 = __rdtsc();
++    const bool ok = wf_b2_compute_rpo(scratch, fn, rpo_order, rpo_num, out_rpo_count);
++    wf_b2_census_rpo_ticks += __rdtsc() - t0;
++    return ok;
++}
++static bool wf_b2_census_depth_timed(WfOptIrArena* scratch, const WfOptFunc* fn, const uint32_t* restrict rpo_order,
++                                     const uint32_t* restrict rpo_num, uint32_t rpo_count,
++                                     uint32_t* restrict out_depth, uint8_t* restrict out_is_hdr)
++{
++    const uint64_t t0 = __rdtsc();
++    const bool ok = wf_b2_compute_exact_loop_depth(scratch, fn, rpo_order, rpo_num, rpo_count, out_depth, out_is_hdr);
++    wf_b2_census_depth_ticks += __rdtsc() - t0;
++    return ok;
++}
++#define wf_b2_compute_rpo(...) wf_b2_census_rpo_timed(__VA_ARGS__)
++#define wf_b2_compute_exact_loop_depth(...) wf_b2_census_depth_timed(__VA_ARGS__)
++#else
++#define WF_B2_CENSUS(x)
++#endif
++
+ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOptSoAFunc* sf, const WfOptFunc* fn,
+                                                    WfOptB2FuncOut* out, WfB2SoaCtx* ctx, uint64_t root_m,
+                                                    uint64_t has_uses_m)
+@@ -397,9 +684,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
+             uint64_t live = root_m & reach_mask;
+             uint64_t done_m = 0u;
+ 
++            WF_B2_CENSUS(uint32_t census_rounds = 0u;)
+             for (;;)
+             {
+                 const uint64_t prev_live = live;
++                WF_B2_CENSUS(census_rounds += 1u;)
+                 BUSTER_B2_NOVEC
+                 for (uint32_t ri = out->rpo_count; ri > 0u; ri -= 1u)
+                 {
+@@ -510,6 +799,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
+                     break;
+                 }
+             }
++            WF_B2_CENSUS(wf_b2_live_census_add(0u, fn->flags, out->rpo_count, census_rounds);)
+ 
+             out->live_bits[0] = live;
+             out->live_inst_count = (uint32_t)__builtin_popcountll(live);
+@@ -518,10 +808,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
+             const uint32_t* const restrict succs = fn->succs;
+             const WfOptBlock* const restrict blocks = fn->blocks;
+             const uint32_t rpo_cnt = out->rpo_count;
++            WF_B2_CENSUS(uint32_t census_sweeps = 0u; uint64_t census_t1 = 0u; const uint64_t census_t0 = __rdtsc();)
+             uint64_t diff = 1u;
+             while (diff != 0u)
+             {
+                 diff = 0u;
++                WF_B2_CENSUS(census_sweeps += 1u; if (census_sweeps == 2u) { census_t1 = __rdtsc(); })
+                 BUSTER_B2_NOVEC
+                 for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
+                 {
+@@ -553,6 +845,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_le64(WfOptB2Work* work, const WfOp
+                     break;
+                 }
+             }
++            WF_B2_CENSUS(wf_b2_live_census_add(1u, fn->flags, rpo_cnt, census_sweeps);)
++            WF_B2_CENSUS({ const uint64_t census_t2 = __rdtsc(); census_t1 = census_t1 == 0u ? census_t2 : census_t1; wf_b2_live_census_time(1u, fn->flags, census_t1 - census_t0, census_t2 - census_t1); })
+             out->live_in_bits = b_in;
+             out->live_in_stride_u64 = 1u;
+             ok = true;
+@@ -615,9 +909,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
+                 }
+             }
+ 
++            WF_B2_CENSUS(uint32_t census_sweeps = 0u; uint64_t census_t1 = 0u; const uint64_t census_t0 = __rdtsc();)
+             bool changed = true;
+             while (changed)
+             {
++                WF_B2_CENSUS(census_sweeps += 1u; if (census_sweeps == 2u) { census_t1 = __rdtsc(); })
+                 __m512i vdiff = _mm512_setzero_si512();
+                 for (uint32_t ri = out->rpo_count; ri > 0u; ri -= 1u)
+                 {
+@@ -652,6 +948,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_zmm_strips(WfOptIrArena* arena, co
+                 }
+                 changed = !is_acyc && (_mm512_test_epi64_mask(vdiff, vdiff) != 0u);
+             }
++            WF_B2_CENSUS(wf_b2_live_census_add(3u, fn->flags, out->rpo_count, census_sweeps);)
++            WF_B2_CENSUS({ const uint64_t census_t2 = __rdtsc(); census_t1 = census_t1 == 0u ? census_t2 : census_t1; wf_b2_live_census_time(3u, fn->flags, census_t1 - census_t0, census_t2 - census_t1); })
+ 
+             if (nstrips > 1u)
+             {
+@@ -1192,10 +1490,12 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
+             const uint32_t* const restrict succs = fn->succs;
+             const WfOptBlock* const restrict blocks = fn->blocks;
+             const bool has_succs = (fn->succ_count > 0u);
++            WF_B2_CENSUS(uint32_t census_sweeps = 0u; uint64_t census_t1 = 0u; const uint64_t census_t0 = __rdtsc();)
+             uint64_t diff = 1u;
+             while (diff != 0u)
+             {
+                 diff = 0u;
++                WF_B2_CENSUS(census_sweeps += 1u; if (census_sweeps == 2u) { census_t1 = __rdtsc(); })
+                 BUSTER_B2_NOVEC
+                 for (uint32_t ri = rpo_cnt; ri > 0u; ri -= 1u)
+                 {
+@@ -1227,6 +1527,8 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
+                     break;
+                 }
+             }
++            WF_B2_CENSUS(wf_b2_live_census_add(2u, fn->flags, rpo_cnt, census_sweeps);)
++            WF_B2_CENSUS({ const uint64_t census_t2 = __rdtsc(); census_t1 = census_t1 == 0u ? census_t2 : census_t1; wf_b2_live_census_time(2u, fn->flags, census_t1 - census_t0, census_t2 - census_t1); })
+             out->live_in_xbb_val = xbb_val;
+             out->live_in_xbb_count = nx;
+             out->live_in_bits = b_in;
+@@ -1235,7 +1537,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dataflow(WfOptIrArena* arena, cons
+         }
+         else
+         {
++            WF_B2_CENSUS(const uint64_t census_c0 = __rdtsc();)
+             ok = wf_b2_soa_live_zmm_strips(arena, fn, ctx, out, xbb_id, xbb_val, nx, up_pairs, up_cnt);
++            WF_B2_CENSUS(wf_b2_census_call_ticks[2] += __rdtsc() - census_c0;)
+         }
+     }
+     return ok;
+@@ -1260,6 +1564,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
+     out->inst_count = ni;
+     out->live_words = nwords;
+     out->live_in_use_bitset = true;
++    WF_B2_CENSUS(wf_b2_live_census_fn(fn);)
+ 
+     // Single bulk arena slab (replaces 14 separate alloc/zalloc calls -> shrinks live_dce L1I & cuts call overhead!).
+     const size_t sz_live = wf_b2_soa_align64((size_t)(pwords + 16u) * sizeof(uint64_t));
+@@ -1420,7 +1725,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
+         }
+         else if (ni <= 64u)
+         {
++            WF_B2_CENSUS(const uint64_t census_c0 = __rdtsc(); const uint64_t census_r0 = wf_b2_census_rpo_ticks + wf_b2_census_depth_ticks;)
+             ok = wf_b2_soa_live_le64(work, sf, fn, out, ctx, ctx->root_bits[0], has_uses_w0);
++            WF_B2_CENSUS(wf_b2_census_call_ticks[0] += (__rdtsc() - census_c0) - (wf_b2_census_rpo_ticks + wf_b2_census_depth_ticks - census_r0);)
+         }
+         else if (nb == 1u)
+         {
+@@ -1513,7 +1820,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_live_dce(WfOptB2Work* work, const WfOpt
+                 }
+                 else
+                 {
++                    WF_B2_CENSUS(const uint64_t census_c0 = __rdtsc(); const uint64_t census_z0 = wf_b2_census_call_ticks[2];)
+                     ok = wf_b2_soa_live_dataflow(&work->arena, fn, ctx, out, &xacc, ni, np, is_acyc);
++                    WF_B2_CENSUS(wf_b2_census_call_ticks[1] += (__rdtsc() - census_c0) - (wf_b2_census_call_ticks[2] - census_z0);)
+                 }
+             }
+         }
