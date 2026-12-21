@@ -1,0 +1,256 @@
+2026-12-21T08:45:36Z start: ./cold.sh 0 basic
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:45:31+00:00 agy-5272-p2: timeout -k 5 240 bash -c 
+        set -euo pipefail
+        export LC_ALL=C
+        {
+            echo "=== HOST PROVENANCE ==="
+            date -u +%Y-%m-%dT%H:%M:%SZ
+            uname -a
+            "$CLANG" --version | head -n 2
+            echo "cpu2_gov=$(cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor)"
+            echo "cpu10_online=$(cat /sys/devices/system/cpu/cpu10/online)"
+            echo "perf_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid)"
+            perf --version
+            echo "base_sha=$(cat "$ROOT/base_sha.txt")"
+            cat /proc/loadavg
+        } > "$RES/provenance.txt"
+
+        # Build helper tools & generate exact corpus lists
+        "$CLANG" -O2 -Wall -Wextra -Werror "$ROOT/mk_corpora.c" -o "$BIN/mk_corpora" &
+        "$CLANG" -O2 -Wall -Wextra -Werror "$ROOT/base/tools/wavefront/wf_bench.c" -o "$BIN/wf_bench" -lm &
+        "$CLANG" -std=c17 -O2 -Wall -Wextra -Werror "$ROOT/base/tools/ci/single_return.c" -o "$BIN/single_return" &
+        "$CLANG" -std=c17 -O2 -Wall -Wextra -Werror "$ROOT/base/tools/ci/style.c" -o "$BIN/style" &
+        "$CLANG" -O2 -c -DWF_PAD_BYTES=0    "$ROOT/base/tools/wavefront/wf_pad.c" -o "$BIN/pad_p0.o" &
+        "$CLANG" -O2 -c -DWF_PAD_BYTES=1040 "$ROOT/base/tools/wavefront/wf_pad.c" -o "$BIN/pad_p1040.o" &
+        "$CLANG" -O2 -c -DWF_PAD_BYTES=2096 "$ROOT/base/tools/wavefront/wf_pad.c" -o "$BIN/pad_p2096.o" &
+        wait
+
+        "$BIN/mk_corpora" "$CORP" "$IN/lua/src" "$IN/c-testsuite/tests/single-exec" "$ROOT" > "$RES/corpora_counts.txt"
+        python3 - "$ROOT/lua33.list" "$ROOT/lua33_shuf.list" "$ROOT/musl1336.list" "$ROOT/musl1336_shuf.list" <<PY
+import random, sys
+for src, dst, seed in [(sys.argv[1], sys.argv[2], 527201), (sys.argv[3], sys.argv[4], 527301)]:
+    lines = [l for l in open(src) if l.strip()]
+    rng = random.Random(seed)
+    rng.shuffle(lines)
+    open(dst, "w").writelines(lines)
+PY
+
+        # Compile all 3 arms (.o, -g .o, and driver) in parallel
+        for arm in base p2_scoped p2_full; do
+            SRC="$ROOT/$arm"
+            "$CLANG" -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$SRC/src" -c "$SRC/tools/wavefront/wf_cc.c" -o "$BIN/wf_cc_${arm}.o" &
+            "$CLANG" -O3 -g -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$SRC/src" -c "$SRC/tools/wavefront/wf_cc.c" -o "$BIN/wf_cc_${arm}_g.o" &
+        done
+        "$CLANG" -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -I"$ROOT/p2_full/src" "$ROOT/p2_full/tools/wavefront/wf_driver.c" -o "$BIN/buster-wf-p2_full" -lm &
+        wait
+
+        # Link all 3 placements + -g binaries, record SHA-256, sections, nm -u, hot-FE offsets
+        : > "$RES/bin_sha256.txt"
+        : > "$RES/nm_placements.txt"
+        : > "$RES/obj_sections.txt"
+        for arm in base p2_scoped p2_full; do
+            "$CLANG" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start \
+                "$BIN/pad_p0.o" "$BIN/wf_cc_${arm}_g.o" -o "$BIN/cc_${arm}_g"
+            echo "=== sections wf_cc_${arm}.o ===" >> "$RES/obj_sections.txt"
+            readelf -SW "$BIN/wf_cc_${arm}.o" | grep -E "\.text(\.wf_|\s)" >> "$RES/obj_sections.txt"
+            nm -u "$BIN/wf_cc_${arm}.o" > "$RES/nm_u_${arm}.txt"
+            for p in p0 p1040 p2096; do
+                OUTB="$BIN/cc_${arm}_${p}"
+                "$CLANG" -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start \
+                    "$BIN/pad_${p}.o" "$BIN/wf_cc_${arm}.o" -o "$OUTB"
+                sha256sum "$OUTB" >> "$RES/bin_sha256.txt"
+                echo "=== nm ${arm} ${p} ===" >> "$RES/nm_placements.txt"
+                nm -nS "$OUTB" | grep -E " (wf_text_pad|wf_lex_tile|wf_intern_tile|wf_lex_tile_core|wf_engine_reset_warm|wf_engine_reset_sticky_cold|wf_hdr_replay_seg_cold|wf_pre_capture_cold|wf_pre_restore_cold)$" >> "$RES/nm_placements.txt"
+            done
+        done
+        diff -u "$RES/nm_u_base.txt" "$RES/nm_u_p2_scoped.txt"
+        diff -u "$RES/nm_u_base.txt" "$RES/nm_u_p2_full.txt"
+
+        # Verify glibc allowlist & single_return on p2_full and p2_scoped
+        for arm in p2_scoped p2_full; do
+            awk 'NR == FNR { if ($0 != "" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' \
+                "$ROOT/base/tools/wavefront/wf_cc_glibc.allow" <(nm -u "$BIN/wf_cc_${arm}.o") > "$RES/glibc_bad_${arm}.txt"
+            test ! -s "$RES/glibc_bad_${arm}.txt"
+            (cd "$ROOT/$arm" && printf "%s\0" src/buster/compiler/c_wavefront.c src/buster/compiler/c_wavefront_intern.c src/buster/compiler/c_wavefront_pp.c | "$BIN/single_return" check) > "$RES/single_return_${arm}.txt" 2>&1
+        done
+        "$BIN/wf_bench" --self-test > "$RES/wf_bench_selftest.txt"
+        echo "BUILD_PHASE_OK"
+    
+  title: #5272 P2 build 3-pad znver5 base/p2_scoped/p2_full + tools
+  link: https://github.com/buster14a/buster/issues/5272
+2026-12-21T08:45:57Z exit 0: ./cold.sh 0 basic
+2026-12-21T08:46:02Z start: ./warm.sh 0 basic 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:46:01+00:00 claude-facts-census: bash scripts/extract.sh sqlite3
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:46:39Z exit 0: ./warm.sh 0 basic 300
+2026-12-21T08:46:44Z start: ./cold.sh 0 lat
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:46:44+00:00 claude-facts-census: bash scripts/capture.sh sqlite3 1000 250007
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:47:05Z exit 0: ./cold.sh 0 lat
+2026-12-21T08:47:10Z start: ./warm.sh 0 lat 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:47:05+00:00 claude-facts-census: bash scripts/extract.sh sqlite3
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:47:46Z exit 0: ./warm.sh 0 lat 300
+2026-12-21T08:47:51Z start: ./cold.sh 0 mem
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:47:48+00:00 claude-facts-census: bash scripts/capture.sh raddbg 250 250007
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:48:23Z exit 0: ./cold.sh 0 mem
+2026-12-21T08:48:28Z start: ./warm.sh 0 mem 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:48:23+00:00 claude-facts-census: bash scripts/extract.sh raddbg
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:49:07Z exit 0: ./warm.sh 0 mem 300
+2026-12-21T08:49:12Z start: ./cold.sh 1 basic
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:49:07+00:00 claude-facts-census: bash scripts/capture.sh lua33 1000 250007
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:49:39Z exit 0: ./cold.sh 1 basic
+2026-12-21T08:49:44Z start: ./warm.sh 1 basic 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:49:39+00:00 claude-facts-census: bash scripts/extract.sh lua33
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:50:30Z exit 0: ./warm.sh 1 basic 300
+2026-12-21T08:50:35Z start: ./empty.sh 0
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:50:30+00:00 claude-facts-census: bash scripts/capture.sh musl1336 350 250007
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:50:48Z exit 0: ./empty.sh 0
+2026-12-21T08:50:53Z start: ./kprof.sh c.thp.w8
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:50:48+00:00 claude-facts-census: bash scripts/extract.sh musl1336
+  title: Compact-facts census: side-table loads in the wavefront lowerer
+  link: https://claude.ai/code/session_01TiDLnsa19oHMqCJGiC5ZMo
+2026-12-21T08:51:08Z exit 0: ./kprof.sh c.thp.w8
+2026-12-21T08:51:13Z start: ./kprof.sh c.nothp.w8
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:51:11+00:00 agy-5272-p2: timeout -k 5 180 bash -c 
+                set -euo pipefail
+                export LC_ALL=C
+                cand="$1"; c="$2"; p="$3"
+                setup_corpus "$c"
+                OUTDIR="$SHM/pair_${cand}_${c}_${p}"
+                rm -rf "$OUTDIR" && mkdir -p "$OUTDIR"/{base,cand}
+                META="$RES/pair_${cand}_${c}_${p}.meta"
+                RAW="$RES/pair_${cand}_${c}_${p}.raw"
+                OUT="$RES/pair_${cand}_${c}_${p}.txt"
+                { echo "=== BEFORE $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 6; } > "$META"
+                if [ "$CORP_SINGLE" = "1" ]; then
+                    cd "$CORP_CWD"
+                    "$BIN/wf_bench" --cpu 2 --reps 21 --bytes "$CORP_BYTES" --raw "$RAW" --pair -- \
+                        base "$BIN/cc_base_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" -o "$OUTDIR/base/${c}.o" ::: \
+                        cand "$BIN/cc_${cand}_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" -o "$OUTDIR/cand/${c}.o" \
+                        > "$OUT"
+                else
+                    cd "$OUTDIR/base"
+                    "$BIN/wf_bench" --cpu 2 --reps 21 --bytes "$CORP_BYTES" --raw "$RAW" --pair -- \
+                        base "$BIN/cc_base_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" ::: \
+                        cand "$BIN/cc_${cand}_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" \
+                        > "$OUT"
+                fi
+                { echo "=== AFTER $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 6; } >> "$META"
+                rm -rf "$OUTDIR"
+             _ p2_full musl_shuf p2096
+  title: #5272 P2 pair p2_full musl_shuf p2096
+  link: https://github.com/buster14a/buster/issues/5272
+2026-12-21T08:51:21Z exit 0: ./kprof.sh c.nothp.w8
+2026-12-21T08:51:26Z start: ./kprof.sh m.thp.w8
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:51:22+00:00 claude-replay-bound: scripts/build.sh
+  title: Replay bound of the wavefront body on current main (#4961)
+  link: https://claude.ai/code/session_01TiDLnwjM63khfSb9y9Fx8c
+2026-12-21T08:51:40Z exit 0: ./kprof.sh m.thp.w8
+2026-12-21T08:51:45Z start: ./kprof.sh c.thp.w1
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:51:44+00:00 claude-5673: ./kprice_run.sh 3
+  title: Buster kernel/page fault analysis (#5673)
+  link: https://github.com/buster14a/buster/issues/5673
+2026-12-21T08:51:54Z exit 0: ./kprof.sh c.thp.w1
+2026-12-21T08:51:59Z start: ./kprof.sh c.nothp.w1
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:51:58+00:00 claude-5673: ./spawn_run.sh
+  title: Buster kernel/page fault analysis (#5673)
+  link: https://github.com/buster14a/buster/issues/5673
+2026-12-21T08:52:08Z exit 0: ./kprof.sh c.nothp.w1
+2026-12-21T08:52:13Z start: ./kprof.sh m.thp.w1
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:52:08+00:00 opencode-deepseek-max-5600: timeout -k 3 120 /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang -O3 -march=znver5 -fno-strict-aliasing -DNDEBUG -Ia/src -c a/tools/wavefront/wf_cc.c -o a.o
+  title: Wavefront #5600 binary128 diagnostic 1% gate
+  link: https://github.com/buster14a/buster/issues/5600
+2026-12-21T08:52:20Z exit 0: ./kprof.sh m.thp.w1
+2026-12-21T08:52:25Z start: ./cold.sh 2 basic
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:52:20+00:00 opencode-deepseek-max-5600: timeout -k 3 120 /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang -O3 -march=znver5 -fno-strict-aliasing -DNDEBUG -Ib/src -c b/tools/wavefront/wf_cc.c -o b.o
+  title: Wavefront #5600 binary128 diagnostic 1% gate
+  link: https://github.com/buster14a/buster/issues/5600
+2026-12-21T08:52:39Z exit 0: ./cold.sh 2 basic
+2026-12-21T08:52:44Z start: ./warm.sh 2 basic 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:52:44+00:00 claude-5673: ./census.sh hello stat_fresh 15
+  title: Buster kernel/page fault analysis (#5673)
+  link: https://github.com/buster14a/buster/issues/5673
+exclusive.sh: settle: 0.78 s (sync 0.02 s), quiet, last window 0.00 busy CPUs
+2026-12-21T08:53:17Z exit 0: ./warm.sh 2 basic 300
+2026-12-21T08:53:22Z start: ./cold.sh 0 td
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:53:22+00:00 agy-5272-p2: timeout -k 5 180 bash -c 
+                set -euo pipefail
+                export LC_ALL=C
+                cand="$1"; c="$2"; p="$3"
+                setup_corpus "$c"
+                OUTDIR="$SHM/pair_${cand}_${c}_${p}"
+                rm -rf "$OUTDIR" && mkdir -p "$OUTDIR"/{base,cand}
+                META="$RES/pair_${cand}_${c}_${p}.meta"
+                RAW="$RES/pair_${cand}_${c}_${p}.raw"
+                OUT="$RES/pair_${cand}_${c}_${p}.txt"
+                { echo "=== BEFORE $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 6; } > "$META"
+                if [ "$CORP_SINGLE" = "1" ]; then
+                    cd "$CORP_CWD"
+                    "$BIN/wf_bench" --cpu 2 --reps 21 --bytes "$CORP_BYTES" --raw "$RAW" --pair -- \
+                        base "$BIN/cc_base_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" -o "$OUTDIR/base/${c}.o" ::: \
+                        cand "$BIN/cc_${cand}_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" -o "$OUTDIR/cand/${c}.o" \
+                        > "$OUT"
+                else
+                    cd "$OUTDIR/base"
+                    "$BIN/wf_bench" --cpu 2 --reps 21 --bytes "$CORP_BYTES" --raw "$RAW" --pair -- \
+                        base "$BIN/cc_base_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" ::: \
+                        cand "$BIN/cc_${cand}_${p}" "${CORP_FLAGS[@]}" "${CORP_FILES[@]}" \
+                        > "$OUT"
+                fi
+                { echo "=== AFTER $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="; cat /proc/loadavg; ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 6; } >> "$META"
+                rm -rf "$OUTDIR"
+             _ p2_full shell p1040
+  title: #5272 P2 pair p2_full shell p1040
+  link: https://github.com/buster14a/buster/issues/5272
+2026-12-21T08:53:44Z exit 0: ./cold.sh 0 td
+2026-12-21T08:53:49Z start: ./warm.sh 0 td 300
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:53:47+00:00 claude-5669: timeout -k 5 280 ./build.sh head 0 16 32 48 1040
+  title: Wavefront call-boundary conversions (#5557, #5669)
+  link: https://claude.ai/code/session_01TiDLnsTZTo2ZZH498uufqP
+2026-12-21T08:54:55Z exit 0: ./warm.sh 0 td 300
+2026-12-21T08:55:00Z start: ./cold.sh 1 lat
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:54:55+00:00 opencode-deepseek-max-5615: timeout -k 3 120 /home/david/.cache/buster/benchpress-clang/efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378/bin/clang -O3 -march=znver5 -fno-strict-aliasing -DNDEBUG -Ib/src -c b/tools/wavefront/wf_cc.c -o b.o
+  title: Wavefront #5615 ordinary unwind .eh_frame 1% gate
+  link: https://github.com/buster14a/buster/issues/5615
+2026-12-21T08:55:57Z exit 0: ./cold.sh 1 lat
+2026-12-21T08:56:02Z start: ./cold.sh 1 mem
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:55:58+00:00 claude-5669: timeout -k 5 900 /home/david/buster-fast-bench/5669-claude/bin/head/wf_gates --only self --repo /home/david/buster-fast-bench/5669-claude/head --tmp /dev/shm/wf_gates_5669_head --keep-tmp --inputs /home/david/buster-fast-bench/5669-claude/inputs
+  title: Wavefront call-boundary conversions (#5557, #5669)
+  link: https://claude.ai/code/session_01TiDLnsTZTo2ZZH498uufqP
+exclusive.sh: settle: 0.64 s (sync 0.14 s), quiet, last window 0.11 busy CPUs
+2026-12-21T08:56:53Z exit 0: ./cold.sh 1 mem
+2026-12-21T08:56:58Z start: ./cold.sh 3 basic
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:56:53+00:00 claude-replay-bound: scripts/build.sh
+  title: Replay bound of the wavefront body on current main (#4961)
+  link: https://claude.ai/code/session_01TiDLnwjM63khfSb9y9Fx8c
+2026-12-21T08:57:53Z exit 0: ./cold.sh 3 basic
+2026-12-21T08:57:58Z start: ./empty.sh 1
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:57:53+00:00 claude-m0census: ./ibs_loop.sh raddbg 400 300007 ibs1
+  title: M0 census: touched bytes and cache fills per engine table (wavefront, buster#4961)
+  link: https://claude.ai/code/session_01TiDLntXnyqxBLRtH8JycyM
+2026-12-21T08:58:20Z exit 0: ./empty.sh 1
+2026-12-21T08:58:25Z start: ./ceiling.sh read
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:58:20+00:00 claude-m0census: ./ibs_loop.sh raddbg 400 300007 ibs2
+  title: M0 census: touched bytes and cache fills per engine table (wavefront, buster#4961)
+  link: https://claude.ai/code/session_01TiDLntXnyqxBLRtH8JycyM
+2026-12-21T08:58:50Z exit 0: ./ceiling.sh read
+2026-12-21T08:58:55Z start: ./ceiling.sh write
+exclusive.sh: waiting for the 9700X, held by: 2026-12-21T08:58:50+00:00 claude-5669: timeout -k 5 900 /home/david/buster-fast-bench/5669-claude/bin/head/wf_gates --only build --repo /home/david/buster-fast-bench/5669-claude/head --tmp /dev/shm/wf_gates_5669_head --keep-tmp --inputs /home/david/buster-fast-bench/5669-claude/inputs
+  title: Wavefront call-boundary conversions (#5557, #5669)
+  link: https://claude.ai/code/session_01TiDLnsTZTo2ZZH498uufqP
+2026-12-21T08:59:36Z exit 0: ./ceiling.sh write
+2026-12-21T08:59:41Z queue done: main.q
