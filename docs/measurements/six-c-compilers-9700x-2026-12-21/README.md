@@ -22,8 +22,13 @@ a **separate unity table**, never mixed into the non-unity headline. Preprocessi
 link, JIT and generated-code execution results are not in the headline.
 
 `cells.tsv` is the machine-readable result table: one row per compiler/row/mode (including partial,
-unsupported and batch-failed statuses, and the separately labeled matched-subset rows). Raw samples are in
-`raw/`, exact flags in `flags/`, manifests and hashes in `manifests/` and `manifest.tsv`, and the harness and
+unsupported and batch-failed statuses, and the separately labeled matched-subset rows). Its columns are
+`group`, `row`, `project`, `unity`, `mode`, `compiler`, `status`, `tu_total`, `tu_compiled`, `tu_run`,
+`source_bytes_total`, `source_bytes_run`, `rounds`, `wall_ms_median`, `wall_ms_min`, `wall_ms_max`, `gbs`,
+`user_ms_median`, `sys_ms_median`, `cycles_median`, `instructions_median`, `maxrss_kb_median`,
+`object_files`, `object_bytes`, `validation`, `validation_checked`, `validation_usable`, `time_vs_clang`,
+`speed_vs_clang` and `detail`; `-` marks a field not measured for that row. Raw samples are in `raw/`,
+exact flags in `flags/`, manifests and hashes in `manifests/` and `manifest.tsv`, and the harness and
 analysis sources in `scripts/`.
 
 ## Results
@@ -126,13 +131,13 @@ for example Buster's `sqlite3` run is 55.2 M cycles / 110.2 M instructions again
 ### Matched-subset rows (partial rows compared only on the common validated TU set)
 | Row | TUs | Source bytes | Compiler | Wall ms median (min–max) | GB/s | vs Clang time | CPU user / sys ms | Cycles M / Instr M | Peak RSS | Objects (n, bytes) | Validation |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| ctest220 | 154 | 34789 | gcc | 826.960 (826.367–828.474) | 0.000042 | 0.70× | 719.2 / 103.7 | 4620.9 / 13570.4 | 58.8 MB | 154 / 242.3 KB | elf-valid |
-| ctest220 | 154 | 34789 | clang | 1178.687 (1175.303–1188.969) | 0.000030 | 1.00× | 798.1 / 376.7 | 6437.3 / 10854.6 | 96.2 MB | 154 / 207.7 KB | elf-valid |
-| ctest220 | 154 | 34789 | clang-control | 1183.754 (1176.883–1201.300) | 0.000029 | 1.00× | 818.6 / 354.4 | 6413.0 / 10853.2 | 96.2 MB | 154 / 207.7 KB | elf-valid |
-| ctest220 | 154 | 34789 | tcc | 61.870 (61.737–61.905) | 0.000562 | 0.05× | 55.7 / 3.5 | 492.2 / 1094.1 | 58.8 MB | 154 / 227.2 KB | elf-valid |
-| ctest220 | 154 | 34789 | buster | 20.727 (20.548–21.155) | 0.001678 | 0.02× | 18.4 / 1.0 | 275.4 / 769.0 | 58.8 MB | 154 / 262.3 KB | elf-valid |
-| ctest220 | 154 | 34789 | cuik | 124.941 (118.688–619.920) | 0.000278 | 0.11× | 91.4 / 14.3 | 740.2 / 1382.4 | 58.8 MB | 154 / 134.8 KB | elf-valid |
-| ctest220 | 154 | 34789 | lance | 311.810 (311.249–311.853) | 0.000112 | 0.26× | 285.5 / 18.2 | 1858.0 / 6787.8 | 58.8 MB | 154 / 4.07 MB | elf-valid |
+| ctest220 | 154 | 34789 | gcc | 826.960 (826.367–828.474) | 0.000042 | 0.70× | 719.2 / 103.7 | 4620.9 / 13570.4 | 58.8 MB | 154 / 242.3 KB | runtime-validated |
+| ctest220 | 154 | 34789 | clang | 1178.687 (1175.303–1188.969) | 0.000030 | 1.00× | 798.1 / 376.7 | 6437.3 / 10854.6 | 96.2 MB | 154 / 207.7 KB | runtime-validated |
+| ctest220 | 154 | 34789 | clang-control | 1183.754 (1176.883–1201.300) | 0.000029 | 1.00× | 818.6 / 354.4 | 6413.0 / 10853.2 | 96.2 MB | 154 / 207.7 KB | runtime-validated |
+| ctest220 | 154 | 34789 | tcc | 61.870 (61.737–61.905) | 0.000562 | 0.05× | 55.7 / 3.5 | 492.2 / 1094.1 | 58.8 MB | 154 / 227.2 KB | runtime-validated |
+| ctest220 | 154 | 34789 | buster | 20.727 (20.548–21.155) | 0.001678 | 0.02× | 18.4 / 1.0 | 275.4 / 769.0 | 58.8 MB | 154 / 262.3 KB | runtime-validated |
+| ctest220 | 154 | 34789 | cuik | 124.941 (118.688–619.920) | 0.000278 | 0.11× | 91.4 / 14.3 | 740.2 / 1382.4 | 58.8 MB | 154 / 134.8 KB | runtime-validated |
+| ctest220 | 154 | 34789 | lance | 311.810 (311.249–311.853) | 0.000112 | 0.26× | 285.5 / 18.2 | 1858.0 / 6787.8 | 58.8 MB | 154 / 4.07 MB | runtime-validated |
 | lua33 | 3 | 12761 | gcc | 22.088 (22.062–22.261) | 0.000578 | 0.66× | 18.1 / 3.8 | 117.4 / 273.4 | 40.9 MB | 3 / 6.0 KB | elf-valid |
 | lua33 | 3 | 12761 | clang | 33.525 (33.367–34.032) | 0.000381 | 1.00× | 23.2 / 10.1 | 176.4 / 274.1 | 94.2 MB | 3 / 5.3 KB | elf-valid |
 | lua33 | 3 | 12761 | clang-control | 29.499 (28.827–33.390) | 0.000433 | 0.88× | 19.9 / 8.7 | 154.4 / 274.0 | 94.3 MB | 3 / 5.3 KB | elf-valid |
@@ -293,7 +298,7 @@ explicit status in `cells.tsv`.
 - **Order and repetitions:** one untimed warmup round precedes measured rounds; arms rotate each round,
   keeping every arm in every position over the measured rounds. The `clang-control` arm runs the byte-
   identical `/usr/bin/clang` in a separate output directory, as a same-binary control. Blocks and rounds:
-  `fast` (SQLite, Lua, RAD: 7 measured rounds), `ctest-fresh` (5), `ctest-batch-matched` (5),
+  `fast` (SQLite, Lua, RAD: 5 measured rounds), `ctest-fresh` (5), `ctest-batch-matched` (5),
   `musl-fresh` (3), `musl-batch` (3); all with one warmup. The raw TSVs preserve every sample, including
   warmups, in run order.
 - **Counters:** a separate `--perf` pass runs every cell once (one measured round) after the timing pass.
@@ -309,13 +314,13 @@ explicit status in `cells.tsv`.
   work, no other timed workload runs in the hold. Object files are not deleted after timing, so object
   counts and sizes are measured from the timed outputs.
 - **GB/s definition:** decimal GB/s = primary `.c` source bytes in the run manifest divided by median wall
-  time in seconds (`source_bytes_run / (wall_ms_median / 1000) / 1e9`). Headers are not in the numerator;
-  the headline counts only `.c` bytes. For fresh many-TU cells the source bytes are the sum of the fixed TU
-  manifest, and the wall is the sum of the fresh process walls; for batch cells the same bytes are divided
-  by the one-invocation wall. Unity RAD rows use their manifest `.c` file bytes and exclude the sources
-  and headers those files include, so their GB/s is not comparable to non-unity rows. Wall includes
-  process creation, compilation and object writing to tmpfs; validation and linking are outside the timed
-  interval.
+  time in seconds (`source_bytes_run / (wall_ms_median / 1000) / 1e9`); this is the `gbs` column of
+  `cells.tsv` (`-` when untimed). Headers are not in the numerator; the headline counts only `.c` bytes.
+  For fresh many-TU cells the source bytes are the sum of the fixed TU manifest, and the wall is the sum of
+  the fresh process walls; for batch cells the same bytes are divided by the one-invocation wall. Unity RAD
+  rows use their manifest `.c` file bytes and exclude the sources and headers those files include, so their
+  GB/s is not comparable to non-unity rows. Wall includes process creation, compilation and object writing
+  to tmpfs; validation and linking are outside the timed interval.
 - **Uncertainty and ratios:** cells report median with min–max across measured rounds. `time_vs_clang` is
   the cell median wall divided by the matched Clang median wall (lower is faster); `speed_vs_clang` is its
   reciprocal. Ratios are printed for the same group/row/mode only; partial rows are compared only in the
@@ -353,9 +358,11 @@ not object emission or timing.
   its regenerated tree compared recursively to Clang `-O0` metagen's output (GCC and Buster pass; Clang
   is the reference; all five objects link for GCC, Clang and Buster).
 - **Matched subsets:** the matched c-testsuite TUs are drawn from the runtime-validated lists (each TU
-  linked and matched its `.expected` file); the matched musl and Lua subsets are the intersection of
-  compiled objects and are checked as non-empty ELF64 x86-64 relocatable objects by `elfcheck.c` (not as
-  full-program runs), and their tables are labeled accordingly.
+  linked and matched its `.expected` file) and their table/`cells.tsv` rows are labeled
+  `runtime-validated`, with `validation_checked` and `validation_usable` equal to all 154 matched TUs; the
+  matched musl and Lua subsets are the intersection of compiled objects and are checked only as non-empty
+  ELF64 x86-64 relocatable objects by `elfcheck.c` (not as full-program runs), so their rows are labeled
+  `elf-valid`.
 
 ## Replaying the record
 

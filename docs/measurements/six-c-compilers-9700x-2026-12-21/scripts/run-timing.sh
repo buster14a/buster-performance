@@ -66,6 +66,7 @@ timing_rc=\$?
 \"\$R/bin/cellbench\" --plan \"$bp\" --out \"$out_p\" --cpu 2 --rounds 1 --warmups 0 --perf
 perf_rc=\$?
 printf 'timing_rc=%s perf_rc=%s\n' \"\$timing_rc\" \"\$perf_rc\"
+printf '%s %s %s %s %s\n' \"$block\" \"$rounds\" \"\$timing_rc\" \"\$perf_rc\" \"\$(date -u +%FT%TZ)\" >> \"$timing/blocks.tsv\"
 if [ \"\$timing_rc\" -ne 0 ]; then exit \"\$timing_rc\"; fi
 exit \"\$perf_rc\"
 "
@@ -76,11 +77,10 @@ exit \"\$perf_rc\"
         "$HOME/buster-fast-bench/exclusive.sh" bash -c "$script" > "$timing/logs/$block.log" 2>&1 || status=$?
     printf '=== block %s exit %s %s\n' "$block" "$status" "$(date -u +%FT%TZ)" >> "$log"
     cat "$timing/logs/$block.log" >> "$log"
-    printf '%s %s %s\n' "$block" "$rounds" "$status" >> "$timing/blocks.tsv"
 }
 
 : > "$timing/blocks.tsv"
-[ -f "$timing/plan-fast.tsv" ] && run_block fast 7 1
+[ -f "$timing/plan-fast.tsv" ] && run_block fast 5 1
 [ -f "$timing/plan-ctest-fresh.tsv" ] && run_block ctest-fresh 5 1
 [ -f "$timing/plan-ctest-batch-matched.tsv" ] && run_block ctest-batch-matched 5 1
 [ -f "$timing/plan-musl-fresh.tsv" ] && run_block musl-fresh 3 1

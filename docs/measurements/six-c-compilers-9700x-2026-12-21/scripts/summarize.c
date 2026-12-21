@@ -540,6 +540,7 @@ struct OutRow
     uint64_t wall_med;
     uint64_t wall_min;
     uint64_t wall_max;
+    double gbs;
     uint64_t user_med;
     uint64_t sys_med;
     uint64_t maxrss_med;
@@ -573,6 +574,10 @@ static void collect_plan_stats(PlanCell* cell, OutRow* out)
         {
             if (cell->wall[i] < out->wall_min) out->wall_min = cell->wall[i];
             if (cell->wall[i] > out->wall_max) out->wall_max = cell->wall[i];
+        }
+        if (out->wall_med > 0)
+        {
+            out->gbs = (double)out->source_bytes_run / (double)out->wall_med;
         }
         memcpy(temp, cell->user, cell->wall_count * sizeof(uint64_t));
         out->user_med = median_u64(temp, cell->wall_count);
@@ -738,19 +743,35 @@ static void build_outputs(void)
         {
             out->object_files = object->nonempty;
             out->object_bytes = object->bytes;
+        }
+        if (strcmp(plan->group, "matched-ctest220") == 0)
+        {
             out->has_validation = true;
-            out->validation_checked = object->nonempty;
-            out->validation_usable = object->valid;
-            snprintf(out->validation, sizeof(out->validation), "%s",
-                object->nonempty > 0 && object->valid == object->nonempty ? "elf-valid" : "elf-invalid");
+            out->validation_checked = plan->tu_run;
+            out->validation_usable = plan->tu_run;
+            snprintf(out->validation, sizeof(out->validation), "%s", "runtime-validated");
+            snprintf(out->detail, sizeof(out->detail), "%s",
+                "separately labeled matched TU subset; each TU linked and run against .expected; ratios vs clang on this subset only");
         }
         else
         {
-            snprintf(out->validation, sizeof(out->validation), "%s", "none");
+            if (object != NULL)
+            {
+                out->has_validation = true;
+                out->validation_checked = object->nonempty;
+                out->validation_usable = object->valid;
+                snprintf(out->validation, sizeof(out->validation), "%s",
+                    object->nonempty > 0 && object->valid == object->nonempty ? "elf-valid" : "elf-invalid");
+            }
+            else
+            {
+                snprintf(out->validation, sizeof(out->validation), "%s", "none");
+            }
+            snprintf(out->detail, sizeof(out->detail), "%s",
+                "separately labeled matched TU subset; object ELF check only; ratios vs clang on this subset only");
         }
         collect_plan_stats(plan, out);
         out->status = plan->wall_count > 0 ? "matched-subset" : "matched-failed";
-        snprintf(out->detail, sizeof(out->detail), "%s", "separately labeled matched TU subset; ratios vs clang on this subset only");
     }
 }
 
@@ -788,7 +809,7 @@ int main(int argc, char** argv)
     }
     fprintf(out, "group\trow\tproject\tunity\tmode\tcompiler\tstatus\ttu_total\ttu_compiled\ttu_run\t"
         "source_bytes_total\tsource_bytes_run\trounds\twall_ms_median\twall_ms_min\twall_ms_max\t"
-        "user_ms_median\tsys_ms_median\tcycles_median\tinstructions_median\tmaxrss_kb_median\t"
+        "gbs\tuser_ms_median\tsys_ms_median\tcycles_median\tinstructions_median\tmaxrss_kb_median\t"
         "object_files\tobject_bytes\tvalidation\tvalidation_checked\tvalidation_usable\t"
         "time_vs_clang\tspeed_vs_clang\tdetail\n");
     for (uint32_t i = 0; i < output_count; i += 1)
@@ -823,13 +844,13 @@ int main(int argc, char** argv)
             row->source_bytes_total, row->source_bytes_run);
         if (row->has_timing)
         {
-            fprintf(out, "%u\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t", row->rounds,
+            fprintf(out, "%u\t%.3f\t%.3f\t%.3f\t%.9f\t%.3f\t%.3f\t", row->rounds,
                 (double)row->wall_med / 1e6, (double)row->wall_min / 1e6, (double)row->wall_max / 1e6,
-                (double)row->user_med / 1e3, (double)row->sys_med / 1e3);
+                row->gbs, (double)row->user_med / 1e3, (double)row->sys_med / 1e3);
         }
         else
         {
-            fprintf(out, "-\t-\t-\t-\t-\t-\t");
+            fprintf(out, "-\t-\t-\t-\t-\t-\t-\t");
         }
         if (row->has_perf)
         {

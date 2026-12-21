@@ -8,7 +8,7 @@ out=${2:?usage: host-receipt.sh ROOT OUT}
 mkdir -p "$out"
 exec > "$out/identities.txt" 2>&1
 printf '## date\n'; date -u +%FT%TZ
-printf '## host\n'; uname -srv; cat /proc/cmdline 2>/dev/null || true
+printf '## host\n'; uname -srv
 printf '## cpu topology\n'; lscpu -p=CPU,CORE,SOCKET,ONLINE
 printf '## cpu2\n'
 cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list 2>/dev/null || true
