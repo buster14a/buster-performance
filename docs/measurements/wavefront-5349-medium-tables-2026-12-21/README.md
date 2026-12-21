@@ -3,7 +3,7 @@
 [buster#5349](https://github.com/buster14a/buster/issues/5349) (Phase 1A of
 [buster#5296](https://github.com/buster14a/buster/issues/5296)), measured 2026-12-21 on the Ryzen 7 9700X
 (`benchpress`, CPU 2, its sibling offline, under the host lock) with `buster-wf-cc` built from buster
-`242e14c8727cf81e3f04a2bc610ea1da577fbf6d` (base) and `ba086bf6d13368245231ca255e031dd360bc6eda` (head),
+`242e14c8727cf81e3f04a2bc610ea1da577fbf6d` (base) and `ba086bf6d13368245231ca255e031dd360bc6eda` (core) and `9b52375731b928c81b3027ae8daabe31a3ec070a` (final head, pipe-promotion guard from review; non-pipe path measured on this final head),
 `-O3 -march=znver5 -fno-strict-aliasing -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start`,
 CI's staged Clang 23.1.4. `provenance.txt` records binary SHA-256s and tool versions.
 
@@ -46,18 +46,25 @@ and 15 rounds of `wait4` `ru_maxrss` (`results/rss-5349.tsv`), medians:
 | `med16.c` (16.5 KiB + headers) | 3,843,459 -> 3,758,683 | 0.9779 | 175 -> 165 | 778 -> 687 | 5,820 -> 5,620 |
 | `med48.c` (49.5 KiB + headers) | 4,363,012 -> 4,266,181 | 0.9778 | 212 -> 208 | 939 -> 849 | 6,108 -> 5,780 |
 
-The 29 removed `BUSTER_WF_FIRST` table ranges were already prefaulted by `process_madvise` on base, so the minor-fault
-event mainly reflects the four compact tables that were not in that list plus header spill on `hello.c`; the TLB and
-cycle wins are the larger effect. `hello.c` keeps its 145 KiB of header spill in 4 KiB pages (RSS +56 KiB), while
-the 16-49 KiB units fit headers in the shared THP and drop RSS by 200-328 KiB.
+Final-head `perf stat` medians: `hello.c` cycles 2,533,224 -> 2,474,513 (0.9768), minor faults 148 -> 146, dTLB
+667 -> 645; `med16.c` 3,781,109 -> 3,673,000 (0.9714), 174 -> 165, dTLB 772 -> 673; `med48.c` 4,296,726 -> 4,190,532
+(0.9753), 212 -> 208, dTLB 931 -> 837. RSS was unchanged for `hello.c` (+56 KiB, 3,564 -> 3,620), -200 KiB on
+`med16.c` (5,820 -> 5,620) and -328 KiB on `med48.c` (6,108 -> 5,780). The 29 removed `BUSTER_WF_FIRST` table ranges
+were already prefaulted by `process_madvise` on base, so the minor-fault event mainly reflects the four compact
+tables that were not in that list plus header spill on `hello.c`; the TLB and cycle wins are the larger effect.
+`hello.c` keeps its 145 KiB of header spill in 4 KiB pages, while the 16-49 KiB units fit headers in the shared THP
+and drop RSS by 200-328 KiB.
 
 ## Correctness and gates
 
-- `scripts/run_gates.sh`: `wf_gates` all ten gates PASS on the head tree (`build`, `self`, `tile`, `ctest`, `sqlite`,
+- `scripts/run_gates.sh`: `wf_gates` all ten gates PASS on the final head tree (`build`, `self`, `tile`, `ctest`, `sqlite`,
   `lua`, `musl`, `rad`, `skip`, `san`), including `wf_test_medium_compact_growth` under ASan+UBSan+LSan.
   It generates a medium source and forces every compact table past its cap; grown caps were ident 8,192,
   macro 16,384, reloc 2,048, patch 32,768, sym 16,384, fn_sig 1,024, lazy_proto 16,384, struct 512, field 1,024,
   pp_tok 16,384, lazy_tok 32,768, str_pool 524,288, and the object was byte-identical to base's.
+  `wf_test_medium_pipe_promotion_guard` forces string-pool promotion to decline and checks pipe entry is refused
+  while the compact 32 KiB pool stays valid for the serial path; `--wf-pipe` objects on hello/med16/med48/pipe_asm
+  match serial objects byte for byte.
 - `full_corpora.sh` parity: `sqlite3.c`, `shell.c`, 33 Lua units, 1,336 musl units, RAD `raddbg_main.c`,
   `radbin_main.c`, `lnk.c`, `hello.c`, `med16.c` and `med48.c` are byte-identical between base and head.
 - Local `./build.sh check-call-graph --config Release` passed (0 cycles) and `single_return check` found 0 violations;
