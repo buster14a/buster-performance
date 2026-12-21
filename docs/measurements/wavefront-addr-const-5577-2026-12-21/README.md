@@ -37,3 +37,15 @@ hid the engine from interprocedural constant propagation, so clang stopped speci
 took +1.5% instructions, raddbg +1.8%. `st5577.sh` split that: +1.02 M user instructions on sqlite3.c with the
 evaluator compiled but never called, none with only the engine fields added. Passing the engine as each function's
 argument leaves every other function's size unchanged.
+
+## After merging main `5616f659c` (head `c8f4cf13a`)
+
+Main had meanwhile merged #5578's own address-constant evaluator, which refused every #5577 case; the merge keeps
+this branch's evaluator alone (it passes #5578's `init_addr.c`). sqlite3.c, Lua, musl and raddbg_main.c compile to
+main's objects. `ab-after-merge.txt` (`binaries-after-merge.sha256`), medians, head/main:
+
+| Input | instructions | cycles |
+| --- | ---: | ---: |
+| sqlite3.c | 1.0029 | 1.0036 |
+| raddbg_main.c | 0.9952 | 1.0024 |
+| Lua, 33 units | 0.9988 | 1.0005 |
