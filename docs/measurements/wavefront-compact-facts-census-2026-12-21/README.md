@@ -48,7 +48,7 @@ words and recovery rules.
 | `WfVal` | 64 bits | register (bits 0–3), `LVAL`, `IMM`, `STACK`, `FAST_LOCAL` (4–7), a 24-bit `WfType` (8–31), displacement or `imm32` (32–63) | every expression consumer, from the evaluation stack or a register |
 | `WfType` | 24 bits | size log2, unsigned, float, pointer depth, pointee element size and sign, or `STRUCT` with a 13-bit struct id, or an array or function-pointer descriptor id, or a bit-field's offset and width | inside `WfVal` and `WfBind` |
 | `WfBind` | 8 bytes an identifier | bit 7 set: the `WfVal` of a local in a register or on the stack, or an enum constant, usable as it is; otherwise the symbol kind and type, and for a function its return type, signature index, 64-bit parameter mask and flags | `binds[id]`, one load an identifier reference |
-| token | `tok_kind` 1 byte, `tok_data` 4 bytes | the class byte and the identifier id or literal index, written once by `LEX`, `INTERN` and `PP` | the lowerer's token loop |
+| token | the tile's `kind` (1 byte) and `data` (4 bytes) columns | the class byte and the identifier id or literal index, written once by `LEX`, `INTERN` and `PP` | the lowerer's token loop |
 
 A consumer leaves these words for a table only when the answer does not fit them (section 3).
 
