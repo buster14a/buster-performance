@@ -1,13 +1,11 @@
 # buster#5238 remaining ELF_WRITE section-copy slice on the 9700X
 
 Remaining section-copy slice of [buster#5238](https://github.com/buster14a/buster/issues/5238) / Phase 1B of
-[buster#5297](https://github.com/buster14a/buster/issues/5297). Base is `6929515dc` (`origin/main`), head is
-`3b38dd3b3` (the production measurement binary is `5d1f589b8`; the second commit adds only a trace-only driver test
-hook and leaves `buster-wf-cc`'s binary SHA-256 unchanged). Host: benchpress (Ryzen 7 9700X), CPU 2, Clang 23.1.4,
-`-O3 -march=znver5 -fno-strict-aliasing -fno-stack-protector -mllvm -enable-ipra`. The base and head driver
-binaries were built from the same toolchain; their SHA-256s are
-`c5098038d42d31a9e376397fa64616b62cf04817d31b1abcd4fce211822f7809` and
-`92d94420a837c650d0822c3780ede6efe4578f1662cbb01d2cd2755d49116e39`. Every build, gate and `wf_bench` run took its
+[buster#5297](https://github.com/buster14a/buster/issues/5297). Base is `9d04bfa19` (`origin/main`), head is
+`0aa4b0248`. Host: benchpress (Ryzen 7 9700X), CPU 2, Clang 23.1.4, `-O3 -march=znver5 -fno-strict-aliasing
+-fno-stack-protector -mllvm -enable-ipra`. The base and head driver binaries were built from the same toolchain;
+their SHA-256s are `b5d534f932c2faa13387eeb0595dc4a7e6b9bef1719d02d5e47e11bd4add76fc` and
+`351e2a77e7e94599b77c71ee16a7cb914408c449bbfdb743972fd8e86bdf55d6`. Every build, gate and `wf_bench` run took its
 own `~/buster-fast-bench/exclusive.sh` grant.
 
 ## Change
@@ -24,6 +22,7 @@ own `~/buster-fast-bench/exclusive.sh` grant.
   the file, stdout and batch paths and compares the bytes against `buster-wf`'s object.
 - `buster-wf --short-write N` (trace-only; compiled out of `buster-wf-cc`) limits the first direct writev to `N`
   bytes so the checked-in driver fixture runs the short-write recovery deterministically at 128 and 8,192 bytes.
+  The shim stops at a short underlying write, keeping the written prefix faithful to `writev`.
 
 The tmpfs `MAP_SHARED` output path is unchanged (`.text` and the ELF tail already emit in place there); this slice
 covers the slab `writev` path identified by the #5238 review as still copying `.rodata`/`.tdata`.
@@ -35,7 +34,7 @@ covers the slab `writev` path identified by the #5238 review as still copying `.
   `raddbg_main.c` on the btrfs slab path. The RAD compiles pin `__TIME__`/`__DATE__` in both arms.
 - **`wf_gates` default (`gates.log`):** all 10 gates PASS (`build`, `self`, `tile`, `ctest` 220/220,
   `sqlite`, `lua` 33, `musl` 1,336/1,336, `rad` 5/5 + 8/8, `skip` C3 censuses, `san` ASan+UBSan+label check),
-  34.92 s.
+  35.60 s.
 - **Style / one-return / call graph:** `style check` 0 failures, `single_return check` 0 violations,
   `./build.sh check-call-graph --config Release` PASS.
 
@@ -45,19 +44,19 @@ covers the slab `writev` path identified by the #5238 review as still copying `.
 
 | case | reps / copies | base | head | head/base | note |
 | --- | --- | ---: | ---: | ---: | --- |
-| `sections_big` (4 MiB `.rodata`, 64 KiB `.data`, 64 KiB `.tdata`, slab path) | 31 / 4 | 1.213 ms | 0.790 ms | **0.6514** | base spread 0.34%, head 0.22%; recorded head sample faults 1,217 |
-| `raddbg_main.c` on btrfs (slab path, 256,708 B `.rodata`) | 21 / 4 | 34.564 ms | 34.425 ms | 0.9960 | base spread 2.57%, head 0.39% |
-| `raddbg_main.c` on tmpfs (mapped path) | 21 / 1 | 33.015 ms | 33.006 ms | 0.9997 | unchanged path |
-| `radbin_main.c` on tmpfs | 21 / 1 | 9.399 ms | 9.409 ms | 1.0010 | |
-| `lnk.c` on tmpfs | 21 / 1 | 12.155 ms | 12.162 ms | 1.0006 | |
-| `sqlite3.c` on tmpfs | 21 / 1 | 8.902 ms | 8.881 ms | 0.9976 | |
-| `lua33` batch | 21 / 1 | 7.914 ms | 7.856 ms | 0.9927 | |
-| `ctest220` batch | 21 / 1 | 2.502 ms | 2.496 ms | 0.9977 | |
+| `sections_big` (4 MiB `.rodata`, 64 KiB `.data`, 64 KiB `.tdata`, slab path) | 31 / 4 | 1.278 ms | 0.828 ms | **0.6474** | base spread 0.43%, head 1.03% |
+| `raddbg_main.c` on btrfs (slab path, 256,708 B `.rodata`) | 21 / 4 | 34.576 ms | 34.461 ms | **0.9967** | base spread 0.08%, head 0.07% |
+| `raddbg_main.c` on tmpfs (mapped path) | 21 / 1 | 33.064 ms | 33.077 ms | 1.0004 | unchanged path |
+| `radbin_main.c` on tmpfs | 21 / 1 | 9.501 ms | 9.496 ms | 0.9995 | |
+| `lnk.c` on tmpfs | 21 / 1 | 12.144 ms | 12.130 ms | 0.9988 | |
+| `sqlite3.c` on tmpfs | 21 / 1 | 8.906 ms | 8.918 ms | 1.0014 | |
+| `lua33` batch | 21 / 1 | 7.941 ms | 7.936 ms | 0.9993 | |
+| `ctest220` batch | 21 / 1 | 2.512 ms | 2.492 ms | 0.9923 | |
 
 The large-section fixture saves the 4 MiB `.rodata` and 64 KiB `.tdata` copies into `elf_out` and the page faults
-that touched those pages, giving a 34.9% wall-time reduction. On the raddbg btrfs slab path the 256 KiB `.rodata`
-copy is saved, but the gain is within the base copies' spread; the tmpfs mapped path and the standard corpora are
-unchanged within noise.
+that touched those pages, giving a 35.3% wall-time reduction. On the raddbg btrfs slab path the 256 KiB `.rodata`
+copy is saved with both arms' four-copy spreads under 0.1% (-0.33%); the tmpfs mapped path and the standard corpora
+are unchanged within noise.
 
 ## Files
 
@@ -65,4 +64,4 @@ unchanged within noise.
   omitted under the 1 MiB record-file limit).
 - `measure_5238.sh`, `parity.sh`, `scan_secs2.sh`: benchpress scripts.
 - `measure.log`, `gates.log`, `parity.log`: logs.
-- `change.patch`: diff from base `6929515dc` to head `3b38dd3b3`.
+- `change.patch`: diff from base `9d04bfa19` to head `0aa4b0248`.

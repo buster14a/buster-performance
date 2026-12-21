@@ -2,8 +2,8 @@
 set -euo pipefail
 D=~/buster-fast-bench/5238-deepseek
 IN=$D/inputs
-BASE=$D/buster-wf-cc-base2
-HEAD=$D/buster-wf-cc-head2
+BASE=$D/buster-wf-cc-base3
+HEAD=$D/buster-wf-cc-head3
 WB=$D/wf_bench
 CPU=2
 COMMON=(--cpu "$CPU" --repeat 2 --sibling-max 2 --copies 1 --copy-dir /dev/shm --pair)

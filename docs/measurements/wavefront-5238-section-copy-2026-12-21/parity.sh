@@ -2,8 +2,8 @@
 set -euo pipefail
 D=~/buster-fast-bench/5238-deepseek
 IN=$D/inputs
-BASE=$D/buster-wf-cc-base2
-HEAD=$D/buster-wf-cc-head2
+BASE=$D/buster-wf-cc-base3
+HEAD=$D/buster-wf-cc-head3
 OUT=/dev/shm/wf_parity_5238
 rm -rf "$OUT"; mkdir -p "$OUT/base" "$OUT/head" "$OUT/batch_base" "$OUT/batch_head"
 BASE_SHA=$(sha256sum "$BASE" | awk "{print \$1}"); HEAD_SHA=$(sha256sum "$HEAD" | awk "{print \$1}")
