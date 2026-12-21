@@ -43,7 +43,8 @@ the page cache; warm is one more compile in a process that has already compiled 
 
 ## Method
 
-**Whole core, not the task.** A task's perf counters and samples stop in `perf_event_exit_task`, before `exit_mm`
+**Whole core, not the task** (as the [kernel census of buster#2873](../kernel-census-2873-2026-11-16/README.md)
+found for the earlier compiler). A task's perf counters and samples stop in `perf_event_exit_task`, before `exit_mm`
 unmaps its address space and before its files are closed. A profile of the task shows one `do_exit` chain where the
 whole CPU shows 167, and over the same ten `sqlite3.c` compiles the task's counters read 3.64 M kernel cycles a
 compile where the CPU spent 4.32 M (`raw/exitprobe.log`). `perf stat` of the task reads 2.87 M for `sqlite3.c` and
@@ -387,7 +388,7 @@ file is unchanged; the 2 MiB page its first `read` faults is
   `cwstat.py` (tables).
 - `raw/CORPUS/`: `cw_stat_{ow,fresh}.csv` and `cw_buckets_{ow,fresh,warm}.tsv` (whole core), `strace_*`, `pf_*`,
   `smaps*`, `warm_*`, and the per-task `stat_*` and `prof_*`; `raw/kprice`, `raw/spawn`, `raw/base`, `raw/thp`; the
-  queues' logs. Files over 64 KiB are `.xz`: run `xz -dk` on them before the scripts.
+  queues' logs and the first exploration of `sqlite3.c` (`res_explore_sqlite.txt.xz`). Files over 64 KiB are `.xz`: run `xz -dk` on them before the scripts.
 
 Tables again from the raw files:
 
