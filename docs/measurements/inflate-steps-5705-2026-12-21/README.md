@@ -26,6 +26,9 @@ Every run was on benchpress under the exclusive lock, one hold a script (`script
   7 cycles by those instructions' latencies) and by loads that wait for the stores before them, not by its
   instruction count; and the step table's build, which the model didn't price, is 6% of the new decoder's cycles
   (13% with the codes' own tables, which were 4%).
+- **The review's fix** (a match from before the output's start loads and stores nothing) made the decoder 2%
+  faster again, and the zlib-compressed one-lane links 1.49× and 1.58× main's: 25.94 → 17.41 ms and
+  7.94 → 5.01 ms ([below](#the-reviews-fix-a-match-from-before-the-outputs-start-writes-nothing)).
 - **Costs:** the step table's build adds about 10,900 cycles to a dynamic block's 12,600. Streams under 4 KiB cost
   up to 14% more each (29,300 → 33,400 cycles on Buster's objects); they are 0.3–4% of an input's decoding.
 
@@ -40,7 +43,8 @@ the literal/length code's table, the second by one gather over both codes' table
 
 A turn of the fast loop reads `taken` and `steps` at the index, shifts the buffer, computes the next index and
 refills; then it writes the step's bytes by one masked 32-byte load and one masked store of exactly the step's
-bytes, a match's from the output and literals from the table's entry. Nothing branches on what the step is. A step
+bytes, a match's from the output and literals from the table's entry. Nothing branches on what the step is; a
+match from before the output's start is refused before its load (the review's fix, below). A step
 of 0 bits leaves the loop for one symbol through the codes' own 11-bit tables (`inflate_decode_long` past them), as
 before. `inflate_copy`, which the symbols outside the steps and the careful loop use, copies a match of up to 32
 bytes that is no closer than it is long by the same masked load and store.
@@ -124,6 +128,69 @@ By the size of a stream's output (`scripts/classes.sh ab7 base head`), cycles a 
 | `self/zl` | 29,321 → 33,427 | 8.13 → 5.80 | 8.62 → 4.63 | 8.36 → 4.34 |
 | `tools/zl` | 27,841 → 29,519 | 9.72 → 6.22 | 9.05 → 4.66 | 8.29 → 4.16 |
 
+## The review's fix: a match from before the output's start writes nothing
+
+The pull request's first commit (`df63f81`, the `head` above) took a step whose match reached before the output's
+start by loading the table entry's bytes in place of the output's, storing them and advancing, and reported
+`INFLATE_ERROR_DATA` only when the loop next left. Its review asked that such a match load and store nothing and
+leave the output's place unchanged. The second commit (`scripts/fixed.patch`, on `head.patch`) refuses it before
+the load by one branch that no valid stream takes, on the distance alone: a literal step's entry carries a shift of
+32 (`BUSTER_INFLATE_STEP_LITERAL`), which takes its bytes and the buffer's bits away, so its distance is 0 without a
+test of the step's kind. `test-inflate`'s case of such a match now also decodes into a buffer of `0x5a` and checks
+every byte after the first literal is still `0x5a` (88,827 checks).
+
+Two ways there, each against `head` in one hold (`results/ab8-*`, `ab9-*`; `scripts/table.sh abN head VARIANT`):
+
+| Hold | Variant | What | `sqlite/zl` | `sqlite/gcc-gz` | `self/zl` | `self/zl` cycles | `tools/zl` |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `ab8` | `head` | `df63f81` | 1,171 | 1,741 | 1,187 | 54.40 M | 1,081 |
+| `ab8` | `closed` | the refused step's mask emptied, the loop left and `out` stepped back | 1,162 | 1,725 | 1,179 | 54.79 M | 1,075 |
+| `ab9` | `head` | `df63f81` | 1,169 | 1,737 | 1,186 | 54.44 M | 1,080 |
+| `ab9` | `closed2` | the refusal before the load, literals at distance 0 by their shift | 1,193 | 1,772 | 1,210 | 53.37 M | 1,101 |
+
+- **`closed` cost 0.5–0.9%,** with 2% more instructions a byte (18.45 against 18.14 on `self/zl`).
+- **Every select on the step's kind written in the loop became a branch on it.** Before `closed2`, the refusal was
+  tried as `if (!unreachable)` around the load and store with the distance or the source chosen by the kind
+  (`match && …`, `match & …`, `distance & (0 - match)`, `__builtin_unpredictable`): clang compiled each to a
+  branch on `advance < 3`, the one the steps exist to remove. In `closed2` the table's data makes a literal's
+  distance 0, and the loop's only new branch is the refusal (`cmp`/`ja`, never taken); the source's choice is a
+  `cmov` (the assembly of a cloud container's `-march=znver5` build, clang 23.1.8; the 9700X's is 23.1.4).
+- **`closed2` is 2% faster than `head`** in every group, with 5% more instructions a byte (19.09 against 18.14 on
+  `self/zl`). The step table's build runs 257 more instructions a block (the shift's mask move) in about the
+  same cycles (23,559 against 23,469). Not profiled: where the 1.07 M cycles `self/zl` saves come from.
+- **Against main:** `head` read the same in `ab7` and `ab9` (within 0.3%), so by `ab7`'s base the fixed decoder is
+  1.93× (`sqlite/zl`), 2.12× (`sqlite/gcc-gz`), 1.86× (`self/zl`) and 1.84× (`tools/zl`) main's.
+
+The links again, main (`base`, the same executable) against the fixed head (`fixed`: `head.patch` and
+`fixed.patch` on main, built in the same tree, `results/build-fixed.txt`), by `scripts/gate-fixed.sh`: its
+`test-inflate` on the 9700X gives 88,827 checks, 0 failures (`results/test-fixed.log`), and all four arms of an
+input write the same bytes as before (`results/link-*-1-fixed.log`).
+
+One lane (`--lanes 1`, CPU 2), medians of 21 links under `perf stat` (`results/link-*-1-fixed.tsv`):
+
+| Input | Arm | Task time, ms | User cycles | Kernel cycles | User instructions | User branch misses |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `self` | base, `none` | 7.98 | 29,684,293 | 14,446,677 | 65,322,199 | 227,685 |
+| `self` | fixed, `none` | 7.80 | 29,725,631 | 13,400,659 | 65,326,335 | 227,093 |
+| `self` | base, `zl` | 25.94 | 129,291,662 | 14,460,527 | 300,882,441 | 1,759,338 |
+| `self` | fixed, `zl` | 17.41 | 82,282,283 | 14,264,697 | 288,175,156 | 427,020 |
+| `sqlite` | base, `none` | 1.99 | 6,027,083 | 4,993,089 | 11,087,717 | 47,994 |
+| `sqlite` | fixed, `none` | 1.99 | 6,026,621 | 4,955,637 | 11,091,146 | 47,872 |
+| `sqlite` | base, `zl` | 7.94 | 38,924,020 | 5,022,348 | 88,723,520 | 556,351 |
+| `sqlite` | fixed, `zl` | 5.01 | 22,719,893 | 5,021,766 | 80,101,616 | 104,550 |
+
+The zlib-compressed links are 1.49× and 1.58× faster than main's (1.46× and 1.56× with `head`). The fixed head's
+user cycles there are 1.10 M and 0.34 M under `head`'s in the earlier hold, and its instructions 15.1 M and 4.7 M
+over them, as the decoder census found. The uncompressed links' user cycles are main's; `self`'s 0.18 ms less
+task time with `none` is kernel time (13.40 M cycles against 14.45 M), which the change doesn't touch.
+
+Default lanes, `link-foreign --time`'s own wall time, medians of 15 (`results/wall-all-fixed.txt`):
+
+| Input | base, `none` | fixed, `none` | base, `zl` | fixed, `zl` |
+| --- | ---: | ---: | ---: | ---: |
+| `self` | 4.587 ms, 8 lanes | 4.618 ms, 8 lanes | 8.069 ms, 6 lanes | 7.047 ms, 6 lanes |
+| `sqlite` | 1.439 ms, 3 lanes | 1.450 ms, 3 lanes | 4.816 ms, 2 lanes | 3.662 ms, 2 lanes |
+
 ## How the loop got here
 
 Each variant against main's `inflate.c` (`base`) or the variant before it, `self/zl` and `sqlite/gcc-gz`, MB/s of
@@ -189,10 +256,11 @@ output (`results/ab1-*` to `ab6-*`; `scripts/table.sh abN VARIANT...` gives ever
 
 - `scripts/`: `hold.sh` (the lock), `ab.sh`, `table.sh`, `classes.sh` (the decoder by variant, group and stream
   size), `profile.sh`, `splits.sh`, `build-arms.sh`, `link.sh`, `links.sh`, `wall.sh`, `gate.sh` (the gate's holds
-  in order), `census.c`, `head.patch`.
+  in order), `census.c`, `head.patch`, and for the review's fix `fixed.patch` and `gate-fixed.sh`.
 - `results/`: `abN-VARIANT-TURN.tsv` (the census's output, which a stream that doesn't match stops; `.err` has
   the timing loops' sinks), `abN.log`
   (the variants' and the tools' SHA-256), `profile-*.txt`, `annotate-*.txt`, `splits.tsv`, `build-*.txt`,
-  `test-head.log`, `link-*`, `wall-all.txt`.
+  `test-head.log`, `link-*`, `wall-all.txt`; the fix's `build-fixed.*`, `test-fixed.log`, `link-*-fixed*` and
+  `wall-all-fixed.txt`.
 - The variants' sources other than the final one are not kept: `ab.sh`'s logs have their hashes, and the table
   above says what each was.
