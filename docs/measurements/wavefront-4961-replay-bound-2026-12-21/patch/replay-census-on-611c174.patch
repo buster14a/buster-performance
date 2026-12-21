@@ -1,0 +1,420 @@
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 8bb66ad..41a8fab 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -23623,6 +23623,10 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
+     return result;
+ }
+ 
++#if BUSTER_WF_REPLAY_CENSUS && !(defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK)
++#include <buster/compiler/c_wavefront_replay_census.h>
++#endif
++
+ // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
+ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+@@ -23825,13 +23829,70 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     eng->ctrl[0].target_bdepth = 0u;
+     eng->ctrl[0].kind = 0u;
+     uint32_t ctrl_st = UINT32_C(1) << 8; // (ctrl_sp << 8) | top_ctrl_bd; sentinel ctrl[0] eliminates csp>0 branches!
++#if BUSTER_WF_REPLAY_CENSUS
++    wf_rp.depth += 1u;
++#endif
+ 
+     while (p < body_end)
+     {
++#if BUSTER_WF_REPLAY_CENSUS
++        if (wf_rp.depth == 1u && wf_rp.state != 0u)
++        {
++            // The unit that began at wf_rp.p0 has run wf_rp.state times. Run it again if it changed only micro-ops, labels and
++            // its control frame, and if every run so far wrote the same micro-ops.
++            const uint64_t now = __rdtsc();
++            wf_rp.t[wf_rp.state - 1u] = now - wf_rp.t0;
++            bool again = false;
++            if (wf_rp.state == 1u)
++            {
++                wf_rp.p1 = p;
++                if (wf_rp.cls_ok && wf_rp_same_state(eng, ctrl_st))
++                {
++                    wf_rp.ctrl_st1 = ctrl_st;
++                    wf_rp.lbl1 = eng->label_count;
++                    wf_rp.nm1 = eng->mop_count - wf_rp.mc0;
++                    wf_rp.sig1 = wf_rp_sig(eng, wf_rp.mc0);
++                    again = true;
++                }
++                else
++                {
++                    if (wf_rp.cls_ok) wf_rp.state_changed += 1u;
++                    wf_rp_record(1u);
++                }
++            }
++            else
++            {
++                const bool same = eng->mop_count - wf_rp.mc0 == wf_rp.nm1 && wf_rp_sig(eng, wf_rp.mc0) == wf_rp.sig1 && p == wf_rp.p1 &&
++                                  ctrl_st == wf_rp.ctrl_st1 && eng->label_count == wf_rp.lbl1 && wf_rp_same_state(eng, ctrl_st);
++                if (same && wf_rp.state < BUSTER_WF_RP_RUNS) again = true;
++                else wf_rp_record(same ? BUSTER_WF_RP_RUNS : 0u);
++            }
++            if (again)
++            {
++                eng->mop_count = wf_rp.mc0;
++                eng->label_count = wf_rp.lbl0;
++                p = wf_rp.p0;
++                ctrl_st = wf_rp.ctrl_st0;
++                wf_rp.state += 1u;
++                wf_rp.t0 = wf_rp_begin();
++                goto wf_rp_run;
++            }
++            wf_rp.state = 0u;
++        }
++#endif
+         if (check_flush && BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
+         {
+             wf_flush_mops_cold(eng);
+         }
++#if BUSTER_WF_REPLAY_CENSUS
++        if (wf_rp.depth == 1u)
++        {
++            wf_rp_snapshot(eng, tile, p, ctrl_st);
++            wf_rp.state = 1u;
++            wf_rp.t0 = wf_rp_begin();
++        }
++    wf_rp_run:;
++#endif
+ 
+         const uint8_t k = kinds[p];
+ 
+@@ -24144,6 +24205,18 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             }
+         }
+     }
++#if BUSTER_WF_REPLAY_CENSUS
++    if (wf_rp.depth == 1u && wf_rp.state != 0u)
++    {
++        // The function's last unit: it is not run again from here, and a run in progress counts for the runs left.
++        const uint64_t now = __rdtsc();
++        for (uint32_t i = wf_rp.state - 1u; i < BUSTER_WF_RP_RUNS; i += 1u) wf_rp.t[i] = now - wf_rp.t0;
++        if (wf_rp.state == 1u) wf_rp.p1 = p;
++        wf_rp_record(wf_rp.state == 1u ? 1u : BUSTER_WF_RP_RUNS);
++        wf_rp.state = 0u;
++    }
++    wf_rp.depth -= 1u;
++#endif
+ #endif
+ }
+ 
+diff --git a/src/buster/compiler/c_wavefront_replay_census.h b/src/buster/compiler/c_wavefront_replay_census.h
+new file mode 100644
+index 0000000..6881cd5
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_replay_census.h
+@@ -0,0 +1,286 @@
++// Replay census (#4961). Experiment only: -DBUSTER_WF_REPLAY_CENSUS=1. Not for main.
++// Each unit of the statement loop that changes nothing but micro-ops, labels and its own control frame is lowered
++// BUSTER_WF_RP_RUNS times in a row. The later runs meet a predictor and caches that have just seen this exact unit, so
++// their time is the unit's work without the misprediction and code-fetch tax. Times are summed by unit class.
++// Port of buster-performance's wavefront-4961-body-shapes-2026-12-14 patch to main, with more than two runs.
++#pragma once
++#if BUSTER_WF_REPLAY_CENSUS
++#include <x86intrin.h>
++
++#ifndef BUSTER_WF_RP_RUNS
++#define BUSTER_WF_RP_RUNS 6u
++#endif
++#define BUSTER_WF_RP_CLASSES 24u
++#define BUSTER_WF_RP_SNAP 48u
++#define BUSTER_WF_RP_OUTLIER 60000u
++
++typedef struct WfRpAgg WfRpAgg;
++struct WfRpAgg
++{
++    uint64_t units;
++    uint64_t toks;
++    uint64_t t1;
++    uint64_t re_units;
++    uint64_t re_toks;
++    uint64_t re_mops;
++    uint64_t diff_units;
++    uint64_t re_t[BUSTER_WF_RP_RUNS];
++};
++
++typedef struct WfRpState WfRpState;
++struct WfRpState
++{
++    uint32_t depth;
++    uint32_t state;
++    uint32_t p0;
++    uint32_t p1;
++    uint32_t mc0;
++    uint32_t nm1;
++    uint32_t lbl0;
++    uint32_t lbl1;
++    uint32_t ctrl_st0;
++    uint32_t ctrl_st1;
++    uint32_t csp0;
++    uint32_t cls;
++    uint32_t extra;
++    bool cls_ok;
++    bool registered;
++    bool reported;
++    uint64_t snap0[BUSTER_WF_RP_SNAP];
++    uint64_t sig1;
++    uint64_t t0;
++    uint64_t t[BUSTER_WF_RP_RUNS];
++    WfRpAgg agg[BUSTER_WF_RP_CLASSES];
++    uint64_t len_t[8][BUSTER_WF_RP_RUNS];
++    uint64_t len_toks[8];
++    uint64_t outliers;
++    uint64_t state_changed;
++};
++
++static WfRpState wf_rp;
++
++// A unit's start time. WF_RP_EXTRA=N reads the timer N more times inside every timed run: the sums' rise from N=0 to
++// N=1 is what one reading costs where it stands, which bounds the timer's share of every run's time.
++static inline __attribute__((always_inline)) uint64_t wf_rp_begin(void)
++{
++    const uint64_t t = __rdtsc();
++    for (uint32_t i = 0u; i < wf_rp.extra; i += 1u) (void)__rdtsc();
++    return t;
++}
++
++static const char* const wf_rp_cls_name[BUSTER_WF_RP_CLASSES] = {
++    "expr_ident", "decl_typedef", "rbrace", "if", "while", "return", "decl_kw", "semi", "lparen", "for",
++    "else", "do", "switch", "case_default", "break", "continue", "goto", "lbrace", "unary_expr", "label",
++    "other", "", "", "",
++};
++
++static uint32_t wf_rp_classify(const WfEngine* eng, const WfTile* tile, uint32_t p)
++{
++    const uint8_t k = tile->kind[p];
++    uint32_t c = 20u;
++    if (k == WF_TOK_IDENT)
++    {
++        if (tile->kind[p + 1u] == WF_TOK_COLON) c = 19u;
++        else c = wf_bind_sym_kind(eng->binds[tile->data[p]]) == WF_SYM_TYPEDEF ? 1u : 0u;
++    }
++    else if (k == WF_TOK_RBRACE) c = 2u;
++    else if (k == WF_TOK_KW_IF) c = 3u;
++    else if (k == WF_TOK_KW_WHILE) c = 4u;
++    else if (k == WF_TOK_KW_RETURN) c = 5u;
++    else if (k == WF_TOK_SEMI) c = 7u;
++    else if (k == WF_TOK_LPAREN) c = 8u;
++    else if (k == WF_TOK_KW_FOR) c = 9u;
++    else if (k == WF_TOK_KW_ELSE) c = 10u;
++    else if (k == WF_TOK_KW_DO) c = 11u;
++    else if (k == WF_TOK_KW_SWITCH) c = 12u;
++    else if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT) c = 13u;
++    else if (k == WF_TOK_KW_BREAK) c = 14u;
++    else if (k == WF_TOK_KW_CONTINUE) c = 15u;
++    else if (k == WF_TOK_KW_GOTO) c = 16u;
++    else if (k == WF_TOK_LBRACE) c = 17u;
++    else if (k == WF_TOK_STAR || k == WF_TOK_INC || k == WF_TOK_DEC || k == WF_TOK_AMP || k == WF_TOK_MINUS ||
++             k == WF_TOK_LNOT || k == WF_TOK_BITNOT) c = 18u;
++    else if (k >= WF_TOK_KW_FIRST && k <= WF_TOK_KW_LAST) c = 6u;
++    return c;
++}
++
++// Everything a unit may append to or advance, other than micro-ops, labels and its control frame. A unit that moves any
++// of these is not run again. Sets that a second run leaves as they are (dirty lists, the used-callee mask) are left out.
++static void wf_rp_fill(const WfEngine* eng, uint64_t* s)
++{
++    uint32_t n = 0u;
++    s[n++] = eng->undo_count;
++    s[n++] = (uint64_t)(uint32_t)eng->fn_next_slot;
++    s[n++] = eng->fn_next_callee;
++    s[n++] = eng->rodata_used;
++    s[n++] = eng->data_used;
++    s[n++] = eng->bss_used;
++    s[n++] = eng->tdata_used;
++    s[n++] = eng->tbss_used;
++    s[n++] = eng->sym_count;
++    s[n++] = eng->local_sym_count;
++    s[n++] = eng->reloc_count;
++    s[n++] = eng->data_reloc_count;
++    s[n++] = eng->raw_reloc_count;
++    s[n++] = eng->tls_reloc_count;
++    s[n++] = eng->flush_gen;
++    s[n++] = eng->goto_label_count;
++    s[n++] = eng->switch_depth;
++    s[n++] = eng->switch_case_count;
++    s[n++] = eng->text_used;
++    s[n++] = eng->label_data_fixup_count;
++    s[n++] = eng->patch_count;
++    s[n++] = eng->fn_fixup_count;
++    s[n++] = eng->sym_alias_count;
++    s[n++] = eng->keep_fn_count;
++    s[n++] = eng->qfn_count;
++    s[n++] = eng->qfn_pused;
++    s[n++] = eng->struct_field_count;
++    s[n++] = eng->arr_count;
++    s[n++] = eng->fn_sig_count;
++    s[n++] = eng->fn_sig_ext_used;
++    s[n++] = eng->i64_count;
++    s[n++] = eng->f64_count;
++    s[n++] = eng->str_pool_used;
++    s[n++] = eng->asm_str_top;
++    s[n++] = eng->struct_count;
++    s[n++] = eng->ident_count;
++    s[n++] = eng->vec_type_count;
++    s[n++] = eng->inl_def_count;
++    s[n++] = eng->inl_tok_used;
++    s[n++] = eng->inl_data_used;
++    s[n++] = eng->inl_param_used;
++    s[n++] = eng->lazy_proto_count;
++    s[n++] = eng->lazy_tok_used;
++    s[n++] = eng->raw_bytes_count;
++    s[n++] = eng->raw_byte_buf_used;
++    s[n++] = eng->tag_undo_count;
++    s[n++] = eng->local_scope_depth;
++    s[n++] = eng->enum_const_count;
++    _Static_assert(BUSTER_WF_RP_SNAP == 48u, "snapshot size");
++    (void)n;
++}
++
++static uint64_t wf_rp_sig(const WfEngine* eng, uint32_t from)
++{
++    uint64_t sig = 0u;
++    for (uint32_t i = from; i < eng->mop_count; i += 1u) sig = sig * UINT64_C(0x9e3779b97f4a7c15) + eng->mops[i];
++    return sig;
++}
++
++static void wf_rp_report(void)
++{
++    static const char* const lenb[8] = { "1-2", "3-4", "5-8", "9-16", "17-32", "33-64", "65+", "" };
++    if (wf_rp.reported) return;
++    wf_rp.reported = true;
++    WfRpAgg tot;
++    memset(&tot, 0, sizeof(tot));
++    // What two timer readings in a row read.
++    uint64_t empty = UINT64_MAX;
++    uint64_t empty_sum = 0u;
++    for (uint32_t i = 0u; i < 4096u; i += 1u)
++    {
++        const uint64_t a = __rdtsc();
++        const uint64_t b = __rdtsc();
++        if (b - a < empty) empty = b - a;
++        empty_sum += b - a;
++    }
++    fprintf(stderr, "=== REPLAY CENSUS (tsc ticks; %u runs a replayed unit, one after another; re_tN_M: run N of the replayed units, millions) ===\n", BUSTER_WF_RP_RUNS);
++    fprintf(stderr, "%-13s %8s %9s %9s | %8s %8s", "class", "units", "toks", "t1_M", "re_units", "re_toks");
++    for (uint32_t r = 0u; r < BUSTER_WF_RP_RUNS; r += 1u) fprintf(stderr, "  re_t%u_M", r + 1u);
++    for (uint32_t r = 1u; r < BUSTER_WF_RP_RUNS; r += 1u) fprintf(stderr, "   t%u/t1", r + 1u);
++    fprintf(stderr, " %8s %8s %6s\n", "t1/tok", "tN/tok", "diff");
++    for (uint32_t c = 0u; c <= BUSTER_WF_RP_CLASSES; c += 1u)
++    {
++        const WfRpAgg* a = c < BUSTER_WF_RP_CLASSES ? &wf_rp.agg[c] : &tot;
++        if (a->units == 0u) continue;
++        fprintf(stderr, "%-13s %8llu %9llu %9.3f | %8llu %8llu", c < BUSTER_WF_RP_CLASSES ? wf_rp_cls_name[c] : "TOTAL", (unsigned long long)a->units,
++                (unsigned long long)a->toks, (double)a->t1 / 1e6, (unsigned long long)a->re_units, (unsigned long long)a->re_toks);
++        for (uint32_t r = 0u; r < BUSTER_WF_RP_RUNS; r += 1u) fprintf(stderr, " %9.3f", (double)a->re_t[r] / 1e6);
++        for (uint32_t r = 1u; r < BUSTER_WF_RP_RUNS; r += 1u) fprintf(stderr, " %7.3f", a->re_t[0] ? (double)a->re_t[r] / (double)a->re_t[0] : 0.0);
++        fprintf(stderr, " %8.1f %8.1f %6llu\n", a->re_toks ? (double)a->re_t[0] / (double)a->re_toks : 0.0,
++                a->re_toks ? (double)a->re_t[BUSTER_WF_RP_RUNS - 1u] / (double)a->re_toks : 0.0, (unsigned long long)a->diff_units);
++        if (c < BUSTER_WF_RP_CLASSES)
++        {
++            const uint64_t* s = (const uint64_t*)a;
++            uint64_t* d = (uint64_t*)&tot;
++            for (uint32_t i = 0u; i < sizeof(WfRpAgg) / 8u; i += 1u) d[i] += s[i];
++        }
++    }
++    fprintf(stderr, "replayed units dropped as outliers (a run over %u ticks): %llu\n", BUSTER_WF_RP_OUTLIER, (unsigned long long)wf_rp.outliers);
++    fprintf(stderr, "units of a replayed class that moved other state and ran once: %llu\n", (unsigned long long)wf_rp.state_changed);
++    fprintf(stderr, "replayed micro-ops: %llu\n", (unsigned long long)tot.re_mops);
++    fprintf(stderr, "timer alone, ticks a pair of readings: min %llu, mean %.1f; extra readings a run: %u\n", (unsigned long long)empty, (double)empty_sum / 4096.0, wf_rp.extra);
++    fprintf(stderr, "replayed units by length: bucket toks, ticks a token in run 1..%u, last over first\n", BUSTER_WF_RP_RUNS);
++    for (uint32_t i = 0u; i < 7u; i += 1u)
++    {
++        if (wf_rp.len_toks[i] == 0u) continue;
++        fprintf(stderr, "  %-6s %9llu", lenb[i], (unsigned long long)wf_rp.len_toks[i]);
++        for (uint32_t r = 0u; r < BUSTER_WF_RP_RUNS; r += 1u) fprintf(stderr, " %7.1f", (double)wf_rp.len_t[i][r] / (double)wf_rp.len_toks[i]);
++        fprintf(stderr, " %6.3f\n", (double)wf_rp.len_t[i][BUSTER_WF_RP_RUNS - 1u] / (double)(wf_rp.len_t[i][0] ? wf_rp.len_t[i][0] : 1u));
++    }
++}
++
++static void wf_rp_snapshot(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t ctrl_st)
++{
++    if (!wf_rp.registered)
++    {
++        wf_rp.registered = true;
++        wf_rp_exit_hook = wf_rp_report;
++        atexit(wf_rp_report);
++        const char* const e = getenv("WF_RP_EXTRA");
++        wf_rp.extra = e != NULL ? (uint32_t)atoi(e) : 0u;
++    }
++    wf_rp.p0 = p;
++    wf_rp.mc0 = eng->mop_count;
++    wf_rp.lbl0 = eng->label_count;
++    wf_rp.ctrl_st0 = ctrl_st;
++    wf_rp.csp0 = ctrl_st >> 8;
++    wf_rp_fill(eng, wf_rp.snap0);
++    wf_rp.cls = wf_rp_classify(eng, tile, p);
++    // Only units whose first token starts an expression statement, a condition or a return are run again.
++    wf_rp.cls_ok = wf_rp.cls == 0u || wf_rp.cls == 3u || wf_rp.cls == 4u || wf_rp.cls == 5u || wf_rp.cls == 18u || wf_rp.cls == 8u;
++    if ((uint8_t)ctrl_st == 255u) wf_rp.cls_ok = false;
++}
++
++static bool wf_rp_same_state(const WfEngine* eng, uint32_t ctrl_st)
++{
++    uint64_t now[BUSTER_WF_RP_SNAP];
++    wf_rp_fill(eng, now);
++    return memcmp(now, wf_rp.snap0, sizeof(now)) == 0 && eng->mop_count >= wf_rp.mc0 && (ctrl_st >> 8) >= wf_rp.csp0 &&
++           (ctrl_st >> 8) <= wf_rp.csp0 + 1u && !eng->failed;
++}
++
++// runs: 1 the unit ran once, BUSTER_WF_RP_RUNS it ran them all with the same output, 0 a later run's output differed.
++static void wf_rp_record(uint32_t runs)
++{
++    WfRpAgg* const a = &wf_rp.agg[wf_rp.cls];
++    const uint32_t n = wf_rp.p1 - wf_rp.p0;
++    bool outlier = false;
++    for (uint32_t r = 0u; r < BUSTER_WF_RP_RUNS; r += 1u) outlier = outlier || (runs == BUSTER_WF_RP_RUNS && wf_rp.t[r] > BUSTER_WF_RP_OUTLIER);
++    a->units += 1u;
++    a->toks += n;
++    a->t1 += wf_rp.t[0];
++    if (runs == 0u)
++    {
++        a->diff_units += 1u;
++    }
++    else if (outlier)
++    {
++        wf_rp.outliers += 1u;
++    }
++    else if (runs == BUSTER_WF_RP_RUNS)
++    {
++        const uint32_t lb = n <= 2u ? 0u : n <= 4u ? 1u : n <= 8u ? 2u : n <= 16u ? 3u : n <= 32u ? 4u : n <= 64u ? 5u : 6u;
++        a->re_units += 1u;
++        a->re_toks += n;
++        a->re_mops += wf_rp.nm1;
++        wf_rp.len_toks[lb] += n;
++        for (uint32_t r = 0u; r < BUSTER_WF_RP_RUNS; r += 1u)
++        {
++            a->re_t[r] += wf_rp.t[r];
++            wf_rp.len_t[lb][r] += wf_rp.t[r];
++        }
++    }
++}
++#endif
+diff --git a/src/buster/compiler/c_wavefront_sys.h b/src/buster/compiler/c_wavefront_sys.h
+index ffba3c0..9679322 100644
+--- a/src/buster/compiler/c_wavefront_sys.h
++++ b/src/buster/compiler/c_wavefront_sys.h
+@@ -355,8 +355,18 @@ static inline pid_t wf_sys_getpid(void)
+     return (pid_t)wf_sys_call3(SYS_getpid, 0, 0, 0);
+ }
+ 
++#ifndef BUSTER_WF_REPLAY_CENSUS
++#define BUSTER_WF_REPLAY_CENSUS 0
++#endif
++#if BUSTER_WF_REPLAY_CENSUS
++static void (*wf_rp_exit_hook)(void);
++#endif
++
+ __attribute__((noreturn)) static inline void wf_sys_exit(int code)
+ {
++#if BUSTER_WF_REPLAY_CENSUS
++    if (wf_rp_exit_hook != NULL) wf_rp_exit_hook();
++#endif
+ #if BUSTER_WF_LEAK_CHECK
+     __lsan_do_leak_check();
+ #endif
