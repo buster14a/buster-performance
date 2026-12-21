@@ -150,6 +150,11 @@ What this does and does not show:
   1.74 M, which the model does not price. An Op-Cache term near one cycle a miss would close it; that figure comes from validation rows and is not
   used.
 - The class of each row (`bf` or `mix`) is my reading of its design, set before fitting.
+- Sensitivity, engine fit on the validation rows: an L1I miss at 0, 3, 4.5, 8, 10 or 15 cycles gives 50, 55, 56, 55,
+  56, 52 of 61 within the band (median error 0.30, 0.22, 0.23, 0.25, 0.28, 0.29 M); `P` at 30, 35, 41 or 45 gives 54,
+  56, 56, 55. The sign count is 40 of 41 throughout. The rows do not separate an L1I miss at 3 from one at 10, nor
+  `P` at 35 from 45. An earlier review of #5221's 88 stage rows, in another session today, read 0.19 an instruction
+  and 30–41 a mispredict off that record, and 2.7–4.5 cycles an L1I miss off placement pairs: inside these ranges.
 
 ### Blind check of the entropy feature
 
