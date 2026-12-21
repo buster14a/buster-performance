@@ -1,0 +1,94 @@
+--- bp/base/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 12:11:29.000000000 +0000
++++ v6/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 13:02:39.331727354 +0000
+@@ -5049,6 +5049,67 @@
+ }
+ 
+ // Phase 3: Zero-spill in-register 16-lane ZMM linear-scan allocator (LAZY loop weights, returns ever_used_rmask!).
++// Two-address ties (#5680). A use and a def at one op share a position, and a register frees only past its value's
++// end, so a two-address op's result never got its first operand's register, even where that operand died at the op,
++// and paid a copy into a fresh one (22.7% of luaV_execute's ops). Ops are tested 16 at a time for the two-address
++// flag; a hit whose result is a GPR with no preference, whose first operand's interval ends at the op (2k + 2 for
++// vmops[k]) and which is not its block's last op (where a live-out or phi-argument extension ends an interval too)
++// marks the result BUSTER_WF_B2_PREF_TIE, so the allocation loop, which loads val_pref anyway, gains no live value.
++#define BUSTER_WF_B2_PREF_TIE UINT8_C(0xFE)
++
++static BUSTER_B2_NOINLINE void wf_b2_soa_ra_mark_ties(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
++                                                      const WfOptB2FuncOut* out, WfB2SoaRaState* rs)
++{
++    const uint32_t ni = sf->inst_count;
++    const uint32_t nm = out->vmop_count;
++    const WfOptMop* const restrict vmops = out->vmops;
++    const int* const vm32 = (const int*)(const void*)vmops;
++    const uint32_t* const restrict val_end = rs->val_end;
++    const uint32_t* const restrict inst_bb = ctx->inst_bb;
++    const uint32_t* const restrict bb_vmop_off = out->bb_vmop_off;
++    const uint32_t* const restrict bb_vmop_cnt = out->bb_vmop_cnt;
++    const uint8_t* const restrict sf_ty = sf->ty;
++    uint8_t* const restrict val_pref = rs->val_pref;
++    const __m512i v_head = _mm512_mullo_epi32(_mm512_load_si512((const void*)wf_b2_soa_iota64), _mm512_set1_epi32(8));
++    const __m512i v_two_addr = _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_VMOP_F_TWO_ADDR << 24));
++    for (uint32_t k0 = 0u; k0 < nm; k0 += 16u)
++    {
++        const uint32_t left = nm - k0;
++        const __mmask16 in = left >= 16u ? (__mmask16)0xFFFFu : (__mmask16)((1u << left) - 1u);
++        const __m512i vh = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), in, v_head, vm32 + (size_t)k0 * 8u, 4);
++        uint32_t two = (uint32_t)_mm512_mask_test_epi32_mask(in, vh, v_two_addr);
++        BUSTER_B2_NOVEC
++        while (two != 0u)
++        {
++            const uint32_t k = k0 + (uint32_t)__builtin_ctz(two);
++            two &= two - 1u;
++            const uint32_t v = vmops[k].v_dst;
++            const uint32_t tv = vmops[k].v_src0;
++            if (v < ni && tv < ni && val_pref[v] == BUSTER_WF_B2_REG_NONE && val_end[tv] == (k << 1) + 2u &&
++                wf_b2_type_rclass(sf_ty[v]) == WF_B2_RC_GPR)
++            {
++                const uint32_t b = inst_bb[v];
++                const bool inside = k >= bb_vmop_off[b] && k + 1u < bb_vmop_off[b] + bb_vmop_cnt[b];
++                val_pref[v] = inside ? BUSTER_WF_B2_PREF_TIE : BUSTER_WF_B2_REG_NONE;
++            }
++        }
++    }
++}
++
++// The lane of a marked result's first operand, which an operand whose interval ends at s holds unless evicted
++// (clearing its val_reg); 0 where s is not the start of the op that defines v (an irreducible function's live-in).
++static inline uint32_t wf_b2_soa_tie_lane_mask(const WfOptMop* vmops, const uint8_t* val_reg, uint32_t v, uint32_t s)
++{
++    uint32_t tie_m = 0u;
++    const WfOptMop* const m = &vmops[(s >> 1) - 1u];
++    if ((s & 1u) == 0u && m->v_dst == v)
++    {
++        const uint8_t tl = val_reg[m->v_src0];
++        tie_m = tl < 16u ? (UINT32_C(1) << tl) : 0u;
++    }
++    return tie_m;
++}
++
+ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                   const WfOptB2FuncOut* out, WfB2SoaRaState* rs,
+                                                   uint32_t* out_spilled_cnt, uint16_t* out_spill_slots,
+@@ -5083,6 +5144,7 @@
+     }
+ 
+     uint32_t* const restrict spilled_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t));
++    wf_b2_soa_ra_mark_ties(sf, ctx, out, rs);
+     if (spilled_v != NULL)
+     {
+         __m512i v_gpr_end = _mm512_setzero_si512();
+@@ -5129,7 +5191,14 @@
+                 const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
+                 const uint32_t free_m = allowed & ~gpr_busy;
+                 uint8_t lane = 0xFFu;
+-                if (__builtin_expect(free_m != 0u, 1))
++                const uint32_t tie_m = __builtin_expect(pref == BUSTER_WF_B2_PREF_TIE, 0)
++                                           ? (wf_b2_soa_tie_lane_mask(out->vmops, val_reg, v, s) & allowed)
++                                           : 0u;
++                if (__builtin_expect(tie_m != 0u, 0))
++                {
++                    lane = (uint8_t)__builtin_ctz(tie_m);
++                }
++                else if (__builtin_expect(free_m != 0u, 1))
+                 {
+                     const uint32_t pbit = pref < 16u ? (UINT32_C(1) << (pref & 15u)) : 0u;
+                     const uint32_t pok = free_m & pbit;

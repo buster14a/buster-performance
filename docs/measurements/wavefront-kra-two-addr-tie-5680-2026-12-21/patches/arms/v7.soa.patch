@@ -1,0 +1,78 @@
+--- bp/base/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 12:11:29.000000000 +0000
++++ v7/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 13:07:43.619182774 +0000
+@@ -182,6 +182,23 @@
+     [WF_IR_OP_BLOCKADDR] = 1u, [WF_IR_OP_UNDEF] = 1u,  [WF_IR_OP_ALLOCA] = 2u,
+ };
+ 
++// IR ops whose result may come from a two-address vmop (#5680): integer ADD, SUB, AND, OR, XOR, shifts, NEG, NOT and
++// SELECT. MUL, two-address in 5% of its sqlite3 results, is left out. The table only gates wf_b2_soa_ra_tie_mask's
++// exact check.
++static const uint8_t wf_b2_soa_op_tie_lut[128] __attribute__((aligned(64))) = {
++    [WF_IR_OP_ADD] = 1u,
++    [WF_IR_OP_SUB] = 1u,
++    [WF_IR_OP_AND] = 1u,
++    [WF_IR_OP_OR] = 1u,
++    [WF_IR_OP_XOR] = 1u,
++    [WF_IR_OP_SHL] = 1u,
++    [WF_IR_OP_LSHR] = 1u,
++    [WF_IR_OP_ASHR] = 1u,
++    [WF_IR_OP_NEG] = 1u,
++    [WF_IR_OP_NOT] = 1u,
++    [WF_IR_OP_SELECT] = 1u,
++};
++
+ static uint32_t wf_b2_soa_iota64[64] __attribute__((aligned(64))) = {
+     0u,  1u,  2u,  3u,  4u,  5u,  6u,  7u,  8u,  9u,  10u, 11u, 12u, 13u, 14u, 15u,
+     16u, 17u, 18u, 19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u,
+@@ -5049,6 +5066,35 @@
+ }
+ 
+ // Phase 3: Zero-spill in-register 16-lane ZMM linear-scan allocator (LAZY loop weights, returns ever_used_rmask!).
++// Two-address ties (#5680). A use and a def at one op share a position, and a register frees only past its value's
++// end, so a two-address op's result never got its first operand's register, even where that operand died at the op,
++// and paid a copy into a fresh one (22.7% of luaV_execute's ops). For a GPR value v starting at s, the lane of that
++// operand when the result may take it: s is even, so v is the result of vmops[k] with s = 2k + 2 (phis and live-in
++// starts are odd); vmops[k] is two-address; its first operand's interval ends at s, and an operand whose interval
++// ends at s still holds its lane unless evicted, which clears its val_reg; and vmops[k] is not its block's last op,
++// where a live-out or phi-argument extension ends an interval too. Outlined with preserve_most, so the allocation
++// loop, which calls it for the results of wf_b2_soa_op_tie_lut's ops alone, keeps its registers.
++static BUSTER_B2_OUTLINE_PMOST uint32_t wf_b2_soa_ra_tie_mask(const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
++                                                             const WfB2SoaRaState* rs, uint32_t ni, uint32_t v,
++                                                             uint32_t s)
++{
++    uint32_t tie_m = 0u;
++    const uint32_t k = (s >> 1) - 1u;
++    if ((s & 1u) == 0u && k < out->vmop_count)
++    {
++        const WfOptMop* const m = &out->vmops[k];
++        const uint32_t tv = m->v_src0;
++        if ((m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && m->v_dst == v && tv < ni && rs->val_end[tv] == s)
++        {
++            const uint32_t b = ctx->inst_bb[v];
++            const uint8_t tl = rs->val_reg[tv];
++            const bool inside = k >= out->bb_vmop_off[b] && k + 1u < out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
++            tie_m = (inside && tl < 16u) ? (UINT32_C(1) << tl) : 0u;
++        }
++    }
++    return tie_m;
++}
++
+ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                   const WfOptB2FuncOut* out, WfB2SoaRaState* rs,
+                                                   uint32_t* out_spilled_cnt, uint16_t* out_spill_slots,
+@@ -5129,7 +5175,14 @@
+                 const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
+                 const uint32_t free_m = allowed & ~gpr_busy;
+                 uint8_t lane = 0xFFu;
+-                if (__builtin_expect(free_m != 0u, 1))
++                const uint32_t tie_m = __builtin_expect(wf_b2_soa_op_tie_lut[sf_op[v]] != 0u, 0)
++                                           ? (wf_b2_soa_ra_tie_mask(ctx, out, rs, ni, v, s) & allowed)
++                                           : 0u;
++                if (__builtin_expect(tie_m != 0u, 0))
++                {
++                    lane = (uint8_t)__builtin_ctz(tie_m);
++                }
++                else if (__builtin_expect(free_m != 0u, 1))
+                 {
+                     const uint32_t pbit = pref < 16u ? (UINT32_C(1) << (pref & 15u)) : 0u;
+                     const uint32_t pok = free_m & pbit;

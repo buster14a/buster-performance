@@ -1,0 +1,144 @@
+--- bp/base/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 12:11:29.000000000 +0000
++++ lean/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-21 12:47:37.448058766 +0000
+@@ -2900,6 +2900,7 @@
+     uint8_t* val_reg;
+     uint16_t* val_slot;
+     uint32_t* haz_psum;
++    uint32_t* val_tie;
+     uint32_t* sorted_v;
+     uint32_t* sorted_s;
+     uint32_t* sorted_e;
+@@ -4393,6 +4394,7 @@
+     uint32_t* const restrict val_start = rs->val_start;
+     uint32_t* const restrict val_end = rs->val_end;
+     uint8_t* const restrict val_pref = rs->val_pref;
++    uint32_t* const restrict val_tie = rs->val_tie;
+     uint32_t* const restrict haz_psum = rs->haz_psum;
+     uint32_t* const restrict sorted_v = rs->sorted_v;
+     uint32_t* const restrict sorted_s = rs->sorted_s;
+@@ -4421,6 +4423,7 @@
+         val_end[m->v_src2] = p;
+         val_start[vd] = p;
+         val_end[vd] = p;
++        val_tie[vd] = (m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u ? s0 : BUSTER_WF_IR_VAL_NONE;
+         val_pref[mop == WF_MOP2_ARG_MOV ? s0 : ni] = (uint8_t)m->aux;
+         val_pref[(info.haz != 0u && vd < ni) ? vd : ni] = (uint8_t)(info.sp >> 8);
+         haz_acc += info.haz;
+@@ -4450,6 +4453,7 @@
+             {
+                 val_start[i] = p_lpos;
+                 val_end[i] = p_lpos > val_end[i] ? p_lpos : val_end[i];
++                val_tie[i] = BUSTER_WF_IR_VAL_NONE;
+             }
+         }
+     }
+@@ -4623,6 +4627,7 @@
+ 
+     uint32_t* const restrict val_end = rs->val_end;
+     uint8_t* const restrict val_pref = rs->val_pref;
++    uint32_t* const restrict val_tie = rs->val_tie;
+     uint32_t* const restrict haz_psum = rs->haz_psum;
+     uint32_t* const restrict sorted_v = rs->sorted_v;
+     uint32_t* const restrict sorted_s = rs->sorted_s;
+@@ -4650,6 +4655,7 @@
+             val_end[m->v_src1] = lpos;
+             val_end[m->v_src2] = lpos;
+             val_end[vd] = lpos;
++            val_tie[vd] = (m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u ? s0 : BUSTER_WF_IR_VAL_NONE;
+ 
+             sorted_v[nv] = vd;
+             sorted_s[nv] = lpos;
+@@ -4695,6 +4701,7 @@
+                 if (((live_bits[i >> 6] >> (i & 63u)) & UINT64_C(1)) != 0u)
+                 {
+                     val_end[i] = p_lpos;
++                    val_tie[i] = BUSTER_WF_IR_VAL_NONE;
+                     sorted_v[nv] = i;
+                     sorted_s[nv] = p_lpos;
+                     nv += 1u;
+@@ -5064,6 +5071,8 @@
+     const uint32_t* const restrict sorted_s = rs->sorted_s;
+     const uint32_t* const restrict sorted_e = rs->sorted_e;
+     const uint8_t* const restrict val_pref = rs->val_pref;
++    uint32_t* const restrict val_tie = rs->val_tie;
++    const uint32_t* const restrict val_end = rs->val_end;
+     const uint8_t* const restrict sf_op = sf->op;
+     const uint8_t* const restrict sf_ty = sf->ty;
+     const uint32_t* const restrict sf_op0 = sf->op0;
+@@ -5083,6 +5092,17 @@
+     }
+ 
+     uint32_t* const restrict spilled_v = (uint32_t*)wf_b2_soa_alloc(arena, (size_t)(nv + 16u) * sizeof(uint32_t));
++    // A live-out or phi-argument extension ends an interval at its block's end, the position of the block's last op,
++    // so an operand whose interval ends at that op may still be live: the result of a block's last op gets no tie.
++    const WfOptMop* const restrict vmops = out->vmops;
++    BUSTER_B2_NOVEC
++    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++    {
++        const uint32_t b = out->rpo_order[ri];
++        const uint32_t cnt = out->bb_vmop_cnt[b];
++        const uint32_t vd = cnt != 0u ? vmops[out->bb_vmop_off[b] + cnt - 1u].v_dst : ni;
++        val_tie[vd < ni ? vd : ni] = BUSTER_WF_IR_VAL_NONE;
++    }
+     if (spilled_v != NULL)
+     {
+         __m512i v_gpr_end = _mm512_setzero_si512();
+@@ -5108,6 +5128,19 @@
+             }
+             const uint8_t rc = wf_b2_type_rclass(sf_ty[v]);
+             uint8_t pref = val_pref[v];
++            // A two-address op's result takes its first operand's register where that operand dies at the op (#5680),
++            // which reads it before the write: the copy into a fresh register goes. A use and a def at one op share a
++            // position, and a register frees only past its value's end, so without the tie every such result paid a
++            // copy (22.7% of luaV_execute's ops). val_tie names the first operand of a two-address op's result (none
++            // for other results, phis and blocks' last ops). An operand whose interval ends at s still holds its lane
++            // unless evicted, which clears its val_reg.
++            const uint32_t tv = val_tie[v];
++            uint32_t tie_m = 0u;
++            if (__builtin_expect(tv < ni, 0))
++            {
++                const uint8_t tl = val_reg[tv];
++                tie_m = (tl < 16u && val_end[tv] == s) ? (UINT32_C(1) << tl) : 0u;
++            }
+             if (__builtin_expect(has_phis && (((phi_bits[v >> 6] >> (v & 63u)) & UINT64_C(1)) != 0u), 0))
+             {
+                 if (pref == BUSTER_WF_B2_REG_NONE)
+@@ -5129,7 +5162,11 @@
+                 const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
+                 const uint32_t free_m = allowed & ~gpr_busy;
+                 uint8_t lane = 0xFFu;
+-                if (__builtin_expect(free_m != 0u, 1))
++                if (__builtin_expect((tie_m & allowed) != 0u, 0))
++                {
++                    lane = (uint8_t)__builtin_ctz(tie_m);
++                }
++                else if (__builtin_expect(free_m != 0u, 1))
+                 {
+                     const uint32_t pbit = pref < 16u ? (UINT32_C(1) << (pref & 15u)) : 0u;
+                     const uint32_t pok = free_m & pbit;
+@@ -5566,6 +5603,7 @@
+     const size_t sz_vs = rs.is_reducible ? 0u : sz_ve;
+     const size_t sz_vw = is_acyc ? 0u : wf_b2_soa_align64((size_t)(np + 32u) * sizeof(uint32_t));
+     const size_t sz_np1 = wf_b2_soa_align64((size_t)(np + 1u));
++    const size_t sz_vt = wf_b2_soa_align64((size_t)(np + 1u) * sizeof(uint32_t));
+     const size_t sz_np2 = wf_b2_soa_align64((size_t)(np + 1u) * sizeof(uint16_t));
+     const size_t sz_hp = wf_b2_soa_align64((size_t)(M + 4u) * sizeof(uint32_t));
+     const size_t sz_sv = wf_b2_soa_align64((size_t)(np + 16u) * sizeof(uint32_t));
+@@ -5575,7 +5613,7 @@
+     const size_t sz_ec = record_certs ? wf_b2_soa_align64((size_t)edge_cap * sizeof(WfOptPhysCert)) : 0u;
+ 
+     const size_t total_slab = sz_ne4 * 2u + sz_nb4 * 2u + sz_ve * 2u + sz_hf + sz_vs + sz_vw + sz_np1 * 2u + sz_np2 +
+-                              sz_hp + sz_sv * 3u + sz_pm + sz_pc + sz_em + sz_ec;
++                              sz_vt + sz_hp + sz_sv * 3u + sz_pm + sz_pc + sz_em + sz_ec;
+     uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(&work->arena, total_slab);
+ 
+     if (slab != NULL)
+@@ -5631,6 +5669,8 @@
+         off += sz_np1;
+         rs.val_reg = slab + off;
+         off += sz_np1;
++        rs.val_tie = (uint32_t*)(slab + off);
++        off += sz_vt;
+         rs.val_slot = (uint16_t*)(slab + off);
+         off += sz_np2;
+         rs.haz_psum = (uint32_t*)(slab + off);
