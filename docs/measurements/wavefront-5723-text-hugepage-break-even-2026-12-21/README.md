@@ -115,7 +115,7 @@ worse on `hello` +1.33% and still positive on `lua`, `shell.c`, `sqlite3.c`, `ln
 protection-preserving alternative does not recover the loss. Collapse is not free: doing it costs ~1.29 M cycles per
 binary, asking when it is already done costs ~4.6 K cycles/process in situ (~1.67 K cycles alone), and the first
 compile on a fresh file pays ~1.16 M more than not asking. Break-even needs 14–18 fresh compiles on small units
-(0.8–9 on the large units), which a build that writes a fresh compiler file and runs only a few compiles does not
+(0.8–10.9 on the large units), which a build that writes a fresh compiler file and runs only a few compiles does not
 have. The `#5723` candidate also changes segment protections (`-z noseparate-code` makes ELF headers and `.rodata`
 executable in the RX LOAD); the protection-preserving `#5248`-style layout keeps the stock R/RX/R/RW segment flags,
 RELRO and NX stack, but still fails the fallback gate and has smaller gains (`int x;` −13.8% vs −20.7%, hello
