@@ -185,17 +185,36 @@ Overall slope: **0.213**.
   1.0013 on musl (`natpairs/`): the improvement does not depend on the restored order, though the reordered
   builds are the ones the study's arms above measured. The trampoline fix is required for the IPRA builds;
   without it clang's IPRA assumes `wf_cc_enter_glibc` clobbers nothing and the first glibc call (e.g. `strtod`)
-  miscompiles. The landed source uses the trampoline fix, the 197 `preserve_none` attributes and
-  `-mllvm -enable-ipra` in the wavefront driver build lines; sanitizer builds compile those attributes out
-  because ASan's frame pointer cannot survive a `preserve_none` callee.
+  miscompiles.
+
+## Natural-order IPRA-only control (review follow-up on PR #5800)
+
+The review asked for a natural-order control because the restored `ipra -> cut` wall pair was slower on
+`sqlite3.c` (8.879 -> 8.898 ms etc.). The control was built from the same trees without `reorder.py`:
+`base` (common tree, no IPRA), `ipra` (common + trampoline fix + `-mllvm -enable-ipra`, no annotations), and
+`head` (the 197-annotation cut tree + IPRA). `wf_bench --pair` at 0/16/1040, 31 rounds (`scripts/pair_nat3.sh`,
+`nat3pairs/`):
+
+| input | `ipra/base` p0/p16/p1040 (mean) | `head/base` p0/p16/p1040 (mean) | `head/ipra` p0/p16/p1040 (mean) |
+|---|---|---|---|
+| `sqlite3.c` | 0.9991 / 0.9921 / 1.0004 (0.9972) | 0.9996 / 0.9894 / 1.0017 (0.9969) | 1.0004 / 0.9973 / 1.0012 (**0.9997**) |
+| `shell.c` | 0.9985 / 0.9900 / 1.0021 (0.9969) | 0.9942 / 0.9885 / 1.0058 (0.9962) | 0.9958 / 0.9985 / 1.0036 (**0.9993**) |
+| musl batch | 0.9965 / 0.9895 / 1.0095 (0.9985) | 1.0020 / 0.9921 / 1.0033 (0.9991) | 1.0055 / 1.0027 / 0.9939 (**1.0007**) |
+
+The 197 annotations do not win over IPRA alone in natural order: head/ipra averages 0.9997, 0.9993 and
+1.0007 (a +/-0.07% tie with mixed signs at the three placements). They were therefore **split out** of the
+landed PR; the PR keeps the trampoline fix and `-mllvm -enable-ipra` only. `ipra/base` averages -0.28%, -0.31%
+and -0.15% (mixed at p1040), so IPRA stays as the measured build flag. The annotation patches remain in
+`patches/` for a future retry after the census/selection is revisited.
 
 ## Files
 
 - `results/h-*.json`, `results/j-*.json`: eight-copy main arms; `results/k-*.json`: four-copy repeat arms.
-- `pairs/*.txt`: five-arm `wf_bench --pair` summaries; `natpairs/*.txt`: natural-order cut against today.
+- `pairs/*.txt`: five-arm `wf_bench --pair` summaries; `natpairs/*.txt`: natural-order cut against today;
+  `nat3pairs/*.txt/.raw`: natural-order base/ipra/head control.
 - `scripts/`: `build_hot_one.sh`, `reorder.py`, `perf_cell.sh`, `make_copies6.sh`, `make_copies8.sh`,
-  `make_copies7.sh`, `run_pair.sh`, `pair_nat.sh`, `collapse.c`, `compile_units.sh`, `measure_vf_path.sh`,
-  `gates_final.sh`, `lock.sh`.
+  `make_copies7.sh`, `run_pair.sh`, `pair_nat.sh`, `pair_nat3.sh`, `collapse.c`, `compile_units.sh`,
+  `measure_vf_path.sh`, `gates_final.sh`, `lock.sh`.
 - `patches/`: `ipra-trampoline.diff`, `blunt-preserve-none.diff`, `selected-by-cut.txt`, `mark.py`, and the
   `cut`/`none`/`most`/`cut2`/`none2`/`most2` source diffs against the common tree.
 - `meta/binaries.sha256`, `meta/commits.txt`; gates logs in `logs/`.
