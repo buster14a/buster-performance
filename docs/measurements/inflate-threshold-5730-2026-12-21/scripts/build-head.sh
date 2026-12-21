@@ -8,7 +8,7 @@ git -C tree rev-parse HEAD > results/base-commit.txt
 sha256sum bin/compiler-base > results/build-base.txt
 cat results/base-commit.txt results/build-base.txt
 git -C tree fetch -q origin opencode-deepseek-max/5730-inflate-short-stream-threshold || exit 1
-git -C tree checkout -q bdd7b76260003b15a9322a5c23a1a54b9034ed82 || exit 1
+git -C tree checkout -q 735b20c342572495be4567f49df8ecd84fe0b791 || exit 1
 cd tree || exit 1
 time ./build.sh --config Release
 status=$?

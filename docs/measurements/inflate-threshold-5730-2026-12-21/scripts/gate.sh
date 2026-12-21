@@ -4,7 +4,7 @@ set -u
 D=$HOME/buster-fast-bench/5730-opencode
 cd $D || exit 1
 mkdir -p variants/head/buster/compiler
-git -C tree show bdd7b76260003b15a9322a5c23a1a54b9034ed82:src/buster/compiler/inflate.c > variants/head/buster/compiler/inflate.c
+git -C tree show 735b20c342572495be4567f49df8ecd84fe0b791:src/buster/compiler/inflate.c > variants/head/buster/compiler/inflate.c
 scripts/hold.sh test-head bin/compiler-head test-inflate
 scripts/hold.sh linkargs scripts/linkargs.sh
 for input in self sqlite; do

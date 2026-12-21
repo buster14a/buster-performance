@@ -8,12 +8,18 @@ This record measures the threshold and the return of that fast loop for blocks t
 zlib-compressed debug sections.
 
 Base is main `6929515dc457669039e04b570f79136a865a4154` (`./build.sh --config Release`, executable SHA-256
-`868556a854851bffc6ffddff14a27756b66ad3d0681c1db6eb23b1ce57874426`); head is `bdd7b76260003b15a9322a5c23a1a54b9034ed82`
-(same tree and toolchain, executable SHA-256 `f2e6b0af0a3a3e1d3d2c20d34bffb653a59796167d2b44a21af0d641c68f2860`).
+`868556a854851bffc6ffddff14a27756b66ad3d0681c1db6eb23b1ce57874426`); head is `735b20c342572495be4567f49df8ecd84fe0b791`
+(same tree and toolchain, executable SHA-256 `b279a9dd2a92213af58f9d872ed518e754a7aba3fce8edeba4e85ba68453d8ce`).
 The change raises `BUSTER_INFLATE_STEP_FROM` from 1,024 to 3,584 (the lowest under-4K total in the threshold sweep
 below) and runs the pre-step-table symbol fast loop for blocks without steps, keeping the step loop for blocks with
 steps and the careful loop for both blocks' rest. `scripts/build-base.sh` and `scripts/build-head.sh` build the two
 executables; `results/build-*.txt`, `results/build-*.log` and `results/versions.txt` hold the hashes, logs and tools.
+
+Both measurement arms are built in the same tree at `6929515dc`, the PR's merge base when the record was made. GitHub's
+PR base later moved to `9d04bfa19` and then `acaf6bd23` (#5803, #5804); `git diff 6929515dc..acaf6bd23` touches only
+wavefront files (`docs/commands/wavefront.md`, `c_wavefront*.c`, `tests/wavefront/driver/check.sh`, `wf_driver.c`) and
+leaves `inflate.c`, `inflate_test.c`, `foreign_debug.c` and `main.c` unchanged, so the two arms and the `self`/`tools`
+inputs all come from `6929515dc` while the PR base is newer.
 
 ## Inputs
 
@@ -61,27 +67,28 @@ the final head is below pre-#5729 main's under-4K total too, and 10.9% below the
 
 | Group | Decoder | MB/s out | Cycles/byte | Instructions/byte | Cycles/symbol | Misses/symbol | Cycles |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sqlite/zl` | base | 1,192 | 4.62 | 18.88 | 13.6 | 0.044 | 16,898,241 |
-| `sqlite/zl` | head | 1,194 | 4.61 | 18.85 | 13.6 | 0.044 | 16,877,480 |
-| `sqlite/gcc-gz` | base | 1,771 | 3.10 | 13.46 | 13.0 | 0.069 | 15,591,999 |
-| `sqlite/gcc-gz` | head | 1,777 | 3.09 | 13.45 | 12.9 | 0.069 | 15,550,765 |
-| `self/zl` | base | 1,211 | 4.57 | 19.08 | 13.3 | 0.050 | 53,546,178 |
-| `self/zl` | head | 1,215 | 4.55 | 19.03 | 13.3 | 0.050 | 53,380,814 |
-| `tools/zl` | base | 1,112 | 4.98 | 20.23 | 14.2 | 0.050 | 161,772,582 |
-| `tools/zl` | head | 1,122 | 4.94 | 20.11 | 14.1 | 0.052 | 160,320,071 |
+| `sqlite/zl` | base | 1,193 | 4.62 | 18.88 | 13.6 | 0.044 | 16,898,179 |
+| `sqlite/zl` | head | 1,194 | 4.62 | 18.85 | 13.6 | 0.044 | 16,885,985 |
+| `sqlite/gcc-gz` | base | 1,773 | 3.10 | 13.46 | 13.0 | 0.069 | 15,579,419 |
+| `sqlite/gcc-gz` | head | 1,776 | 3.09 | 13.45 | 12.9 | 0.069 | 15,545,751 |
+| `self/zl` | base | 1,211 | 4.56 | 19.07 | 13.3 | 0.050 | 53,535,763 |
+| `self/zl` | head | 1,216 | 4.55 | 19.03 | 13.3 | 0.050 | 53,354,167 |
+| `tools/zl` | base | 1,114 | 4.97 | 20.23 | 14.2 | 0.050 | 161,495,010 |
+| `tools/zl` | head | 1,121 | 4.94 | 20.11 | 14.1 | 0.052 | 160,314,830 |
 
-Under-4K class (`scripts/classes.sh final base head`, `results/final-*`):
+Total decoder cycles over the four groups: 247,508,371 -> 246,100,733 (-0.57%). Under-4K class
+(`scripts/classes.sh final base head`, `results/final-*`):
 
 | Group | Streams | Out bytes | Base cycles | Head cycles | Delta | Base cycles/byte | Head cycles/byte | Base cycles/stream | Head cycles/stream |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sqlite/zl` | 4 | 5,626 | 106,054 | 98,810 | -6.8% | 18.85 | 17.56 | 26,514 | 24,702 |
-| `sqlite/gcc-gz` | 5 | 4,071 | 94,794 | 94,946 | +0.2% | 23.29 | 23.32 | 18,959 | 18,989 |
-| `self/zl` | 23 | 47,099 | 762,257 | 643,040 | -15.6% | 16.18 | 13.65 | 33,142 | 27,958 |
-| `tools/zl` | 377 | 573,019 | 11,072,546 | 9,882,535 | -10.7% | 19.32 | 17.25 | 29,370 | 26,214 |
+| `sqlite/zl` | 4 | 5,626 | 106,296 | 98,633 | -7.2% | 18.89 | 17.53 | 26,574 | 24,658 |
+| `sqlite/gcc-gz` | 5 | 4,071 | 95,274 | 94,731 | -0.6% | 23.40 | 23.27 | 19,055 | 18,946 |
+| `self/zl` | 23 | 47,099 | 762,043 | 643,862 | -15.5% | 16.18 | 13.67 | 33,132 | 27,994 |
+| `tools/zl` | 377 | 573,019 | 11,049,331 | 9,881,083 | -10.6% | 19.28 | 17.24 | 29,309 | 26,210 |
 
 The `builds+steps` row (a block's three code builds and its step table) is unchanged, as expected: `self/zl`
-7,249,615 → 7,233,996 cycles (23,538 → 23,487 a dynamic block, -0.2% noise), `sqlite/gcc-gz` 1,934,285 → 1,929,046,
-`sqlite/zl` 2,100,283 → 2,099,885 and `tools/zl` 27,724,777 → 27,685,882 (23,220 → 23,188; the step-build code is
+7,247,458 -> 7,229,964 cycles (23,531 -> 23,474 a dynamic block, -0.2% noise), `sqlite/gcc-gz` 1,936,927 -> 1,928,007,
+`sqlite/zl` 2,100,984 -> 2,098,828 and `tools/zl` 27,694,838 -> 27,690,960 (23,195 -> 23,192; the step-build code is
 untouched, and instructions/block are identical). The other three size classes are unchanged within noise; the long
 streams keep the step loop.
 
@@ -96,38 +103,40 @@ One lane (`--lanes 1`, CPU 2), medians of 21 links under `perf stat`:
 
 | Input | Arm | Task ms | User cycles | Kernel cycles | User instructions | User branch misses |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `self` | base, `none` | 7.920 | 29,741,338 | 14,098,879 | 65,443,216 | 226,764 |
-| `self` | head, `none` | 7.920 | 29,809,105 | 13,954,324 | 65,442,516 | 227,496 |
-| `self` | base, `zl` | 17.520 | 82,521,563 | 14,665,183 | 288,966,482 | 427,704 |
-| `self` | head, `zl` | 17.420 | 82,384,564 | 14,301,131 | 288,685,384 | 432,085 |
-| `sqlite` | base, `none` | 2.020 | 6,042,027 | 5,118,318 | 11,093,489 | 47,739 |
-| `sqlite` | head, `none` | 2.040 | 6,026,616 | 5,142,796 | 11,091,584 | 48,248 |
-| `sqlite` | base, `zl` | 5.060 | 22,734,082 | 5,163,780 | 80,107,190 | 104,576 |
-| `sqlite` | head, `zl` | 5.060 | 22,763,406 | 5,204,466 | 80,055,745 | 105,877 |
+| `self` | base, `none` | 8.010 | 29,914,971 | 14,329,265 | 65,443,215 | 226,748 |
+| `self` | head, `none` | 7.960 | 29,917,543 | 14,142,719 | 65,443,182 | 226,996 |
+| `self` | base, `zl` | 17.520 | 82,496,655 | 14,646,341 | 288,966,482 | 428,065 |
+| `self` | head, `zl` | 17.500 | 82,514,065 | 14,562,094 | 288,686,054 | 431,664 |
+| `sqlite` | base, `none` | 2.020 | 6,042,260 | 5,116,240 | 11,093,490 | 47,752 |
+| `sqlite` | head, `none` | 2.040 | 6,048,535 | 5,190,915 | 11,092,551 | 47,860 |
+| `sqlite` | base, `zl` | 5.040 | 22,724,995 | 5,184,263 | 80,107,192 | 104,633 |
+| `sqlite` | head, `zl` | 5.050 | 22,734,487 | 5,157,485 | 80,056,699 | 105,530 |
 
 Default lanes (`scripts/wall.sh 15`, `link-foreign --time` wall time, `results/wall-all.txt`; 15 rounds):
 
 | Input | base `none` | head `none` | base `zl` | head `zl` |
 | --- | ---: | ---: | ---: | ---: |
-| `self` | 4.649 ms, 8 lanes | 4.640 ms, 8 lanes | 7.026 ms, 6 lanes | 7.046 ms, 6 lanes |
-| `sqlite` | 1.437 ms, 3 lanes | 1.424 ms, 3 lanes | 3.662 ms, 2 lanes | 3.638 ms, 2 lanes |
+| `self` | 4.694 ms, 8 lanes | 4.628 ms, 8 lanes | 7.133 ms, 6 lanes | 7.055 ms, 6 lanes |
+| `sqlite` | 1.439 ms, 3 lanes | 1.453 ms, 3 lanes | 3.669 ms, 2 lanes | 3.645 ms, 2 lanes |
 
-The one `--time` run per arm at a link hold's end measured one-lane `zl` at 17.326 → 17.072 ms on `self` and
-4.873 → 4.796 ms on `sqlite`. The links are neutral-to-slightly-faster within the arm spread; the under-4K decoder
-class is 6.8–15.6% faster and total decoder cycles fall 0.12–0.90%.
+The one `--time` run per arm at a link hold's end measured one-lane `zl` at 17.366 -> 17.143 ms on `self` and
+4.867 -> 4.855 ms on `sqlite`. The links are neutral-to-slightly-faster within the arm spread; the under-4K decoder
+class is 0.6-15.5% faster and total decoder cycles fall 0.07-0.73%.
 
 ## `test-inflate`
 
-The head executable's `test-inflate` on the 9700X: `204 of gzip's streams, 21843 cuts, 65529 changed bytes (2542
-accepted, all giving the input back)`, `inflate: 88875 checks, 0 failures` (`results/test-head.log`). The 48 new
-checks are valid gzip streams at 3,583, 3,584 and 3,585 output bytes for each input kind at level 6: threshold - 1
-exercises the symbol fast loop, threshold and threshold + 1 the step table, with short and long output sizes refused.
+The head executable's `test-inflate` on the 9700X: `195 of gzip's streams, 21843 cuts, 65529 changed bytes (2542
+accepted, all giving the input back)`, `inflate: 88842 checks, 0 failures` (`results/test-head.log`). The 15 new checks
+are three valid gzip streams of DWARF's strings at 3,583, 3,584 and 3,585 output bytes (level 6), each asserted to be
+a single dynamic block (`BFINAL` set, `BTYPE` = 2) with at least 64 bytes of DEFLATE data (565, 549 and 561 bytes) and
+an output size over the fast loops' 276-byte room: 3,583 takes the symbol fast loop, 3,584 and 3,585 build and take
+the step table, and outputs a byte short or long are refused.
 
 ## Files
 
 - `scripts/`: `prep.sh` (inputs and census build), `mkvariants.sh`, `ab.sh`, `classes.sh`, `table.sh`, `build-base.sh`,
-  `build-head.sh`, `linkargs.sh`, `link.sh`, `links.sh`, `wall.sh`, `gate.sh`, `hold.sh`, `stream_sizes.py`, `census.c`.
+  `build-head.sh`, `linkargs.sh`, `link.sh`, `links.sh`, `wall.sh`, `gate.sh`, `final2.sh`, `hold.sh`, `stream_sizes.py`, `census.c`.
 - `results/`: `inputs.sha256`, `versions.txt`, `stream_sizes.txt`, `build-*`, `prep.log`, `test-head.log`,
   `sweep-*` (2 turns, 5 rounds, step-only threshold sweep including `old`), `sym-*` (3 turns, 11 rounds, full sweep
   with the symbol fast loop), `sym2-*` (5 turns, 15 rounds, refined thresholds), `final-*` (5 turns, 15 rounds,
-  base against head), `link-*`, `wall-all.txt`, and the logs (`*.log`).
+  base against head at `735b20c3`), `link-*`, `wall-all.txt`, and the logs (`*.log`).
