@@ -387,8 +387,8 @@ line) and the generated command files are the tab-separated argv lines produced 
 `scripts/run-qualification.sh`, `scripts/run-fast.sh`, `scripts/run-timing-remaining.sh` and
 `scripts/run-timing.sh` are the generator and queue drivers. The raw samples in `raw/` are `timing-*.tsv`
 and `perf-*.tsv` with the cellbench columns (every warmup and measured round in run order);
-`raw/object-stats.tsv` is the per-cell `elfcheck` inventory; `raw/blocks.tsv` lists timing block rounds
-and exit statuses; `raw/qualification.tsv`, `validation.tsv` and `logs/` hold the qualification,
+`raw/object-stats.tsv` is the per-cell `elfcheck` inventory; `raw/blocks.tsv` lists each timing block,
+its rounds, timing/perf exit statuses and timestamp; `raw/qualification.tsv`, `validation.tsv` and `logs/` hold the qualification,
 validation, failure, host and execution receipts.
 
 Staging commands used for the third-party tools (run away from Benchpress):
