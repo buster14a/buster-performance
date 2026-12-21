@@ -1,0 +1,10 @@
+#!/bin/bash
+# compare base-cc and new buster-wf-cc objects on SQLite, Lua, musl, RAD
+S=/tmp/claude-0/s/021540838972/scratchpad; W=$S/wfin; NEW=/home/user/buster/build/buster-wf-cc; B=$S/base-cc
+mkdir -p $S/cmp; d=0; n=0; st=0
+for f in $W/corpus/sqlite/sqlite3.c $W/corpus/sqlite/shell.c $W/lua/src/*.c; do b=$(basename $f .c); inc="-I$(dirname $f)"; $B -c $f $inc -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -o $S/cmp/a.o 2>/dev/null; s0=$?; $NEW -c $f $inc -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -o $S/cmp/b.o 2>$S/cmp/err; s1=$?; n=$((n+1)); if [ $s0 != $s1 ]; then st=$((st+1)); echo "STATUS $s0/$s1 $f $(head -c 150 $S/cmp/err)"; elif [ $s0 = 0 ] && ! cmp -s $S/cmp/a.o $S/cmp/b.o; then d=$((d+1)); echo "DIFF $f"; fi; done
+C=$W/corpus; I="-I$C/libc/musl/arch/x86_64 -I$C/libc/musl/arch/generic -I$C/musl-generated/obj/src/internal -I$C/libc/musl/src/include -I$C/libc/musl/src/internal -I$C/musl-generated/obj/include -I$C/libc/musl/include"
+for f in $(find $C/libc/musl/src -name '*.c' | sort); do n=$((n+1)); $B -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 $I -c $f -o $S/cmp/a.o 2>/dev/null; s0=$?; $NEW -std=c99 -nostdinc -ffreestanding -D_XOPEN_SOURCE=700 $I -c $f -o $S/cmp/b.o 2>$S/cmp/err; s1=$?; if [ $s0 != $s1 ]; then st=$((st+1)); echo "STATUS $s0/$s1 $f $(head -c 150 $S/cmp/err)"; elif [ $s0 = 0 ] && ! cmp -s $S/cmp/a.o $S/cmp/b.o; then d=$((d+1)); echo "DIFF $f"; fi; done
+cd $W/raddebugger/build; n=$((n+1)); $B $(cat $S/radflags) -c ../src/raddbg/raddbg_main.c -o $S/cmp/a.o; $NEW $(cat $S/radflags) -c ../src/raddbg/raddbg_main.c -o $S/cmp/b.o; cmp -s $S/cmp/a.o $S/cmp/b.o || { d=$((d+1)); echo "DIFF raddbg_main.c"; }
+for f in $W/c-testsuite/tests/single-exec/*.c; do n=$((n+1)); $B -c $f -o $S/cmp/a.o 2>/dev/null; s0=$?; $NEW -c $f -o $S/cmp/b.o 2>$S/cmp/err; s1=$?; if [ $s0 != $s1 ]; then st=$((st+1)); echo "STATUS $s0/$s1 $f $(head -c 150 $S/cmp/err)"; elif [ $s0 = 0 ] && ! cmp -s $S/cmp/a.o $S/cmp/b.o; then d=$((d+1)); echo "DIFF $f"; fi; done
+echo "$n units: $d objects differ, $st status changes"
