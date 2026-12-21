@@ -40,9 +40,9 @@ A warm engine compiling `sqlite3.c` (`buster-wf --bench-warm 300`, objects on `/
 
 ## Gates
 
-`wf_gates` of the head's tree (`tools/wavefront/wf_gates.c`, built with the 9700X job's clang), one gate a hold, with the
-inputs `tools/ci/fetch-wavefront.sh` stages as the 9700X campaign's step does (`raw/gates2/GATE.txt`, each ending in
-its own exit line):
+`wf_gates` of the head's tree (`tools/wavefront/wf_gates.c`, built with the 9700X job's clang), one gate a hold,
+with the inputs `tools/ci/fetch-wavefront.sh` stages as the 9700X campaign's step does (`raw/gates2/GATE.txt`, each
+ending in its own exit line):
 
 | gate | result | what it reports |
 | --- | --- | --- |
@@ -84,8 +84,8 @@ Debugger no longer exist on the host. Those five say nothing about the change; t
   `host/SHA256SUMS.bin` has the executables' hashes; the control's are base's.
 - `scripts/fixab.sh ROUND basic 300` runs six cohorts a round (base, head, control; one worker on CPU 2 and eight),
   their order rotated by round, under the cohort runner and counters of the eight-workers record: `build.sh tools`
-  builds that record's `scripts/tools/allcore.c` and `thpoff.c`, byte for byte, which are not copied here. `scripts/pair.sh` runs the cold pairs, `scripts/gate.sh` and
-  `scripts/gate2.sh` the gates, `scripts/inputs.sh` stages the gates' inputs; `scripts/all.q` and
+  builds that record's `scripts/tools/allcore.c` and `thpoff.c`, byte for byte, which are not copied here.
+  `scripts/pair.sh` runs the cold pairs, `scripts/gate.sh` and `scripts/gate2.sh` the gates, `scripts/inputs.sh` stages the gates' inputs; `scripts/all.q` and
   `scripts/gates2.q` are the queues, `host/all.log` and `host/gates2.log` their logs.
 
 ## Limits
