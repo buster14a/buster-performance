@@ -29,6 +29,13 @@ reads slower than its control on every corpus (sqlite3 +0.6%, lua33 +1.0%, musl 
 cells by more than the effect, as sqlite3's p32 and p48 show, but the instruction count below does not depend on
 placement.
 
+These wall-time ratios have a bias that was found later. Each arm is one file, and the A/A control runs main's file
+again. [buster#5749](https://github.com/buster14a/buster/pull/5749) then showed that two fresh copies of one
+binary read up to 1.5% apart on this host, with L1 instruction-cache misses up to 70% apart, so the ratios above
+carry a per-file error of that size that the control cannot see. The instruction counts do not. #5749 measured its
+own change with four interleaved arms of fresh copies (main-a, head-a, main-b, head-b):
+[wavefront-narrow-call-5747-2026-12-21](../wavefront-narrow-call-5747-2026-12-21/).
+
 `sqlite3.c` at p0 ([`perf4.log`](perf4.log); `perf stat -r 40` on CPU 2, the arms alternated twice):
 
 | counter | main `2bca995` | head `f5f0aa3` | change | per body token |
@@ -47,7 +54,12 @@ token are worth 0.15 to 0.21 cycles at 25.6 to 35 cycles each, so most of the +0
 instructions. The PR's session reads them as the `movzx`/`movsx` now emitted and encoded for narrow arguments and
 results, plus the calls into the `preserve_most` helpers that emit them (`wf_call_leaf_narrow_cold`,
 `wf_call_ret_narrow_pm_cold`). It proposes skipping the conversion for in-range constants and for locals already held
-narrow, and narrowing leaf arguments inline. It is following this up in buster.
+narrow, and narrowing leaf arguments inline. It filed the cost as
+[buster#5747](https://github.com/buster14a/buster/issues/5747), which attributes the 0.87 instructions per token to
+each part of #5691. Most of them turned out to be bookkeeping that every call paid, not the conversions. The follow-up
+[buster#5749](https://github.com/buster14a/buster/pull/5749), merged at 13:58 UTC, removes 0.44 instructions per body
+token on `sqlite3.c` against `main` `6141fb5`. In wall time it reads level with `main` as the mean of placements
+(−0.20% to +0.13% per corpus), and +0.06% to +0.46% slower at p0.
 
 All nine `wf_gates` gates pass for `f5f0aa3` (build, self, tile, ctest, sqlite, lua, musl, rad and san, one lock grant
 each; [`gates/`](gates/)).
