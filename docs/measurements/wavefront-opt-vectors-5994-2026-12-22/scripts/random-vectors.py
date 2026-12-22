@@ -99,6 +99,10 @@ for i in range(9):
     for j in range(R.randint(2,6)):
         t=R.choice(favs); b+=f"    {t[0]} v{j} = {expr(t,2)};\n"; vecs.append((t,f"v{j}"))
         k=R.random()
+        if vecs and R.random()<.3:
+            u,n=R.choice(vecs); w=R.choice([f"({n})",f"(({n}))",f"_Generic(0, int: {n})",n])
+            at=R.choice([str(R.randrange(cnt(u))),'g & %d'%(cnt(u)-1)])
+            b+="    "+R.choice([f"{w}[{at}] = {R.choice(scal)} & 7;",f"({w}[{at}]) += {R.choice(scal)} & 7;",f"{w}[{at}]++;",f"--{w}[{at}];"])+"\n"
         if k<.25: b+=f"    v{j}[{R.choice([str(R.randrange(cnt(t))),'g & %d'%(cnt(t)-1)])}] {R.choice(['=','+='])} {R.choice(scal)} & 7;\n"
         elif k<.4: b+=f"    for (int i = 0; i < 3; i += 1) {{ v{j} = {expr(t,2)}; }}\n"
         elif k<.5: b+=f"    v{j} {R.choice(['+=','-=','*='])} {expr(t,1)};\n"
