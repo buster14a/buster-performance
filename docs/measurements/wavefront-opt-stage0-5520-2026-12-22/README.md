@@ -362,7 +362,8 @@ Ours over Forge, without those two: 0.89. `memory4` and `memory_sum` say little:
 
 ## What to keep in mind
 
-- **`radbin`** was measured before buster#6087. That PR lets the optimizing path compile the last 111 functions of RAD, and reads 5,331 M cycles instead of 5,530 M there.
+- **`radbin`:** 68 functions of its unit still took `-O0`'s code at `2f5b6515f`, most for vectors. buster#6054 has landed since, and buster#6087 is to bring that to none. That PR reads 5,530 M
+  cycles on `main` and 5,331 M with it.
 - **Sampling adds cycles:** a sampled run takes 2.5% more than a counted one. Section 4's cycles are scaled to the counted 227.6 M. Its instructions and mispredicts
   add up to the counted totals as they are.
 - **Section 4 samples each counter in runs of its own,** so a stage's rates mix runs.
