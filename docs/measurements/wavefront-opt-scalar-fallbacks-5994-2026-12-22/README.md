@@ -16,6 +16,22 @@ more than 16 bytes.
 - `sqlite3.o` differs from main's in one function, `countLeadingZeros`, which goes from 83 instructions to 19. Lua's 34 objects,
   `buster-wf-cc` and `buster-wf` are byte-identical to main's.
 
+## The integrated head
+
+buster#6025 and four other pull requests landed before this one could, and buster#6025 brought its own packed bit-fields across
+storage units, which replaced this branch's. Main then has 442 functions of RAD on `-O0`'s code, and the merge `ec79bf6b` still
+335. Main `b5111f08` against that merge, measured the same way (`results/integrated-*.txt`):
+
+| | main | head | ratio |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c`, M user cycles, first hold | 227.31 | 227.23 | 0.9997 |
+| the same, second hold | 227.55 | 227.84 | 1.0013 |
+| M instructions, both holds | 453.01 | 452.20 | 0.9982 |
+| `radbin --rdi raddbg`, M user cycles | 5,652.8 | 5,629.8 | 0.9959 |
+| M instructions | 10,878.3 | 10,751.0 | 0.9883 |
+
+Both `radbin` programs are byte-identical to the ones below. The rest of this page is from before that merge.
+
 ## Measurements
 
 Ryzen 7 9700X, CPU 2, `perf stat`, each hold under the host's lock. Main is buster `98232e6a`, head `65323864`, both built by
