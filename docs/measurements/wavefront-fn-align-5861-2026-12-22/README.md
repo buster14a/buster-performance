@@ -12,8 +12,24 @@ itself. `perf stat -r 5` counts user instructions at pad 0. Objects of each corp
 | c-testsuite, 220 units | 2.347 ms | 2.335 ms | 0.9949 | 0.9924, 0.9906, 0.9966, 1.0000 | +0.10% |
 | musl, 1,336 units | 25.423 ms | 25.442 ms | 1.0007 | 0.9993, 0.9976, 1.0042, 1.0019 | +0.09% |
 
-RAD was not timed. `queue.sh` asked for eight placements; the runs used the script's default four, as its variable did
-not reach them.
+RAD was not timed. `queue.sh` asked for eight placements and four ran: `wf_bench --pair` takes eight arms
+(`BUSTER_WFB_MAX_VARIANTS`) and drops further ones without a message.
+
+## After the merge with #5887
+
+`after-5887/`: cb176b35 against the main it contains, 229bb528, run the same way.
+
+| Corpus | main | head | Ratio of means | Ratio at each placement | User instructions |
+| --- | ---: | ---: | ---: | --- | ---: |
+| sqlite3.c | 8.686 ms | 8.675 ms | 0.9988 | 0.9979, 0.9962, 1.0022, 0.9987 | +0.03% |
+| Lua, 33 units | 7.675 ms | 7.652 ms | 0.9971 | 0.9953, 0.9967, 0.9983, 0.9982 | +0.13% |
+| c-testsuite, 220 units | 2.342 ms | 2.349 ms | 1.0032 | 1.0034, 1.0103, 1.0021, 0.9970 | +0.09% |
+| musl, 1,336 units | 25.546 ms | 25.523 ms | 0.9991 | 0.9971, 1.0033, 0.9996, 0.9964 | +0.07% |
+
+One c-testsuite placement reads 1.0103, 24 us on a 2.3 ms batch; the mean of the four is 1.0032, and in the runs above
+the same corpus read 0.9949.
+
+## The first commit
 
 `first-build/` holds the runs of 65b5965e, the PR's first commit, against c03ccb0. Its sqlite3.c read 1.0266 at the
 48-byte placement and 0.998 to 1.007 at the others, on almost the same source. The outlier did not come back in the
