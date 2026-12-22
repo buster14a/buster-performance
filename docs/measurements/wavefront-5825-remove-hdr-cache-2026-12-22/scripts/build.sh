@@ -1,0 +1,4 @@
+# Builds base and head with benchpress's pinned clang, docs/commands/wavefront.md's flags. Run under exclusive.sh.
+set -eu; W=$1; C=$(ls -d $HOME/.cache/buster/benchpress-clang/*/ | head -1); C=$(find -L $C -maxdepth 4 -type f -name clang-23 -o -maxdepth 4 -name clang -type l | head -1); $C --version | head -1
+for a in base head; do (cd $W/src-$a; $C -O3 -march=znver5 -fno-strict-aliasing -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Isrc tools/wavefront/wf_cc.c -o $W/bin/$a)& done; wait
+cd $W/src-head; $C -O2 -Wall -Wextra -Werror tools/wavefront/wf_bench.c -o $W/bin/wf_bench -lm; $W/bin/wf_bench --self-test | tail -1; ls -l $W/bin; sha256sum $W/bin/*
