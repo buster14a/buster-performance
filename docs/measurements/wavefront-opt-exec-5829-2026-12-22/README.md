@@ -54,7 +54,10 @@ measurement at `d10685197`, whose `sqlite3.o` and 33 Lua objects are byte-identi
 | speedtest1 | 2,167.4 | 1,936.5 (0.893) | 1,875.7 (0.865) | 1,206.8 (0.557) |
 | Lua, sum | 1,684.0 | 1,856.0 (1.102) | 1,465.8 (0.870) | 856.6 (0.509) |
 
-`fold` is a later build of that change here. It folds `~` and unary minus as well, which the first one missed.
+`fold` is a later build of that change here. It folds `~` and unary minus as well, which the first one missed. It is
+[buster#5988](https://github.com/buster14a/buster/pull/5988), whose objects are byte-identical to the measured ones. Compiling
+`sqlite3.c` with it takes 1.003 of the user cycles (median of 15 pairs, 1.0005 to 1.0050) and 0.995 of the instructions
+(`results/compile-cost-folding.txt`, where `opt_s3` is without and `opt_s4` with folding).
 
 **Why Lua is slower:** its instruction macros are constant expressions such as `(~((~(Instruction)0) << 8)) << 0`. `-O0`
 folds them while it parses. B1 emits the `not`, the shifts by constants and their extensions, for each VM instruction.
