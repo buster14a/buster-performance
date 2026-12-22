@@ -50,7 +50,7 @@ The 75 failures by cause:
 | Side effects in `__builtin_expect`, `va_end` | 2 | buster#5862 |
 | Label difference in a static initializer | 1 | buster#5857 |
 | `aligned` on a function | 1 | buster#5861 |
-| Hand-written `offsetof` through a cast to `unsigned` | 1 | buster#5590 |
+| Hand-written `offsetof` | 1 | buster#5590 |
 | `typeof` in `va_arg` | 1 | buster#5565 |
 | `always_inline` without an external definition | 1 | buster#5830 |
 | **Not defects:** an option the patch dropped 12 (11 of them `-fgnu89-inline`), gcc-only behaviour where clang agrees with Wavefront 9, a change made by the patch 3, a test that relies on undefined behaviour or a builtin 2 | 26 | |
