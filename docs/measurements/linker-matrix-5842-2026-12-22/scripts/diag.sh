@@ -1,0 +1,2 @@
+cd ~/buster-fast-bench/5842-claude
+for t in p4871 main; do echo "== $t"; (cd trees/$t; env | grep -i BUSTER; ninja=$(ls ~/.cache/buster/ci-tools/*/bin/ninja ~/.cache/buster/build-tools/*/bin/ninja ~/.cache/buster/benchpress-clang/*/bin/ninja 2>/dev/null | head -1); [ -n "$ninja" ] || ninja=$(which ninja); $ninja -C build/cmake/native -f build-Release.ninja -t commands buster-ld | tail -3 | cut -c1-2500); echo "zmm: $(objdump -d bin/$t-a | grep -c zmm) insns: $(objdump -d bin/$t-a | wc -l)"; size bin/$t-a; done
