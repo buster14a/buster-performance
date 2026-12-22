@@ -12,7 +12,9 @@ the same file; `wf_bench --check-placements` found eight distinct ones an arm. T
 the 56 cells is 1.0137 (Lua, pad 3696), the only one above 1.01; every input's mean is 1.0039 or less. The raw samples are in
 `pad_N.tar.xz`; `scripts/tab.py PAD...` makes the table from them.
 
-That cell is being measured again with eight copies; the result comes with the next commit.
+Pad 3696 again, with eight copies (`pad-3696-again.txt`): Lua 1.0151 with every copy between 1.01 and 1.02, SQLite 1.0069, for
+copies' spreads of 0.4% and 0.5%. So the cell repeats and isn't noise. It is that layout's: Lua reads 0.9997 at the shipping
+one and 1.0046 at most at the other six.
 
 `insn.txt` (`scripts/insn.sh`, pad 0): head runs 0.21% to 0.37% more user instructions, in 1.4% fewer to 0.1% more user
 cycles. Two variants in the same hold were no better and were dropped: `v1`, one shared copy of `wf_param_words`, and `v2`,
