@@ -1,6 +1,6 @@
 # Wavefront: string literals left open (buster#5894)
 
-Main `7407a400268af3425749e728c904849ae0116ab9` against the PR's head `ae5ba4a365d6967f1d2b7e9661addef6f9337f7f`.
+Main `890cd6b78c0ba6481f7083c202ea6e6330bf086c` against the PR's head `dc25047595da204305c74ee638ecbba7c02408cb`.
 
 - **Host:** Ryzen 7 9700X (`benchpress`), under `exclusive.sh`, one hold per source file, pinned to CPU 2.
 - **Binaries:** `setup.sh`, with buster's pinned clang 23.1.4, `-DBUSTER_WF_HOT_PAD_BYTES=N` and `wf_pad.o`
@@ -9,6 +9,25 @@ Main `7407a400268af3425749e728c904849ae0116ab9` against the PR's head `ae5ba4a36
   `perf stat` for the instructions.
 
 Mean of the copies' after-itself medians; ratios are to main:
+
+| Unit | Placement | main | head | main again | main's copy spread | instructions |
+| --- | --- | --- | --- | --- | --- | --- |
+| sqlite3.c | p0 | 9.104 ms | 1.0009 | 1.0013 | 0.31% | +0.15% |
+| sqlite3.c | p16 | 9.111 ms | 1.0013 | 1.0006 | 0.27% | +0.15% |
+| sqlite3.c | p32 | 9.134 ms | 1.0000 | 0.9989 | 2.22% | +0.15% |
+| sqlite3.c | p48 | 9.109 ms | 1.0000 | 0.9988 | 1.93% | +0.15% |
+| sqlite3.c | p1040 | 9.126 ms | 1.0001 | 0.9995 | 0.64% | +0.15% |
+| shell.c | p0 | 3.351 ms | 1.0002 | 1.0024 | 0.60% | +0.19% |
+| shell.c | p16 | 3.335 ms | 1.0032 | 1.0005 | 0.44% | +0.19% |
+| shell.c | p32 | 3.333 ms | 1.0054 | 1.0027 | 0.26% | +0.19% |
+| shell.c | p48 | 3.342 ms | 1.0021 | 1.0016 | 0.25% | +0.19% |
+| shell.c | p1040 | 3.336 ms | 1.0038 | 1.0034 | 0.25% | +0.19% |
+
+Mean over the placements: `sqlite3.c` 1.0005 (control 0.9998); `shell.c` 1.0029 (control 1.0021). Objects are identical in every run.
+
+## Before the merge with main (`second/`)
+
+Commit `ae5ba4a` against main `7407a40`, the same run:
 
 | Unit | Placement | main | head | main again | main's copy spread | instructions |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -29,7 +48,7 @@ Mean over the placements: `sqlite3.c` 1.0004 (control 1.0013); `shell.c` 1.0033 
 
 Commit `7423028` tested the string's range for a newline apart from the search for its closing quote. With 4 copies and
 25 rounds, `sqlite3.c` read 1.0113 at p1040, where one of head's four copies read 1.034 and the others 1.002 to 1.005.
-The head puts the newline into the closing quote's mask, and the gate was run again with 8 copies.
+The later commits put the newline into the closing quote's mask, and their gates ran with 8 copies.
 
 | Unit | Placement | main | head | main again | main's copy spread | instructions |
 | --- | --- | --- | --- | --- | --- | --- |
