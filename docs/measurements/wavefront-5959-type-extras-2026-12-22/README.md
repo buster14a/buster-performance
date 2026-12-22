@@ -14,6 +14,9 @@ the table from them.
 
 The PR's later commits up to `fa4fbb79` leave `buster-wf-cc` byte-identical.
 
+`main` then changed `floor` and `ceil` in the engine. The merged head `4c87360c` against that `main` (`f0232f88`) at pads 0 and
+1056: `merged.txt`, `pad_0m.tar.xz`, `pad_1056m.tar.xz`; mean 0.9957, slowest cell 1.0007 (`lnk`, pad 0).
+
 ## Correctness
 
 `scripts/gen.py SEED N` writes a C file that crosses 50 ways to declare or compute a value with random qualified types and
