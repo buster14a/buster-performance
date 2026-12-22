@@ -1,0 +1,275 @@
+--- base/tools/wavefront/wf_cc.c	2026-12-22 03:32:17.170202274 +0000
++++ probe/tools/wavefront/wf_cc.c	2026-12-22 03:41:14.433965316 +0000
+@@ -151,6 +151,88 @@
+     wf_sys_exit(1);
+ }
+ 
++// Measurement only (#5268): one batch divided among forked workers that take units from one shared counter.
++typedef struct WfJobsShared WfJobsShared;
++struct WfJobsShared
++{
++    _Alignas(64) uint32_t next;
++    _Alignas(64) uint64_t done_ns[16];
++    uint64_t start_ns[16];
++    uint32_t units[16];
++    uint32_t runs[16];
++    uint64_t fork_ns;
++};
++
++static uint64_t wf_jobs_now_ns(void)
++{
++    struct timespec ts = { 0 };
++    (void)syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
++}
++
++static void wf_jobs_pin(uint32_t cpus)
++{
++    uint64_t mask[16] = { 0 };
++    mask[0] = cpus;
++    if (syscall(SYS_sched_setaffinity, 0, sizeof(mask), mask) != 0)
++    {
++        _exit(121);
++    }
++}
++
++// A directory opened before the fork may be listed after it, and a listing moves the offset that every process holding
++// the description shares: each worker would see part of the names and miss headers. A worker opens its own.
++static int wf_jobs_reopen_dir(int fd)
++{
++    const int own = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    if (own < 0)
++    {
++        _exit(125);
++    }
++    (void)close(fd);
++    return own;
++}
++
++static void wf_jobs_own_dirs(WfEngine* e)
++{
++    for (uint32_t d = 0u; e->pp_sys_dirs_inited && d < e->inc_dir_count; d += 1u)
++    {
++        if (e->inc_dir_fds[d] >= 0)
++        {
++            e->inc_dir_fds[d] = wf_jobs_reopen_dir(e->inc_dir_fds[d]);
++        }
++    }
++    for (uint32_t i = 0u; e->cur_dir_blooms != NULL && i < BUSTER_WF_CUR_DIR_SLOTS; i += 1u)
++    {
++        if (e->cur_dir_blooms[i].state != 0u && e->cur_dir_blooms[i].dfd >= 0)
++        {
++            e->cur_dir_blooms[i].dfd = wf_jobs_reopen_dir(e->cur_dir_blooms[i].dfd);
++        }
++    }
++}
++
++// The next run of consecutive units: a share of what is left, between run_min and run_max.
++static bool wf_jobs_take(WfJobsShared* shared, uint32_t total, uint32_t jobs, uint32_t run_min, uint32_t run_max, uint32_t* at, uint32_t* end)
++{
++    bool taken = false;
++    uint32_t next = __atomic_load_n(&shared->next, __ATOMIC_RELAXED);
++    while (!taken && next < total)
++    {
++        const uint32_t left = total - next;
++        uint32_t run = left / (2u * jobs);
++        run = run > run_max ? run_max : run;
++        run = run < run_min ? run_min : run;
++        run = run > left ? left : run;
++        if (__atomic_compare_exchange_n(&shared->next, &next, next + run, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++        {
++            *at = next;
++            *end = next + run;
++            taken = true;
++        }
++    }
++    return taken;
++}
++
+ // The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (wf_cc_start.c).
+ static int wf_cc_main(int argc, char** argv)
+ {
+@@ -175,6 +257,13 @@
+     uint32_t tile_target = 0u;
+     bool pipe_mode = false;
+     bool hdr_compose = true;
++    uint32_t jobs = 1u;
++    uint32_t jobs_prefix = 0u;
++    uint32_t jobs_run_min = 4u;
++    uint32_t jobs_run_max = 32u;
++    uint32_t jobs_small = 0u;
++    bool jobs_report = false;
++    bool jobs_dirs = false;
+ 
+     cli->tool = "buster-wf-cc";
+     for (int i = 1; i < argc; i += 1)
+@@ -194,6 +283,32 @@
+         {
+             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
+         }
++        else if (strcmp(a, "--jobs-probe") == 0 && i + 5 < argc)
++        {
++            // WORKERS PREFIX RUN_MIN RUN_MAX SMALL (0: pages as mapped, 1: small everywhere, 2: small in the workers)
++            uint32_t v[5] = { 0 };
++            for (uint32_t k = 0u; k < 5u; k += 1u)
++            {
++                i += 1;
++                for (const char* c = argv[i]; *c != '\0'; c += 1)
++                {
++                    v[k] = v[k] * 10u + (uint32_t)(*c - '0');
++                }
++            }
++            jobs = v[0] > 8u ? 8u : v[0];
++            jobs_prefix = v[1];
++            jobs_run_min = v[2];
++            jobs_run_max = v[3];
++            jobs_small = v[4];
++        }
++        else if (strcmp(a, "--jobs-dirs") == 0)
++        {
++            jobs_dirs = true; // worker N writes into wN
++        }
++        else if (strcmp(a, "--jobs-report") == 0)
++        {
++            jobs_report = true;
++        }
+         else if (strcmp(a, "--wf-pipe") == 0)
+         {
+             pipe_mode = true;
+@@ -443,6 +558,15 @@
+                 init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
+             }
+ 
++            const uint64_t jobs_t0 = jobs > 1u ? wf_jobs_now_ns() : 0u;
++            if (jobs > 1u)
++            {
++                wf_jobs_pin(1u);
++                if (jobs_small == 1u)
++                {
++                    (void)syscall(SYS_prctl, 41, 1, 0, 0, 0);
++                }
++            }
+             if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
+             {
+                 if (single_fd >= 0)
+@@ -467,9 +591,81 @@
+                 eng.pre_pool_off = !preamble_pool;
+ 
+                 char obuf[1024];
++                WfJobsShared* jobs_shared = NULL;
++                uint32_t jobs_id = 0u;
++                uint32_t jobs_end = in_count;
++                long jobs_pid[8] = { 0 };
+                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
+                 {
+-                    if (fi != 0u)
++                    if (BUSTER_UNLIKELY(jobs > 1u))
++                    {
++                        if (jobs_shared == NULL && fi == jobs_prefix)
++                        {
++                            jobs_shared = (WfJobsShared*)mmap(NULL, 4096u, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
++                            if (jobs_shared == MAP_FAILED)
++                            {
++                                _exit(122);
++                            }
++                            jobs_shared->next = fi;
++                            jobs_shared->fork_ns = wf_jobs_now_ns();
++                            for (uint32_t w = 1u; w < jobs && jobs_id == 0u; w += 1u)
++                            {
++                                // A child inherits the mask: with CPU 0 alone it would wait behind its parent. Allowed w too,
++                                // it starts on w, which is idle.
++                                wf_jobs_pin(1u | (1u << w));
++                                const long pid = syscall(SYS_fork);
++                                if (pid < 0)
++                                {
++                                    _exit(123);
++                                }
++                                if (pid == 0)
++                                {
++                                    jobs_id = w;
++                                    wf_jobs_pin(1u << w);
++                                }
++                                jobs_pid[w] = pid;
++                            }
++                            if (jobs_id == 0u)
++                            {
++                                wf_jobs_pin(1u);
++                            }
++                            else if (jobs_prefix != 0u)
++                            {
++                                wf_jobs_own_dirs(&eng);
++                            }
++                            if (jobs_report)
++                            {
++                                jobs_shared->start_ns[jobs_id] = wf_jobs_now_ns();
++                            }
++                            if (jobs_dirs)
++                            {
++                                const char dir[3] = { 'w', (char)('0' + jobs_id), '\0' };
++                                if (syscall(SYS_chdir, dir) != 0)
++                                {
++                                    _exit(124);
++                                }
++                            }
++                            if (jobs_small == 2u)
++                            {
++                                (void)syscall(SYS_prctl, 41, 1, 0, 0, 0);
++                            }
++                            jobs_end = fi;
++                        }
++                        if (jobs_shared != NULL && fi == jobs_end)
++                        {
++                            if (!wf_jobs_take(jobs_shared, in_count, jobs, jobs_run_min, jobs_run_max, &fi, &jobs_end))
++                            {
++                                break;
++                            }
++                            jobs_shared->runs[jobs_id] += 1u;
++                        }
++                        if (jobs_shared != NULL)
++                        {
++                            jobs_shared->units[jobs_id] += 1u;
++                        }
++                    }
++                    const bool jobs_first = jobs > 1u && jobs_prefix == 0u && jobs_shared->units[jobs_id] == 1u;
++                    if (fi != 0u && !jobs_first)
+                     {
+                         if (wf_pre_pool_active(&eng))
+                         {
+@@ -529,6 +725,37 @@
+                         break;
+                     }
+                 }
++                if (jobs_shared != NULL && jobs_report)
++                {
++                    jobs_shared->done_ns[jobs_id] = wf_jobs_now_ns();
++                }
++                if (jobs > 1u && jobs_id != 0u)
++                {
++                    _exit(done ? 1 : 0);
++                }
++                if (jobs > 1u && jobs_shared != NULL)
++                {
++                    for (uint32_t w = 1u; w < jobs; w += 1u)
++                    {
++                        int status = 0;
++                        if (syscall(SYS_wait4, jobs_pid[w], &status, 0, NULL) != jobs_pid[w] || status != 0)
++                        {
++                            result = 1;
++                            done = true;
++                        }
++                    }
++                    if (jobs_report)
++                    {
++                        const uint64_t end_ns = wf_jobs_now_ns();
++                        fprintf(stderr, "jobs-report: start-to-fork %.3f ms, all %.3f ms; worker start / finish ms / units / runs:", (double)(jobs_shared->fork_ns - jobs_t0) / 1e6,
++                                (double)(end_ns - jobs_t0) / 1e6);
++                        for (uint32_t w = 0u; w < jobs; w += 1u)
++                        {
++                            fprintf(stderr, " %.3f/%.3f/%u/%u", (double)(jobs_shared->start_ns[w] - jobs_t0) / 1e6, (double)(jobs_shared->done_ns[w] - jobs_t0) / 1e6, jobs_shared->units[w], jobs_shared->runs[w]);
++                        }
++                        fprintf(stderr, "\n");
++                    }
++                }
+                 if (!done)
+                 {
+                     if (preamble_stats)
