@@ -106,7 +106,10 @@ hot-section placements; objects of all seven corpora identical.
 | musl, 1,336 units | 0.999 | 0.995 | 1.001 | 1.000 | 1.001 | 0.999 |
 | Lua, 33 units | 1.000 | 1.000 | 1.000 | 1.005 | 0.998 | 1.000 |
 
-Mean of the 35 cells 0.996. Instructions fall by 1.3% on `sqlite3.c` and 1.1% on `raddbg_main.c`. The four LLVM options of
+Mean of the 35 cells 0.996. Instructions fall by 1.3% on `sqlite3.c` and 1.1% on `raddbg_main.c`. The two other drivers
+built from the engine agree (`fno-pie/other-drivers/`): `buster-wf-opt --wf-opt -O2` gives the same objects, status and
+messages on all 1,374 units and is faster in nine of nine cells, 0.979 to 0.998, on the units it accepts; `buster-wf` gives the
+same objects. The four LLVM options of
 [buster#5819](https://github.com/buster14a/buster/issues/5819) still gain on top of it: mean 0.997 over 21 cells
 (`fno-pie/four-flags-on-top.txt`).
 
