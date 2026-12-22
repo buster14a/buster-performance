@@ -1,0 +1,75 @@
+# Which merges grew FILE_SCOPE on RAD units, 20 to 22 December 2026
+
+Part of [buster#5297](https://github.com/buster14a/buster/issues/5297) and
+[buster#4961](https://github.com/buster14a/buster/issues/4961). Exact retired instructions by engine stage and function for
+every merge from `9bd9f8e` to `e1071f4` that touches the engine or its driver (66 of 91). **No cycles were measured here.**
+The later merges up to `c03ccb0` change flags or documentation only.
+
+## Result
+
+**No single merge is behind it.** `FILE_SCOPE` grew by 13.6 M instructions on `raddbg_main.c`, in about sixteen steps of
+correctness work. #5785's 3.5 M was the one large accident, and #5818 already took it back.
+
+| M instructions, `9bd9f8e` to `e1071f4` | `raddbg_main.c` | `radbin_main.c` | `lnk.c` |
+| --- | ---: | ---: | ---: |
+| `FILE_SCOPE`, traced driver | 59.54 to 73.13 | 14.48 to 21.04 | 15.46 to 21.45 |
+| whole compile, production driver | 484.72 to 495.57 | 120.19 to 131.91 (+9.8%) | 150.27 to 161.31 (+7.3%) |
+
+`FILE_SCOPE` by cause:
+
+| Merge | what | `raddbg` | `radbin` | `lnk` |
+| --- | --- | ---: | ---: | ---: |
+| #5658, #5739, #5770, #5779, #5815 | static initializers and address constants | +3.38 | +0.77 | +0.44 |
+| #5653 | enum constant types | +2.11 | +0.90 | +0.85 |
+| #5745 | `__SSE2__` and other predefines: 1,154 more functions compiled on `raddbg` | +1.94 | +2.01 | +1.87 |
+| #5777 | attributes that take effect or fail | +1.56 | +1.13 | +1.15 |
+| #5660 | function-pointer types with their parameters | +1.11 | +0.06 | 0 |
+| #5780 | static assertions, undeclared names | +0.70 | +0.42 | +0.42 |
+| #5659, #5743, #5769 | declarators, C99 inline, alignment | +1.20 | +0.60 | +0.58 |
+| #5785 and #5818 | function typedefs, and the gate on their search | +0.14 | +0.08 | +0.08 |
+| #5799 | trace-only census calls: the production driver's count is unchanged | +0.37 | +0.31 | +0.32 |
+| the other merges | under 0.3 M each on `raddbg` | +1.06 | +0.27 | +0.29 |
+
+- **#5745 is new input, not overhead.** RAD's SSE2 paths now compile through clang's intrinsic headers. It is also why the
+  9700X records' token count for `raddbg_main.c` rises from 2,883,547 to 2,935,264.
+- **#5799 costs the shipped compiler nothing,** but `--perf-stages` runs a trace build, so stage tables since then carry it.
+
+## What can be taken back
+
+1. **The enum body's second pass** (`wf_parse_enum_body_cold`, 0.55 to 2.56 M on `raddbg`). #5653 walks every enum's tokens
+   again to give each constant its final type. When all values fit `int`, each constant already has that type and the pass
+   changes nothing. `enum-second-pass.patch` skips it then. Production driver, whole compile: `raddbg` 495.57 to 494.18 M,
+   `radbin` 131.91 to 131.44 M, `lnk` 161.31 to 160.87 M. Objects are identical (`lnk.o` differs in one byte, the second in
+   `__TIME__`). At the 9700X's 0.26 cycles an instruction for this stage's growth, that is about 0.36 M cycles on `raddbg`,
+   0.2% (estimated). No gate or other corpus was run on it.
+2. **Attribute lists** (`wf_skip_attr_cold`): 3.23, 3.06 and 3.08 M instructions in the production driver, 2.3% of
+   `radbin`'s. #5777 added 0.8 to 0.9 M of it; about 1.9 M was there before. It tests every token of every list and matches
+   each name again on every declaration. Not prototyped.
+
+The rest is spread over checks that the merges need; no other function grew by over 1.2 M without replacing another.
+
+## Agreement with the 9700X
+
+At `9bd9f8e` the 9700X's stage counters read `FILE_SCOPE` 59.93 M and `STRUCT` 26.99 M instructions
+([record](../wavefront-5221-lex-intern-9700x-2026-12-20)); this tool reads 59.54 M and 27.07 M. The 9700X's cycles for
+the stage went from 12.51 M there to 15.70 M after #5818
+([record](../wavefront-4961-ceiling-2026-12-21)). The header sets, the flags and the clang differ between the two.
+
+## Method and limits
+
+- `tool/icount.cpp` is a Pin tool that adds each executed basic block's length to its (function, stage) cell; the stage is
+  the argument of `wf_perf_switch_cold`. Pin comes from Intel SDE 9.58.0 (`sde-external-9.58.0-2025-06-16-lin.tar.xz`,
+  SHA-256 `f849acec…` in `provenance.txt`).
+- One flag set for every commit, so that flag changes (#5800, #5821, #5823) don't show: `-O3 -march=znver5
+  -fno-strict-aliasing -static` and the guide's link flags. Clang 23.1.8, cloud container.
+- RAD Debugger at `5b0d5f6` (`tools/ci/fetch-raddebugger.sh`), compiled against the container's system headers.
+- `memcpy`, `memmove`, `bcmp` and `memcmp` trade places from build to build; those lines are not changes.
+- Counts say what ran, not what it cost. Cycle figures above are estimates from the records' ratio.
+- The paired 1% gate runs `sqlite3.c` and `shell.c` only, so none of this could show there.
+
+## Files
+
+- `out/ledger-UNIT.txt`: the merges that moved any stage by 0.02 M or more. `out/stages.tsv`: every commit, unit and stage.
+- `out/functions-UNIT.txt`: the stage's functions, first commit against last.
+- `tool/`: the Pin tool and the scripts (`build1.sh`, `run1.sh`, `all.sh`, `ledger.py`, `fn.py`; `runl.py` for the
+  production drivers). `enum-second-pass.patch`: the prototype, against buster `c03ccb0`.
