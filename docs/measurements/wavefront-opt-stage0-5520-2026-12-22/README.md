@@ -6,7 +6,7 @@ Nothing in buster was changed.
 
 ## Answer
 
-- **Selection and registers are nearly all of our run-time gap on speedtest1 and Lua.** Over clang -O2's cycles, ours takes 1.68 and LLVM's back end alone 1.14 (geomean of six programs).
+- **Selection and registers are about three quarters of our run-time gap on speedtest1 and Lua.** Over clang -O2's cycles, ours takes 1.68 and LLVM's back end alone 1.14 (geomean of six programs).
   Inlining takes LLVM to 1.04. Cleanup and folding after it add nothing on average there, but 26% on `radbin`.
 - **`radbin` runs 1.69 times slower as optimized code than as `-O0` code.** Half of its time is in two instructions that copy a struct with one 16-byte load right after two 8-byte
   stores ([buster#6086](https://github.com/buster14a/buster/issues/6086)).
@@ -366,7 +366,8 @@ Ours over Forge, without those two: 0.89. `memory4` and `memory_sum` say little:
 - **Sampling adds cycles:** a sampled run takes 2.5% more than a counted one. Section 4's cycles are scaled to the counted 227.6 M. Its instructions and mispredicts
   add up to the counted totals as they are.
 - **Section 4 samples each counter in runs of its own,** so a stage's rates mix runs.
-- **The scoreboard's loops** (section 8) ran at one placement. Section 5's are medians over three.
+- **The scoreboard's loops** (section 8) ran at one placement. Section 5's are medians over three. It matters for two hand-written loops: the search to byte 4,095 and the 64-entry table are
+  1.6 times slower at the first placement than at the other two, and section 8 has the first.
 - **Four holds of the first round hit their own limit** of 118 s. Their parts were repeated in smaller holds, as `r2.*`.
 
 ## Files
