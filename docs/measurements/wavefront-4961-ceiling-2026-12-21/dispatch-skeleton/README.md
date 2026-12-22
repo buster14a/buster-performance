@@ -1,5 +1,12 @@
 # A dispatch skeleton over the engine's body tokens: reading each token's class once saves nothing on Zen 5, and neither does a script of calls (#5725, #5735)
 
+> **Correction, 2026-12-22.** In this skeleton each token's work waits for the two tokens before it, which takes 30 cycles a
+> token even with every branch predicted. That hides part of what a mispredict costs, so the cycles below understate the
+> differences between the arms; the mispredict counts are unaffected. With independent work the threaded form is 2.1 cycles
+> under the cascade on `sqlite3.c`, and the script 6.3 over the threaded form instead of 2.7 to 3.8: both verdicts stand.
+> What this record did not measure is one jump for *several* tokens, which does lower the mispredicts. Both are in
+> [the body mispredict record](../../wavefront-4961-body-mispredicts-2026-12-22/README.md).
+
 Ryzen 7 9700X, CPU 2, pinned clang 23.1.4, one pass in a fresh process, the median of three processes a row. The stream is
 the engine's own kind column of every function body (`buster-wf --record`, buster `e3336c2`): 542,541 tokens of
 `sqlite3.c`, 1,444,835 of `raddbg_main.c`, 194,944 of Lua's 33 units. `skel.c` holds all arms.

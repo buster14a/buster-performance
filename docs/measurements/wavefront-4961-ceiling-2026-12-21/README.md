@@ -139,7 +139,9 @@ Now: 44.5 M cycles in the stages, 1.3 M more in a cold process, 3.9 M in the ker
 4. Header declarations: 9% of user time on average, 16% on musl. A prototype costs about 170 instructions and most are never
    used. Binding a name to its unparsed tokens, with a vector check of their form, could halve that (E, 1.5 to 2% on
    average); it needs every lookup of an unbound name to know the new state.
-5. Do not re-open without a new mechanism: threaded or fused dispatch, kind partition, a separate parse, statement memos,
+5. Do not re-open without a new mechanism: threaded dispatch, fused dispatch inside today's structure
+   ([measured since](../wavefront-4961-body-mispredicts-2026-12-22/README.md): it pays only in a lowerer written around it),
+   kind partition, a separate parse, statement memos,
    text cleaning, earlier resolution, trailing kernels.
 
 ## Why it stops there
