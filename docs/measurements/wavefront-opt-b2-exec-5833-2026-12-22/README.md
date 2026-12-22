@@ -45,7 +45,7 @@ Each in a copy of `c_wavefront_opt_b2.h` or `c_wavefront_opt_b2_soa.c`, first on
 
 ## Host time in `wf_gates`
 
-`main` at `890cd6b81` against the pull request, `--arch vector`, one run each. `gates.tsv` has the same figures.
+`main` at `890cd6b78` against the pull request, `--arch vector`, one run each. `gates.tsv` has the same figures.
 
 | Gate | `main` | #5833 |
 | --- | ---: | ---: |
