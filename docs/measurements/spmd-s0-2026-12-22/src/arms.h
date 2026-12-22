@@ -52,6 +52,7 @@ EACH_UNEVEN(UNEVEN)
 #undef UNEVEN
 
 FilterFn hand_filter;
+FilterFn filter_rs_16, filter_cs_16, filter_re_16, filter_ce_16, filter_fs_16, filter_rs_64, filter_cs_64, filter_re_64, filter_ce_64, filter_fs_64;
 ClassifyFn hand_classify;
 EscapeFn hand_escape;
 MatmulFn hand_matmul_f32;

@@ -4,8 +4,7 @@ Part of [buster#5520](https://github.com/buster14a/buster/issues/5520). A new pa
 ISPC code, into AVX-512. This record measures on the Ryzen 7 9700X what such a pass can reach and which defaults it should have, with
 hand-written stand-ins for its output. No compiler code exists yet.
 
-**This file was pushed before the first timing**, with the kernels, inputs, seeds, rules and predictions below. Results are in a later
-commit, under "Results".
+**Everything down to "Results" was pushed before the timings that count,** with the kernels, inputs, seeds, rules and predictions.
 
 ## How it is measured
 
@@ -68,6 +67,139 @@ prediction changed.
 - **Refill:** dropped. Only escape-time on random points reaches 1.25; a lookup's three steps are too short to pay for refilling.
 - **Ceilings:** the matrix at 480: the model 8 flops a cycle with one register and 20 to 25 with four, the hand's tile 55 to 60, ispc's
   tile 40 to 55. ispc's filter is at least 1.5 times slower than the model, since it uses the memory form of `vpcompressd`.
+
+## Results
+
+32 processes in four holds of the lock (`results/log.txt`), every one complete. `results/verdicts.txt` is what `rules.py` prints. Two
+repeats of one process differ by 0.5% in the median, and the four placements of one kernel by about 4% (`results/noise.txt`).
+
+| Question | `znver5`, which decides | `v4` |
+| --- | --- | --- |
+| Tail | `mc`, the masked copy | the same |
+| Width with a reduction | Four registers | the same |
+| Width with an inner loop | Four registers | the same |
+| Width without either | One register | the same |
+| Serial cutoff | None needed: k = 0, and the held-out kernels agree | An eighth of a gang, and the held-out kernels agree |
+| Gather and scatter | The instructions, everywhere | the same |
+| Refill | Dropped | the same |
+
+All numbers below are `znver5` on aligned buffers. `v4` differs little but where it is named.
+
+### Last turns
+
+| Form | Cycles, mean over lengths 1 to 256 | Against the best at each length | Cycles, shuffled lengths |
+| --- | ---: | ---: | ---: |
+| `mc`, a masked copy | 14.9 | 0.999 | 41.4 |
+| `fm`, always masked | 17.9 | 0.83 | 43.1 |
+| `sr`, a serial rest | 26.9 | 0.55 | 79.9 |
+
+### Width
+
+Four registers against one, both with a masked copy: how many times as fast.
+
+| Kernel | At 4,096 elements | Mean over 1 to 256 | Shuffled lengths |
+| --- | ---: | ---: | ---: |
+| `dot`, fused | 3.24 | 1.10 | 1.19 |
+| byte sums | 2.64 | 1.08 | 1.29 |
+| a matrix row (64 rows, from L2) | 1.19 | 1.06 | 1.13 |
+| escape-time | 2.42 | 1.90 | 2.08 |
+| `axpy` | 1.19 | 0.92 | 1.15 |
+| byte blend | 1.05 | 0.81 | 1.21 |
+
+- **The form of the last turns with four registers.** The rule's script picks `sk`, which stops after the last register with an element,
+  because it has the lowest mean over fixed lengths (1.18 for `dot`, 1.17 for sums). But it is 0.80 and 0.82 on shuffled lengths, since
+  its three branches are mispredicted. The tail question's rule lets shuffled lengths overrule in that case, and by it the form is
+  `mc`. The rule for the width holds with `mc` too, as the table shows. So the design takes `mc`.
+- **With buffers 4 bytes off,** every vector crosses a cache line. `dot` drops to 1.65 at 4,096 and the matrix row to 0.96 in the mean,
+  so the class with an inner loop would fail there.
+- **Two registers were timed without a rule.** On loops without a reduction or an inner loop they look better than one: 1.25, 1.03 and
+  1.33 at 4,096 for `axpy`, the blend and `clamp`; 0.98, 0.95 and 1.05 in the mean; 1.06, 1.11 and 1.14 shuffled. This matters because
+  clang unrolls: with one register `axpy` takes 1.20 times clang's cycles at 4,096 and `clamp` 1.43 times. With two it is 0.96 and 1.08.
+
+### Serial cutoff
+
+The vector forms are never under 0.98 of the serial loop on the seven kernels of the rule, at any length from 1. With `mc` in place of
+`sk`, `dot` is 0.979 at 2 elements. Two more things are worth knowing. Byte sums, which the rule didn't include, are 0.80 to 0.92 with
+four registers at 1 to 4 elements, or 1 to 2 cycles. And on `v4` the table lookup is 0.79 to 0.95 at 1 to 4 bytes, from loading its
+table, which is all that `v4`'s eighth of a gang is for.
+
+### Gather and scatter
+
+Cycles for 16 lanes, with the draw of indices.
+
+| | 4 KB | 256 KB | 16 MB |
+| --- | ---: | ---: | ---: |
+| gather, every lane: instruction / moves | 20.5 / 20.2 | 20.9 / 21.0 | 32.6 / 32.7 |
+| gather, a quarter: instruction / best moves | 23.9 / 29.7 | 23.3 / 28.3 | 26.3 / 35.0 |
+| scatter, every lane: instruction / moves | 18.9 / 22.7 | 23.2 / 26.7 | 35.3 / 35.5 |
+| scatter, a quarter: instruction / best moves | 21.1 / 24.3 | 21.1 / 24.3 | 21.2 / 24.4 |
+
+Taking the lanes of a quarter one by one is worse than these "best moves", at 50 to 62 cycles: its loop is mispredicted once a vector.
+
+### Refill
+
+| Input | Lanes busy, of 16 | Refill against the fastest other form |
+| --- | ---: | ---: |
+| escape-time, random points | 28% | 1.88 |
+| lookups, 4 keys a bucket | 44% | 1.54 |
+| lookups, 1 key a bucket | 48% | 1.21 |
+| gcd, random pairs | 76% | 0.92 |
+| escape-time, three views | 89 to 100% | 0.95 to 1.00 |
+| gcd, equal pairs | 100% | 0.92 |
+| lookups, equal chains | 100% | 0.69 |
+
+One policy did best on seed A: 64 lanes, waiting for half of them, results stored by scatters. It reaches 1.25 on one kernel of the
+two it needs.
+
+### Ceilings
+
+Cycles, and how many times as fast as clang's better plain form.
+
+| | clang `-O3` | K-Gang's model | By hand | ispc 1.32, its best |
+| --- | ---: | ---: | ---: | ---: |
+| matrix product, 96 | 140,200 (12.6 flops a cycle) | 66,400, 2.1x (26.6) | 29,500, 4.8x (60.0) | 32,800, 4.3x (54.0) |
+| matrix product, 480 | 14.7 M (15.1) | 14.8 M, 1.0x (14.9) | 3.65 M, 4.0x (60.5) | 4.00 M, 3.7x (55.3) |
+| table lookup, 16 KB | 14,900 | 630, 23.7x | 574, 26.0x | 628, 23.7x |
+| the same on `v4` | 17,700 | 1,449, 12.2x | 1,239, 14.3x | 15,160, 1.2x |
+| escape-time, an image | 16.2 M | 0.544 M, 29.7x | 0.526 M, 30.8x | 1.03 M, 15.7x |
+| filter, 256 KB, half kept | 60,500 | 17,600, 3.4x | 15,500, 3.9x | 16,500, 3.7x |
+
+- **The matrix product written for one element** gains little over clang's i-k-j loop. ispc's and the hand's best forms are tiled in
+  the source, and SPMD C will need that too.
+- **Escape-time:** ispc compares a counter in every lane and packs its masks into one register on every turn. The model keeps the
+  counter as one value, since every lane still in the loop has the same one, and is 1.9 times as fast.
+- **The filter at 256 KB** varies by up to a factor of 2.1 between processes, with where its pages lie in L2, so it doesn't rank the last
+  three.
+
+### After the runs: how a filter should store what it keeps
+
+ispc's filter was not slower than the model's, as I had predicted, so `src/extra.c` times the store alone, in one more hold
+(`hold-extra.sh`, `results/extra.tsv`). Cycles for 16 elements, 4,096 of them, half kept:
+
+| | One register | Four registers |
+| --- | ---: | ---: |
+| `vpcompressd` in a register, then a masked store: the model's | 3.78 | 3.17 |
+| `vpcompressd` to memory | 4.23 | 3.79 |
+| ispc's `packed_store_active`, 16 and 64 lanes | 4.20 | 3.55 |
+| by hand, two vectors a turn | 2.58 | |
+
+So the model's form stays. ispc's lead when 2% is kept (2.18 against 3.74) is a branch over empty stores, which the predictor learned
+because the input repeats.
+
+### The predictions
+
+- **Right:** the masked copy; four registers for reductions and for escape-time, one without either; the instruction for gathers;
+  refill dropped; the matrix by hand and by ispc's tile.
+- **Wrong:** an always-masked loop is 20% slower, not within 10%. The matrix row gains 1.19, not 3 to 4, because its 1 MB comes from L2.
+  No cutoff is needed, where I expected half a gang. A scatter by moves is slower than the instruction, not faster. Lookups of three
+  steps do gain from refill, 1.54. The annotated product at 480 reaches 14.9 flops a cycle, not 20 to 25. And ispc's filter keeps up.
+
+## Files
+
+- `results/lengths-ARCH-OFFSET.tsv`: cycles at every length for every arm. `results/rest-ARCH-OFFSET.tsv`: all other rows, with the lowest
+  and highest process, instructions and mispredicts. `tables.py` makes both.
+- `results/processes.tar.xz` holds the 32 processes' own output. It is off `main`: `ARCHIVED.tsv` has the commands to get it back.
+- `results/binaries.sha256`: the binaries that ran. The main runs are commit `c1f84f8e2c`'s sources, the follow-up this commit's.
 
 ## Reproduce
 

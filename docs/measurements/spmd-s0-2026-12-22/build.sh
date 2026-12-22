@@ -23,7 +23,7 @@ for arch in v4 znver5; do
     esac
     dir=$OUT/$arch
     mkdir -p "$dir"
-    for f in serial model moves; do
+    for f in serial model moves extra; do
         "$CLANG" $ONE -march=$march -c $f.c -o "$dir/$f.o"
     done
     for f in plain hand; do
@@ -34,7 +34,7 @@ for arch in v4 znver5; do
     for width in 16 32 64; do
         "$ISPC" --target=$target-x$width $cpu -O3 --pic --woff -DWIDTH=$width kernels.ispc -o "$dir/ispc-$width.o"
     done
-    kernels="$dir/serial.o $dir/plain.o $dir/model.o $dir/moves.o $dir/hand.o $dir/matmul.o $dir/ispc-16.o $dir/ispc-32.o $dir/ispc-64.o"
+    kernels="$dir/serial.o $dir/plain.o $dir/model.o $dir/moves.o $dir/extra.o $dir/hand.o $dir/matmul.o $dir/ispc-16.o $dir/ispc-32.o $dir/ispc-64.o"
     for o in $kernels; do
         # Sections aligned to more than 16 would swallow the pad.
         "$OBJCOPY" --set-section-alignment .text=16 "$o"

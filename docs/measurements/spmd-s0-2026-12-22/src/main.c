@@ -1249,6 +1249,86 @@ static void time_ceilings(void)
     }
 }
 
+// Added after the runs of S0. See extra.c.
+static const Ceiling extras[] = {
+    CEIL('f', filter_rs_16),
+    CEIL('f', filter_cs_16),
+    CEIL('f', filter_re_16),
+    CEIL('f', filter_ce_16),
+    CEIL('f', filter_fs_16),
+    CEIL('f', filter_rs_64),
+    CEIL('f', filter_cs_64),
+    CEIL('f', filter_re_64),
+    CEIL('f', filter_ce_64),
+    CEIL('f', filter_fs_64),
+    CEIL('f', hand_filter),
+    CEIL('F', ispc_filter_packed_16),
+    CEIL('F', ispc_filter_packed_64),
+};
+enum
+{
+    EXTRAS = sizeof(extras) / sizeof(extras[0]),
+};
+
+static size_t run_extra(const Ceiling* c, uint32_t rate, size_t n)
+{
+    return c->kind == 'f' ? ((FilterFn*)c->fn)(g.out, g.in, n, filter_limit(rate)) : (size_t)((IspcFilterFn*)c->fn)(g.out, g.in, (int32_t)n, filter_limit(rate));
+}
+
+static void check_extras(void)
+{
+    uint32_t* const want = calloc(N_FILTER, 4);
+    for (uint32_t k = 0; k < EXTRAS; k += 1)
+    {
+        for (uint32_t z = 0; z < 3; z += 1)
+        {
+            for (size_t n = z == 0 ? N_FILTER : 0; n <= N_FILTER; n += n < 300 ? 1 : N_FILTER)
+            {
+                const size_t w = serial_filter(want, g.in, n, filter_limit(keep_rates[z]));
+                const size_t r = run_extra(&extras[k], keep_rates[z], n);
+                failures += w != r;
+                same(extras[k].name, n, want, g.out, w * 4);
+            }
+        }
+    }
+    free(want);
+}
+
+static void time_extras(void)
+{
+    static Sample s[EXTRAS];
+    static const size_t lengths[2] = { 4096, N_FILTER };
+    for (uint32_t l = 0; l < 2; l += 1)
+    {
+        for (uint32_t z = 0; z < 3; z += 1)
+        {
+            for (uint32_t round = 0; round < ROUNDS; round += 1)
+            {
+                uint32_t order[EXTRAS];
+                shuffle(order, EXTRAS);
+                for (uint32_t o = 0; o < EXTRAS; o += 1)
+                {
+                    const Ceiling* const c = &extras[order[o]];
+                    const uint32_t repeat = l == 0 ? 32 : 4;
+                    sink_u = (uint32_t)run_extra(c, keep_rates[z], lengths[l]);
+                    const Count from = count_now();
+                    for (uint32_t r = 0; r < repeat; r += 1)
+                    {
+                        sink_u = (uint32_t)run_extra(c, keep_rates[z], lengths[l]);
+                    }
+                    put(&s[order[o]], round, from, count_now(), (double)repeat * (double)lengths[l] / 16.0);
+                }
+            }
+            for (uint32_t k = 0; k < EXTRAS; k += 1)
+            {
+                char input[16];
+                snprintf(input, sizeof(input), "%u%%", keep_rates[z]);
+                row("extra", "filter", input, extras[k].name, lengths[l], &s[k]);
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     const char* const mode = argc > 1 ? argv[1] : "check";
@@ -1287,6 +1367,10 @@ int main(int argc, char** argv)
         {
             time_ceilings();
         }
+        if (strcmp(what, "extra") == 0)
+        {
+            time_extras();
+        }
     }
     else
     {
@@ -1294,6 +1378,7 @@ int main(int argc, char** argv)
         check_uneven();
         check_moves();
         check_ceilings();
+        check_extras();
         printf(planted ? "%u planted differences seen, %u not\n" : "checked, %u differences\n", planted ? planted_seen : failures, failures);
         status = failures != 0;
     }
