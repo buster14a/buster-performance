@@ -368,7 +368,8 @@ Ours over Forge, without those two: 0.89. `memory4` and `memory_sum` say little:
 - **Section 4 samples each counter in runs of its own,** so a stage's rates mix runs.
 - **The scoreboard's loops** (section 8) ran at one placement. Section 5's are medians over three. It matters for two hand-written loops: the search to byte 4,095 and the 64-entry table are
   1.6 times slower at the first placement than at the other two, and section 8 has the first.
-- **Four holds of the first round hit their own limit** of 118 s. Their parts were repeated in smaller holds, as `r2.*`.
+- **Five holds of the first round hit their own limit** of 118 s. Their parts were repeated in smaller holds, as `r2.*`. The hold with the kernel's samples hit it too, so those are from
+  about 98 of 120 runs.
 
 ## Files
 
