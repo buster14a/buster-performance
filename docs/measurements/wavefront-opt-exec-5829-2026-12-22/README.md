@@ -33,8 +33,9 @@ with the arms rotated. Each number is the median over three link orders of the m
 Instructions and mispredicts are in `results/runtime-summary.txt`. On Lua, `opt` runs 1.175 times `-O0`'s instructions and
 `fold` 0.958. Mispredicts are about the same in all three: 8.6 M on speedtest1 and 3.0 to 3.4 M on Lua.
 
-- `-O0` is `buster-wf-cc` and `opt` is `buster-wf-opt -O2 --opt-strict`, both at #5978's head. Every function of both programs
-  is optimized. `sqlite3.o` and Lua's 33 objects from that head are byte-identical to the ones measured.
+- `-O0` is `buster-wf-cc` and `opt` is `buster-wf-opt -O2 --opt-strict`, both at `742917cca`, #5978's first head. Every
+  function of both programs is optimized. `sqlite3.o` and Lua's 33 objects from that commit are byte-identical to the ones
+  measured. Later commits of the PR drop duplicate strings from `.rodata`; `sqlite3.o`'s `.text` keeps its size.
 - `fold` is a development build, not merged. It folds integer constants and turns a multiplication by a power of two into a
   shift, which an address can hold.
 - The link orders are the objects as listed, reversed, and with 1,040 bytes in front (speedtest1) or shuffled (Lua). The
