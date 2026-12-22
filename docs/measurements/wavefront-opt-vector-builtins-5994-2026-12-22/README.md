@@ -15,6 +15,27 @@ kept `-O0`'s code, and what does compiling cost? It follows the
   are 5.6% of its code and take 134 instructions for each byte of it, where the unit takes 366
   (`results/newly-optimized-in-radbin.txt`). What has no such builtin costs the same: `sqlite3.c -O2` 1.0005 and 1.0019.
 
+## The combined head
+
+`main` moved to `2fa933369` with buster#6067, #6049, #6070 and #6073, and a review found that `__builtin_nondeterministic_value`
+evaluated its argument. Head `2a15b132` has both. Measured the same way (`results/combined/`):
+
+| M user cycles | main | head | ratio | second hold | instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `radbin --rdi raddbg` | 5,551.0 | 5,330.7 | 0.9603 | 0.9642 | 1.0042 |
+| compiling `sqlite3.c -O0` | 47.91 | 47.83 | 0.9984 | 0.9964 | 1.0001 |
+| compiling `sqlite3.c -O2` | 227.74 | 227.60 | 0.9994 | 0.9985 | 1.0000 |
+| compiling `radbin_main.c -O0` | 46.80 | 46.90 | 1.0021 | 1.0012 | 1.0003 |
+| compiling `radbin_main.c -O2` | 149.69 | 151.94 | **1.0150** | **1.0132** | 1.0133 |
+
+- **`radbin_main.c -O2` is above the gate of 1%.** Its 4.8 M more instructions are in every stage, in no one place: the largest
+  share of a function is 14% of them (`results/combined/where-the-instructions-go.txt`). In `MemCompareI_avx2`, the largest of the
+  21 functions, 673 of 1,750 instructions copy 32-byte vectors to where a call takes them.
+- **`buster-wf-cc` and `buster-wf` are main's byte for byte** (`results/combined/buster-wf-cc.txt`), so `0C` is the same.
+- The loops give the ratios below, 1.00, 2.97, 1.50 and 3.59.
+
+The rest of this page is from before that merge.
+
 ## One 64-byte load of what four stores wrote
 
 In a cloud container with an Intel processor the first version ran the loops on 64 bytes 7 times as fast as main. On the 9700X
