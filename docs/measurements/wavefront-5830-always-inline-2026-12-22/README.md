@@ -3,8 +3,8 @@
 Ryzen 7 9700X (`benchpress`) under `exclusive.sh`, CPU 2. Head is buster#6085. Drivers were built in a cloud container with
 clang 23.1.8 and the Zen 5 version's flags (`scripts/pb.sh`), then stripped.
 
-**Result:** radbin runs about 3% faster with the same output, every RAD program's text shrinks, and no corpus compiles more
-than 1% slower at any placement. The two that call these functions most pay 0.6% (radbin) and 0.7% (`lnk.c`).
+**Result:** radbin runs about 3% faster with the same output and every RAD program's text shrinks, but **the final head misses the 1%
+compile gate**: `lnk.c` 1.0116 (slowest placement 1.0185), radbin 1.0095 (1.0156). The same protocol had passed one merge earlier.
 
 ## Run time
 
@@ -49,6 +49,24 @@ counted with an `int3` at each function's entry, `scripts/trap.c`):
 
 ## Compile time
 
+**Final head, which fails** (`compile-final-2.txt`): `46505fe43` against main `df17369f6`, with buster#6069 merged in and the same
+protocol as the table below it.
+
+| | mean | slowest placement | main's second pair / its first |
+| --- | ---: | ---: | ---: |
+| `sqlite3.c` | 1.0035 | 1.0064 | 1.0007 |
+| `shell.c` | 1.0006 | 1.0037 | 1.0028 |
+| Lua, 33 units | 1.0008 | 1.0062 | 1.0022 |
+| musl, 1,336 units | 0.9996 | 1.0038 | 1.0000 |
+| radbin | 1.0095 | 1.0156 | 0.9996 |
+| lnk | 1.0116 | 1.0185 | 1.0006 |
+| raddbg | 1.0052 | 1.0102 | 0.9995 |
+
+The extra user instructions are the same in both runs (+0.8% radbin, +0.9% lnk), so placement probably decides the difference; that is
+not proven. Read the cost as 0.6% to 1.2% on files full of intrinsics.
+
+**The run one merge earlier, which passed:**
+
 `wf_bench --pair`, eight placements, runs after itself, ratio to main. The gate is 1%.
 
 | | mean | slowest placement | main's second pair / its first |
@@ -72,7 +90,7 @@ This is `compile-final.txt`: head `e99f5e019` against main `bb2734571`, arms mai
 | 48 tokens, less copying | main, head, main | 1.0187 | 1.0222 |
 | one statement, 32 tokens | main, head, main (`compile-main-head-main.txt`) | 1.0117 | 1.0130 |
 
-The third is the version that passed. Main's own binary as the third arm of that run read 1.0028 and 1.0036: the first arm is
+The third is the version of both final runs. Main's own binary as the third arm of that run read 1.0028 and 1.0036: the first arm is
 favoured by about 0.3%, which is why the final design has main on both sides. The rest of the difference, 0.3%, is unexplained; the
 trees differ too (that pair had buster#6069 and not buster#6072).
 
