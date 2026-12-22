@@ -122,3 +122,26 @@ name, 75 a list and 75 a call (`tool/inscount.cpp`).
 - `idc` and `memo` keep state by identifier in a static that nothing resets: a warm engine that reuses identifier numbers
   could read a stale answer. A real version needs a reset with the unit.
 - The gates were not run on any arm.
+
+## The attribute mask on the 9700X (buster#5886): fewer instructions, no faster
+
+`ebea2cba7` against `c5c31d55c`, the same method as the enum change above. Ratio of head to base and the 95% bootstrap
+interval of the median round ratio, in percent:
+
+| | 0 | 48 | 1040 | mean |
+| --- | ---: | ---: | ---: | ---: |
+| `raddbg_main.c` | 1.002 [-0.23, +0.63] | 1.001 [+0.06, +0.31] | 1.001 [-0.10, +0.15] | 1.001 |
+| `radbin_main.c` | 1.007 [+0.35, +0.96] | 1.000 [-0.14, +0.16] | 1.002 [+0.04, +0.30] | 1.003 |
+| `lnk.c` | 1.001 [+0.18, +0.65] | 1.003 [-0.07, +0.36] | 1.002 [-0.01, +0.29] | 1.002 |
+| `sqlite3.c` | 1.002 [+0.21, +0.36] | 0.999 [-0.16, +0.01] | 1.005 [+0.42, +0.74] | 1.002 |
+| `shell.c` | 1.003 [+0.19, +0.34] | 0.996 [-0.48, -0.33] | 1.000 [-0.12, +0.07] | 1.000 |
+
+- **None of the nine RAD cells is faster,** although each unit runs 0.57 M fewer instructions. The estimate above (0.3% off
+  `radbin`) was wrong in sign: it priced this function at the stage's average, 0.26 cycles an instruction.
+- `perf stat`, medians of 11 at placement 0: `radbin` 45.97 to 46.33 M user cycles (+0.8%) on 129.68 to 129.11 M
+  instructions; `raddbg` 155.89 to 155.64 M on 475.16 to 474.57 M. Mispredicts rise by 0.2 to 0.3%.
+- Base's own copies differ by 0.13% to 1.01%, so no cell proves a slowdown alone; the nine together speak against a gain.
+- The cause was not measured. The loop it replaces ran at an IPC over 5, so its instructions were nearly free; the mask form
+  puts two 512-bit masked loads, two compares and a mask-to-register move before the first name of every list, and most
+  lists hold 2 to 14 tokens. The 1 KB smaller function also moves the code behind it.
+- `attribute-ab-9700x/` has the scripts, the summary and the raw samples.
