@@ -106,6 +106,16 @@ add them where they turn a place in a piece into one in the atom, and each FDE's
 pass's byte for byte but for the build ID, which hashes the chunks and so depends on where they are cut; and exceptions
 are caught through pooled frames in a PIE, a shared library and a static executable (403 CIEs dropped there).
 
+Timed in whole links (`scripts/proto-hold.sh`, 31 rounds on one lane and 41 on default lanes, every row the prototype's own
+executable; medians, ms), with its plan still serial on lane 0:
+
+| Input | Lanes | default | prototype | current pass | write stage: default | prototype | current pass and its write |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| synth_o | 1 | 63.85 | 64.15 | 87.67 | 11.14 | 11.29 | 25.38 + 9.53 |
+| synth_o | default | 25.06 | 24.93 | 62.02 | 4.74 | 4.88 | 36.29 + 5.12 |
+| buster_self | 1 | 60.84 | 61.07 | 83.49 | 38.96 | 39.06 | 25.17 + 35.97 |
+| buster_self | default | 29.15 | 29.13 | 67.02 | 18.36 | 18.46 | 38.50 + 17.54 |
+
 The patch also gives `foreign_unwind_dedup_link.c` a field its copy of the link forgets: on main, `--dedup-unwind`
 loses the output's `.note.gnu.property`.
 
@@ -120,6 +130,7 @@ last output was compared with a fresh link's.
 - `results/INPUT/`: `1t.tsv` and `mt.tsv` (median, minimum, maximum and runs of every phase), `check.txt` (outputs' sizes
   and hashes on 1 and 8 lanes, their runs, the census), `before.txt` and `after.txt` (load, busiest processes, huge page
   counters). The raw rounds are archived (`ARCHIVED.tsv`).
+- `results/proto-INPUT/`: the prototype's timing, as above.
 - `results/sections.txt`: `.rodata` and `.eh_frame` sizes of the C and C++ programs from each linker, in the container.
 - `scripts/hold.sh` (one hold), `steps.c` (the interleaved timer), `edit-hold.sh` and `edits.c` (the daemon),
   `queue.sh`, `table.sh` (these tables), `estimate.sh`.
