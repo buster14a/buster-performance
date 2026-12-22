@@ -1,5 +1,6 @@
 # genf.py SEED N: function types: which of near ones _Generic selects, for each way to declare and name a function.
-import random,sys
+import random,sys,os
+DEEP=int(os.environ.get('DEEP','0')) # that many pointers more in a parameter or result
 seed,n=int(sys.argv[1]),int(sys.argv[2]); R=random.Random(seed)
 B=['int','char','signed char','unsigned char','short','long','long long','unsigned long long','double','float','_Bool','struct S','void','long double']
 def Q(t): return (['','const '][t[0]]+['','volatile '][t[1]]+['','restrict '][t[2]])
@@ -10,7 +11,7 @@ def rq(p):
 def rt(d,fn=1):
     r=R.random()
     if fn and d and r<.12: return ('p',rf(d-1,1),rq(0))
-    k=R.choice([0,1,1,1,2,2,3]); b=R.choice(B)
+    k=R.choice([0,1,1,1,2,2,3]); k+=R.randint(0,DEEP) if DEEP else 0; b=R.choice(B)
     if b=='void' and k==0: k=1
     t=('b',b,rq(0))
     for i in range(k):

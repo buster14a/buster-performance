@@ -1,5 +1,6 @@
 # gen.py SEED N: a C file that prints, for each context and type, which of a set of near types _Generic selects.
-import random,sys
+import random,sys,os
+DEEP=int(os.environ.get('DEEP','0')) # that many pointers more
 seed,n=int(sys.argv[1]),int(sys.argv[2]); R=random.Random(seed)
 RESTRICT=len(sys.argv)>3
 BASES=['int','char','signed char','unsigned char','short','long','long long','unsigned long','double','struct S','void','_Bool','float']
@@ -12,7 +13,7 @@ def spell(b,qs,name=''):
 def rq(): 
     r=R.random(); return (0,0) if r<.45 else (1,0) if r<.7 else (0,1) if r<.92 else (1,1)
 def rtype(maxd=3):
-    d=R.choice([1,1,1,2,2,3][:6 if maxd>=3 else 5]); b=R.choice(BASES)
+    d=R.choice([1,1,1,2,2,3][:6 if maxd>=3 else 5]); d+=R.randint(0,DEEP) if DEEP else 0; b=R.choice(BASES)
     if b=='void' and d==0: d=1
     return b,[rq()+((1 if k and R.random()<.4 else 0),) for k in range(d+1)]
 def near(b,qs):
