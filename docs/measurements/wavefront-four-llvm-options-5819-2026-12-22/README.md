@@ -1,7 +1,7 @@
 # Four LLVM options for the wavefront drivers (buster#5819), 2026-12-22
 
 `-mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement
--mllvm -inline-threshold=100`, added to every optimized driver's build line in
+-mllvm -inline-threshold=100`, added to the build lines of `buster-wf-cc` and `buster-wf` in
 [buster#5823](https://github.com/buster14a/buster/pull/5823). Base: buster main `d2c1c4e` (with `-fno-pie`, #5821). Head:
 `b7422af`. Ryzen 7 9700X, pinned clang 23.1.4, each tree built with its own guide's lines, cold processes, `wf_bench --pair
 --copies 4`, one lock hold a run. Ratios are head to base; below 1 is faster.
@@ -31,6 +31,10 @@ two built the same `buster-wf-cc` (SHA-256 `f5c688ed1c73…`).
 All six musl cells are above 1 (1.003 to 1.010), though most lie within the copies' spread. The counters agree
 (`opt-counters.txt`, shipping placement): on musl 0.65% more user instructions and 0.42% more user cycles, with 3.8% fewer
 mispredicts.
+
+**Outcome:** David decided to leave `buster-wf-opt` on its old flags. The PR's final head, `56b7f93`, builds the timed
+`buster-wf-cc` and main's own `buster-wf-opt`, and main at `bff2643` still builds the timed base, so the tables stand for both
+(`final-binaries.txt`: `main2` is `bff2643`, `head2` is `56b7f93`; `buster-wf` is built with `-g`, and its hash also covers the tree's path).
 
 ## Objects
 
