@@ -4,7 +4,7 @@ P = tree + '/src/buster/compiler/executable_impl.c'
 D = tree + '/src/buster/compiler/foreign_driver.c'
 M = [
  ('whole-ignored', P, [("const bool whole = pool->whole[atom] != 0;", "const bool whole = false;")]),
- ('names-ignored', P, [("            if (!section)\n            {\n                executable_frame_keep", "            if (!section && lanes == 0)\n            {\n                executable_frame_keep")]),
+ ('names-ignored', P, [("                if (!section)\n                {\n                    executable_frame_keep", "                if (!section && words == 0)\n                {\n                    executable_frame_keep")]),
  ('references-ignored', P, [("        if (sections)\n        {\n            executable_frame_references", "        if (sections && lanes == 0)\n        {\n            executable_frame_references")]),
  ('fixups-ignored', P, [("for (uint32_t f = 0; equal && f < a->fixup_count; f += 1)", "for (uint32_t f = 0; equal && f < a->fixup_count * 0; f += 1)"), ("for (uint32_t f = 0; f < cie->fixup_count; f += 1)", "for (uint32_t f = 0; f < cie->fixup_count * 0; f += 1)")]),
  ('pointer-cut', P, [("start -= run != 0 ? BUSTER_EXECUTABLE_CIE_POINTER_BYTES : 0;", "start -= 0;")]),
@@ -16,6 +16,8 @@ M = [
  ('header-address', P, [("run->marks, table + 2 * index, header->address, run->address)", "run->marks, table + 2 * index, header->address, link->atoms.address[frames->atoms[f]])")]),
  ('chunk-fixups', P, [("last = executable_fixup_at(link->fixups.offset, first, last, from + end - piece->offset);", "last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset);")]),
  ('map-sizes', D, [("capture->atom_kept_sizes != 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom]", "capture->atom_kept_sizes == 0 ? capture->atom_kept_sizes[atom] : link->atoms.size[atom]")]),
+ ('section-bits', P, [("_mm512_srli_epi32(targets, 5), sections, sizeof(uint32_t)", "_mm512_srli_epi32(targets, 6), sections, sizeof(uint32_t)")]),
+ ('wrapped-address', P, [("(int64_t)(patch.base + (uint32_t)(address + offset))", "(int64_t)(patch.base + address + offset)")]),
  ('owner-place', P, [("pool->places[cies[c].id] = (uint32_t)(address + (cies[c].offset - cursor));", "pool->places[cies[c].id] = (uint32_t)(address + cies[c].offset);")]),
 ]
 for i, (name, path, edits) in enumerate(M):
