@@ -23,7 +23,7 @@ So on these functions the checker has no hole that running them shows, and all 7
 a third borrowed register that is not saved, or a restore behind a switch. Most of the 677 have only a restore behind `RET`, which
 does nothing (221 of 225 in an earlier sample of 10,000).
 
-`fuzz.log` has the four runs: `b2x_fuzz 1 10` to `b2x_fuzz 4 10`, at the last commit of buster#5833's pull request. The build
+`fuzz.log` has the four runs: `b2x_fuzz 1 10` to `b2x_fuzz 4 10`, at the pull request's first head (`a0c2225f6`). The build
 line is in the file.
 
 ## buster#5946's programs
@@ -32,7 +32,8 @@ line is in the file.
 
 ## Faults put into the producer
 
-Each in a copy of `c_wavefront_opt_b2.h` or `c_wavefront_opt_b2_soa.c`, first on the include path. `--exec` failed for all six:
+Each in a copy of `c_wavefront_opt_b2.h` or `c_wavefront_opt_b2_soa.c`, first on the include path. `--exec` failed for all
+seven, the last one only since `355d99eb8`:
 
 | Fault | First function that differs |
 | --- | --- |
@@ -42,10 +43,15 @@ Each in a copy of `c_wavefront_opt_b2.h` or `c_wavefront_opt_b2_soa.c`, first on
 | `andn`'s operands swapped | `andn_i32_right` |
 | Callee-saved registers left out of `callee_saved_mask` | `call_ints` |
 | A folded `sext` load selected as `ZEXT_RM` | `sext_i8_i16_rm_base` |
+| Both registers that K-RA borrows saved in one slot (`wf_b2_soa_emit_save_scratch`) | `crowded_i16` |
+
+The last one shows what the review of `a0c2225f6` found. There, a random function could go wrong in any way as long as B2's
+checker rejected it, for buster#5946. With this fault 138 functions differ, and `--exec` passed. `355d99eb8` lists
+buster#5946's 12 functions one by one with the fault that each shows, and fails on 70 functions with it.
 
 ## Host time in `wf_gates`
 
-`main` at `890cd6b78` against the pull request, `--arch vector`, one run each. `gates.tsv` has the same figures.
+`main` at `890cd6b78` against the pull request's first head, `--arch vector`, one run each. `gates.tsv` has the same figures.
 
 | Gate | `main` | #5833 |
 | --- | ---: | ---: |
