@@ -2,8 +2,44 @@
 
 What the checks cost, on the 9700X. The change was timed twice: first at `a81e557d6`, then, after the review of
 buster#6031 asked for all eight pads and a retest, at `87a983449`, whose pair scan and missing-operand check cost less.
-**The second run is the one that counts.** All arms are `buster-wf-cc` built in a cloud container with clang 23.1.8 (not
+**The second run is the one that buster#6031 merged with.** A third run timed the tree that main now has. All arms are `buster-wf-cc` built in a cloud container with clang 23.1.8 (not
 the pinned 23.1.4), the same flags (`build-pads.sh`), and shipped.
+
+# Third run: the tree with buster#6026 too
+
+Base is `4c4e16d6f`, main just before buster#6031, which has buster#6026. Head is `ce0ce561` (buster#6034): main with both
+and without the end check's `{` exemption. `bins-3.sha256` has the binaries.
+
+Instructions (`stat-3.txt`): 1.0052 on `sqlite3.c`, 1.0040 on `shell.c`, 1.0055 on Lua, 1.0065 on musl, 1.0010 on hello.
+
+Wall time (`wall-3.txt`, `raw-3/`), as in the second run:
+
+| pad | `sqlite3.c` | `shell.c` | Lua | musl |
+| --- | ---: | ---: | ---: | ---: |
+| 0 (shipping) | **1.0103** | 1.0063 | 1.0077 | 1.0072 |
+| 528 | 1.0004 | 0.9999 | 1.0004 | 1.0025 |
+| 1056 | 0.9998 | 1.0000 | **1.0107** | 1.0040 |
+| 1584 | 1.0012 | 1.0028 | 1.0035 | 1.0021 |
+| 2112 | 0.9990 | 1.0031 | 0.9995 | 1.0023 |
+| 2640 | 1.0028 | 1.0010 | 1.0075 | 1.0029 |
+| 3168 | 1.0045 | 1.0027 | 1.0041 | 1.0059 |
+| 3696 | 0.9966 | 1.0005 | 1.0012 | 1.0034 |
+| mean | 1.0018 | 1.0020 | 1.0043 | 1.0038 |
+
+- **Musl at pad 1056**, over 1% in the second run, is at 1.0040 here.
+- **Lua at pad 1056** read 1.0070 and 1.0048 in two holds of 61 rounds and 8 copies (`wall-3-retest.txt`).
+- **`sqlite3.c` at pad 0, the shipping layout, repeats:** 1.0108 and 1.0098 in the same retest. It is buster#6031's: with
+  main between the two in one hold (`raw-3/three-arms/`, medians of the 8 copies' medians), main reads 1.0095 and head
+  1.0114. One of head's eight copies read 8.96 ms against 8.66 to 8.68 for the others, so its mean is not used.
+- **It is layout.** Per compile, medians of 8 rounds (`kstat-3.txt`, `kstat.sh`), head against base:
+
+| | instructions:u | cycles:u | cycles:k | task-clock |
+| --- | ---: | ---: | ---: | ---: |
+| pad 0 | 1.0052 | 1.0097 | 1.0056 | 1.0103 |
+| pad 528 | 1.0052 | 0.9997 | 0.9998 | 0.9994 |
+
+  The same instructions cost 1.0% more user cycles at one pad and none at the other. `stat-3.txt`'s cycles at pad 0 read
+  0.990 from one file an arm and three rounds; `kstat.sh` writes new copies each round, and agrees with the wall time.
 
 # Second run: head `87a983449` against its merge base `47ced26bf`
 
