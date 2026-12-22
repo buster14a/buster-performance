@@ -1,0 +1,205 @@
+diff --git a/src/buster/compiler/executable_impl.c b/src/buster/compiler/executable_impl.c
+index 0175da3..e38e37f 100644
+--- a/src/buster/compiler/executable_impl.c
++++ b/src/buster/compiler/executable_impl.c
+@@ -2742,6 +2742,31 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Chunks
+ 
++// PROTOTYPE (buster#5846), never to be merged: the first `proto_skip[atom]` bytes of an .eh_frame atom, its leading CIE,
++// are another atom's; the atom's address is its place less them, and its FDEs' CIE pointers gain proto_delta[atom].
++static uint32_t* proto_skip;
++static uint32_t* proto_delta;
++
++static inline uint64_t proto_skipped(AtomId atom)
++{
++    return proto_skip != 0 ? proto_skip[atom] : 0;
++}
++
++static void proto_pointers(const Link* link, uint8_t* bytes, AtomId atom, FixupId first, FixupId last)
++{
++    if (proto_skip != 0 && proto_skip[atom] != 0)
++    {
++        const uint32_t delta = proto_delta[atom];
++        for (FixupId f = first; f < last; f += 1)
++        {
++            uint32_t pointer;
++            memcpy(&pointer, bytes + link->fixups.offset[f] - 4, sizeof(pointer));
++            pointer += delta;
++            memcpy(bytes + link->fixups.offset[f] - 4, &pointer, sizeof(pointer));
++        }
++    }
++}
++
+ // The first piece that ends after `offset`, or piece_count: pieces are in file order and don't overlap.
+ static uint64_t executable_piece_after(const ExecutablePiece* pieces, uint64_t piece_count, uint64_t offset)
+ {
+@@ -2824,7 +2849,8 @@ static uint64_t executable_chunk_boundary(const Link* link, const ExecutablePiec
+         {
+             // The field before the cut, if any: the last one that starts before it; and the one after it, whose TLS
+             // sequence may start before it.
+-            const uint64_t cut = nominal - piece->offset;
++            const uint64_t start_of = piece->offset - proto_skipped(atom);
++            const uint64_t cut = nominal - start_of;
+             const FixupId begin = link->atoms.fixup_begin[atom];
+             const FixupId end = begin + link->atoms.fixup_count[atom];
+             const FixupId after = executable_fixup_at(link->fixups.offset, begin, end, cut);
+@@ -2833,12 +2859,12 @@ static uint64_t executable_chunk_boundary(const Link* link, const ExecutablePiec
+             if (after > begin)
+             {
+                 executable_fixup_extent(link, after - 1, end, &start, &finish);
+-                result = finish > cut ? piece->offset + finish : nominal;
++                result = finish > cut ? start_of + finish : nominal;
+             }
+             if (after < end)
+             {
+                 executable_fixup_extent(link, after, end, &start, &finish);
+-                result = start < cut && finish > result - piece->offset ? piece->offset + finish : result;
++                result = start < cut && finish > result - start_of ? start_of + finish : result;
+             }
+         }
+     }
+@@ -2861,11 +2887,11 @@ static FixupId executable_patch_chunk(const Link* link, const ExecutablePatch* p
+             // An atom cut by the chunk's boundaries: the fixups whose fields start in the chunk, which end there too.
+             if (piece->offset < begin)
+             {
+-                first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset);
++                first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset + proto_skipped(atom));
+             }
+             if (piece->offset + piece->size > end)
+             {
+-                last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset);
++                last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset + proto_skipped(atom));
+             }
+             const FixupId failed = executable_patch_range(patch, link->atoms.bytes[atom], (uint32_t)link->atoms.address[atom], first, last);
+             // The smallest, which file order doesn't give: buckets put larger alignments first.
+@@ -2932,15 +2958,16 @@ static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout*
+             FixupId last = first + link->atoms.fixup_count[atom];
+             if (piece->offset < begin)
+             {
+-                first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset);
++                first = executable_fixup_at(link->fixups.offset, first, last, begin - piece->offset + proto_skipped(atom));
+             }
+             if (piece->offset + piece->size > end)
+             {
+-                last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset);
++                last = executable_fixup_at(link->fixups.offset, first, last, end - piece->offset + proto_skipped(atom));
+             }
+             // The atom's start in the staged bytes, before them for an atom the chunk cuts: its patched fields are all
+             // in the chunk.
+-            uint8_t* bytes = (uint8_t*)(uintptr_t)((uintptr_t)staged + piece->offset - begin);
++            uint8_t* bytes = (uint8_t*)(uintptr_t)((uintptr_t)staged + piece->offset - begin - proto_skipped(atom));
++            proto_pointers(link, bytes, atom, first, last);
+             const FixupId failed = executable_patch_range(patch, bytes, (uint32_t)link->atoms.address[atom], first, last);
+             result = failed != 0 && (result == 0 || failed < result) ? failed : result;
+         }
+@@ -11004,6 +11031,66 @@ static void executable_build_id_digest_span(const uint8_t* bytes, uint64_t lengt
+     executable_digest_end(style, &sha1, &md5, output);
+ }
+ 
++// PROTOTYPE: lane 0, once the frames are counted: each .eh_frame atom that is a CIE and its FDEs, and whose CIE is the
++// first such atom's, byte for byte and without fixups, loses it.
++static AtomId proto_owner;
++
++static void proto_plan(Link* link, Arena* arena)
++{
++    uint32_t* skip = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count);
++    uint32_t* delta = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count);
++    if (skip != 0 && delta != 0)
++    {
++        ExecutableCieCache cache = { 0 };
++        uint32_t dropped = 0;
++        memset(skip, 0, (uint64_t)link->atoms.count * sizeof(uint32_t));
++        memset(delta, 0, (uint64_t)link->atoms.count * sizeof(uint32_t));
++        proto_owner = 0;
++        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
++        {
++            if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && link->atoms.size[atom] >= 8)
++            {
++                const uint8_t* bytes = link->atoms.bytes[atom];
++                const uint32_t length = executable_load32(bytes) + 4;
++                const bool whole = executable_eh_frame_fdes(link, atom, &cache) != UINT32_MAX;
++                if (whole && proto_owner == 0)
++                {
++                    proto_owner = atom;
++                }
++                else if (whole && length % 4 == 0 && executable_load32(link->atoms.bytes[proto_owner]) + 4 == length && memcmp(bytes, link->atoms.bytes[proto_owner], length) == 0)
++                {
++                    skip[atom] = length;
++                    dropped += 1;
++                }
++            }
++        }
++        for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
++        {
++            link->atoms.size[atom] -= skip[atom];
++            link->atoms.bytes[atom] += skip[atom];
++        }
++        proto_skip = skip;
++        proto_delta = delta;
++        if (getenv("BUSTER_PROTO")[0] == 'v')
++        {
++            fprintf(stderr, "proto: %u CIEs dropped\n", dropped);
++        }
++    }
++}
++
++// PROTOTYPE: lane 0, once every atom has its place.
++static void proto_place(Link* link)
++{
++    for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
++    {
++        if (proto_skip[atom] != 0)
++        {
++            link->atoms.address[atom] -= proto_skip[atom];
++            proto_delta[atom] = (uint32_t)(link->atoms.address[atom] - link->atoms.address[proto_owner]);
++        }
++    }
++}
++
+ static void executable_build_id_digest_file(int file, uint64_t file_size, uint64_t descriptor, uint64_t descriptor_end, uint32_t style, uint8_t* output)
+ {
+     uint8_t buffer[8192];
+@@ -11158,8 +11245,16 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
+     ExecutableFrames frames = { 0 };
+     if (ok)
+     {
+-        executable_count(link, shared, lane, dynamic, ifuncs, &filter, &ifunc_filter, executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes));
+         executable_count_frames(link, shared, lane, lanes, &frames, scratch.arena, executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes));
++        lane_sync();
++        if (lane == 0 && getenv("BUSTER_PROTO") != 0)
++        {
++            proto_plan(link, scratch.arena);
++        }
++        lane_sync();
++        const uint64_t proto_fdes = shared->counts[lane].fdes;
++        executable_count(link, shared, lane, dynamic, ifuncs, &filter, &ifunc_filter, executable_error(shared, EXECUTABLE_PHASE_COUNT, lane, lanes));
++        shared->counts[lane].fdes = proto_fdes;
+     }
+     lane_sync();
+     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_COUNT, lanes);
+@@ -11481,6 +11576,11 @@ BUSTER_INLINE bool executable_write_kind(Link* link, const ExecutableOptions* op
+         lane_sync();
+     }
+     ok = ok && !executable_any_failed(shared, EXECUTABLE_PHASE_LAYOUT, lanes);
++    if (ok && lane == 0 && proto_skip != 0)
++    {
++        proto_place(link);
++    }
++    lane_sync();
+     if (lane == 0)
+     {
+         result->phase_times[EXECUTABLE_PHASE_LAYOUT] = executable_now();
+diff --git a/src/buster/compiler/foreign_unwind_dedup_link.c b/src/buster/compiler/foreign_unwind_dedup_link.c
+index a7e9462..b69536d 100644
+--- a/src/buster/compiler/foreign_unwind_dedup_link.c
++++ b/src/buster/compiler/foreign_unwind_dedup_link.c
+@@ -265,6 +265,8 @@ static ForeignLinkResult foreign_unwind_dedup_link_external(ForeignUnwindDedupLi
+         built->runtime = input->runtime;
+         built->debug = input->debug;
+         built->library_versions = input->library_versions;
++        built->gnu_property = input->gnu_property;
++        built->gnu_property_bytes = input->gnu_property_bytes;
+         for (uint32_t i = 0; i < input->dynamic.export_count; i += 1)
+         {
+             exports[i] = input->dynamic.exports[i];

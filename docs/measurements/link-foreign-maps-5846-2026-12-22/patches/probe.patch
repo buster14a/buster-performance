@@ -1,0 +1,810 @@
+diff --git a/src/buster/compiler/buster_ld.c b/src/buster/compiler/buster_ld.c
+index c62792d..db51986 100644
+--- a/src/buster/compiler/buster_ld.c
++++ b/src/buster/compiler/buster_ld.c
+@@ -63,6 +63,7 @@
+ #include <buster/compiler/foreign_strings.c>
+ #include <buster/compiler/foreign_strings_link.c>
+ #include <buster/compiler/foreign_relink.c>
++#include <buster/compiler/foreign_probe.c>
+ #include <buster/compiler/foreign_driver.c>
+ #include <buster/compiler/main_response.c>
+ #include <buster/compiler/buster_ld_daemon.c>
+diff --git a/src/buster/compiler/buster_ld_daemon.c b/src/buster/compiler/buster_ld_daemon.c
+index ede86f6..e786683 100644
+--- a/src/buster/compiler/buster_ld_daemon.c
++++ b/src/buster/compiler/buster_ld_daemon.c
+@@ -6896,6 +6896,7 @@ static void daemon_session_entry(void* argument)
+                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
+                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
++                    case FOREIGN_FLOW_PROBE: break;
+                     case BUSTER_DAEMON_FLOW_STAT: daemon_stat_lane(operation); break;
+                     case BUSTER_DAEMON_FLOW_READ_CMP: daemon_read_cmp_lane(operation); break;
+                     case BUSTER_DAEMON_FLOW_CMP_RANGES: daemon_cmp_ranges_lane(operation); break;
+diff --git a/src/buster/compiler/foreign.c b/src/buster/compiler/foreign.c
+index 0e813b9..c24f1df 100644
+--- a/src/buster/compiler/foreign.c
++++ b/src/buster/compiler/foreign.c
+@@ -909,6 +909,7 @@ typedef enum ForeignFlowRound
+     FOREIGN_FLOW_RESOLVE,
+     FOREIGN_FLOW_CONVERT,
+     FOREIGN_FLOW_WRITE,
++    FOREIGN_FLOW_PROBE,
+ } ForeignFlowRound;
+ 
+ // Reads a command line's inputs and the options this linker takes: paths; -l NAME and -lNAME (-l:FILE for a file by
+diff --git a/src/buster/compiler/foreign_driver.c b/src/buster/compiler/foreign_driver.c
+index 41e79d6..1452e5b 100644
+--- a/src/buster/compiler/foreign_driver.c
++++ b/src/buster/compiler/foreign_driver.c
+@@ -3305,11 +3305,31 @@ static int foreign_driver_link(ForeignDriverRun* run)
+             foreign_driver_link_error(&driver, &foreign, result);
+         }
+     }
++    ForeignProbe probe = { 0 };
++    const char* probing = getenv("BUSTER_PROBE");
++    const bool probe_time = probing != 0 && strcmp(probing, "time") == 0;
++    const bool probe_census = probing != 0 && strcmp(probing, "census") == 0;
++    if (succeeded && !driver.help && !driver.relink && probe_time && foreign_probe_prepare(&probe, &converted, &foreign, &arena))
++    {
++        lane_flow_round_begin(active_flow, FOREIGN_FLOW_PROBE, &probe, lanes);
++        foreign_probe_lane(&probe);
++        lane_flow_round_end(active_flow);
++        foreign_probe_report(&probe, lanes);
++    }
++    if (succeeded && !driver.help && !driver.relink && probe_census)
++    {
++        foreign_probe_census(&converted, &foreign, &arena);
++    }
+     ends[FOREIGN_DRIVER_STAGE_DEDUP_UNWIND] = foreign_driver_now();
+     if (succeeded && !driver.help && !driver.relink && driver.dedup_unwind)
+     {
+         const ForeignGcRoots roots = { .entry = foreign_driver_entry(&driver, &foreign, &converted) };
+         const ForeignLinkResult result = foreign_unwind_dedup_link(&deduplicated, &foreign, &converted, &roots, &arena, &names);
++        if (probe_census)
++        {
++            fprintf(stderr, "census dedup-unwind error %u removed-cies %u removed-atoms %u removed-bytes %llu\n", (unsigned)result.error, deduplicated.plan.removed_cies,
++                    deduplicated.plan.removed_atoms, (unsigned long long)deduplicated.plan.removed_bytes);
++        }
+         succeeded = result.error == FOREIGN_LINK_ERROR_NONE || result.error == FOREIGN_LINK_ERROR_UNSUPPORTED;
+         if (result.error == FOREIGN_LINK_ERROR_NONE)
+         {
+@@ -3326,6 +3346,11 @@ static int foreign_driver_link(ForeignDriverRun* run)
+     {
+         ForeignStringsMerge merged = { 0 };
+         const ForeignStringsError error = foreign_strings_merge(&converted, &foreign, &arena, &merged);
++        if (probe_census)
++        {
++            fprintf(stderr, "census merge-strings error %u applied %u input-bytes %llu entries %u pool-bytes %u\n", (unsigned)error, merged.applied ? 1 : 0,
++                    (unsigned long long)merged.input_bytes, merged.strings.count, merged.strings.size);
++        }
+         succeeded = error == FOREIGN_STRINGS_ERROR_NONE || error == FOREIGN_STRINGS_ERROR_UNSUPPORTED;
+         if (!succeeded)
+         {
+@@ -3597,6 +3622,7 @@ static void foreign_driver_flow(void* argument)
+                     case FOREIGN_FLOW_RESOLVE: foreign_lane_main(operation); break;
+                     case FOREIGN_FLOW_CONVERT: foreign_link_lane(operation); break;
+                     case FOREIGN_FLOW_WRITE: foreign_driver_write_lane(operation); break;
++                    case FOREIGN_FLOW_PROBE: foreign_probe_lane(operation); break;
+                     case FOREIGN_FLOW_END: break;
+                 }
+             }
+diff --git a/src/buster/compiler/foreign_probe.c b/src/buster/compiler/foreign_probe.c
+new file mode 100644
+index 0000000..d52899b
+--- /dev/null
++++ b/src/buster/compiler/foreign_probe.c
+@@ -0,0 +1,712 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++//
++// THROWAWAY PROBE for buster#5846, never to be merged: what string merging and CIE pooling would cost as offset maps
++// built on the lanes, measured on a real link after its conversion, without changing the link or its output.
++//
++// BUSTER_PROBE=time   times the work a map-based form needs, each step between two syncs of the link's own lanes:
++//     select    the STRINGS atoms, 64 classes a compare, and their sections, costs and indices (lane 0's part serial)
++//     merge     #4444's kernel (foreign_debug_strings_merge) over them: the pool's bytes and each section's map
++//     mark      the STT_SECTION symbols of mapped atoms, by a read of every object's local symbols
++//     symbols   every symbol, 16 a gather, and a map lookup for each one in a mapped atom
++//     fixups    every fixup, 16 a gather, and a map lookup of S + A for each one to a marked section symbol
++//     cies      each .eh_frame atom's CIEs, hashed with their fixups and pooled a lane, then by lane 0
++//     pointers  each FDE's CIE pointer read, moved by its atom's distance and stored
++// BUSTER_PROBE=census counts what they work on, serially.
++#include <buster/base.h>
++
++#define BUSTER_PROBE_STEPS 7
++#define BUSTER_PROBE_LANES 64
++#define BUSTER_PROBE_CIES 256
++
++typedef struct ForeignProbeCie ForeignProbeCie;
++struct ForeignProbeCie
++{
++    uint64_t hash;
++    AtomId atom;
++    uint32_t offset;
++    uint32_t length;
++    uint32_t uses;
++};
++
++typedef struct ForeignProbeLane ForeignProbeLane;
++struct ForeignProbeLane
++{
++    _Alignas(128) uint64_t strings;
++    uint64_t named;
++    uint64_t named_failed;
++    uint64_t sectioned;
++    uint64_t sectioned_failed;
++    uint64_t cies;
++    uint64_t fdes;
++    uint64_t sink;
++    uint32_t distinct;
++    ForeignProbeCie table[BUSTER_PROBE_CIES];
++};
++
++typedef struct ForeignProbe ForeignProbe;
++struct ForeignProbe
++{
++    const ForeignLink* converted;
++    const Foreign* foreign;
++    Arena* arena;
++    ForeignDebugStringPool* pool;
++    ForeignDebugStringSection* sections;
++    ExecutableDebugStrings* maps;
++    uint64_t* costs;
++    uint32_t* atom_map;
++    uint64_t* section_bits;
++    uint32_t* places;
++    AtomId* frames;
++    uint8_t* plain;
++    uint8_t* marks;
++    uint64_t* mark_begin;
++    uint32_t* pointers;
++    uint32_t frame_count;
++    uint32_t section_count;
++    uint32_t distinct_cies;
++    uint64_t all_cies;
++    bool failed;
++    uint64_t times[BUSTER_PROBE_STEPS + 1];
++    ForeignProbeLane* lanes;
++};
++
++static uint64_t foreign_probe_now(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
++}
++
++static void foreign_probe_step(ForeignProbe* probe, uint32_t step)
++{
++    lane_sync();
++    if (lane_index() == 0)
++    {
++        probe->times[step] = foreign_probe_now();
++    }
++}
++
++static bool foreign_probe_eligible(const Link* link, AtomId atom)
++{
++    const uint64_t size = link->atoms.size[atom];
++    return size != 0 && size < 0xfffffff0u && link->atoms.unit[atom] != BUSTER_LINK_UNIT_SHARED && link->atoms.fixup_count[atom] == 0 &&
++           link->atoms.bytes[atom] != 0 && link->atoms.bytes[atom][size - 1] == 0;
++}
++
++static uint64_t foreign_probe_cie_hash(const Link* link, AtomId atom, uint32_t offset, uint32_t length)
++{
++    uint64_t hash = foreign_debug_string_hash(link->atoms.bytes[atom] + offset, length);
++    const FixupId end = link->atoms.fixup_begin[atom] + link->atoms.fixup_count[atom];
++    for (FixupId f = foreign_unwind_dedup_fixup_at(link, atom, offset); f < end && link->fixups.offset[f] < (uint64_t)offset + length; f += 1)
++    {
++        const uint64_t field = (uint64_t)link->fixups.target[f] << 32 | (link->fixups.offset[f] - offset) << 8 | (link->fixups.kind[f] & BUSTER_LINK_FIXUP_KIND);
++        hash = (hash ^ field ^ (uint64_t)link_fixup_addend(link, f)) * 0x9e3779b97f4a7c15ull;
++        hash ^= hash >> 32;
++    }
++    return hash;
++}
++
++// The table's entry for a CIE, added if it isn't there.
++static uint32_t foreign_probe_pool_cie(const Link* link, ForeignProbeCie* table, uint32_t* count, uint64_t hash, AtomId atom, uint32_t offset, uint32_t length)
++{
++    uint32_t found = UINT32_MAX;
++    const ForeignUnwindRecord mine = { .old_offset = offset, .length = length };
++    for (uint32_t i = 0; found == UINT32_MAX && i < *count; i += 1)
++    {
++        const ForeignUnwindRecord theirs = { .old_offset = table[i].offset, .length = table[i].length };
++        if (table[i].hash == hash && foreign_unwind_dedup_identity(link, table[i].atom, &theirs, atom, &mine))
++        {
++            found = i;
++        }
++    }
++    if (found == UINT32_MAX && *count < BUSTER_PROBE_CIES)
++    {
++        found = *count;
++        table[found] = (ForeignProbeCie){ .hash = hash, .atom = atom, .offset = offset, .length = length };
++        *count += 1;
++    }
++    if (found != UINT32_MAX)
++    {
++        table[found].uses += 1;
++    }
++    return found;
++}
++
++static void foreign_probe_lane(void* argument)
++{
++    ForeignProbe* probe = argument;
++    const Link* link = &probe->converted->link;
++    const Foreign* foreign = probe->foreign;
++    const uint32_t lane = lane_index();
++    ForeignProbeLane* mine = &probe->lanes[lane];
++    *mine = (ForeignProbeLane){ 0 };
++    // Not timed: which .eh_frame atoms are a CIE and its FDEs, and the FDEs' marks of the others, as the writer's count
++    // phase finds them today.
++    const Range64 frame_range = lane_range(probe->frame_count);
++    ExecutableCieCache cache = { 0 };
++    for (uint64_t i = frame_range.begin; i < frame_range.end; i += 1)
++    {
++        const AtomId atom = probe->frames[i];
++        probe->plain[i] = executable_eh_frame_fdes(link, atom, &cache) != UINT32_MAX ? 1 : 0;
++        if (probe->plain[i] == 0)
++        {
++            executable_eh_frame_walk(link, atom, probe->marks + probe->mark_begin[i], &cache);
++        }
++    }
++    foreign_probe_step(probe, 0);
++
++    // select
++    const Range64 atom_range = lane_range(link->atoms.count - 1);
++    const __m512i strings_class = _mm512_set1_epi8(BUSTER_LINK_CLASS_STRINGS);
++    uint32_t found = 0;
++    for (uint32_t pass = 0; pass < 2; pass += 1)
++    {
++        uint32_t at = 0;
++        for (uint32_t other = 0; pass == 1 && other < lane; other += 1)
++        {
++            at += (uint32_t)probe->lanes[other].strings;
++        }
++        for (uint64_t group = atom_range.begin + 1; group < atom_range.end + 1; group += 64)
++        {
++            const uint64_t left = atom_range.end + 1 - group;
++            const __mmask64 valid = left >= 64 ? ~0ull : (1ull << left) - 1;
++            uint64_t hits = _mm512_mask_cmpeq_epi8_mask(valid, _mm512_maskz_loadu_epi8(valid, link->atoms.class + group), strings_class);
++            for (; hits != 0; hits &= hits - 1)
++            {
++                const AtomId atom = (AtomId)(group + (uint64_t)__builtin_ctzll(hits));
++                if (foreign_probe_eligible(link, atom))
++                {
++                    if (pass == 0)
++                    {
++                        found += 1;
++                    }
++                    else
++                    {
++                        probe->sections[at] = (ForeignDebugStringSection){ .object = atom, .bytes = link->atoms.bytes[atom], .size = link->atoms.size[atom] };
++                        probe->atom_map[atom] = at + 1;
++                        at += 1;
++                    }
++                }
++            }
++        }
++        if (pass == 0)
++        {
++            mine->strings = found;
++            // The atoms' map: zeroed a lane its part.
++            memset(probe->atom_map + atom_range.begin + (lane == 0 ? 0 : 1), 0, (atom_range.end - atom_range.begin + (lane == 0 ? 1 : 0)) * sizeof(uint32_t));
++            lane_sync();
++            if (lane == 0)
++            {
++                for (uint32_t other = 0; other < lane_count(); other += 1)
++                {
++                    probe->section_count += (uint32_t)probe->lanes[other].strings;
++                }
++                probe->sections = BUSTER_ARENA_PUSH_ARRAY(probe->arena, ForeignDebugStringSection, (uint64_t)probe->section_count + 1);
++                probe->costs = BUSTER_ARENA_PUSH_ARRAY(probe->arena, uint64_t, (uint64_t)probe->section_count + 1);
++                probe->maps = BUSTER_ARENA_PUSH_ARRAY(probe->arena, ExecutableDebugStrings, (uint64_t)probe->section_count + 1);
++                probe->pool = BUSTER_ARENA_PUSH_ARRAY(probe->arena, ForeignDebugStringPool, 1);
++                probe->failed = probe->sections == 0 || probe->costs == 0 || probe->maps == 0 || probe->pool == 0;
++            }
++            if (lane_broadcast(probe->failed ? 1 : 0, 0) != 0)
++            {
++                return;
++            }
++        }
++    }
++    lane_sync();
++    if (lane == 0)
++    {
++        uint64_t words = 0;
++        uint64_t bytes = 0;
++        for (uint32_t s = 0; s < probe->section_count; s += 1)
++        {
++            bytes += probe->sections[s].size;
++            probe->costs[s] = bytes;
++            words += (probe->sections[s].size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
++        }
++        uint32_t* index = BUSTER_ARENA_PUSH_ARRAY(probe->arena, uint32_t, words + 1);
++        probe->failed = index == 0;
++        for (uint32_t s = 0; index != 0 && s < probe->section_count; s += 1)
++        {
++            probe->sections[s].index = index;
++            index += (probe->sections[s].size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET + 1;
++        }
++        *probe->pool = (ForeignDebugStringPool){
++            .sections = probe->sections,
++            .count = probe->section_count,
++            .costs = probe->costs,
++            .limit = 0xffffffefu,
++            .arena = probe->arena,
++            .allow_compact = true,
++        };
++    }
++    foreign_probe_step(probe, 1);
++
++    // merge
++    if (probe->section_count > 1)
++    {
++        foreign_debug_strings_merge(probe->pool);
++    }
++    lane_sync();
++    if (lane == 0)
++    {
++        for (uint32_t s = 0; s < probe->section_count; s += 1)
++        {
++            const ForeignDebugStringSection* section = &probe->sections[s];
++            probe->maps[s] = (ExecutableDebugStrings){ .index = section->index, .strings = section->strings, .compact_strings = section->compact_strings, .size = section->size };
++        }
++        probe->failed = probe->section_count > 1 && probe->pool->result.error != FOREIGN_LINK_ERROR_NONE;
++    }
++    foreign_probe_step(probe, 2);
++    if (lane_broadcast(probe->failed ? 1 : 0, 0) != 0)
++    {
++        return;
++    }
++    const bool mapped = probe->section_count > 1;
++
++    // mark
++    const uint64_t bit_words = (link->symbols.count + 63) / 64;
++    const Range64 word_range = lane_range(bit_words);
++    memset(probe->section_bits + word_range.begin, 0, (word_range.end - word_range.begin) * sizeof(uint64_t));
++    lane_sync();
++    for (uint64_t id = lane_take(foreign->object_count); mapped && id < foreign->object_count; id = lane_take(foreign->object_count))
++    {
++        const ForeignObject* object = &foreign->objects[id];
++        const ImportObject* imported = &probe->converted->objects[id];
++        const uint8_t* entries = (const uint8_t*)object->symbols.entries.pointer;
++        for (uint32_t i = 1; object->library == 0 && entries != 0 && i < object->first_global && i < imported->symbol_count; i += 1)
++        {
++            if (ELF64_ST_TYPE(entries[(uint64_t)i * sizeof(Elf64_Sym) + offsetof(Elf64_Sym, st_info)]) == STT_SECTION && imported->symbols[i] != 0)
++            {
++                const SymbolId symbol = imported->symbols[i];
++                const AtomId atom = link->symbols.atom[symbol];
++                if (atom != 0 && probe->atom_map[atom] != 0)
++                {
++                    __atomic_fetch_or(&probe->section_bits[symbol / 64], 1ull << (symbol % 64), __ATOMIC_RELAXED);
++                }
++            }
++        }
++    }
++    foreign_probe_step(probe, 3);
++
++    // symbols
++    const Range64 symbol_range = lane_range(link->symbols.count);
++    for (uint64_t s = symbol_range.begin; mapped && s < symbol_range.end; s += 16)
++    {
++        const uint64_t left = symbol_range.end - s;
++        const __mmask16 valid = left >= 16 ? 0xffff : (__mmask16)((1u << left) - 1);
++        const __m512i atoms = _mm512_maskz_loadu_epi32(valid, link->symbols.atom + s);
++        uint32_t hits = _mm512_test_epi32_mask(_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), valid, atoms, probe->atom_map, 4), _mm512_set1_epi32(-1));
++        for (; hits != 0; hits &= hits - 1)
++        {
++            const SymbolId symbol = (SymbolId)(s + (uint64_t)__builtin_ctz(hits));
++            uint64_t place = 0;
++            const bool ok = executable_debug_string_place(&probe->maps[probe->atom_map[link->symbols.atom[symbol]] - 1], link->symbols.value[symbol], &place);
++            probe->places[symbol] = (uint32_t)place;
++            mine->named += 1;
++            mine->named_failed += ok ? 0 : 1;
++        }
++    }
++    foreign_probe_step(probe, 4);
++
++    // fixups
++    const Range64 fixup_range = lane_range(link->fixups.count);
++    for (uint64_t f = fixup_range.begin; mapped && f < fixup_range.end; f += 16)
++    {
++        const uint64_t left = fixup_range.end - f;
++        const __mmask16 valid = left >= 16 ? 0xffff : (__mmask16)((1u << left) - 1);
++        const __m512i targets = _mm512_maskz_loadu_epi32(valid, link->fixups.target + f);
++        const __m512i words = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), valid, _mm512_srli_epi32(targets, 5), probe->section_bits, 4);
++        uint32_t hits = _mm512_test_epi32_mask(words, _mm512_sllv_epi32(_mm512_set1_epi32(1), _mm512_and_si512(targets, _mm512_set1_epi32(31)))) & valid;
++        for (; hits != 0; hits &= hits - 1)
++        {
++            const FixupId fixup = (FixupId)(f + (uint64_t)__builtin_ctz(hits));
++            const SymbolId symbol = link->fixups.target[fixup];
++            uint64_t place = 0;
++            const uint64_t at = link->symbols.value[symbol] + (uint64_t)link_fixup_addend(link, fixup);
++            const bool ok = executable_debug_string_place(&probe->maps[probe->atom_map[link->symbols.atom[symbol]] - 1], at, &place);
++            mine->sink += place;
++            mine->sectioned += 1;
++            mine->sectioned_failed += ok ? 0 : 1;
++        }
++    }
++    foreign_probe_step(probe, 5);
++
++    // cies
++    for (uint64_t i = frame_range.begin; i < frame_range.end; i += 1)
++    {
++        const AtomId atom = probe->frames[i];
++        const uint8_t* bytes = link->atoms.bytes[atom];
++        const uint64_t size = link->atoms.size[atom];
++        bool more = size >= 8;
++        for (uint64_t at = 0; more;)
++        {
++            const uint32_t length = executable_load32(bytes + at);
++            if (length != 0 && executable_load32(bytes + at + 4) == 0)
++            {
++                const uint64_t hash = foreign_probe_cie_hash(link, atom, (uint32_t)at, length + 4);
++                foreign_probe_pool_cie(link, mine->table, &mine->distinct, hash, atom, (uint32_t)at, length + 4);
++                mine->cies += 1;
++            }
++            at += 4 + (uint64_t)length;
++            more = probe->plain[i] == 0 && length != 0 && size >= 8 && at <= size - 8;
++        }
++    }
++    lane_sync();
++    if (lane == 0)
++    {
++        for (uint32_t other = 1; other < lane_count(); other += 1)
++        {
++            const ForeignProbeLane* theirs = &probe->lanes[other];
++            for (uint32_t c = 0; c < theirs->distinct; c += 1)
++            {
++                const ForeignProbeCie* cie = &theirs->table[c];
++                foreign_probe_pool_cie(link, mine->table, &mine->distinct, cie->hash, cie->atom, cie->offset, cie->length);
++            }
++        }
++        probe->distinct_cies = mine->distinct;
++    }
++    foreign_probe_step(probe, 6);
++
++    // pointers
++    for (uint64_t i = frame_range.begin; i < frame_range.end; i += 1)
++    {
++        const AtomId atom = probe->frames[i];
++        const uint8_t* bytes = link->atoms.bytes[atom];
++        const FixupId first = link->atoms.fixup_begin[atom];
++        const uint32_t count = link->atoms.fixup_count[atom];
++        const uint8_t* marks = probe->marks + probe->mark_begin[i];
++        uint32_t* out = probe->pointers + probe->mark_begin[i];
++        const uint32_t delta = (uint32_t)(i * 24);
++        const bool plain = probe->plain[i] != 0;
++        for (uint32_t f = 0; f < count; f += 1)
++        {
++            const bool fde = plain || marks[f] != 0;
++            if (fde)
++            {
++                out[f] = executable_load32(bytes + link->fixups.offset[first + f] - 4) + delta;
++                mine->fdes += 1;
++            }
++        }
++    }
++    foreign_probe_step(probe, 7);
++}
++
++// The .eh_frame atoms and the probe's columns, before its round.
++static bool foreign_probe_prepare(ForeignProbe* probe, const ForeignLink* converted, const Foreign* foreign, Arena* arena)
++{
++    const Link* link = &converted->link;
++    *probe = (ForeignProbe){ .converted = converted, .foreign = foreign, .arena = arena };
++    uint32_t frames = 0;
++    uint64_t marks = 0;
++    for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
++    {
++        const bool frame = link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && link->atoms.size[atom] >= 4;
++        frames += frame ? 1 : 0;
++        marks += frame ? (uint64_t)link->atoms.fixup_count[atom] + 1 : 0;
++    }
++    probe->frames = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, (uint64_t)frames + 1);
++    probe->plain = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, (uint64_t)frames + 1);
++    probe->mark_begin = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, (uint64_t)frames + 1);
++    probe->marks = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, marks + 64);
++    probe->pointers = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, marks + 1);
++    probe->atom_map = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count);
++    probe->places = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count);
++    probe->section_bits = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, ((uint64_t)link->symbols.count + 63) / 64 + 1);
++    probe->lanes = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignProbeLane, BUSTER_PROBE_LANES);
++    const bool held = probe->frames != 0 && probe->plain != 0 && probe->mark_begin != 0 && probe->marks != 0 && probe->pointers != 0 && probe->atom_map != 0 &&
++                      probe->places != 0 && probe->section_bits != 0 && probe->lanes != 0;
++    uint64_t at = 0;
++    for (AtomId atom = 1; held && atom < link->atoms.count; atom += 1)
++    {
++        if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && link->atoms.size[atom] >= 4)
++        {
++            probe->frames[probe->frame_count] = atom;
++            probe->mark_begin[probe->frame_count] = at;
++            probe->frame_count += 1;
++            at += (uint64_t)link->atoms.fixup_count[atom] + 1;
++        }
++    }
++    return held;
++}
++
++static void foreign_probe_report(const ForeignProbe* probe, uint32_t lanes)
++{
++    static const char* const names[BUSTER_PROBE_STEPS] = { "select", "merge", "mark", "symbols", "fixups", "cies", "pointers" };
++    fprintf(stderr, "  probe         %9.3f ms", (double)(probe->times[BUSTER_PROBE_STEPS] - probe->times[0]) / 1e6);
++    for (uint32_t step = 0; step < BUSTER_PROBE_STEPS; step += 1)
++    {
++        fprintf(stderr, " %s %.4f", names[step], (double)(probe->times[step + 1] - probe->times[step]) / 1e6);
++    }
++    uint64_t named = 0;
++    uint64_t sectioned = 0;
++    uint64_t failed = 0;
++    uint64_t cies = 0;
++    uint64_t fdes = 0;
++    for (uint32_t lane = 0; lane < lanes; lane += 1)
++    {
++        named += probe->lanes[lane].named;
++        sectioned += probe->lanes[lane].sectioned;
++        failed += probe->lanes[lane].named_failed + probe->lanes[lane].sectioned_failed;
++        cies += probe->lanes[lane].cies;
++        fdes += probe->lanes[lane].fdes;
++    }
++    fprintf(stderr, " | sections %u merged %llu symbols %llu section-fixups %llu failed %llu cies %llu distinct %u fdes %llu\n", probe->section_count,
++            (unsigned long long)(probe->pool != 0 ? probe->pool->merged_bytes : 0), (unsigned long long)named, (unsigned long long)sectioned, (unsigned long long)failed,
++            (unsigned long long)cies, probe->distinct_cies, (unsigned long long)fdes);
++}
++
++// The set of a census' distinct strings or entries, by their bytes.
++typedef struct ForeignProbeSet ForeignProbeSet;
++struct ForeignProbeSet
++{
++    const uint8_t** bytes;
++    uint32_t* lengths;
++    uint64_t mask;
++    uint64_t count;
++    uint64_t total;
++};
++
++static bool foreign_probe_insert(ForeignProbeSet* set, const uint8_t* bytes, uint32_t length, uint64_t seed)
++{
++    uint64_t slot = (foreign_debug_string_hash(bytes, length) ^ seed * 0x9e3779b97f4a7c15ull) & set->mask;
++    while (set->bytes[slot] != 0 && !(set->lengths[slot] == length && memcmp(set->bytes[slot], bytes, length) == 0))
++    {
++        slot = (slot + 1) & set->mask;
++    }
++    const bool added = set->bytes[slot] == 0;
++    if (added)
++    {
++        set->bytes[slot] = bytes;
++        set->lengths[slot] = length;
++        set->count += 1;
++        set->total += length;
++    }
++    return added;
++}
++
++static bool foreign_probe_set(ForeignProbeSet* set, Arena* arena, uint64_t entries)
++{
++    uint64_t capacity = 1024;
++    while (capacity < 2 * entries)
++    {
++        capacity *= 2;
++    }
++    *set = (ForeignProbeSet){ .bytes = BUSTER_ARENA_PUSH_ARRAY(arena, const uint8_t*, capacity), .lengths = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, capacity), .mask = capacity - 1 };
++    const bool held = set->bytes != 0 && set->lengths != 0;
++    if (held)
++    {
++        memset(set->bytes, 0, capacity * sizeof(*set->bytes));
++    }
++    return held;
++}
++
++// The sections and references, by what they are, on lane 0 alone.
++static void foreign_probe_census(const ForeignLink* converted, const Foreign* foreign, Arena* arena)
++{
++    const Link* link = &converted->link;
++    // By atom: 1 a narrow string section, 2 a wide one, 3 constants (SHF_MERGE alone), and its entry size.
++    uint8_t* kind_of = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, link->atoms.count);
++    uint8_t* section_symbol = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, link->symbols.count);
++    uint64_t bytes[4] = { 0 };
++    uint64_t sections[4] = { 0 };
++    uint64_t entries[4] = { 0 };
++    uint64_t aligned = 0;
++    uint64_t aligned_bytes = 0;
++    memset(kind_of, 0, link->atoms.count);
++    memset(section_symbol, 0, link->symbols.count);
++    for (uint32_t pass = 0; pass < 2; pass += 1)
++    {
++        ForeignProbeSet sets[4] = { 0 };
++        for (uint32_t k = 1; pass == 1 && k < 4; k += 1)
++        {
++            foreign_probe_set(&sets[k], arena, entries[k]);
++        }
++        for (uint32_t id = 1; id < foreign->object_count; id += 1)
++        {
++            const ForeignObject* object = &foreign->objects[id];
++            const ImportObject* imported = &converted->objects[id];
++            for (uint32_t section = 1; object->library == 0 && section < imported->section_count; section += 1)
++            {
++                const AtomId atom = imported->section_atoms[section];
++                if (atom != 0 && link->atoms.size[atom] != 0 && link->atoms.bytes[atom] != 0 && (link->atoms.class[atom] == BUSTER_LINK_CLASS_STRINGS || link->atoms.class[atom] == BUSTER_LINK_CLASS_RODATA))
++                {
++                    const Elf64_Shdr header = import_section_header(&object->elf, section);
++                    const bool merge = (header.sh_flags & SHF_MERGE) != 0 && header.sh_entsize != 0;
++                    const bool strings = merge && (header.sh_flags & SHF_STRINGS) != 0;
++                    const uint32_t kind = strings ? (header.sh_entsize == 1 ? 1 : 2) : merge ? 3 : 0;
++                    const uint8_t* at = link->atoms.bytes[atom];
++                    const uint64_t size = link->atoms.size[atom];
++                    kind_of[atom] = (uint8_t)kind;
++                    if (kind != 0 && pass == 0)
++                    {
++                        sections[kind] += 1;
++                        bytes[kind] += size;
++                        aligned += kind == 1 && link->atoms.alignment_log2[atom] != 0 ? 1 : 0;
++                        aligned_bytes += kind == 1 && link->atoms.alignment_log2[atom] != 0 ? size : 0;
++                    }
++                    uint64_t begin = 0;
++                    const uint64_t unit = header.sh_entsize;
++                    for (uint64_t b = 0; kind != 0 && b + unit <= size; b += unit)
++                    {
++                        uint64_t zero = 0;
++                        for (uint64_t u = 0; kind != 3 && u < unit; u += 1)
++                        {
++                            zero |= at[b + u];
++                        }
++                        if (kind == 3 || zero == 0)
++                        {
++                            if (pass == 0)
++                            {
++                                entries[kind] += 1;
++                            }
++                            else
++                            {
++                                foreign_probe_insert(&sets[kind], at + begin, (uint32_t)(b + unit - begin), kind == 3 ? unit : 0);
++                            }
++                            begin = b + unit;
++                        }
++                    }
++                }
++            }
++            for (uint32_t i = 1; pass == 0 && object->library == 0 && i < imported->symbol_count; i += 1)
++            {
++                const SymbolId symbol = imported->symbols[i];
++                if (symbol != 0 && ELF64_ST_TYPE(import_symbol(&object->symbols, i).st_info) == STT_SECTION)
++                {
++                    section_symbol[symbol] = 1;
++                }
++            }
++        }
++        static const char* const names[4] = { "", "strings1", "strings2/4", "constants" };
++        for (uint32_t k = 1; pass == 1 && k < 4; k += 1)
++        {
++            fprintf(stderr, "census %s sections %llu bytes %llu entries %llu distinct %llu distinct-bytes %llu\n", names[k], (unsigned long long)sections[k], (unsigned long long)bytes[k],
++                    (unsigned long long)entries[k], (unsigned long long)sets[k].count, (unsigned long long)sets[k].total);
++        }
++    }
++    fprintf(stderr, "census strings1 aligned sections %llu bytes %llu\n", (unsigned long long)aligned, (unsigned long long)aligned_bytes);
++    fprintf(stderr, "census link atoms %u symbols %u fixups %u names %u\n", link->atoms.count, link->symbols.count, link->fixups.count, link->names.count);
++    for (uint32_t k = 1; k < 4; k += 1)
++    {
++        uint64_t named = 0;
++        uint64_t sectioned = 0;
++        uint64_t inside = 0;
++        for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
++        {
++            const AtomId atom = link->symbols.atom[symbol];
++            if (atom != 0 && kind_of[atom] == k)
++            {
++                const uint64_t value = link->symbols.value[symbol];
++                sectioned += section_symbol[symbol];
++                named += section_symbol[symbol] == 0 ? 1 : 0;
++                inside += k == 1 && section_symbol[symbol] == 0 && value != 0 && (value >= link->atoms.size[atom] || link->atoms.bytes[atom][value - 1] != 0) ? 1 : 0;
++            }
++        }
++        fprintf(stderr, "census symbols kind %u named %llu section %llu named-inside-a-string %llu\n", k, (unsigned long long)named, (unsigned long long)sectioned, (unsigned long long)inside);
++        // The references: by fixup kind, by whether the target is a section symbol, and by where the addend points:
++        // the symbol itself (0 for an absolute one, -4 to -8 for one relative to the instruction's end), inside its string, or past it.
++        for (uint32_t kind = 1; kind < BUSTER_LINK_FIXUP_KINDS; kind += 1)
++        {
++            for (uint32_t section = 0; section < 2; section += 1)
++            {
++                uint64_t total = 0;
++                uint64_t start4 = 0;
++                uint64_t start5 = 0;
++                uint64_t interior = 0;
++                uint64_t outside = 0;
++                for (FixupId fixup = 1; fixup < link->fixups.count; fixup += 1)
++                {
++                    const SymbolId symbol = link->fixups.target[fixup];
++                    const AtomId atom = link->symbols.atom[symbol];
++                    if ((link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND) == kind && atom != 0 && kind_of[atom] == k && section_symbol[symbol] == section)
++                    {
++                        const int64_t addend = link_fixup_addend(link, fixup);
++                        const int64_t bias = link_fixup_kinds[kind].pc_relative ? 4 : 0;
++                        const int64_t value = (int64_t)link->symbols.value[symbol];
++                        int64_t end = value;
++                        while (k == 1 && end < (int64_t)link->atoms.size[atom] && link->atoms.bytes[atom][end] != 0)
++                        {
++                            end += 1;
++                        }
++                        total += 1;
++                        start4 += addend == -bias ? 1 : 0;
++                        start5 += bias != 0 && addend < -4 && addend >= -8 ? 1 : 0;
++                        interior += section == 0 && addend + bias > 0 && value + addend + bias <= end ? 1 : 0;
++                        outside += section == 0 && k == 1 && (addend + bias < (bias != 0 ? -4 : 0) || value + addend + bias > end) ? 1 : 0;
++                    }
++                }
++                if (total != 0)
++                {
++                    fprintf(stderr, "census fixups kind %u %s %s total %llu at-symbol %llu at-symbol-with-immediate %llu inside %llu outside %llu\n", k, link_fixup_kinds[kind].name,
++                            section != 0 ? "section-symbol" : "named", (unsigned long long)total, (unsigned long long)start4, (unsigned long long)start5, (unsigned long long)interior,
++                            (unsigned long long)outside);
++                }
++            }
++        }
++    }
++    // .eh_frame: the atoms by their CIEs.
++    uint64_t atoms = 0;
++    uint64_t frame_bytes = 0;
++    uint64_t cies = 0;
++    uint64_t cie_bytes = 0;
++    uint64_t fdes = 0;
++    uint64_t several = 0;
++    uint64_t back = 0;
++    uint64_t kept_bytes = 0;
++    uint32_t distinct = 0;
++    ForeignProbeCie* table = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignProbeCie, BUSTER_PROBE_CIES);
++    for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
++    {
++        const uint64_t size = link->atoms.size[atom];
++        const uint8_t* at = link->atoms.bytes[atom];
++        if (link->atoms.class[atom] == BUSTER_LINK_CLASS_EH_FRAME && size >= 4)
++        {
++            uint32_t own = 0;
++            uint64_t last_cie = 0;
++            atoms += 1;
++            frame_bytes += size;
++            for (uint64_t offset = 0; offset + 8 <= size;)
++            {
++                const uint32_t length = executable_load32(at + offset);
++                const uint32_t id = executable_load32(at + offset + 4);
++                if (length == 0)
++                {
++                    offset = size;
++                }
++                else if (id == 0)
++                {
++                    const uint32_t before = distinct;
++                    foreign_probe_pool_cie(link, table, &distinct, foreign_probe_cie_hash(link, atom, (uint32_t)offset, length + 4), atom, (uint32_t)offset, length + 4);
++                    kept_bytes += distinct != before ? length + 4 : 0;
++                    cies += 1;
++                    cie_bytes += length + 4;
++                    own += 1;
++                    last_cie = offset;
++                    offset += 4 + (uint64_t)length;
++                }
++                else
++                {
++                    fdes += 1;
++                    back += offset + 4 - id != last_cie ? 1 : 0;
++                    offset += 4 + (uint64_t)length;
++                }
++            }
++            several += own > 1 ? 1 : 0;
++        }
++    }
++    fprintf(stderr, "census eh_frame atoms %llu bytes %llu cies %llu cie-bytes %llu distinct %u kept-bytes %llu fdes %llu atoms-with-several-cies %llu fdes-not-of-the-nearest-cie %llu\n",
++            (unsigned long long)atoms, (unsigned long long)frame_bytes, (unsigned long long)cies, (unsigned long long)cie_bytes, distinct, (unsigned long long)kept_bytes, (unsigned long long)fdes,
++            (unsigned long long)several, (unsigned long long)back);
++    // The debug strings' pools, which #4444's costs are measured on.
++    uint64_t debug_strings = 0;
++    uint64_t debug_bytes = 0;
++    for (uint32_t s = 0; s < converted->debug.string_count; s += 1)
++    {
++        const ExecutableDebugStrings* map = &converted->debug.strings[s];
++        debug_strings += map->index[(map->size + BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET - 1) / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET];
++        debug_bytes += map->size;
++    }
++    fprintf(stderr, "census debug-strings sections %u bytes %llu strings %llu\n", converted->debug.string_count, (unsigned long long)debug_bytes, (unsigned long long)debug_strings);
++}
