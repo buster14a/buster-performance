@@ -73,8 +73,16 @@ where an object has a symbol for an `.eh_frame` with bytes, as two of buster's d
 ## Found on the way
 
 `foreign_link_symver_scan` is the function whose time depends on its offset (`results/synth_o-perf`: main's linker at the
-offsets of `base-16` and `base-64`, `scripts/perf9.sh`). What it does costs far more than where it lands, on every link, and
-gets an issue of its own.
+offsets of `base-16` and `base-64`, `scripts/perf9.sh`). What it does costs far more than where it lands: it walks every
+object's defined global names from up to three places in a link. The same linker without that walk (`scripts/hold11.sh`,
+`results/*-scan`; the inputs have no versioned names, and in a container the outputs were the same bytes), default options:
+
+| Input | Lanes | As it is, ms | Without the scan, ms | 95% |
+| --- | --- | ---: | ---: | ---: |
+| 512 C objects, `-O2` | one | 61.4 | 57.9 | −5.7% [−6.2, −5.4] |
+|  | default | 25.0 | 20.7 | −17.1% [−18.6, −15.1] |
+| 128 C++ objects, `-O2` | one | 44.3 | 38.7 | −12.7% [−13.7, −12.1] |
+|  | default | 23.0 | 17.0 | −25.8% [−28.0, −23.4] |
 
 ## Other checks
 
