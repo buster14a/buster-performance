@@ -6,7 +6,7 @@ cc, d, found, limit, part, parts = a[0], a[1], a[2], int(a[3]), int(a[4]), int(a
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fuzz.py')).read()
 ns = {}; exec(re.search(r'def objects.*?(?=^HEAD)', src, re.S | re.M)[0], globals()); exec(re.search(r'^HEAD.*$', src, re.M)[0], globals())
 os.makedirs(d, exist_ok=True); os.chdir(d)
-J = lambda t: t.replace('\\\r\n','').replace('\\\n','')
+J = lambda t: re.sub(r'\\[ \t]*\r?\n', '', t)
 def out(compiler, lines, nl): return build(compiler, nl.join(HEAD)+nl+nl.join(lines)+nl, f'r{part}')[0]
 def bad(lines, nl):
     w = out(cc, lines, nl); j = out(cc, [J(x) for x in lines], nl)
@@ -19,7 +19,7 @@ for l in items:
     lines = [x.replace('\r\n','\n') for x in lines]
     if nl == '\r\n' and bad(lines, '\n'): nl = '\n'
     if nl == '\r\n': lines = [x.replace('\n','\r\n') for x in lines]
-    toks = [re.findall(r'\\\r?\n|[^\\]|\\', x) for x in lines]
+    toks = [re.findall(r'\\[ \t]*\r?\n|[^\\]|\\', x) for x in lines]
     size = max(len(t) for t in toks)//2
     if not bad(lines, nl): print('not reproduced alone', lines); continue
     while size:

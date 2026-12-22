@@ -7,7 +7,7 @@ seed, secs, cc = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
 base = sys.argv[4] if len(sys.argv) > 4 else None
 R = random.Random(seed)
 d = f'{os.environ["S"]}/sz{seed}'; os.makedirs(d, exist_ok=True); os.chdir(d)
-PUNCT = ['+','-','*','/','%','&','|','^','~','!','<','>','=','?',':',';','.','[',']','{','}','->','++','--','<<','>>','<=','>=','==','!=','&&','||','+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>=','...','#','##']
+PUNCT = ['+','-','*','/','%','&','|','^','~','!','<','>','=','?',':',';','.','[',']','{','}','->','++','--','<<','>>','<=','>=','==','!=','&&','||','+=','-=','*=','/=','%=','&=','|=','^=','<<=','>>=','...'] + ([] if os.environ.get('NOHASH') else ['#','##'])  # NOHASH=1: without the operands #5912 breaks
 def string(n=6):
     a = ['\\\\','\\"',"\\'",'\\n','\\101','\\x41 ','a','b','0',' ','/*','//','#',"'",'%d','xyzw'*R.randint(1,20)]
     return R.choice(['','','','L','u','U','u8'])+'"'+''.join(R.choice(a) for _ in range(R.randint(0,n)))+'"'
@@ -42,18 +42,18 @@ def spaced(t, nl):
     r = []
     for i, c in enumerate(t):
         if i and (c in ' \t+-*%&|^~!?:;[]{}()"\'' or t[i-1] in ' \t+-*%&|^~!?:;[]{}()"\'') and R.random() < .3:
-            r.append(('\\'+nl) * R.choice([1,1,2]))
+            r.append(('\\'+R.choice(['','','',' ','\t '] if '#' not in t and (c in ' \t()[]{},;' or t[i-1] in ' \t()[]{},;"') else [''])+nl) * R.choice([1,1,2]))
         r.append(c)
     return ''.join(r)
 def allowed(t, nl):
     # Not the stringizer's: a splice inside a comment's */, one from #define to just after the macro's name and one
     # inside a comment's opener in a #define are bugs of their own, so all three are joined here.
-    cut = r'(?:\\\r?\n)+'
+    cut = r'(?:\\[ \t]*\r?\n)+'
     t = re.sub(r'\*'+cut+'/', '*/', t)
     if t.startswith('#'): t = re.sub(r'/'+cut+r'(?=[*/])', '/', t)
     m = re.match(r'#(?:[^MG]*?)[MG](?:\d|'+cut+r')*', t)
     if t.startswith('#') and m:
-        head = re.sub(r'\\\r?\n', '', m[0]); t = head + re.sub(r'^'+cut, '', t[m.end():])
+        head = re.sub(r'\\[ \t]*\r?\n', '', m[0]); t = head + re.sub(r'^'+cut, '', t[m.end():])
     return t
 def objects(path):
     b = open(path,'rb').read(); s = {}; r = {}
@@ -104,7 +104,7 @@ while time.time() < end:
     if A is None: continue
     prog += 1
     os.replace('a.o','c.o'); W, err = build(cc, text, 'a')
-    J, _ = build(cc, re.sub(r'\\\r?\n','',text), 'j')
+    J, _ = build(cc, re.sub(r'\\[ \t]*\r?\n','',text), 'j')
     if W is None or J is None or base:
         B = build(base, text, 'a')[0] if base else None
     # a refused program: bisect to single objects
@@ -112,9 +112,9 @@ while time.time() < end:
         W = {}; J = {}; B = {} if base else None
         for c in cand:
             t1 = src+nl.join(c)+nl
-            W.update(build(cc,t1,'o')[0] or {}); J.update(build(cc,re.sub(r'\\\r?\n','',t1),'o')[0] or {})
+            W.update(build(cc,t1,'o')[0] or {}); J.update(build(cc,re.sub(r'\\[ \t]*\r?\n','',t1),'o')[0] or {})
             if base: B.update(build(base,t1,'o')[0] or {})
-    byname = {re.search(r's\d+(?=\[)', re.sub(r'\\\r?\n','',nl.join(c)))[0]: c for c in cand}
+    byname = {re.search(r's\d+(?=\[)', re.sub(r'\\[ \t]*\r?\n','',nl.join(c)))[0]: c for c in cand}
     for k in A:
         objs += 1
         if base and (B or {}).get(k) != A[k]: basebad += 1
