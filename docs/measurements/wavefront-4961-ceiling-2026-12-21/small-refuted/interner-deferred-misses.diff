@@ -1,0 +1,65 @@
+--- best/src/buster/compiler/c_wavefront_intern.c	2026-12-22 00:31:53.000000000 +0000
++++ t1s/src/buster/compiler/c_wavefront_intern.c	2026-12-22 00:39:47.000000000 +0000
+@@ -3045,21 +3045,22 @@
+     wf_intern_t1s_miss_body(ctx->eng, ctx->seg_base, idx, src_off, k, sidx);
+ }
+ 
+-// 4-way SoA T1S batch interner for 1..8B identifiers.
++// 4-way SoA T1S batch interner for 1..8B identifiers. A miss is known only once its set has arrived from the cache, and a
++// branch on it cost 60 cycles to resolve before the refill: the loop takes none. It leaves a missing name's source offset
++// where it is and lists its index in idxs, over the entries already read, and the names are entered after the loop, in order.
+ BUSTER_WF_HOT_FE
+-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
++static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, uint16_t* restrict idxs, uint32_t count)
+ {
+     WfTile* const restrict tile = eng->tile;
+     uint8_t* const restrict kinds = tile->kind + seg_base;
+     const uint8_t* const restrict lens = tile->tok_len + seg_base;
+     uint32_t* const restrict datas = tile->data + seg_base;
+     const uint8_t* const restrict src = eng->src;
+-
+-    WfT1sMissCtx ctx = { eng, seg_base, 0u, count };
+-    const WfT1Set8* t1s_sets = eng->t1s_sets;
+-    uint32_t rsh = 64u - eng->t1s_shift;
++    const WfT1Set8* const t1s_sets = eng->t1s_sets;
++    const uint32_t rsh = 64u - eng->t1s_shift;
+     const uint16_t* p = idxs;
+     const uint16_t* const pe = idxs + count;
++    uint16_t* miss = idxs;
+ #pragma clang loop vectorize(disable) unroll(disable)
+     for (; p < pe; p += 1u)
+     {
+@@ -3070,19 +3071,20 @@
+         const WfT1Set8* const st = t1s_sets + sidx;
+         const __mmask8 m = _mm256_cmpeq_epi64_mask(_mm256_load_si256((const __m256i*)st->k),
+                                                    _mm256_set1_epi64x((long long)k));
+-        if (BUSTER_LIKELY(m != 0u))
+-        {
+-            const __m256i vdk = _mm256_maskz_compress_epi64(m, _mm256_load_si256((const __m256i*)st->dk));
+-            const uint64_t dk = (uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(vdk));
+-            datas[idx] = (uint32_t)dk;
+-            kinds[idx] = (uint8_t)(dk >> 32);
+-        }
+-        else
+-        {
+-            wf_intern_t1s_miss_ctx(&ctx, idx, o, k, sidx);
+-            t1s_sets = ctx.eng->t1s_sets;
+-            rsh = 64u - ctx.eng->t1s_shift;
+-        }
++        const __m256i vdk = _mm256_mask_compress_epi64(_mm256_castsi128_si256(_mm_cvtsi32_si128((int)o)), m, _mm256_load_si256((const __m256i*)st->dk));
++        const uint64_t dk = (uint64_t)_mm_cvtsi128_si64(_mm256_castsi256_si128(vdk));
++        datas[idx] = (uint32_t)dk;
++        kinds[idx] = (uint8_t)(dk >> 32);
++        *miss = (uint16_t)idx;
++        miss += m == 0u;
++    }
++    WfT1sMissCtx ctx = { eng, seg_base, 0u, count };
++    for (p = idxs; p < miss; p += 1u)
++    {
++        const uint32_t idx = *p;
++        const uint32_t o = datas[idx];
++        const uint64_t k = wf_load_key8_src(src + o, lens[idx]);
++        wf_intern_t1s_miss_ctx(&ctx, idx, o, k, (uint32_t)((k * UINT64_C(0x9e3779b97f4a7c15)) >> (64u - eng->t1s_shift)));
+     }
+     ctx.eng->stats.l1_hits += (ctx.count - ctx.total_misses);
+ }

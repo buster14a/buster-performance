@@ -42,10 +42,14 @@ conditional, and ruling out a comment for those reads 10,528 blocks backwards. L
 
 - `skipdiff.c` runs `main`'s function (`skip_old.c`) and the new one over random text made of comment delimiters, quotes,
   splices (LF and CR LF), digraphs and directives, against an exact reference (phase 2, then phase 3). Of 2,000,000 cases
-  the new one is right on 99.7%, `main` on 89.4%; `main` alone is right on 3. Both miss a comment that opens behind the
+  the new one is right on 99.7%, `main` on 89.4%; `main` alone is right on 1. Both miss a comment that opens behind the
   closing `#endif` and closes with a spliced `*/`, which is `wf_skip_dir_line_end_fast`'s.
 - What `main` gets wrong most: a directive behind a comment on its line. `/* text */ #else` in a skipped group is not
   seen, so its arm's definitions vanish and the compile exits 0.
+- The version timed above looked back to the same opener for every `#` in a long comment: 600,000 directives in one
+  commented-out block ran past 12 s, which the PR's review found. The merged version settles a comment to its end once
+  (11 ms). It was timed again on `sqlite3.c` (`LEX` 8.64 and 8.67 M cycles, 17.30 M instructions, as here), `shell.c`,
+  musl, `raddbg_main.c` and Lua, and `../final/` times it with #5818 at three placements.
 - Objects are identical on SQLite's two units and Lua's 33; `wf_gates` passes all ten gates.
 
 Two versions were dropped on the way: folding the name test into one 8-byte compare (no fewer mispredicts, slower on
