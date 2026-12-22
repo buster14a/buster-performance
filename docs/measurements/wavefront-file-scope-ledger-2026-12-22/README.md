@@ -73,3 +73,26 @@ the stage went from 12.51 M there to 15.70 M after #5818
 - `out/functions-UNIT.txt`: the stage's functions, first commit against last.
 - `tool/`: the Pin tool and the scripts (`build1.sh`, `run1.sh`, `all.sh`, `ledger.py`, `fn.py`; `runl.py` for the
   production drivers). `enum-second-pass.patch`: the prototype, against buster `c03ccb0`.
+
+## The enum change on the 9700X (buster#5868)
+
+`c03ccb0` against `1f7c7855d`, each built with the guide's flags and the pinned clang 23.1.4 at three hot-section placements.
+Cold processes, `wf_bench --pair --copies 4 --reps 13`, CPU 2, a lock hold a run. After-itself ratio of head to base (spread
+between base's own copies) and the 95% bootstrap interval of the median round ratio, in percent:
+
+| | 0 | 48 | 1040 | mean |
+| --- | ---: | ---: | ---: | ---: |
+| `raddbg_main.c` | 0.998 (0.30%) [-0.28, +0.14] | 0.998 (0.23%) [-0.34, +0.02] | 0.997 (0.41%) [-0.49, -0.06] | 0.998 |
+| `radbin_main.c` | 0.997 (0.77%) [-0.59, -0.27] | 1.000 (0.56%) [-0.11, +0.33] | 0.997 (0.58%) [-0.79, -0.09] | 0.998 |
+| `lnk.c` | 0.996 (0.82%) [-0.45, -0.20] | 1.001 (0.56%) [+0.02, +0.29] | 0.997 (0.83%) [-0.58, -0.07] | 0.998 |
+| `sqlite3.c` | 1.000 (0.36%) [-0.34, +0.15] | 0.999 (0.11%) [-0.18, +0.08] | not usable (4.96%) | |
+| `shell.c` | 0.998 (0.21%) [-0.38, +0.01] | 0.999 (0.17%) [-0.29, -0.01] | 1.006 (0.59%) [+0.53, +0.73] | 1.001 |
+
+- The three RAD units read 0.2% faster on average, about what the instruction counts predict, and no single cell is clear of
+  the spread between copies of one file. `sqlite3.c` and `shell.c` stay under +1% everywhere they can be read.
+- `sqlite3.c` at placement 1040: base's own copies lie 5% apart, so the cell says nothing.
+- `perf stat`, medians of 11 at placement 0: `raddbg` 155.9 to 155.7 M user cycles and 476.6 to 475.2 M instructions;
+  `radbin` 45.50 to 45.30 M and 130.17 to 129.68 M.
+- This is not the `gate_check.py` protocol of the 1% gate (placements 0, 512 and 1024, 49 rounds, three orders).
+
+`enum-ab-9700x/` has the scripts, the tables (`summary.txt`, made by `sum.py`) and the raw samples.
