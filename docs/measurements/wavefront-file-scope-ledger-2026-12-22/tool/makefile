@@ -3,7 +3,7 @@
 PIN_ROOT ?= $(HOME)/sde/pinkit
 CONFIG_ROOT := $(PIN_ROOT)/source/tools/Config
 include $(CONFIG_ROOT)/makefile.config
-TOOL_ROOTS := icount
+TOOL_ROOTS := icount inscount
 include $(TOOLS_ROOT)/Config/makefile.default.rules
 
 valtrace_t%.cpp: valtrace.cpp

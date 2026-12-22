@@ -96,3 +96,29 @@ between base's own copies) and the 95% bootstrap interval of the median round ra
 - This is not the `gate_check.py` protocol of the 1% gate (placements 0, 512 and 1024, 49 rounds, three orders).
 
 `enum-ab-9700x/` has the scripts, the tables (`summary.txt`, made by `sum.py`) and the raw samples.
+
+## Attribute lists: four disposable arms, none reaching 1%
+
+`wf_skip_attr_cold` on buster `a49916e18`, the guide's flags, production driver, instructions only (no 9700X run).
+
+**What it reads.** On `radbin_main.c`, 8,468 lists of 80,191 tokens. 4,916 of them are one macro of clang's intrinsic
+headers, `__always_inline__, __nodebug__, __target__("..."), __min_vector_width__(N)`: 14 tokens each, 86% of all.
+`attribute-arms/radbin-names.txt` has the names. The cost has no hot spot: in the `hash` arm it is about 50 instructions a
+name, 75 a list and 75 a call (`tool/inscount.cpp`).
+
+| Arm | `raddbg` | `radbin` | `lnk` |
+| --- | ---: | ---: | ---: |
+| `main` | 3.00 M | 2.84 M | 2.86 M |
+| `mask`: visit only the item names, found 64 tokens at a time | 2.42 | 2.27 | 2.29 |
+| `hash`: `mask`, and one 32-byte compare in place of the name switch | 2.80 | 2.65 | 2.67 |
+| `idc`: `mask`, and a 64-entry cache from identifier to kind | 1.95 | 1.81 | 1.83 |
+| `memo`: `mask`, and a check whether the list repeats the last one that only set `inline` | 1.70 | 1.53 | 1.55 |
+
+- The function is 3,889 bytes on `main`, 2,873 in `mask` and 1,342 in `hash`.
+- Objects of `raddbg_main.c` and `radbin_main.c` are identical in every arm. `lnk.c` embeds its build time.
+- Whole compile, `radbin`: 128.93 M on `main`, then 128.36, 128.57, 127.74 and 127.31 M in the arms' order. At this stage's
+  0.26 cycles an instruction the best arm is worth about 0.8% of `radbin`'s cold compile and `mask` 0.3% (estimates; this
+  function's own IPC is higher, so they lean high). `sqlite3.c` and `shell.c` gain 0.01 M instructions from `mask`.
+- `idc` and `memo` keep state by identifier in a static that nothing resets: a warm engine that reuses identifier numbers
+  could read a stale answer. A real version needs a reset with the unit.
+- The gates were not run on any arm.

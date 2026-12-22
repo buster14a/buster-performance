@@ -19,5 +19,5 @@ for u in SRC:
                        env={"PATH": "/usr/bin", "HOME": "/root"})
         rows = [l.split("\t") for l in open(t)][1:]
         total = sum(int(r[2]) for r in rows) / 1e6
-        pick = {r[0]: int(r[2]) / 1e6 for r in rows if r[0] in ("wf_skip_attr_cold", "wf_parse_enum_body_cold", "wf_census_skip")}
+        pick = {r[0]: int(r[2]) / 1e6 for r in rows if "attr" in r[0]}
         print(u, v, f"{total:.2f} M", hashlib.sha256(open(o, "rb").read()).hexdigest()[:16], pick)
