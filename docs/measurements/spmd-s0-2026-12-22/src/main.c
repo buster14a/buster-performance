@@ -43,18 +43,25 @@ static void die(const char* what)
 
 static size_t shift_bytes;
 
-// BYTES of memory right before a page that can't be touched, its first byte at a multiple of 64 when BYTES is one. With
-// SHIFT, it starts SHIFT bytes past a multiple of 64 and ends 64 - SHIFT bytes before that page.
+static bool timing;
+
+// For a check: BYTES of memory right before a page that can't be touched, its first byte at a multiple of 64 when BYTES is one.
+// With SHIFT, it starts SHIFT bytes past a multiple of 64 and ends 64 - SHIFT bytes before that page.
+// For timing: BYTES that start SHIFT bytes past a multiple of 64, well inside a page and at another place in it than the buffers
+// before, so that no loop's first vector always crosses a page and no two buffers' addresses agree in their low 12 bits.
 static void* pages(size_t bytes)
 {
+    static uint32_t made;
     const size_t size = (bytes + 64u + 4095u) & ~(size_t)4095u;
     char* const p = mmap(NULL, size + 4096u, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED || mprotect(p + size, 4096u, PROT_NONE) != 0)
+    if (p == MAP_FAILED || (!timing && mprotect(p + size, 4096u, PROT_NONE) != 0))
     {
         die("no memory");
     }
-    memset(p, 0, size);
-    return p + size - bytes - (shift_bytes != 0 ? 64u - shift_bytes : 0u);
+    memset(p, 0, timing ? size + 4096u : size);
+    const size_t inside = 64u * (1u + 3u * (made % 6u)) + shift_bytes;
+    made += 1;
+    return timing ? p + inside : p + size - bytes - (shift_bytes != 0 ? 64u - shift_bytes : 0u);
 }
 
 typedef struct Count Count;
@@ -115,7 +122,9 @@ enum
     N_MAX = 4096,       // elements of the sweeps' arrays
     N_SWEEP = 256,
     INNER = 64,         // rows that a matrix row's sums run over in the sweeps
-    N_ROW = N_MAX,
+    N_ROW = N_MAX + 80, // a row's length in memory: 5 lines past a multiple of 4 KB, so that rows don't share a set of the cache
+    WINDOWS = 8,        // the parts of the buffers that calls take in turn, so that a call doesn't read what the last one wrote
+    WINDOW = 320,
 };
 
 typedef struct Data Data;
@@ -302,6 +311,7 @@ static volatile uint32_t sink_u;
     for (size_t q = 0; q < count; q += 1) \
     { \
         const size_t m = list != NULL ? list[q] : n; \
+        const size_t w = m <= N_SWEEP ? q % WINDOWS * WINDOW : 0; \
         expression; \
     } \
     break
@@ -316,19 +326,19 @@ static void call(const Arm* arm, size_t n, const uint16_t* list, size_t count)
         case AXPY:
             if (strncmp(arm->name, "ispc", 4) == 0)
             {
-                CALLS(((IspcAxpyFn*)fn)(d.y, d.x, 1e-7f, (int32_t)m));
+                CALLS(((IspcAxpyFn*)fn)(d.y + w, d.x + w, 1e-7f, (int32_t)m));
             }
-            CALLS(((AxpyFn*)fn)(d.y, d.x, 1e-7f, m));
+            CALLS(((AxpyFn*)fn)(d.y + w, d.x + w, 1e-7f, m));
         case DOT:
-        case DOT2: CALLS(f += ((DotFn*)fn)(0.25f, d.x, d.y, m));
-        case SUM: CALLS(u += ((SumFn*)fn)(7u, d.a, m));
-        case BLEND: CALLS(((BlendFn*)fn)(d.u_out, d.a, d.b, 77u, m));
-        case CLASSIFY: CALLS(((ClassifyFn*)fn)(d.u_out, d.a, d.table, m));
-        case ROW: CALLS(((RowFn*)fn)(d.f_out, d.row_a, d.row_b, N_ROW, INNER, m));
-        case PIXELS: CALLS(((EscapeFn*)fn)(d.cx + PIXEL_FIRST, d.cy + PIXEL_FIRST, d.e_out, m));
-        case CLAMP: CALLS(((ClampFn*)fn)(d.i_out, d.i_in, -1000000000, 900000000, m));
-        case POLY: CALLS(((PolyFn*)fn)(d.d_out, d.d_in, d.d_c, m));
-        case KEEP: CALLS(((KeepFn*)fn)(d.u_out, d.a, d.b, 99u, m));
+        case DOT2: CALLS(f += ((DotFn*)fn)(0.25f, d.x + w, d.y + w, m));
+        case SUM: CALLS(u += ((SumFn*)fn)(7u, d.a + w, m));
+        case BLEND: CALLS(((BlendFn*)fn)(d.u_out + w, d.a + w, d.b + w, 77u, m));
+        case CLASSIFY: CALLS(((ClassifyFn*)fn)(d.u_out + w, d.a + w, d.table, m));
+        case ROW: CALLS(((RowFn*)fn)(d.f_out + w, d.row_a, d.row_b + w, N_ROW, INNER, m));
+        case PIXELS: CALLS(((EscapeFn*)fn)(d.cx + PIXEL_FIRST + w, d.cy + PIXEL_FIRST + w, d.e_out + w, m));
+        case CLAMP: CALLS(((ClampFn*)fn)(d.i_out + w, d.i_in + w, -1000000000, 900000000, m));
+        case POLY: CALLS(((PolyFn*)fn)(d.d_out + w, d.d_in + w, d.d_c, m));
+        case KEEP: CALLS(((KeepFn*)fn)(d.u_out + w, d.a + w, d.b + w, 99u, m));
         case KINDS: break;
     }
     sink_f = f;
@@ -1081,13 +1091,13 @@ static void time_lengths(void)
         for (uint32_t k = 0; k < ARMS; k += 1)
         {
             // Two calls to load what it needs, eight to see what it costs.
-            call(&arms[k], n, NULL, 2);
+            call(&arms[k], n, NULL, WINDOWS);
             const Count from = count_now();
             call(&arms[k], n, NULL, 8);
             const Count to = count_now();
             const uint64_t each = (to.cycles - from.cycles) / 8u + 1u;
             const uint64_t want = GOAL / each;
-            calls[k] = want < 4 ? 4 : want > 4096 ? 4096 : (uint32_t)want;
+            calls[k] = want < WINDOWS ? WINDOWS : want > 4096 ? 4096 : (uint32_t)want / WINDOWS * WINDOWS;
         }
         for (uint32_t round = 0; round < ROUNDS; round += 1)
         {
@@ -1095,7 +1105,7 @@ static void time_lengths(void)
             for (uint32_t o = 0; o < ARMS; o += 1)
             {
                 const uint32_t k = order[o];
-                call(&arms[k], n, NULL, calls[k] / 8u + 2u);
+                call(&arms[k], n, NULL, calls[k] / 8u + WINDOWS);
                 const Count from = count_now();
                 call(&arms[k], n, NULL, calls[k]);
                 put(&s[k], round, from, count_now(), calls[k]);
@@ -1244,6 +1254,7 @@ int main(int argc, char** argv)
     const char* const mode = argc > 1 ? argv[1] : "check";
     shift_bytes = argc > 2 ? (size_t)atoi(argv[2]) : 0;
     planted = strcmp(mode, "plant") == 0;
+    timing = strcmp(mode, "time") == 0;
     int status = 0;
     make_data();
     make_inputs();

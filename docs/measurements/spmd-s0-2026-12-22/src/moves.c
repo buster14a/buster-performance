@@ -8,14 +8,13 @@
 // cheaper way on Zen 5.
 #define IN_MEMORY(array) __asm__ volatile("" : "+m"(array))
 
+// Only the addition depends on the last draw, so the generator doesn't make a loop wait.
 S0_INLINE __m512i draw(__m512i* s)
 {
-    __m512i x = *s;
-    x = _mm512_xor_si512(x, _mm512_slli_epi32(x, 13));
-    x = _mm512_xor_si512(x, _mm512_srli_epi32(x, 17));
-    x = _mm512_xor_si512(x, _mm512_slli_epi32(x, 5));
-    *s = x;
-    return x;
+    *s = _mm512_add_epi32(*s, _mm512_set1_epi32((int)UINT32_C(0x9E3779B9)));
+    __m512i x = _mm512_mullo_epi32(_mm512_xor_si512(*s, _mm512_srli_epi32(*s, 16)), _mm512_set1_epi32((int)UINT32_C(0x85EBCA6B)));
+    x = _mm512_mullo_epi32(_mm512_xor_si512(x, _mm512_srli_epi32(x, 13)), _mm512_set1_epi32((int)UINT32_C(0xC2B2AE35)));
+    return _mm512_xor_si512(x, _mm512_srli_epi32(x, 16));
 }
 
 typedef struct Draws Draws;

@@ -17,7 +17,8 @@ commit, under "Results".
   `--cpu=znver5`. All host code is by clang 23.1.8.
 - **Numbers.** User cycles from `perf_event_open`, the median of 9 rounds with the arms in a new random order each round. Each build
   runs at four placements (every kernel moved by 0, 16, 32 and 48 bytes) and twice. Placements and repeats are combined by the
-  geometric mean. Buffers start at a multiple of 64, and in a second set of runs 4 bytes past one.
+  geometric mean. Buffers start at a multiple of 64, and in a second set of runs 4 bytes past one. Each starts well inside a page.
+- **Windows.** Calls on up to 256 elements take eight parts of the buffers in turn, so that a call doesn't read what the last one wrote.
 - **Lengths.** "Fixed" calls one length many times, so its branches are learned. "Shuffled" calls every length from 1 to 256
   equally often in an order that never repeats.
 - **Checks.** Every arm gives the plain loop's bytes at lengths 0 to 300, reading up to a page that can't be touched and writing nothing
@@ -48,6 +49,13 @@ lanes before any conflict, while this machine does scalar histogram updates in 0
 Two things differ from the plan that was approved, both before any timing. The width question has a third class, loops with an inner
 loop, because a matrix row and escape-time wait on a chain in each lane as a reduction does. And four registers have a third form of
 their last turns (`sk`), which stops after the last register that has an element.
+
+**Changed after one process** (`v4`, no pad, offset 4), which isn't used. It showed two faults of the harness. Every buffer of the
+offset runs began 60 bytes before a page's end, so the first vector of each short loop crossed a page, at about 50 cycles a call. And
+the generator of the gather and scatter arms was a chain of 12 cycles, under which nothing cheaper could show. Buffers now start
+inside a page and calls move through windows, a matrix row's length no longer puts every row in one set of the L1 cache, and only an
+addition links one draw to the next. A hold of the lock now runs one build's eight variants, as one comparison. No rule, kernel or
+prediction changed.
 
 ## Predictions, written before timing
 
