@@ -8,7 +8,7 @@ and do B2's static loop weights match what runs?
 
 - **speedtest1 runs in 0.892 of `-O0`'s user cycles.** clang -O2 needs 0.555.
 - **Lua's five scripts take 1.101 of `-O0`'s, so they are slower.** The cause is constants that B1 doesn't fold. With folding
-  (`fold`, the next change) Lua takes 0.926 and speedtest1 0.869.
+  (`fold`, the next change) Lua takes 0.926 and speedtest1 0.869, and in its later form 0.870 and 0.865.
 - **Encoding misses its budget:** about 7.0 M cycles for `sqlite3.c`'s 257,434 operations, relaxation included, against
   [#5520](https://github.com/buster14a/buster/issues/5520)'s 2.80 M.
 - **The static weights say little about what runs.** Weighed by how much two blocks' executed counts differ, `10^depth` puts
@@ -42,6 +42,19 @@ Instructions and mispredicts are in `results/runtime-summary.txt`. On Lua, `opt`
   slowest order of an arm takes at most 1.022 of its fastest on speedtest1, and on single Lua scripts at most 1.030 (`opt`),
   1.033 (`fold`), 1.064 (`-O0`) and 1.085 (clang). So differences of a few percent on one script are within placement.
 - All builds of speedtest1 print the same verification hash, and all builds of each Lua script the same output.
+
+### At the PR's reviewed head
+
+#5978 changed after the run above: strings of static initializers are in `.rodata` once, and `main` was merged. The same
+measurement at `d10685197`, whose `sqlite3.o` and 33 Lua objects are byte-identical to the measured ones, three rounds
+(`results/runtime-d10685197.txt`):
+
+| M user cycles (of `-O0`) | `-O0` | `opt` | `fold` | clang -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| speedtest1 | 2,167.4 | 1,936.5 (0.893) | 1,875.7 (0.865) | 1,206.8 (0.557) |
+| Lua, sum | 1,684.0 | 1,856.0 (1.102) | 1,465.8 (0.870) | 856.6 (0.509) |
+
+`fold` is a later build of that change here. It folds `~` and unary minus as well, which the first one missed.
 
 **Why Lua is slower:** its instruction macros are constant expressions such as `(~((~(Instruction)0) << 8)) << 0`. `-O0`
 folds them while it parses. B1 emits the `not`, the shifts by constants and their extensions, for each VM instruction.
