@@ -1,0 +1,2 @@
+cc=$1; o=$2; mkdir -p $o; cd $S/wf-inputs/raddebugger/build || exit 1
+for u in metagen/metagen_main raddbg_server/raddbg_server_main radbin/radbin_main linker/lnk raddbg/raddbg_main; do $cc -c -w -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 '-DBUILD_GIT_HASH="5b0d5f6"' -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -I../src -I../local -I/usr/include/freetype2 ../src/$u.c -o $o/$(basename $u).o || echo FAIL $u; done
