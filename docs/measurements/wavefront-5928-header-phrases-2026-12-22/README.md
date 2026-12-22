@@ -83,6 +83,11 @@ The guide's section "Header declarations are read by the phrase in front of thei
 - Planted faults: six of six in the definition path were caught, three of them only after the generator learned to write
   parameter lists of plain types and arguments that need converting.
 - `wf_gates` on the final head: all ten gates and MSan.
+- After review: every name's binding, type extras, symbol and waiting parameters are the same with the phrase path on and off,
+  425,000 names over the seven corpora ([`metadata.txt`](metadata.txt)). The tree merged with buster#5924 and buster#5944, which
+  change declarator reading, passes all gates, has the same metadata and objects, and is 0.988 of the same tree without this
+  change over three placements ([`combined.txt`](combined.txt)). `wf_test_decl_phrase_parity` in `buster-wf --test` keeps the
+  comparison in the tree; `scripts/mutt.py` has the ten faults planted against it, all caught.
 
 ## Files
 
