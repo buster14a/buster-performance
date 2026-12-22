@@ -29,6 +29,18 @@ RAD was not timed. `queue.sh` asked for eight placements and four ran: `wf_bench
 One c-testsuite placement reads 1.0103, 24 us on a 2.3 ms batch; the mean of the four is 1.0032, and in the runs above
 the same corpus read 0.9949.
 
+## c-testsuite at eight placements
+
+`ctest-placements/`: a06ce6b0 against the main it contains, 7407a400, one `--pair` run for each placement with eight
+fresh copies of each executable and 61 rounds, to settle the 1.0103 above. Head against base, after itself:
+
+| 0 | 16 | 32 | 48 | 64 | 80 | 96 | 112 | mean |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.0010 | 1.0034 | 1.0004 | 1.0019 | 1.0040 | 1.0011 | 1.0001 | 1.0039 | 1.0020 |
+
+No placement is over 0.4%. At 16 bytes one of the eight copies reads 1.0097 and the other seven 1.0013 to 1.0042, so a
+single copy accounts for the 1.0103. Every placement is above 1, so about 0.2% (5 us a batch) is likely a real cost.
+
 ## The first commit
 
 `first-build/` holds the runs of 65b5965e, the PR's first commit, against c03ccb0. Its sqlite3.c read 1.0266 at the
