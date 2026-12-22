@@ -46,6 +46,9 @@ calling convention: `sqlite3.c` 0.9997, `shell.c` 1.0049 with single copies at 1
   Seeds 2 to 8, 11,000 programs: none that main had right is wrong with the fix. What differs is spacing (buster#5893)
   and `%:` in a macro body (buster#5921).
 - **`tiles.sh`:** 1,500 of them at 12 tile targets each give the default target's object or refusal.
-- **`mutants.sh`:** twelve planted faults, each caught by the matrix or by `values/check.sh` (`mutants.txt`).
+- **`mutants.sh`:** sixteen planted faults and an unmodified control (`mutants.txt`, with the failing checks' names). The
+  control passes and fifteen faults are caught by the matrix or by `values/check.sh`. The sixteenth, `tokfile`, changes
+  no behaviour: a lexing round never holds another file's tokens. This replaces a first `mutants.txt` whose
+  `values/check.sh` runs all failed on an unrelated fixture, because their `buster-wf-opt` was older than the tree.
 - **Objects:** 1,722 of SQLite, Lua, musl and c-testsuite and the five RAD units are main's, but for `radlink`'s
   `__TIME__` string.
