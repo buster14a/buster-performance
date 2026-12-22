@@ -43,7 +43,7 @@ Hello's cycles are noise.
 
 **Musl at pad 1056 is over 1%, and it repeats:** two more holds of musl alone there, 30 rounds each, read 1.0147 and
 1.0139 (`wall-2-retest.txt`). Fewer instructions did not move it (the scan's rewrite alone, before the second saving,
-read 1.0114, 1.0136 and 1.0130). It is base that is unusual there: head's 24.92 ms is its own mean over the eight pads,
+read 1.0114, 1.0136 and 1.0130, `wall-scan-only.txt`). It is base that is unusual there: head's 24.92 ms is its own mean over the eight pads,
 and base's 24.65 ms is 0.65% under its own. Base alone varies by 1.13% on musl between pads, and head by 1.02%.
 
 ## Matched layout (`wall-2-matched.txt`, `raw-2/matched/`)
