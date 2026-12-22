@@ -23,3 +23,17 @@ Medians (`samples.txt` holds every run: arm, input, event, count):
 
 Each arm is one link and one copy, so code placement alone could account for cycle changes of this size. The instruction
 counts are the result to rely on.
+
+## Again after #5889 (label differences) was merged
+
+Head `c0c5a66a3` against base `9246f3133` (the `main` it merges): same script, inputs, build line and pairs, one hold.
+Objects are identical. `samples-c0c5a66a.txt`, `binaries-c0c5a66a.sha256`.
+
+| Input | Event | Base | Head | Change |
+| --- | --- | ---: | ---: | ---: |
+| sqlite3.c | instructions:u | 104,068,533 | 104,068,535 | +0.000% |
+| sqlite3.c | cycles:u | 46,577,394 | 46,566,245 | -0.024% |
+| sqlite3.c | cycles | 50,418,628 | 50,315,916 | -0.204% |
+| Lua | instructions:u | 93,748,355 | 93,749,752 | +0.001% |
+| Lua | cycles:u | 38,706,839 | 38,685,485 | -0.055% |
+| Lua | cycles | 43,581,908 | 43,550,486 | -0.072% |
