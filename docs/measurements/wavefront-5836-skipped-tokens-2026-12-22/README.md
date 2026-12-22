@@ -49,7 +49,7 @@ Variants of earlier heads, each without one check; `b` is that head's base, `h` 
 
 ## Headers (`header-sweep.txt`)
 
-`header-sweep.py` compiles each of 6,208 installed headers alone with base `18d4101` and the head: base compiles 2,403,
+`header-sweep.py` compiles each of 6,208 installed headers alone with base and head: base compiles 2,403,
 the head refuses 130 of those, and clang refuses 129 of the 130 (`arm_fp16.h` is the other). 58 objects differ, all
 OpenSSL's: base declared a parameter of a parenthesized function typedef as an undefined symbol.
 
