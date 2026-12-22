@@ -1,0 +1,103 @@
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index cc69993b4..fd8bf2c8b 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -9610,6 +9610,21 @@ BUSTER_WF_HOT_BE_PM
+ #endif
+ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
+ 
++#ifndef BUSTER_WF_SHAPES
++#define BUSTER_WF_SHAPES 1
++#endif
++#if BUSTER_WF_SHAPES && !(defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK)
++#define WF_USE_SHAPES 1
++#else
++#define WF_USE_SHAPES 0
++#endif
++#if WF_USE_SHAPES
++// The token kinds the shapes were made from (c_wavefront_shape.c, #5822); NULL outside a function body.
++static const uint8_t* wf_shape_kinds;
++static uint64_t wf_shape_cut(const uint8_t* kinds, uint32_t end, uint8_t was);
++static void wf_shape_uncut(const uint8_t* kinds, uint32_t end, uint8_t was, uint64_t cut);
++#endif
++
+ BUSTER_WF_WARM_OZ
+ static WfVal wf_lower_expr_slice_ex(
+     WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live)
+@@ -9627,6 +9642,9 @@ static WfVal wf_lower_expr_slice_ex(
+         const uint8_t saved_k = tile->kind[end];
+         const uint32_t saved_end = eng->expr_end;
+         tile->kind[end] = WF_TOK_EOF;
++#if WF_USE_SHAPES
++        const uint64_t cut = wf_shape_cut(tile->kind, end, saved_k);
++#endif
+         eng->expr_end = end;
+         uint32_t d_osp = ((uint32_t)dst_reg << 8) | 0x40u;
+         const uint32_t saved_ol = eng->expr_outer_live;
+@@ -9639,6 +9657,9 @@ static WfVal wf_lower_expr_slice_ex(
+         const WfVal v = wf_eval_expr(eng, start, d_osp).v;
+         eng->expr_outer_live = saved_ol;
+         tile->kind[end] = saved_k;
++#if WF_USE_SHAPES
++        wf_shape_uncut(tile->kind, end, saved_k, cut);
++#endif
+         eng->expr_end = saved_end;
+         result = v;
+     }
+@@ -13446,10 +13467,17 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
+ // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+ __attribute__((section(".text.wf_opt_b1")))
++#elif WF_USE_SHAPES
++__attribute__((noinline, minsize, section(".text.unlikely.")))
+ #else
+ BUSTER_WF_HOT_BE_PM
+ #endif
++#if WF_USE_SHAPES
++// Where no shapes were made; wf_eval_expr is in c_wavefront_shape.c.
++static WfExprOut wf_eval_expr_scan(WfEngine* eng, uint32_t p, uint32_t d_osp)
++#else
+ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
++#endif
+ {
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+     const uint8_t* const restrict kinds = eng->tok_kind;
+@@ -14358,9 +14386,15 @@ static void wf_emit_branch_if_false(
+         const uint8_t saved_k = tile->kind[end];
+         const uint32_t saved_end = eng->expr_end;
+         tile->kind[end] = WF_TOK_EOF;
++#if WF_USE_SHAPES
++        const uint64_t cut = wf_shape_cut(tile->kind, end, saved_k);
++#endif
+         eng->expr_end = end;
+         (void)wf_emit_cond(eng, start, false_label);
+         tile->kind[end] = saved_k;
++#if WF_USE_SHAPES
++        wf_shape_uncut(tile->kind, end, saved_k, cut);
++#endif
+         eng->expr_end = saved_end;
+     }
+ }
+@@ -28993,6 +29027,13 @@ static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile,
+ }
+ #endif
+ 
++#if WF_USE_SHAPES
++#include "c_wavefront_shape.c"
++#define WF_LOWER_WHOLE_BODY wf_shape_body
++#else
++#define WF_LOWER_WHOLE_BODY wf_lower_function_body_fast
++#endif
++
+ // Realigns the frame of a function with a local aligned above 16 bytes (#5571). Every local is addressed from rbp,
+ // which the prologue leaves 16-byte aligned, so the function gets a second frame record at an address aligned to the
+ // largest such alignment and runs its body on it. The prologue's 7-byte `sub rsp, imm32` becomes `jmp stub` and a
+@@ -29555,7 +29596,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     else
+ #endif
+     {
+-        wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
++        WF_LOWER_WHOLE_BODY(eng, tile, body_start + 1u, body_end);
+     }
+     if (BUSTER_UNLIKELY(eng->cleanup_fn_active))
+     {
