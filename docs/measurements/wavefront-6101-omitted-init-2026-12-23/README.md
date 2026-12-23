@@ -75,5 +75,5 @@ whose largest ratio is 1.0045.
 - `initializer-places.py ARM...` puts 87 expressions in eight places each. Main refuses 585 of the 696 and has 14 wrong, 7 of
   them null function pointers. Head refuses 13 (buster#6111, buster#6112) and has 3 wrong (buster#6110), all older faults.
 - `deep-initializers.py` nests 1 to 200 operators in ten forms: `.` right, `X` wrong, `R` refused. Main has null pointers from
-  33, and refuses a flat floating chain from 32. Head has no wrong one, and reads at least 64 in every form.
+  33, and refuses a flat floating chain of `? :` from 16. Head has no wrong one, and reads at least 64 in every form.
 - The paths in all three are the session's scratch directory.
