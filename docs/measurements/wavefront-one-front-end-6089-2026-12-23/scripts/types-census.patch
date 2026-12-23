@@ -1,13 +1,15 @@
 diff --git a/src/buster/compiler/c_wavefront_census_types.h b/src/buster/compiler/c_wavefront_census_types.h
 new file mode 100644
-index 0000000..2019cc3
+index 0000000..4466c5e
 --- /dev/null
 +++ b/src/buster/compiler/c_wavefront_census_types.h
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,31 @@
 +// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 +// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 +// A census for buster#6089, not for main: the type after each operand, postfix operator and reduction, from -O0's walk over a function
 +// and from B1's walk over the same tokens.
++#include <stdio.h>
++#include <stdlib.h>
 +typedef struct WfTypeEvent WfTypeEvent;
 +struct WfTypeEvent
 +{
@@ -23,17 +25,22 @@ index 0000000..2019cc3
 +
 +static __attribute__((noinline)) void wf_te_note(uint8_t what, uint8_t op, uint32_t p, uint32_t ty)
 +{
-+    if (wf_te_reader < 2u && wf_te_count[wf_te_reader] < (1u << 21))
++    if (wf_te_reader < 2u && wf_te_count[wf_te_reader] == (1u << 21))
++    {
++        fprintf(stderr, "census: a function has more than %u events\n", 1u << 21);
++        abort();
++    }
++    if (wf_te_reader < 2u)
 +    {
 +        wf_te[wf_te_reader][wf_te_count[wf_te_reader]++] = (WfTypeEvent){ .p = p, .ty = ty, .what = what, .op = op, .seq = wf_te_count[wf_te_reader] };
 +    }
 +}
 diff --git a/src/buster/compiler/c_wavefront_census_types2.h b/src/buster/compiler/c_wavefront_census_types2.h
 new file mode 100644
-index 0000000..a53b7c1
+index 0000000..19eb325
 --- /dev/null
 +++ b/src/buster/compiler/c_wavefront_census_types2.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,156 @@
 +// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 +// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 +// The second half of the census of types: compares the two readers' logs of a function and adds up the differences.
@@ -53,7 +60,7 @@ index 0000000..a53b7c1
 +};
 +static WfTypeDiff wf_td[65536];
 +static uint32_t wf_td_count;
-+static uint64_t wf_td_same, wf_td_other, wf_td_only[2], wf_td_functions, wf_td_odd_functions;
++static uint64_t wf_td_same, wf_td_again, wf_td_other, wf_td_only[2], wf_td_functions, wf_td_odd_functions;
 +
 +static int wf_te_order(const void* a, const void* b)
 +{
@@ -72,7 +79,12 @@ index 0000000..a53b7c1
 +    {
 +        h = (h + 1u) & 65535u;
 +    }
-+    if (wf_td[h].count == 0u && wf_td_count < 60000u)
++    if (wf_td[h].count == 0u && wf_td_count == 60000u)
++    {
++        fprintf(stderr, "census: more than %u kinds of difference\n", wf_td_count);
++        abort();
++    }
++    if (wf_td[h].count == 0u)
 +    {
 +        wf_td_count += 1u;
 +        wf_td[h] = (WfTypeDiff){ .ty0 = ty0, .ty1 = ty1, .p = e->p, .fi = fi, .what = e->what, .op = e->op, .only = only };
@@ -81,6 +93,36 @@ index 0000000..a53b7c1
 +}
 +
 +static const uint8_t* wf_te_kinds; // the function's tokens
++static const WfEngine* wf_te_eng;
++
++// Whether A and B are one struct of the function, or pointers to it, that got a number in each reading: another number, the same
++// size, alignment, member names, places and types.
++static bool wf_td_struct_again(uint32_t a, uint32_t b)
++{
++    const uint32_t sa = (a & 0x1fff00u) >> 8;
++    const uint32_t sb = (b & 0x1fff00u) >> 8;
++    bool same = (a & 0x80u) != 0u && ((a ^ b) & ~UINT32_C(0x1fff00)) == 0u && sa != 0u && sb != 0u && sa <= wf_te_eng->struct_count && sb <= wf_te_eng->struct_count;
++    if (same)
++    {
++        const WfStructInfo* const x = &wf_te_eng->structs[sa];
++        const WfStructInfo* const y = &wf_te_eng->structs[sb];
++        uint32_t i = x->first_field;
++        uint32_t j = y->first_field;
++        same = x->size == y->size && x->align == y->align && x->complete == y->complete && x->is_vector == y->is_vector && x->has_lazy == y->has_lazy;
++        while (same && i != 0u && j != 0u)
++        {
++            const WfStructField* const m = &wf_te_eng->struct_fields[i];
++            const WfStructField* const n = &wf_te_eng->struct_fields[j];
++            const uint32_t d = m->field_type ^ n->field_type;
++            same = m->field_id == n->field_id && m->byte_off == n->byte_off && m->bf_meta == n->bf_meta &&
++                   (d == 0u || ((m->field_type & 0x80u) != 0u && (d & ~UINT32_C(0x1fff00)) == 0u));
++            i = m->next_field;
++            j = n->next_field;
++        }
++        same = same && i == 0u && j == 0u;
++    }
++    return same;
++}
 +
 +// The logs hold function fi's. An evaluation that is read twice has its events numbered.
 +static void wf_te_compare(uint32_t fi)
@@ -101,8 +143,10 @@ index 0000000..a53b7c1
 +        const int order = wf_te_order(&a, &b);
 +        if (order == 0)
 +        {
-+            const bool same = a.ty == b.ty;
-+            wf_td_same += same;
++            const bool again = a.ty != b.ty && wf_td_struct_again(a.ty, b.ty);
++            const bool same = a.ty == b.ty || again;
++            wf_td_same += a.ty == b.ty;
++            wf_td_again += again;
 +            wf_td_other += !same;
 +            odd += !same;
 +            if (!same)
@@ -138,8 +182,8 @@ index 0000000..a53b7c1
 +    FILE* const out = path != NULL ? fopen(path, "a") : NULL;
 +    if (out != NULL)
 +    {
-+        fprintf(out, "sum\tfunctions read by both\t%llu\nsum\tfunctions with a difference\t%llu\nsum\tsame type\t%llu\nsum\tanother type\t%llu\nsum\tonly -O0's walk\t%llu\nsum\tonly B1's walk\t%llu\n",
-+                (unsigned long long)wf_td_functions, (unsigned long long)wf_td_odd_functions, (unsigned long long)wf_td_same, (unsigned long long)wf_td_other,
++        fprintf(out, "sum\tfunctions read by both\t%llu\nsum\tfunctions with a difference\t%llu\nsum\tsame type\t%llu\nsum\tthe same struct of the function, numbered again\t%llu\nsum\tanother type\t%llu\nsum\tonly -O0's walk\t%llu\nsum\tonly B1's walk\t%llu\n",
++                (unsigned long long)wf_td_functions, (unsigned long long)wf_td_odd_functions, (unsigned long long)wf_td_same, (unsigned long long)wf_td_again, (unsigned long long)wf_td_other,
 +                (unsigned long long)wf_td_only[0], (unsigned long long)wf_td_only[1]);
 +        for (uint32_t h = 0u; h < 65536u; h += 1u)
 +        {
@@ -288,7 +332,7 @@ index ef3dc04..934a38b 100644
          opt->stats.bind_log_entries = s->bind_log_count;
          opt->stats.type_count = opt->type_count > 0u ? (opt->type_count - 1u) : 0u;
 diff --git a/src/buster/compiler/c_wavefront_opt_codegen.c b/src/buster/compiler/c_wavefront_opt_codegen.c
-index aebf810..ed229fe 100644
+index aebf810..7d727b7 100644
 --- a/src/buster/compiler/c_wavefront_opt_codegen.c
 +++ b/src/buster/compiler/c_wavefront_opt_codegen.c
 @@ -71,6 +71,8 @@ enum WfOptReferred
@@ -311,7 +355,7 @@ index aebf810..ed229fe 100644
          eng->opt->checking = false;
      }
      if (!eng->failed)
-@@ -657,13 +662,22 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+@@ -657,13 +662,23 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
          wf_flush_and_patch_tile(eng);
      }
      // B1 reserves room by the token, and few functions need more than that.
@@ -329,6 +373,7 @@ index aebf810..ed229fe 100644
 +    if (built && !eng->failed)
 +    {
 +        wf_te_kinds = eng->opt->store.tok_kind + fn->tok_off;
++        wf_te_eng = eng;
 +        wf_te_compare(fi);
 +    }
      if (!built || cg->mod.func_count != funcs + 1u)
