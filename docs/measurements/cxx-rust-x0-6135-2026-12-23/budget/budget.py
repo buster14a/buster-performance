@@ -54,7 +54,8 @@ paused = {(r[0], r[1]): float(r[3]) for r in cells("pauses.md", "## What a pause
 PAUSE = {u: {"reader": paused["Reading a body by reading a class", u], "copying": paused["Reading a body by copying a class", u], "copy": paused["Copying a class by copying another", u]} for u in UNITS}
 # memory.md: the tables behind the text pass (without its tape and names) hold 6.0 and 9.7 MiB; packed into 2 MiB pages, a MiB
 # costs the kernel about 100 and 114 K cycles. High: the prototype's own sparse layout in 4 KiB pages (fresh.md).
-MEMORY = {"containers": (0.6, 5.4), "llvm": (1.1, 6.7)}
+fresh = {(r[0], r[1]): float(r[3]) for r in cells("fresh.md", "4 KiB pages on demand")}
+MEMORY = {"containers": (0.6, fresh["containers", "template tape"]), "llvm": (1.1, fresh["llvm", "template tape"])}
 # choices.tsv (templates/read_trace.h's count): calls, operators and conversions whose function has to be chosen. Calls that
 # wait are chosen in the instance, settled ones at the definition.
 choices = {(r["unit"], r["pass"]): r for r in table("choices.tsv")}

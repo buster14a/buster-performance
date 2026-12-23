@@ -13,7 +13,7 @@ All tables are in [`results.md`](results.md).
   5,500. The `containers` unit opens 275 files and spends 4.7 M cycles in the kernel, `llvm` 375 and 6.5 M.
 - **Whole processes** take 3.10 ms (`containers`) and 5.04 ms (`llvm`). `clang -fsyntax-only` takes 244 and 589 ms on the
   same files, and `clang -O0 -c` 281 and 634 ms. They do much more, of course: this is the text alone.
-- **Code fetch is the largest loss:** 37% of the dispatch slots are empty because the instruction caches deliver nothing
+- **Code fetch is the largest loss:** 38% of the dispatch slots are empty because the front end delivers nothing
   ([`../budget`](../budget)). C++'s many small headers make the four stages take turns every 72 to 179 tokens.
 
 ## How it was measured

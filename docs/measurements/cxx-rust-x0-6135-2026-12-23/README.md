@@ -11,10 +11,11 @@ written. This record holds its inputs, tools and results.
 | X0.2 Templates | [`templates/`](templates) | done, corrected on 2026-12-23: a template tape beats reading again on every unit |
 | X0.3 The request model | [`requests/`](requests) | done: sound; pauses take 4.2% and 9.7% of the budget, the limit was 5% |
 | X0.4 ABI feasibility | [`abi/`](abi) | done: feasible, without new micro-op codes |
-| X0.5 Budget and memory | [`budget/`](budget) | 10.6 and 19.7 ms with checking, 8.5 and 16.0 planned; two of its tables are being repeated |
+| X0.5 Budget and memory | [`budget/`](budget) | done, corrected on 2026-12-23: 10.6 and 19.7 ms with checking, 8.5 and 16.0 planned |
 
 Each directory's README has its result, how it was checked and how to run it again. The raw logs of the timings
-(`text/raw/`, `templates/raw/`, `budget/raw/`) are off main's tree: `ARCHIVED.tsv` says how to get them.
+(`text/raw/`, `templates/raw-2/`, `budget/raw-2/`) are off main's tree: `ARCHIVED.tsv` says how to get them. `templates/raw/` and
+`budget/raw/` belong to the first versions of X0.2 and X0.5, which were corrected.
 
 ## The corpus
 

@@ -4,9 +4,9 @@
 plan said 8.5 and 16.0. `--unchecked` comes to 5.3 and 6.7 ms, and a header image to 1.4 and 0.5 ms. About 82% of the default
 budget now rests on measured rates; before X0 it was 34%.
 
-**Being repeated:** `slots.md`, `fresh.md` and the figures from them below are from before the correction in
-[`../templates`](../templates). Everything else here is new. The first version of this budget (commit `598b34146e`) had 10.4 and
-19.0 ms, and pauses at 3.6% and 8.4%.
+**Corrected on 2026-12-23:** the first version (commit `598b34146e`) had 10.4 and 19.0 ms, and pauses at 3.6% and 8.4%. All
+timings here were repeated with the prototype as corrected in [`../templates`](../templates), and with the same uncounted run in
+front of every measured one.
 
 For scale: `clang -fsyntax-only` takes 244 and 589 ms on the same files, `clang -O0 -c` 281 and 634 ms.
 
@@ -30,10 +30,10 @@ M cycles of one core at 5.46 GHz, cold process ([`budget.py`](budget.py) has eac
 | Constants evaluated | estimate | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission | estimate | 0.7 | 0.7 | 0.1 | 0.1 |
 | Object | estimate | 1.2 | 1.2 | 0.4 | 0.4 |
-| **Measured rows** | | **47.5** (43 to 69) | **24.0** (20 to 32) | **88.7** (78 to 129) | **34.2** (28 to 43) |
+| **Measured rows** | | **47.5** (43 to 70) | **24.0** (20 to 32) | **88.7** (78 to 129) | **34.2** (28 to 43) |
 | **Estimated rows** | | **10.7** (6 to 27) | **4.8** (3 to 11) | **18.7** (10 to 41) | **2.3** (1 to 5) |
-| **Total** | | **58.1** (48 to 96) | **28.8** (22 to 43) | **107.4** (88 to 170) | **36.5** (29 to 48) |
-| **Time** | | **10.6 ms** (8.8 to 17.7) | **5.3 ms** (4.1 to 7.8) | **19.7 ms** (16.0 to 31.1) | **6.7 ms** (5.3 to 8.8) |
+| **Total** | | **58.1** (48 to 97) | **28.8** (22 to 43) | **107.4** (88 to 170) | **36.5** (29 to 48) |
+| **Time** | | **10.6 ms** (8.8 to 17.7) | **5.3 ms** (4.1 to 7.9) | **19.7 ms** (16.0 to 31.1) | **6.7 ms** (5.3 to 8.8) |
 | The plan's total | | 46.2 = 8.5 ms | 24.1 = 4.4 ms | 87.4 = 16.0 ms | 32.2 = 5.9 ms |
 | Pauses, of the total | | 4.2% | 4.1% | 9.7% | 2.6% |
 
@@ -61,8 +61,8 @@ With a header image, only the unit's own work is left:
 
 ## What moved
 
-- **Reading declarations is now the largest row but the text:** 66 to 71 cycles a token against the guess of 40. Only a header image
-  or `--unchecked` avoids it.
+- **Reading declarations costs more than the text itself:** 14.5 and 24.1 M cycles against 12.9 and 21.7 M. It takes 66 to 71
+  cycles a token, and the guess was 40. Only a header image or `--unchecked` avoids it.
 - **Checking everything needs no index pass.** The reader enters each name as it reads the declaration. `--unchecked` needs it.
 - **Instances got cheap:** a class costs 420 to 620 cycles to copy, against 2,500 planned for all of its instantiation. What
   is left of it (finding the specialization, setting the class up) is still an estimate.
@@ -96,11 +96,11 @@ Shares of the dispatch slots, 8 a cycle (`slots.md`):
 
 | Work | Cycles a token | Retired | Front end | Loads | Wrong path |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Text, 17 C++ units | 30.8 | 30% | **37%** | 13% | 14% |
+| Text, 17 C++ units | 30.8 | 30% | **38%** | 13% | 14% |
 | Text, `raddbg_main.c` | 20.3 | 34% | 27% | 21% | 11% |
-| Reader: declarations | 66.1 | 27% | 29% | **30%** | 11% |
-| Reader: template definitions | 56.4 | 36% | **33%** | 15% | 13% |
-| Reader: plain bodies | 58.0 | 38% | **28%** | 19% | 12% |
+| Reader: declarations | 67.3 | 27% | **31%** | 29% | 10% |
+| Reader: template definitions | 58.2 | 36% | **35%** | 14% | 13% |
+| Reader: plain bodies | 59.7 | 38% | **30%** | 18% | 12% |
 
 **Front end** is code that wasn't in the instruction caches, and the restart behind a mispredict. In the text pass it costs
 11.6 cycles a token. Units with fewer turns between its stages miss less (correlation 0.65), so larger tiles over many small
@@ -111,7 +111,7 @@ headers are the first thing to try there (#4961, #5717).
 - **Live tables:** 8.1 MiB on `containers`, 13.1 on `llvm`, 1.9 and 3.1 of them the tape and the names (`memory.md`). They fit
   L3, not L2. The lookup tables are nearly empty, 1.1 to 1.3 names in a line for five and 1.6 to 3.6 types in a line for
   sixteen, so that 21% to 27% of the live bytes are unused.
-- **Fresh pages are dear.** The prototype's sparse tables in 4 KiB pages cost the kernel 5.1 to 6.7 M cycles (`fresh.md`), 10% to
+- **Fresh pages are dear.** The prototype's sparse tables in 4 KiB pages cost the kernel 5.3 to 6.8 M cycles (`fresh.md`), 10% to
   18% of the reader's time. Packed into 2 MiB pages, the same data should cost about 0.6 and 1.1 M (from `pages.tsv`). So the
   tables need one packed area.
 - **The tape is read from L3 the first time:** the text pass writes the whole unit before the reader starts, so 68% to 73% of the
@@ -123,7 +123,7 @@ headers are the first thing to try there (#4961, #5717).
 
 | Idea | Answer |
 | --- | --- |
-| Fetch the lines where the next names will be looked for | **No.** 0.7% to 4% slower in 14 of 15 cases (`slots.md`) |
+| Fetch the lines where the next names will be looked for | **No.** It gains nothing in declarations (0.999 to 1.017) and costs 2% to 3% in bodies (`slots.md`) |
 | Filter overload candidates in vectors | **Rarely worth it.** A call has 2.2 to 3.6 candidates in its callee's class or namespace, one in 29% to 69% of calls and more than eight in 2% to 12% (`calls.tsv`) |
 | One line and one compare for a lookup | Works, and is in the prototype. Its table must be denser |
 | Bodies read after the declarations stay in L2 | No: see the tape above |

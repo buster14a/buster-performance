@@ -18,11 +18,11 @@
 
 | Area | 4 KiB pages on demand: kernel | Writing it | At once: kernel | Writing it | 2 MiB pages: kernel | Writing it | Giving 4 KiB pages back | 2 MiB |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 MiB | 319 | 270 | 252 | 39 | 44 | 36 | 65 | 8 |
-| 4 MiB | 320 | 253 | 415 | 217 | 88 | 127 | 62 | 6 |
-| 8 MiB | 322 | 245 | 428 | 218 | 111 | 171 | 61 | 5 |
-| 16 MiB | 337 | 250 | 435 | 218 | 122 | 193 | 61 | 5 |
-| 32 MiB | 442 | 251 | 449 | 217 | 128 | 204 | 65 | 4 |
+| 2 MiB | 319 | 268 | 250 | 36 | 43 | 34 | 65 | 8 |
+| 4 MiB | 317 | 263 | 416 | 215 | 88 | 125 | 63 | 6 |
+| 8 MiB | 317 | 260 | 424 | 217 | 111 | 170 | 61 | 5 |
+| 16 MiB | 336 | 249 | 441 | 218 | 122 | 193 | 61 | 5 |
+| 32 MiB | 449 | 251 | 456 | 217 | 128 | 204 | 65 | 4 |
 
 ## How far back the reader's visits to the tapes go (template tape)
 
