@@ -10,16 +10,19 @@ compiles, the speed of the programs that it makes, and #5601's gates again, all 
 | Compile time at `-O0` | The same: `buster-wf-cc` is `main`'s byte for byte |
 | Whole programs | 0.94 of `main`'s cycles in the geometric mean, and none more than 1% slower in the median |
 | Loop kernels | 0.95 in the geometric mean of 42. Byte search is slower, by 10 to 24%, and compaction by 2% ([why](#why-two-kernels-are-slower)) |
-| #5601's gates | All hold in the median. Capture and B1 at 46.99 M cycles are right at the limit of 47.0 M |
+| #5601's gates | All hold in the median. Capture and B1 at 46.95 M cycles are right at the limit of 47.0 M |
+| B1 alone on Lua, `raddbg` and musl | 0.63 to 0.71 of `main`'s cycles, and 0.31 to 0.56 of the kernel cycles that it adds |
 
 ## What was compared
 
-- **main:** `81b11189a`. **Head:** `31013b690`. After it the PR has one line of docs and a merge of `main` with buster#6211, which changes the bit-fields of
-  packed records.
-- **The programs** come from earlier builds of both, `a6659d601` and `33255e73c`. All 38 objects of each are the same as those that the two compilers above
-  make, compared byte for byte, and as those after the merge (`534f42d6f` and `4a744c37d`), so the times hold for them.
+- **Whole compiles:** the compilers of `main` `81b11189a` and of the PR's `31013b690`.
+- **#5601's gates and the other corpora:** `wf_opt_b1_test` of the PR's head `4a744c37d` and its `main` `534f42d6f`. Between `31013b690` and the head there are
+  one line of docs and a merge of `main` with buster#6211, which changes how B1 reads and writes the bit-fields of packed records. So the compilers of the two
+  differ. The whole compiles weren't timed again.
+- **The programs:** built by the compilers of `main` `a6659d601` and of `33255e73c`. The compilers of `main` at `81b11189a` and `534f42d6f`, and of the PR at
+  its last merges, generate the same 38 objects byte for byte, so the programs' times hold for the head.
 - **Host:** the Ryzen 7 9700X, CPU 2 (the positions: CPU 5), under the lock, each hold below two minutes. Its log is `queue.log`, and `sums.txt` has the
-  hashes of the 24 compilers.
+  hashes of the compilers and tests.
 - **Placements:** the first record's padding didn't move B1's code
   ([found](https://github.com/buster14a/buster/pull/6103#issuecomment-8006932137) by the session on #6089). Here both of the guide's knobs,
   `BUSTER_WF_HOT_PAD_BYTES` and `WF_PAD_BYTES`, have the same value in steps of 528 bytes, and `nm` shows each of B1's hot functions at all four 16-byte
@@ -131,27 +134,27 @@ same range, and the head's took 1.10 of its time instead of 1.24. `clamp_i32` to
 
 ## #5601's gates
 
-`wf_opt_b1_test` on `sqlite3.c`, `perf stat -r 5`, three rounds, `scripts/gates5601.sh`, raw in `gates5601/`. "Opt-1 and B1" is all user cycles less #5523's
-fixed 22.35 M for the front end.
+`wf_opt_b1_test` on `sqlite3.c`, `perf stat -r 5`, three rounds, `scripts/gates5601.sh`, raw in `gates5601-head/`. "Opt-1 and B1" is all user cycles less #5523's
+fixed 22.35 M for the front end. This is the PR's head; `31013b690` gave 7.46, 46.99 and 3.82 M in the medians, raw in `gates5601/`.
 
 | Arm, pad | full | without finalize | front end | Finalize | Opt-1 and B1 | Kernel, added | Instructions | Mispredicts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| main, 0 | 107.06 M | 74.53 M | 26.97 M | 32.52 M | 84.71 M | 11.53 M | 233.20 M | 1394 K |
-| main, 528 | 107.22 M | 74.48 M | 26.87 M | 32.74 M | 84.87 M | 11.52 M | 233.20 M | 1401 K |
-| main, 1056 | 107.33 M | 74.37 M | 27.03 M | 32.97 M | 84.98 M | 11.58 M | 233.20 M | 1393 K |
-| main, 1584 | 107.34 M | 74.48 M | 26.96 M | 32.86 M | 84.99 M | 11.51 M | 233.20 M | 1394 K |
-| **main, median** | 107.28 M | 74.48 M | 26.97 M | 32.80 M | 84.93 M | 11.53 M | 233.20 M | 1394 K |
-| head, 0 | 69.71 M | 61.96 M | 25.54 M | 7.74 M | 47.36 M | 3.78 M | 159.42 M | 816 K |
-| head, 528 | 69.45 M | 61.97 M | 25.49 M | 7.48 M | 47.10 M | 3.83 M | 159.42 M | 817 K |
-| head, 1056 | 69.03 M | 61.68 M | 25.45 M | 7.35 M | 46.68 M | 3.82 M | 159.42 M | 814 K |
-| head, 1584 | 69.24 M | 61.79 M | 25.43 M | 7.45 M | 46.89 M | 3.86 M | 159.42 M | 814 K |
-| **head, median** | 69.34 M | 61.88 M | 25.47 M | 7.46 M | 46.99 M | 3.82 M | 159.42 M | 815 K |
+| main, 0 | 107.15 M | 74.40 M | 27.02 M | 32.75 M | 84.80 M | 11.31 M | 233.22 M | 1395 K |
+| main, 528 | 107.01 M | 74.25 M | 26.71 M | 32.76 M | 84.66 M | 11.50 M | 233.22 M | 1401 K |
+| main, 1056 | 107.12 M | 74.15 M | 26.88 M | 32.97 M | 84.77 M | 11.53 M | 233.22 M | 1394 K |
+| main, 1584 | 107.33 M | 74.51 M | 26.81 M | 32.82 M | 84.98 M | 11.48 M | 233.22 M | 1392 K |
+| **main, median** | 107.13 M | 74.32 M | 26.85 M | 32.79 M | 84.78 M | 11.49 M | 233.22 M | 1394 K |
+| head, 0 | 69.42 M | 62.05 M | 25.65 M | 7.37 M | 47.07 M | 3.80 M | 159.44 M | 816 K |
+| head, 528 | 69.29 M | 61.80 M | 25.48 M | 7.49 M | 46.94 M | 3.91 M | 159.44 M | 818 K |
+| head, 1056 | 69.22 M | 61.71 M | 25.49 M | 7.51 M | 46.87 M | 3.82 M | 159.44 M | 815 K |
+| head, 1584 | 69.32 M | 61.57 M | 25.38 M | 7.75 M | 46.97 M | 3.91 M | 159.44 M | 814 K |
+| **head, median** | 69.30 M | 61.75 M | 25.49 M | 7.50 M | 46.95 M | 3.86 M | 159.44 M | 815 K |
 
 | Gate | Limit | main | Head |
 | --- | ---: | ---: | ---: |
-| Finalize | 8.0 M | 32.80 M | **7.46 M** |
-| Capture and B1 | 47.0 M | 84.93 M | **46.99 M**; the placements 0 and 528 are over it |
-| Kernel cycles that B1 adds | 4.0 M | 11.53 M | **3.82 M** |
+| Finalize | 8.0 M | 32.79 M | **7.50 M** |
+| Capture and B1 | 47.0 M | 84.78 M | **46.95 M**; placement 0 is over it, at 47.07 M |
+| Kernel cycles that B1 adds | 4.0 M | 11.49 M | **3.86 M** |
 | `.text.wf_opt_b1` in `buster-wf-opt` | 24 KiB, no `vzeroupper` | 38,211 bytes, 33 | **22,552 bytes, none** |
 
 Weighted spills and edge moves of K-RA (`wf_opt_b2_test --dump X.wfir --verify`), which may not grow:
@@ -164,8 +167,26 @@ Weighted spills and edge moves of K-RA (`wf_opt_b2_test --dump X.wfir --verify`)
 
 `raddbg`'s spills alone grow by 1.1%. Its edge moves fall by 36 times as much.
 
+## B1 on three more corpora
+
+The same test on what else #5601 names, user cycles and kernel cycles in passes of their own, `perf stat -r 3`, medians of the four placements.
+`scripts/corpora.sh`, raw in `corpora/`. All arms cover the same functions: Lua's 1,092, 3,401 of `raddbg`'s 3,424, and 2,281 of musl's 2,888. musl's `iconv.c` fails
+in batches on both sides, since its data exceeds the test's buffer.
+
+| Corpus | Arm | All | Finalize | B1 with finalize | Kernel, added | Instructions | Mispredicts |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lua, 33 units | `main` | 120.46 M | 8.77 M | 32.32 M | 8.22 M | 256.24 M | 1.55 M |
+| | Head | 110.34 M | 2.38 M | 23.03 M | 4.20 M | 238.25 M | 1.40 M |
+| | Ratio | **0.916** | **0.271** | **0.713** | **0.511** | **0.930** | **0.901** |
+| `raddbg_main.c` | `main` | 343.35 M | 59.14 M | 224.96 M | 24.99 M | 931.30 M | 2.66 M |
+| | Head | 254.96 M | 17.42 M | 142.04 M | 13.96 M | 750.96 M | 1.77 M |
+| | Ratio | **0.743** | **0.295** | **0.631** | **0.559** | **0.806** | **0.666** |
+| musl, 1,336 units | `main` | 759.91 M | 26.88 M | 116.22 M | 72.25 M | 2187.54 M | 5.11 M |
+| | Head | 679.90 M | 7.97 M | 78.66 M | 22.71 M | 1988.75 M | 4.27 M |
+| | Ratio | **0.895** | **0.296** | **0.677** | **0.314** | **0.909** | **0.835** |
+
 ## Files
 
 - `scripts/`: how the compilers and programs were built, the holds, the tables above. `WORK` stands for a local directory.
 - `scripts/genloop.py`, `genscope.py`, `one.sh`, `many.sh`: the random C programs of the PR's tests, against clang.
-- `compile/`, `programs/`, `gates5601/`, `positions/`: the raw data.
+- `compile/`, `programs/`, `gates5601/`, `gates5601-head/`, `corpora/`, `positions/`: the raw data.
