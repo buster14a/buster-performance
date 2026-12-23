@@ -1,6 +1,6 @@
 # Wavefront: names in integer constant expressions (buster#6109)
 
-Main `1240e703d` (the merge base) against `1ee71701e`.
+Main `1240e703d` (the merge base) against buster#6122's `042fb3826`.
 
 - **Host:** Ryzen 7 9700X (`benchpress`), under `exclusive.sh`, pinned to CPU 2.
 - **Binaries:** built in a cloud container with the pinned clang 23.1.4 and the znver5 host flags (`build.sh`), then
@@ -13,27 +13,27 @@ Means of the copies' after-itself medians; ratios are to main.
 
 | Unit | Placement | main | head | main again | main's copy spread |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite3.c` | p0 | 9.229 ms | 1.0014 | 1.0001 | 0.18% |
-| `sqlite3.c` | p16 | 9.203 ms | 0.9995 | 0.9989 | 0.17% |
-| `sqlite3.c` | p32 | 9.200 ms | 1.0031 | 0.9999 | 0.09% |
-| `sqlite3.c` | p48 | 9.196 ms | 1.0030 | 1.0000 | 0.26% |
-| `sqlite3.c` | p1040 | 9.235 ms | 0.9995 | 0.9979 | 0.81% |
-| `sqlite3.c` | mean | | 1.0013 | 0.9994 | |
-| `shell.c` | p0 | 3.360 ms | 1.0010 | 1.0018 | 0.30% |
-| `shell.c` | p16 | 3.345 ms | 1.0040 | 1.0019 | 0.24% |
-| `shell.c` | p32 | 3.344 ms | 1.0042 | 1.0067 | 0.11% |
-| `shell.c` | p48 | 3.351 ms | 1.0017 | 0.9996 | 0.51% |
-| `shell.c` | p1040 | 3.352 ms | 1.0030 | 1.0016 | 0.25% |
-| `shell.c` | mean | | 1.0028 | 1.0023 | |
+| `sqlite3.c` | p0 | 9.261 ms | 0.9954 | 0.9955 | 1.26% |
+| `sqlite3.c` | p16 | 9.198 ms | 0.9996 | 0.9993 | 0.30% |
+| `sqlite3.c` | p32 | 9.190 ms | 1.0025 | 1.0006 | 0.19% |
+| `sqlite3.c` | p48 | 9.220 ms | 0.9975 | 0.9955 | 0.71% |
+| `sqlite3.c` | p1040 | 9.202 ms | 1.0009 | 1.0000 | 0.15% |
+| `sqlite3.c` | mean | | 0.9992 | 0.9982 | |
+| `shell.c` | p0 | 3.354 ms | 0.9996 | 1.0031 | 0.14% |
+| `shell.c` | p16 | 3.345 ms | 1.0055 | 1.0021 | 0.32% |
+| `shell.c` | p32 | 3.345 ms | 1.0048 | 1.0021 | 0.33% |
+| `shell.c` | p48 | 3.348 ms | 1.0024 | 1.0020 | 0.11% |
+| `shell.c` | p1040 | 3.361 ms | 0.9995 | 1.0000 | 1.02% |
+| `shell.c` | mean | | 1.0024 | 1.0019 | |
 
-The largest head ratio is `shell.c` at p32, 1.0042. `wf_bench --check-placements` passed for both sets.
+The largest head ratio is `shell.c` at p16, 1.0055. `wf_bench --check-placements` passed for both sets.
 
 | Unit | Counter (`perf stat -r 10`, p0) | main | head |
 | --- | --- | --- | --- |
-| `sqlite3.c` | `instructions:u` | 104,346,609 | 104,358,720 (+0.012%) |
-| `sqlite3.c` | `branch-misses:u` | 661,282 | 660,577 |
-| `shell.c` | `instructions:u` | 36,106,022 | 36,113,127 (+0.020%) |
-| `shell.c` | `branch-misses:u` | 215,535 | 214,892 |
+| `sqlite3.c` | `instructions:u` | 104,346,609 | 104,359,940 (+0.013%) |
+| `sqlite3.c` | `branch-misses:u` | 661,045 | 658,781 |
+| `shell.c` | `instructions:u` | 36,106,036 | 36,113,898 (+0.022%) |
+| `shell.c` | `branch-misses:u` | 215,639 | 214,267 |
 
 ## `buster-wf-opt -O2`
 
@@ -41,29 +41,30 @@ In `opt/`, one hold a unit and placement.
 
 | Unit | Placement | main | head | main again | main's copy spread |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite3.c` | p0 | 46.525 ms | 1.0094 | 1.0011 | 0.26% |
-| `sqlite3.c` | p16 | 46.743 ms | 0.9986 | 1.0006 | 0.31% |
-| `sqlite3.c` | p32 | 46.978 ms | 0.9975 | 0.9986 | 0.28% |
-| `sqlite3.c` | p48 | 46.795 ms | 1.0021 | 0.9999 | 0.29% |
-| `sqlite3.c` | p1040 | 46.676 ms | 1.0009 | 0.9999 | 0.35% |
-| `sqlite3.c` | mean | | 1.0017 | 1.0000 | |
-| `shell.c` | p0 | 15.543 ms | 1.0031 | 0.9952 | 1.98% |
-| `shell.c` | p16 | 15.454 ms | 0.9980 | 0.9989 | 0.10% |
-| `shell.c` | p32 | 15.479 ms | 0.9968 | 0.9990 | 0.31% |
-| `shell.c` | p48 | 15.411 ms | 0.9998 | 0.9999 | 0.12% |
-| `shell.c` | p1040 | 15.487 ms | 0.9989 | 1.0007 | 0.25% |
-| `shell.c` | mean | | 0.9993 | 0.9987 | |
+| `sqlite3.c` | p0 | 46.663 ms | 1.0064 | 1.0042 | 0.25% |
+| `sqlite3.c` | p16 | 46.969 ms | 1.0000 | 1.0009 | 0.07% |
+| `sqlite3.c` | p32 | 47.058 ms | 0.9988 | 1.0007 | 0.09% |
+| `sqlite3.c` | p48 | 46.979 ms | 1.0033 | 0.9976 | 0.97% |
+| `sqlite3.c` | p1040 | 46.860 ms | 1.0009 | 0.9987 | 0.83% |
+| `sqlite3.c` | mean | | 1.0019 | 1.0004 | |
+| `shell.c` | p0 | 15.528 ms | 1.0054 | 0.9998 | 0.49% |
+| `shell.c` | p16 | 15.605 ms | 0.9995 | 0.9994 | 0.13% |
+| `shell.c` | p32 | 15.627 ms | 0.9985 | 0.9986 | 0.56% |
+| `shell.c` | p48 | 15.548 ms | 1.0012 | 1.0008 | 0.24% |
+| `shell.c` | p1040 | 15.544 ms | 1.0004 | 0.9983 | 0.45% |
+| `shell.c` | mean | | 1.0010 | 0.9994 | |
 
-The largest head ratio is `sqlite3.c` at p0, 1.0094; the other nine are at most 1.0031.
+The largest head ratio is `sqlite3.c` at p0, 1.0064.
 
 | Unit | Counter (`perf stat -r 10`, p0) | main | head |
 | --- | --- | --- | --- |
-| `sqlite3.c` | `instructions:u` | 464,338,541 | 464,391,295 (+0.011%) |
-| `sqlite3.c` | `branch-misses:u` | 3,384,511 | 3,396,343 |
-| `shell.c` | `instructions:u` | 140,904,857 | 140,928,528 (+0.017%) |
-| `shell.c` | `branch-misses:u` | 919,371 | 923,954 |
+| `sqlite3.c` | `instructions:u` | 464,338,541 | 464,412,526 (+0.016%) |
+| `sqlite3.c` | `branch-misses:u` | 3,383,995 | 3,397,859 |
+| `shell.c` | `instructions:u` | 140,904,856 | 140,936,584 (+0.023%) |
+| `shell.c` | `branch-misses:u` | 919,444 | 926,119 |
 
-Main's and head's objects of these two units are identical in every run.
+Main's and head's objects of these two units are identical in every run. `1ee71701e/` has the runs of the change's first commit,
+whose largest ratios are 1.0042 and 1.0094 (`sqlite3.c` at p0; it is 1.0064 above).
 
 ## Correctness
 
@@ -73,6 +74,6 @@ Main's and head's objects of these two units are identical in every run.
   accepts 89 that clang and gcc refuse. Head's `buster-wf-cc` reads none wrong and accepts 6, all alignments whose folded
   value is right. The optimizer's two wrong ones have `__builtin_constant_p(3)` in an offsetof, which it always takes as 0.
 - `fuzz-names.py FIRST LAST ARMS` compares random expressions that have a variable in operands evaluated or not with clang, in
-  five places. On 8000 to 10999, head's compilers differ from clang only for `sizeof(char[...])` at file scope, which clang
-  refuses for any variable in the bound, evaluated or not (136 of 3,000). Main differs on 1,267.
+  five places. On 11000 to 13999, head's compilers differ from clang only for `sizeof(char[...])` at file scope, which clang
+  refuses for any variable in the bound, evaluated or not (141 of 3,000). Main differs on 1,323.
 - The paths in both are the session's scratch directory.
