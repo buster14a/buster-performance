@@ -62,6 +62,7 @@ with the end of the file. It counts only functions that are read.
 | --- | ---: | ---: | ---: |
 | functions read | 2,544 | 1,092 | 2,853 |
 | body tokens | 547,629 | 197,678 | 296,090 |
+| body tokens of definitions that nothing refers to, which aren't read | 834 | 6,824 | 1,072,021 |
 | of those, identifiers | 141,634 | 39,289 | 69,573 |
 | different names in a function, added up | 40,949 | 13,390 | 21,457 |
 | names with a log entry after the function | 8,758 | 1,469 | 1,606 |
