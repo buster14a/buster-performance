@@ -4,7 +4,7 @@
 umask 077
 cd "$(dirname "$0")"
 sha256sum -c hashes.txt > /dev/null || { echo "bad hashes" > progress.txt; exit 1; }
-export EXCLUSIVE_OWNER=claude-5560 EXCLUSIVE_TITLE='Wavefront: arrays of variable length (#5560), 1% gate' EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/5560
+export EXCLUSIVE_OWNER=claude-5560 EXCLUSIVE_TITLE='Wavefront: arrays of variable length (#5560), 1% gate' EXCLUSIVE_LINK=https://github.com/buster14a/buster/pull/6138
 mkdir -p objects
 for x in sqlite3 shell; do
     export x

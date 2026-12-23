@@ -86,6 +86,21 @@ def program(seed):
                 if es: lines.append(ind+f'{lv(r.choice(es),False)} {r.choice(["=","+=","^=","="])if False else "="} (r + k) & 31;')
         def stmt(ind,lvl,inloop):
             f=r.random()
+            if r.random()<.08 and lvl<3:
+                # an array in a for statement's first clause, with or without braces around what follows
+                nm=new('v'); i=new('i'); t=r.choice(['int','long','char']); d=[r.choice(['n','m','n + m','k % 5 + 2'])]
+                lines.append(ind+f'{{ const int {nm}_0 = {d[0]};')
+                pre=r.choice(['','','if (n > 2) ','while (k++ % 3) ','do '])
+                post=' while (k++ % 3);' if pre=='do ' else ''
+                lines.append(ind+f'{pre}for ({t} {nm}[{nm}_0], {i} = 0; {i} < {nm}_0; {i}++) ')
+                if r.random()<.4:
+                    lines.append(ind+f'  if ({i}) r += {nm}[{i} - 1]; else for ({t} {nm}[2], {i}j = 0; {i}j < 2; {i}j++) r += {nm}[0] = {i}j;'.replace(f'r += {nm}[{i} - 1]',f'{nm}[{i}] = r & 7') )
+                else:
+                    lines.append(ind+f'  {{ {nm}[{i}] = {i} + 1; for (int q = {i}; q < {nm}_0; q++) {nm}[q] = q;'); scopes.append([('arr',nm,t,d)])
+                    block(ind+'  ',lvl+1,True); scopes.pop(); lines.append(ind+'  }')
+                lines.append(ind+post+' }'); return
+            if r.random()<.04:
+                nm=new('v'); lines.append(ind+f'{{ static int s{nm}[4][3] = {{ {{1,2,3}}, {{4,5,6}} }}; const int w = n % 2 + 2; static int (*{nm})[w]; {nm} = (int (*)[w])s{nm}; {nm}++; r += (*{nm})[1] + sizeof *{nm}; }}'); return
             if f<.3: decl(ind)
             elif f<.5: lines.append(ind+f'r = (r & 0xffffff) * 3 + ({expr()});')
             elif f<.62:
@@ -122,6 +137,12 @@ def program(seed):
         lines.append('  long r = 0; int k = n; int c = 1; (void)c; (void)k;')
         for _ in range(r.randint(4,9)): stmt('  ',0,False)
         q=r.choice(['static ','static inline ','static inline __attribute__((always_inline)) ','__attribute__((noinline)) static ','static '])
+        if r.random()<.25 and 'inline' not in q:
+            import re as _re
+            nms=[_re.search(r'(\w+)\)?(\[|$)',x.replace('static ','').replace('const ','')).group(1) for x in params]
+            old=params[:]; r.shuffle(nms) if False else None
+            decls=[old[1],old[0]]+[x.replace('static ','') for x in old[2:]]
+            out.append(f'{q}long {name}({", ".join(nms)}) {"; ".join(decls)}; {{\n'+'\n'.join(lines)+'\n  return r + k + c;\n}'); fns.append((name,pdims or None)); return
         out.append(f'{q}long {name}({", ".join(params)}) {{\n'+'\n'.join(lines)+'\n  return r + k + c;\n}')
         fns.append((name,pdims or None))
     out.append('int printf(const char *, ...); void *memset(void *, int, unsigned long);\nstruct P { int a; signed char b[3]; };\n__attribute__((noinline)) static int one(int x) { return x; }')
@@ -137,7 +158,7 @@ def run(seed):
     b=f'{W}/{seed}'; open(b+'.c','w').write(program(seed)); res={}
     c=subprocess.run(['clang','-w','-O0','-fsanitize=undefined,address','-fno-sanitize=alignment,vla-bound','-fno-sanitize-recover=all',b+'.c','-o',b+'.san'],capture_output=True,text=True)
     if c.returncode: return seed,'gen '+c.stderr[:300],{}
-    try: a=subprocess.run([b+'.san'],capture_output=True,timeout=20)
+    try: a=subprocess.run([b+'.san'],capture_output=True,timeout=4)
     except subprocess.TimeoutExpired: return seed,'slow',{}
     os.remove(b+'.san')
     if a.returncode: return seed,'ub '+a.stderr.decode()[:200],{}
@@ -147,7 +168,7 @@ def run(seed):
         if c.returncode: res[arm]='refused '+c.stderr.strip()[-150:]; continue
         subprocess.run(['clang','-no-pie',o,'-o',o+'.x'],check=True)
         k=subprocess.run([S+'/objcheck',o],capture_output=True,text=True)
-        try: x=subprocess.run([o+'.x'],capture_output=True,timeout=20); st='ok' if x.stdout==a.stdout and x.returncode==0 else f'WRONG {x.returncode}'
+        try: x=subprocess.run([o+'.x'],capture_output=True,timeout=4); st='ok' if x.stdout==a.stdout and x.returncode==0 else f'WRONG {x.returncode}'
         except subprocess.TimeoutExpired: st='WRONG timeout'
         if st=='ok' and k.returncode: st='CHECK '+(k.stdout+k.stderr)[:150]
         res[arm]=st; os.remove(o+'.x'); 

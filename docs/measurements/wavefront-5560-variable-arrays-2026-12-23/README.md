@@ -1,8 +1,6 @@
 # Wavefront: arrays of variable length (buster#5560)
 
-Main `2162cfdf3` (the merge base's compiler; the later commits on main are documentation) against the branch: `cabdcba7d` for
-`buster-wf-cc`, and `fdfb1df60` for `buster-wf-opt`, whose one change after `cabdcba7d` is in a file that `buster-wf-cc` doesn't
-contain.
+Main `2162cfdf3` (the merge base's compiler; the later commits on main are documentation) against buster#6138's `7281f47f0`.
 
 - **Host:** Ryzen 7 9700X (`benchpress`), under `exclusive.sh`, pinned to CPU 2.
 - **Binaries:** built in a cloud container with the pinned clang 23.1.4 and the znver5 host flags (`build.sh`), then
@@ -15,25 +13,23 @@ Means of the copies' after-itself medians; ratios are to main. The objects of bo
 
 | Unit | Placement | main | head | main again | main's copy spread |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite3.c` | p0 | 9.200 ms | 1.0016 | 0.9997 | 0.21% |
-| `sqlite3.c` | p16 | 9.197 ms | 1.0017 | 0.9988 | 0.38% |
-| `sqlite3.c` | p32 | 9.210 ms | 1.0001 | 1.0002 | 0.58% |
-| `sqlite3.c` | p48 | 9.190 ms | 0.9995 | 1.0017 | 0.25% |
-| `sqlite3.c` | p1040 | 9.211 ms | 1.0007 | 0.9994 | 0.18% |
-| `sqlite3.c` | mean | | 1.0007 | 1.0000 | |
-| `shell.c` | p0 | 3.345 ms | 1.0056 | 1.0022 | 0.17% |
-| `shell.c` | p16 | 3.353 ms | 1.0020 | 1.0019 | 0.32% |
-| `shell.c` | p32 | 3.354 ms | 1.0016 | 1.0022 | 0.40% |
-| `shell.c` | p48 | 3.343 ms | 1.0062 | 1.0028 | 0.15% |
-| `shell.c` | p1040 | 3.357 ms | 1.0012 | 1.0029 | 0.69% |
-| `shell.c` | mean | | 1.0033 | 1.0024 | |
+| `sqlite3.c` | p0 | 9.226 ms | 1.0032 | 1.0008 | 0.28% |
+| `sqlite3.c` | p16 | 9.204 ms | 1.0015 | 0.9998 | 0.38% |
+| `sqlite3.c` | p32 | 9.229 ms | 1.0078 | 0.9998 | 0.24% |
+| `sqlite3.c` | p48 | 9.218 ms | 0.9968 | 1.0004 | 0.36% |
+| `sqlite3.c` | p1040 | 9.230 ms | 1.0058 | 1.0047 | 0.33% |
+| `sqlite3.c` | mean | | 1.0030 | 1.0011 | |
+| `shell.c` | p0 | 3.342 ms | 1.0055 | 1.0025 | 0.25% |
+| `shell.c` | p16 | 3.350 ms | 1.0025 | 1.0024 | 0.43% |
+| `shell.c` | p32 | 3.350 ms | 1.0039 | 1.0020 | 0.43% |
+| `shell.c` | p48 | 3.349 ms | 1.0011 | 1.0022 | 0.24% |
+| `shell.c` | p1040 | 3.362 ms | 1.0002 | 0.9999 | 0.76% |
+| `shell.c` | mean | | 1.0026 | 1.0018 | |
 
 | Unit | Counter (`perf stat -r 10`, p0) | main | head |
 | --- | --- | --- | --- |
-| `sqlite3.c` | `instructions:u` | 104,359,909 | 104,492,539 (+0.13%) |
-| `sqlite3.c` | `branch-misses:u` | 658,621 | 658,280 |
-| `shell.c` | `instructions:u` | 36,113,876 | 36,159,494 (+0.13%) |
-| `shell.c` | `branch-misses:u` | 214,985 | 215,413 |
+| `sqlite3.c` | `instructions:u` | 104,359,909 | 104,493,769 (+0.13%) |
+| `shell.c` | `instructions:u` | 36,113,876 | 36,163,995 (+0.14%) |
 
 ## `buster-wf-opt -O2`
 
@@ -41,26 +37,26 @@ In `opt/`, one hold a unit and placement.
 
 | Unit | Placement | main | head | main again | main's copy spread |
 | --- | --- | --- | --- | --- | --- |
-| `sqlite3.c` | p0 | 47.118 ms | 0.9938 | 0.9991 | 0.24% |
-| `sqlite3.c` | p16 | 47.016 ms | 1.0041 | 0.9975 | 1.00% |
-| `sqlite3.c` | p32 | 46.901 ms | 1.0064 | 1.0009 | 0.24% |
-| `sqlite3.c` | p48 | 46.834 ms | 1.0069 | 0.9991 | 0.39% |
-| `sqlite3.c` | p1040 | 46.924 ms | 0.9972 | 0.9987 | 0.57% |
-| `sqlite3.c` | mean | | 1.0017 | 0.9991 | |
-| `shell.c` | p0 | 15.475 ms | 0.9979 | 1.0014 | 0.12% |
-| `shell.c` | p16 | 15.475 ms | 1.0067 | 0.9999 | 0.34% |
-| `shell.c` | p32 | 15.485 ms | 1.0080 | 1.0004 | 0.08% |
-| `shell.c` | p48 | 15.475 ms | 1.0054 | 1.0017 | 0.09% |
-| `shell.c` | p1040 | 15.576 ms | 0.9982 | 1.0055 | 0.13% |
-| `shell.c` | mean | | 1.0032 | 1.0018 | |
+| `sqlite3.c` | p0 | 46.895 ms | 1.0005 | 1.0005 | 0.38% |
+| `sqlite3.c` | p16 | 46.812 ms | 1.0047 | 0.9999 | 0.23% |
+| `sqlite3.c` | p32 | 46.760 ms | 1.0040 | 1.0014 | 0.21% |
+| `sqlite3.c` | p48 | 46.718 ms | 1.0028 | 0.9995 | 0.46% |
+| `sqlite3.c` | p1040 | 46.722 ms | 1.0009 | 1.0002 | 0.06% |
+| `sqlite3.c` | mean | | 1.0026 | 1.0003 | |
+| `shell.c` | p0 | 15.477 ms | 0.9989 | 1.0034 | 0.12% |
+| `shell.c` | p16 | 15.462 ms | 1.0042 | 0.9995 | 0.39% |
+| `shell.c` | p32 | 15.470 ms | 1.0037 | 1.0001 | 0.09% |
+| `shell.c` | p48 | 15.443 ms | 1.0041 | 1.0003 | 0.12% |
+| `shell.c` | p1040 | 15.429 ms | 1.0021 | 1.0010 | 0.23% |
+| `shell.c` | mean | | 1.0026 | 1.0009 | |
 
 | Unit | Counter (`perf stat -r 10`, p0) | main | head |
 | --- | --- | --- | --- |
-| `sqlite3.c` | `instructions:u` | 464,412,577 | 464,487,270 (+0.016%) |
-| `shell.c` | `instructions:u` | 140,936,591 | 140,979,541 (+0.030%) |
+| `sqlite3.c` | `instructions:u` | 464,412,519 | 464,544,124 (+0.028%) |
+| `shell.c` | `instructions:u` | 140,936,558 | 140,996,749 (+0.043%) |
 
-The first run, at `cabdcba7d`, had means of 1.0053 and 1.0054 and a largest ratio of 1.0084. The checks of an array of variable
-length had been inlined into `wf_sink_local_decl`, which grew from 5,975 to 7,012 bytes; out of line it is 6,086.
+Two earlier heads were measured. At `cabdcba7d`, `buster-wf-opt` had means of 1.0053 and 1.0054 and a largest ratio of 1.0084. The checks of an array of variable
+length had been inlined into `wf_sink_local_decl`, which grew from 5,975 to 7,012 bytes; out of line it is 6,086, and `fdfb1df60` had means of 1.0017 and 1.0032. `7281f47f0` adds the rest of C17's forms.
 
 ## Programs
 
