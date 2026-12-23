@@ -1,0 +1,329 @@
+diff --git a/src/buster/compiler/c_wavefront_census_names.h b/src/buster/compiler/c_wavefront_census_names.h
+new file mode 100644
+index 0000000..95cb90f
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_census_names.h
+@@ -0,0 +1,270 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// A census for buster#6089, not for main: what each identifier of each captured body means where the body is defined,
++// against what it means at the end of the file.
++#include <stdlib.h>
++
++typedef struct WfCensusName WfCensusName;
++struct WfCensusName
++{
++    uint64_t bind;
++    uint64_t sig;     // the signature's bytes, hashed
++    uint32_t id;
++    uint32_t opt_ty;
++    uint32_t tag;
++    uint32_t asm_off;
++    uint16_t ex;
++    uint16_t proto;
++    uint8_t before;   // the kind of the token before it
++    uint8_t after;    // and after it
++    uint8_t complete; // of the struct that its type names, 2 for none
++    uint8_t param;    // from the parameter list
++};
++
++static WfCensusName* wf_cn;
++static size_t wf_cn_used;
++static size_t wf_cn_cap;
++static size_t* wf_cn_first;  // by function
++static uint8_t* wf_cn_read;  // by function: its body was read
++static uint32_t wf_cn_fn_cap;
++static WfCensusName* wf_cn_end; // by identifier, at the end of the file
++static uint32_t wf_cn_end_count;
++
++static uint64_t wf_cn_hash(const void* p, size_t n)
++{
++    const uint8_t* const b = (const uint8_t*)p;
++    uint64_t h = UINT64_C(1469598103934665603);
++    for (size_t i = 0u; i < n; i += 1u)
++    {
++        h = (h ^ b[i]) * UINT64_C(1099511628211);
++    }
++    return h;
++}
++
++// Whether two of the optimizer's types are the same C type, whatever rows describe them.
++static bool wf_cn_same_type(const WfOptCtx* opt, WfOptTypeId a, WfOptTypeId b, uint32_t depth)
++{
++    bool same = a == b;
++    if (!same && a != 0u && b != 0u && depth < 12u)
++    {
++        const WfOptType* const x = &opt->types[a];
++        const WfOptType* const y = &opt->types[b];
++        same = x->kind == y->kind && x->quals == y->quals;
++        if (same && x->kind == WF_OPT_TY_FUNC)
++        {
++            const WfOptFnSig* const s = &opt->fn_sigs[x->aux];
++            const WfOptFnSig* const u = &opt->fn_sigs[y->aux];
++            same = s->nparams == u->nparams && s->is_variadic == u->is_variadic && s->is_kr == u->is_kr && wf_cn_same_type(opt, s->ret_ty, u->ret_ty, depth + 1u);
++            for (uint32_t i = 0u; same && i < s->nparams; i += 1u)
++            {
++                same = wf_cn_same_type(opt, opt->fn_sig_params[s->param_off + i], opt->fn_sig_params[u->param_off + i], depth + 1u);
++            }
++        }
++        else if (same)
++        {
++            same = x->aux == y->aux && wf_cn_same_type(opt, x->target, y->target, depth + 1u);
++        }
++    }
++    return same;
++}
++
++static WfCensusName wf_cn_state(const WfEngine* eng, uint32_t id)
++{
++    WfCensusName r = { 0 };
++    r.id = id;
++    r.bind = eng->binds[id];
++    r.opt_ty = id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[id].opt_ty : 0u;
++    r.tag = eng->tag_struct_id[id];
++    r.asm_off = eng->ident_asm_off != NULL ? eng->ident_asm_off[id] : 0u;
++    r.ex = (uint16_t)(eng->ident_ty_extra[id] & BUSTER_WF_IDENT_TY_MASK);
++    r.proto = eng->fn_proto_idx[id];
++    if (wf_bind_sym_kind(r.bind) == WF_SYM_FUNC)
++    {
++        const uint32_t sig = wf_bind_fn_sig(r.bind);
++        r.sig = sig != 0u && sig <= eng->fn_sig_count ? wf_cn_hash(&eng->fn_sigs[sig], sizeof(eng->fn_sigs[0])) : 0u;
++    }
++    const uint32_t ty = wf_val_type(r.bind);
++    r.complete = 2u;
++    if (r.bind != 0u && (ty & BUSTER_WF_TY_STRUCT) != 0u)
++    {
++        const uint32_t sid = wf_val_struct_id(r.bind);
++        r.complete = (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy; // or its body waits to be parsed
++    }
++    return r;
++}
++
++static void wf_cn_tokens(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n, uint8_t param)
++{
++    for (uint32_t i = 0u; i < n; i += 1u)
++    {
++        if (kinds[i] == WF_TOK_IDENT && datas[i] != 0u && datas[i] <= eng->ident_count)
++        {
++            if (wf_cn_used == wf_cn_cap)
++            {
++                wf_cn_cap = wf_cn_cap == 0u ? (size_t)1u << 20 : wf_cn_cap * 2u;
++                wf_cn = (WfCensusName*)realloc(wf_cn, wf_cn_cap * sizeof(*wf_cn));
++            }
++            WfCensusName r = wf_cn_state(eng, datas[i]);
++            r.before = i != 0u ? kinds[i - 1u] : 0u;
++            r.after = i + 1u < n ? kinds[i + 1u] : 0u;
++            r.param = param;
++            wf_cn[wf_cn_used++] = r;
++        }
++    }
++}
++
++// After function fi is in the store.
++static void wf_cn_capture(const WfEngine* eng, uint32_t fi)
++{
++    const WfOptUnitStore* const s = &eng->opt->store;
++    const WfOptFnDesc* const fn = &s->fns[fi];
++    if (fi + 2u > wf_cn_fn_cap)
++    {
++        const uint32_t cap = (fi + 2u) * 2u;
++        wf_cn_first = (size_t*)realloc(wf_cn_first, cap * sizeof(*wf_cn_first));
++        wf_cn_read = (uint8_t*)realloc(wf_cn_read, cap);
++        memset(wf_cn_read + wf_cn_fn_cap, 0, cap - wf_cn_fn_cap);
++        wf_cn_fn_cap = cap;
++    }
++    wf_cn_first[fi] = wf_cn_used;
++    wf_cn_tokens(eng, s->tok_kind + fn->tok_off, s->tok_data + fn->data_off, fn->tok_count, 0u);
++    if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
++    {
++        wf_cn_tokens(eng, eng->lazy_tok_k + fn->param_off, eng->lazy_tok_d + fn->param_off, fn->nparams, 1u);
++    }
++    wf_cn_first[fi + 1u] = wf_cn_used;
++}
++
++static void wf_cn_end_of_file(const WfEngine* eng)
++{
++    wf_cn_end_count = eng->ident_count + 1u;
++    wf_cn_end = (WfCensusName*)calloc(wf_cn_end_count, sizeof(*wf_cn_end));
++    for (uint32_t id = 1u; id < wf_cn_end_count; id += 1u)
++    {
++        wf_cn_end[id] = wf_cn_state(eng, id);
++    }
++}
++
++static void wf_cn_mark_read(const WfEngine* eng, const WfOptFnDesc* fn)
++{
++    wf_cn_read[fn - eng->opt->store.fns] = 1u;
++}
++
++static void wf_cn_report(const WfEngine* eng)
++{
++    const char* const path = getenv("WF_CENSUS_NAMES");
++    const WfOptUnitStore* const s = &eng->opt->store;
++    FILE* const out = path != NULL ? fopen(path, "a") : NULL;
++    if (out != NULL && wf_cn_end != NULL)
++    {
++        uint64_t real_uses = 0u, real_fns = 0u, unknown = 0u;
++        enum { N_NEW_MEMBER, N_NEW_TAG, N_NEW_OTHER, N_OWN, N_LINKAGE, N_FUNC, N_OBJECT, N_OTHERKIND, N_OPT_TY, N_QUAL, N_PROTO, N_SIG, N_TAG,
++               N_COMPLETE, N_ASM, N_COUNT };
++        static const char* const names[N_COUNT] = { "new, member", "new, tag", "new, other", "own name", "linkage only", "function", "object",
++                                                    "other kind", "optimizer's type", "qualifiers", "prototype", "signature", "tag", "completion", "asm name" };
++        uint64_t uses[N_COUNT] = { 0 };
++        uint64_t fns_with[N_COUNT] = { 0 };
++        uint64_t reads = 0u, toks = 0u, ident_toks = 0u, distinct = 0u, newer = 0u, fns_newer = 0u, newer_max = 0u, param_toks = 0u;
++        uint32_t* const stamp = (uint32_t*)calloc(wf_cn_end_count, sizeof(uint32_t));
++        for (uint32_t fi = 0u; fi < s->fn_count; fi += 1u)
++        {
++            if (wf_cn_read == NULL || wf_cn_read[fi] == 0u)
++            {
++                continue;
++            }
++            const WfOptFnDesc* const fn = &s->fns[fi];
++            reads += 1u;
++            toks += fn->tok_count;
++            uint64_t fn_newer = 0u;
++            bool fn_real = false;
++            bool seen[N_COUNT] = { false };
++            for (size_t i = wf_cn_first[fi]; i < wf_cn_first[fi + 1u]; i += 1u)
++            {
++                const WfCensusName* const a = &wf_cn[i];
++                const WfCensusName* const b = &wf_cn_end[a->id];
++                ident_toks += a->param == 0u;
++                param_toks += a->param != 0u;
++                if (stamp[a->id] == fi + 1u)
++                {
++                    continue;
++                }
++                stamp[a->id] = fi + 1u;
++                distinct += 1u;
++                const uint32_t log = a->id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[a->id].latest_bind_log : 0u;
++                const bool is_newer = log > fn->bind_log_mark || a->tag != b->tag;
++                fn_newer += is_newer;
++                int kind = -1;
++                if (a->id == fn->name_id && a->bind != b->bind)
++                {
++                    kind = N_OWN;
++                }
++                else if (a->bind == 0u && b->bind != 0u)
++                {
++                    kind = a->before == WF_TOK_ARROW || a->before == WF_TOK_DOT ? N_NEW_MEMBER
++                           : a->before == WF_TOK_KW_STRUCT || a->before == WF_TOK_KW_UNION || a->before == WF_TOK_KW_ENUM ? N_NEW_TAG : N_NEW_OTHER;
++                }
++                else if (a->bind != b->bind)
++                {
++                    const uint32_t ka = wf_bind_sym_kind(a->bind);
++                    const uint32_t kb = wf_bind_sym_kind(b->bind);
++                    kind = ka != kb ? N_OTHERKIND
++                           : ka != WF_SYM_FUNC ? N_OBJECT
++                           : ((a->bind ^ b->bind) & ~(uint64_t)(BUSTER_WF_FUNC_LINKAGE_MASK | BUSTER_WF_FUNC_EXTDEF_BIT)) == 0u ? N_LINKAGE : N_FUNC;
++                }
++                const bool more[] = { a->bind != 0u && a->opt_ty != b->opt_ty, a->bind != 0u && a->ex != b->ex, a->bind != 0u && a->proto != b->proto,
++                                      a->bind != 0u && a->sig != b->sig, a->tag != b->tag, a->complete != b->complete && a->bind != 0u,
++                                      a->bind != 0u && a->asm_off != b->asm_off };
++                // A change of meaning: a name that was new, another kind of name, another type, or a completion.
++                const bool differs = kind != N_OWN && ((a->bind == 0u && b->bind != 0u) || kind == N_OTHERKIND ||
++                                                       (a->bind != 0u && (!wf_cn_same_type(eng->opt, a->opt_ty, b->opt_ty, 0u) || a->ex != b->ex)) || more[4] || more[5]);
++                unknown += a->bind != 0u && a->opt_ty == 0u && b->opt_ty != 0u;
++                real_uses += differs;
++                fn_real = fn_real || differs;
++                if (differs && getenv("WF_CENSUS_LIST") != NULL)
++                {
++                    fprintf(out, "real\t%s\t%.*s\t%.*s\t%s%s%s%s\n", getenv("WF_CENSUS_UNIT") != NULL ? getenv("WF_CENSUS_UNIT") : "",
++                            (int)eng->ident_str_len[fn->name_id], (const char*)wf_ident_ptr(eng, fn->name_id), (int)eng->ident_str_len[a->id],
++                            (const char*)wf_ident_ptr(eng, a->id), kind >= 0 ? names[kind] : "same binding", a->opt_ty == 0u ? ", no type before" : "",
++                            more[4] ? ", tag" : "", more[5] ? ", completion" : "");
++                }
++                if (kind >= 0)
++                {
++                    uses[kind] += 1u;
++                    seen[kind] = true;
++                }
++                for (int k = 0; k < (int)(sizeof(more) / sizeof(more[0])) && kind != N_OWN; k += 1)
++                {
++                    uses[N_OPT_TY + k] += more[k];
++                    seen[N_OPT_TY + k] = seen[N_OPT_TY + k] || more[k];
++                }
++                if (getenv("WF_CENSUS_LIST") != NULL && (kind >= N_FUNC || (kind != N_OWN && (more[1] || more[3] || more[5]))))
++                {
++                    fprintf(out, "use\t%s\t%.*s\t%.*s\t%s%s%s%s%s%s\n", getenv("WF_CENSUS_UNIT") != NULL ? getenv("WF_CENSUS_UNIT") : "", (int)eng->ident_str_len[fn->name_id],
++                            (const char*)wf_ident_ptr(eng, fn->name_id), (int)eng->ident_str_len[a->id], (const char*)wf_ident_ptr(eng, a->id),
++                            kind >= 0 ? names[kind] : "same binding", more[0] ? ", optimizer's type" : "", more[1] ? ", qualifiers" : "",
++                            more[2] ? ", prototype" : "", more[3] ? ", signature" : "", more[5] ? ", completion" : "");
++                }
++            }
++            newer += fn_newer;
++            real_fns += fn_real;
++            fns_newer += fn_newer != 0u;
++            newer_max = fn_newer > newer_max ? fn_newer : newer_max;
++            for (int k = 0; k < N_COUNT; k += 1)
++            {
++                fns_with[k] += seen[k];
++            }
++        }
++        fprintf(out, "sum\tfunctions captured\t%u\nsum\tfunctions read\t%llu\nsum\tbody tokens\t%llu\nsum\tidentifier tokens\t%llu\nsum\tparameter list identifiers\t%llu\n"
++                     "sum\tdistinct identifiers\t%llu\nsum\tnewer than the mark\t%llu\nsum\tfunctions with a newer one\t%llu\nmax\tnewer in one function\t%llu\nsum\tlog entries\t%u\n",
++                s->fn_count, (unsigned long long)reads, (unsigned long long)toks, (unsigned long long)ident_toks, (unsigned long long)param_toks,
++                (unsigned long long)distinct, (unsigned long long)newer, (unsigned long long)fns_newer, (unsigned long long)newer_max, s->bind_log_count);
++        fprintf(out, "sum\tmeaning changed\t%llu\nsum\tfunctions with a changed meaning\t%llu\nsum\tno optimizer type before\t%llu\n", (unsigned long long)real_uses,
++                (unsigned long long)real_fns, (unsigned long long)unknown);
++        for (int k = 0; k < N_COUNT; k += 1)
++        {
++            fprintf(out, "sum\tkind: %s\t%llu\nsum\tfunctions, kind: %s\t%llu\n", names[k], (unsigned long long)uses[k], names[k], (unsigned long long)fns_with[k]);
++        }
++        fclose(out);
++        free(stamp);
++    }
++}
+diff --git a/src/buster/compiler/c_wavefront_opt.c b/src/buster/compiler/c_wavefront_opt.c
+index ef3dc04..e9bcc7d 100644
+--- a/src/buster/compiler/c_wavefront_opt.c
++++ b/src/buster/compiler/c_wavefront_opt.c
+@@ -4088,6 +4088,8 @@ static void wf_opt_capture_pragmas_cold(WfEngine* eng, const uint8_t* kinds, uin
+     }
+ }
+ 
++#include "c_wavefront_census_names.h"
++
+ // Capture a defined function persistently into WfOptUnitStore (Opt-1.2 + Opt-1.3).
+ // Copies packed 5 B/tok body (64B-aligned with zero tail sentinel for in-place AVX-512 replay),
+ // source-line spans, parameter WfOptTypes + symbol IDs, return WfOptType, attributes,
+@@ -4289,6 +4291,7 @@ static bool wf_opt_capture_fn_cold(
+             opt->stats.captured_body_toks += tok_count;
+             opt->stats.captured_params += params_lazy ? 0u : nparams;
+             opt->stats.captured_line_spans += ls_cnt;
++            wf_cn_capture(eng, fn_idx);
+             ok = true;
+         }
+         else
+@@ -4478,6 +4481,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
+ // Compiles FN with the optimizing path where it can, and else with -O0's lowering, or fails when that may not be used.
+ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+ {
++    wf_cn_mark_read(eng, fn);
+     WfOptCtx* const opt = eng->opt;
+     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
+     const char* incompat_reason = NULL;
+@@ -4549,6 +4553,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
+     if (opt != NULL && opt->capture_active && !opt->unit_finished && !eng->failed)
+     {
+         opt->unit_finished = true;
++        wf_cn_end_of_file(eng);
+         WfOptUnitStore* const s = &opt->store;
+         WfTile* const tile = eng->tile;
+         uint8_t* const own_kind = tile->kind;
+@@ -4659,6 +4664,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
+                     else if (sid == 0u && wf_opt_codegen_check_left(&wf_opt_cg, eng, fn, own_kind, own_data))
+                     {
+                         progress = true;
++                        wf_cn_mark_read(eng, fn);
+                     }
+ #endif
+                 }
+@@ -4671,6 +4677,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
+ #endif
+         }
+ 
++        wf_cn_report(eng);
+         // Finalize capture telemetry stats (Opt-1.2).
+         opt->stats.bind_log_entries = s->bind_log_count;
+         opt->stats.type_count = opt->type_count > 0u ? (opt->type_count - 1u) : 0u;

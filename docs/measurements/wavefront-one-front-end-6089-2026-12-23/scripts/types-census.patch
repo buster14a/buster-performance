@@ -1,0 +1,336 @@
+diff --git a/src/buster/compiler/c_wavefront_census_types.h b/src/buster/compiler/c_wavefront_census_types.h
+new file mode 100644
+index 0000000..2019cc3
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_census_types.h
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// A census for buster#6089, not for main: the type after each operand, postfix operator and reduction, from -O0's walk over a function
++// and from B1's walk over the same tokens.
++typedef struct WfTypeEvent WfTypeEvent;
++struct WfTypeEvent
++{
++    uint32_t p;  // the token after it
++    uint32_t ty;
++    uint8_t what; // 'a' an operand, 'p' a postfix operator, 'r' a reduction
++    uint8_t op;
++    uint32_t seq;
++};
++static WfTypeEvent wf_te[2][1u << 21];
++static uint32_t wf_te_count[2];
++static uint32_t wf_te_reader; // 0: -O0's, 1: B1's, 2: neither
++
++static __attribute__((noinline)) void wf_te_note(uint8_t what, uint8_t op, uint32_t p, uint32_t ty)
++{
++    if (wf_te_reader < 2u && wf_te_count[wf_te_reader] < (1u << 21))
++    {
++        wf_te[wf_te_reader][wf_te_count[wf_te_reader]++] = (WfTypeEvent){ .p = p, .ty = ty, .what = what, .op = op, .seq = wf_te_count[wf_te_reader] };
++    }
++}
+diff --git a/src/buster/compiler/c_wavefront_census_types2.h b/src/buster/compiler/c_wavefront_census_types2.h
+new file mode 100644
+index 0000000..a53b7c1
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_census_types2.h
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// The second half of the census of types: compares the two readers' logs of a function and adds up the differences.
++#include <stdlib.h>
++
++typedef struct WfTypeDiff WfTypeDiff;
++struct WfTypeDiff
++{
++    uint32_t ty0;
++    uint32_t ty1;
++    uint32_t count;
++    uint32_t p;
++    uint32_t fi;
++    uint8_t what;
++    uint8_t op;
++    uint8_t only; // 0: both, 1: -O0's walk alone, 2: B1's alone
++};
++static WfTypeDiff wf_td[65536];
++static uint32_t wf_td_count;
++static uint64_t wf_td_same, wf_td_other, wf_td_only[2], wf_td_functions, wf_td_odd_functions;
++
++static int wf_te_order(const void* a, const void* b)
++{
++    const WfTypeEvent* const x = (const WfTypeEvent*)a;
++    const WfTypeEvent* const y = (const WfTypeEvent*)b;
++    const uint64_t i = ((uint64_t)x->p << 16) | ((uint64_t)x->what << 8) | x->op;
++    const uint64_t j = ((uint64_t)y->p << 16) | ((uint64_t)y->what << 8) | y->op;
++    return i < j ? -1 : i > j ? 1 : x->seq < y->seq ? -1 : x->seq > y->seq;
++}
++
++static void wf_td_add(uint8_t only, const WfTypeEvent* e, uint32_t ty0, uint32_t ty1, uint32_t fi)
++{
++    uint32_t h = (ty0 * 2654435761u) ^ (ty1 * 2246822519u) ^ ((uint32_t)e->what << 20) ^ ((uint32_t)e->op << 9) ^ only;
++    h &= 65535u;
++    while (wf_td[h].count != 0u && !(wf_td[h].ty0 == ty0 && wf_td[h].ty1 == ty1 && wf_td[h].what == e->what && wf_td[h].op == e->op && wf_td[h].only == only))
++    {
++        h = (h + 1u) & 65535u;
++    }
++    if (wf_td[h].count == 0u && wf_td_count < 60000u)
++    {
++        wf_td_count += 1u;
++        wf_td[h] = (WfTypeDiff){ .ty0 = ty0, .ty1 = ty1, .p = e->p, .fi = fi, .what = e->what, .op = e->op, .only = only };
++    }
++    wf_td[h].count += 1u;
++}
++
++static const uint8_t* wf_te_kinds; // the function's tokens
++
++// The logs hold function fi's. An evaluation that is read twice has its events numbered.
++static void wf_te_compare(uint32_t fi)
++{
++    for (uint32_t r = 0u; r < 2u; r += 1u)
++    {
++        qsort(wf_te[r], wf_te_count[r], sizeof(wf_te[0][0]), wf_te_order);
++    }
++    uint32_t i = 0u;
++    uint32_t j = 0u;
++    uint64_t odd = 0u;
++    while (i < wf_te_count[0] || j < wf_te_count[1])
++    {
++        WfTypeEvent a = i < wf_te_count[0] ? wf_te[0][i] : (WfTypeEvent){ .p = UINT32_MAX };
++        WfTypeEvent b = j < wf_te_count[1] ? wf_te[1][j] : (WfTypeEvent){ .p = UINT32_MAX };
++        a.seq = 0u;
++        b.seq = 0u;
++        const int order = wf_te_order(&a, &b);
++        if (order == 0)
++        {
++            const bool same = a.ty == b.ty;
++            wf_td_same += same;
++            wf_td_other += !same;
++            odd += !same;
++            if (!same)
++            {
++                wf_td_add(0u, &a, a.ty, b.ty, fi);
++            }
++            i += 1u;
++            j += 1u;
++        }
++        else if (order < 0)
++        {
++            wf_td_only[0] += 1u;
++            wf_td_add(1u, &a, a.ty, 0u, fi);
++            i += 1u;
++        }
++        else
++        {
++            wf_td_only[1] += 1u;
++            // the tokens around it say which shortcut -O0 took
++            const uint8_t* const k = wf_te_kinds;
++            wf_td_add(2u, &b, ((uint32_t)(b.p > 1u ? k[b.p - 2u] : 0u) << 16) | ((uint32_t)k[b.p - 1u] << 8) | k[b.p], 0u, fi);
++            j += 1u;
++        }
++    }
++    wf_td_functions += 1u;
++    wf_td_odd_functions += odd != 0u;
++}
++
++static void wf_td_report(const WfEngine* eng)
++{
++    const char* const path = getenv("WF_CENSUS_TYPES");
++    const char* const unit = getenv("WF_CENSUS_UNIT");
++    FILE* const out = path != NULL ? fopen(path, "a") : NULL;
++    if (out != NULL)
++    {
++        fprintf(out, "sum\tfunctions read by both\t%llu\nsum\tfunctions with a difference\t%llu\nsum\tsame type\t%llu\nsum\tanother type\t%llu\nsum\tonly -O0's walk\t%llu\nsum\tonly B1's walk\t%llu\n",
++                (unsigned long long)wf_td_functions, (unsigned long long)wf_td_odd_functions, (unsigned long long)wf_td_same, (unsigned long long)wf_td_other,
++                (unsigned long long)wf_td_only[0], (unsigned long long)wf_td_only[1]);
++        for (uint32_t h = 0u; h < 65536u; h += 1u)
++        {
++            if (wf_td[h].count != 0u)
++            {
++                const WfOptFnDesc* const fn = &eng->opt->store.fns[wf_td[h].fi];
++                fprintf(out, "diff\t%u\t%c\t%u\t%06x\t%06x\t%u\t%s\t%.*s\t%u\n", wf_td[h].only, wf_td[h].what, wf_td[h].op, wf_td[h].ty0, wf_td[h].ty1, wf_td[h].count,
++                        unit != NULL ? unit : "", (int)eng->ident_str_len[fn->name_id], (const char*)wf_ident_ptr(eng, fn->name_id), wf_td[h].p);
++            }
++        }
++        fclose(out);
++    }
++}
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 258d0ea..9f43821 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -11,6 +11,8 @@
+ #include <buster/compiler/c_wavefront_opt_b1_sink_hdr.h>
+ #endif
+ 
++#include "c_wavefront_census_types.h"
++
+ // A tag token's lexical scope for local tag declarations: the block and parenthesis nesting at that token inside a
+ // function body, zero at file scope. (The definition's own `{` is after the tag token, so it does not perturb it.)
+ static inline uint32_t wf_tag_scope_at(const WfEngine* eng, uint32_t tok)
+@@ -14697,6 +14699,7 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                 break;
+             }
+ 
++            wf_te_note('a', 0u, p, vtop.wf_ty);
+             // 2. Postfix loop (`->`, `.` inline; `[i]`/`++`/`--`/indirect call via cold handler)
+             for (;;)
+             {
+@@ -14708,12 +14711,14 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     {
+                         vtop = wf_sink_eval_member(sink, vtop, datas[p + 1u], pk == WF_TOK_ARROW);
+                         p += 2u;
++                        wf_te_note('p', pk, p, vtop.wf_ty);
+                         continue;
+                     }
+                     const uint32_t osp_c = d_osp & 0x3fu;
+                     eng->expr_stk_top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;
+                     sink->cast_top = cast_base + ((d_osp >> 20) & 15u);
+                     vtop = wf_sink_eval_postfix_slow(sink, vtop, &p);
++                    wf_te_note('p', pk, p, vtop.wf_ty);
+                     eng->expr_stk_top = sb;
+                     sink->cast_top = cast_base;
+                     if (BUSTER_UNLIKELY(sink->failed || *sink->refused_ptr != 0u))
+@@ -14795,6 +14800,7 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                         const WfB1Val lv = sink->vstk[sb + vsp];
+                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
+                         vtop = wf_sink_eval_binop_or_assign(sink, tok, lv, vtop);
++                        wf_te_note('r', tok, p, vtop.wf_ty);
+                     }
+                     else if (BUSTER_LIKELY((op_packed & 0x100u) != 0u))
+                     {
+@@ -14809,10 +14815,12 @@ static WfExprOut wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                             coty = sink->cast_oty[cidx];
+                         }
+                         vtop = wf_sink_eval_unary_or_cast(sink, uop, vtop, cty, coty);
++                        wf_te_note('r', uop, p, vtop.wf_ty);
+                     }
+                     else
+                     {
+                         vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, sb);
++                        wf_te_note('r', 0xf0u, p, vtop.wf_ty);
+                     }
+                     if (BUSTER_UNLIKELY(sink->failed || *sink->refused_ptr != 0u))
+                     {
+@@ -14901,6 +14909,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+         uint32_t mc = eng->mop_count;
+         WfVal vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+         bool done = false;
++        uint32_t te_op = 0u;
+ 
+         for (;;)
+         {
+@@ -15029,6 +15038,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                 break;
+             }
+ 
++            wf_te_note('a', 0u, p, wf_val_type(vtop));
+             // 2. Postfix loop (`->`, `.`; warm escape for `[C]`/`[i]`/`++`/`--`/indirect call)
+             for (;;)
+             {
+@@ -15054,6 +15064,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                             const uint32_t add_fl = is_arr ? 0u : ((uint32_t)vtop & BUSTER_WF_VAL_STACK);
+                             vtop = (uint64_t)((uint32_t)mf | (uint32_t)base_reg | add_fl) | ((uint64_t)((uint32_t)wf_val_disp(mf) + add_disp) << 32);
+                             p += 2u;
++                            wf_te_note('p', pk, p, wf_val_type(vtop));
+                             continue;
+                         }
+                     }
+@@ -15064,6 +15075,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     eng->mop_count = mc;
+                     vtop = wf_expr_postfix_slow_io_cold(eng);
+                     p = (uint32_t)eng->expr_io[1];
++                    wf_te_note('p', pk, p, wf_val_type(vtop));
+                     mc = eng->mop_count;
+                 }
+                 // 3. Infix / closing parens / stop (single-LUT dispatch via wf_op_lut32[256] -> kills 5 branches/token!)
+@@ -15114,7 +15126,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #pragma clang loop vectorize(disable) unroll(disable)
+                 while (otop > thresh)
+                 {
++                    if (te_op != 0u)
++                    {
++                        wf_te_note('r', (uint8_t)te_op, p, wf_val_type(vtop));
++                    }
+                     const uint32_t op_packed = otop;
++                    te_op = (op_packed & 0x180u) == 0u ? ((op_packed >> 9) & 0x3fu) : (op_packed & 0x100u) != 0u ? (op_packed & 0xffu) : 0xf0u;
+                     if ((d_osp & 0x3fu) != 0u)
+                     {
+                         d_osp -= 1u;
+@@ -15288,6 +15305,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     }
+                 }
+ 
++                if (te_op != 0u)
++                {
++                    wf_te_note('r', (uint8_t)te_op, p, wf_val_type(vtop));
++                    te_op = 0u;
++                }
+                 if (BUSTER_UNLIKELY((push_op & 0x80u) != 0u))
+                 {
+                     eng->expr_io[0] = (uint64_t)p;
+diff --git a/src/buster/compiler/c_wavefront_opt.c b/src/buster/compiler/c_wavefront_opt.c
+index ef3dc04..934a38b 100644
+--- a/src/buster/compiler/c_wavefront_opt.c
++++ b/src/buster/compiler/c_wavefront_opt.c
+@@ -4363,6 +4363,7 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
+ #if BUSTER_WF_OPT_CODEGEN
+ typedef struct WfOptCodegen WfOptCodegen;
+ static WfOptCodegen wf_opt_cg;
++static void wf_td_report(const WfEngine* eng);
+ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data, const char** why);
+ static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data);
+ static void wf_opt_codegen_end(WfOptCodegen* cg);
+@@ -4671,6 +4672,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
+ #endif
+         }
+ 
++        wf_td_report(eng);
+         // Finalize capture telemetry stats (Opt-1.2).
+         opt->stats.bind_log_entries = s->bind_log_count;
+         opt->stats.type_count = opt->type_count > 0u ? (opt->type_count - 1u) : 0u;
+diff --git a/src/buster/compiler/c_wavefront_opt_codegen.c b/src/buster/compiler/c_wavefront_opt_codegen.c
+index aebf810..ed229fe 100644
+--- a/src/buster/compiler/c_wavefront_opt_codegen.c
++++ b/src/buster/compiler/c_wavefront_opt_codegen.c
+@@ -71,6 +71,8 @@ enum WfOptReferred
+     WF_OPT_REFERRED_CHECKED = 2,
+ };
+ 
++#include "c_wavefront_census_types2.h"
++
+ static void wf_opt_codegen_end(WfOptCodegen* cg)
+ {
+     wf_b1_mod_ctx_destroy(&cg->mc);
+@@ -273,7 +275,10 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
+     else
+     {
+         eng->opt->checking = true;
++        wf_te_reader = 0u;
++        wf_te_count[0] = 0u;
+         wf_opt_lower_base_cold(eng, fn, own_kind, own_data);
++        wf_te_reader = 2u;
+         eng->opt->checking = false;
+     }
+     if (!eng->failed)
+@@ -657,13 +662,22 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+         wf_flush_and_patch_tile(eng);
+     }
+     // B1 reserves room by the token, and few functions need more than that.
++    wf_te_reader = 1u;
++    wf_te_count[1] = 0u;
+     bool built = wf_b1_sink_lower_fn(&cg->mc, fi);
+     if (!built && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
+     {
+         cg->mc.roomy = true;
++        wf_te_count[1] = 0u;
+         built = wf_b1_sink_lower_fn(&cg->mc, fi);
+         cg->mc.roomy = false;
+     }
++    wf_te_reader = 2u;
++    if (built && !eng->failed)
++    {
++        wf_te_kinds = eng->opt->store.tok_kind + fn->tok_off;
++        wf_te_compare(fi);
++    }
+     if (!built || cg->mod.func_count != funcs + 1u)
+     {
+         cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
