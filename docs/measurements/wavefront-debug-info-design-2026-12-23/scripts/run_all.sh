@@ -25,6 +25,7 @@ py layout.py "$buster/build/buster-ld" > "$results/layout.txt"
 py structures.py > "$results/structures.txt"
 py every_instruction.py > "$results/every-instruction.txt"
 py readers.py > "$results/readers.txt"
+py dropped.py > "$results/dropped.txt"
 py engine.py "$buster" > "$results/engine.txt"
 jobs=()
 py entries.py > "$results/entries.txt" &
