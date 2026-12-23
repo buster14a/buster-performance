@@ -72,7 +72,8 @@ whose largest ratios are 1.0042 and 1.0094 (`sqlite3.c` at p0; it is 1.0064 abov
   of a function, and reads the value by clang, gcc and each arm (`names-in-places.txt`: clang/gcc/main/head/head's optimizer).
   Outside the 167 cells whose array may be one of variable length (buster#5560), main reads a wrong value in 149 of 967 and
   accepts 89 that clang and gcc refuse. Head's `buster-wf-cc` reads none wrong and accepts 6, all alignments whose folded
-  value is right. The optimizer's two wrong ones have `__builtin_constant_p(3)` in an offsetof, which it always takes as 0.
+  value is right. The optimizer's two wrong ones have
+  `__builtin_constant_p(3)` in an offsetof. It took that builtin as 0 before this change too (buster#6123, not fixed here).
 - `fuzz-names.py FIRST LAST ARMS` compares random expressions that have a variable in operands evaluated or not with clang, in
   five places. On 11000 to 13999, head's compilers differ from clang only for `sizeof(char[...])` at file scope, which clang
   refuses for any variable in the bound, evaluated or not (141 of 3,000). Main differs on 1,323.
