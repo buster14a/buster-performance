@@ -39,3 +39,35 @@ Means of the copies' after-itself medians; ratios are to main:
 | `shell.c` | `instructions:u` | 36,251,035 | 36,251,042 (+0.00%) |
 | `shell.c` | `cycles:u` | 15,898,691 | 15,887,356 (-0.07%) |
 | `shell.c` | `branch-misses:u` | 215,819 | 215,159 (-0.31%) |
+
+## `buster-wf-opt -O2`
+
+The same host, holds and placements for the optimizing driver (`opt/`), 15 rounds; its objects of both units are the same too.
+
+| Unit | Placement | main | head | main again | main's copy spread |
+| --- | --- | --- | --- | --- | --- |
+| `sqlite3.c` | p0 | 47.192 ms | 0.9962 | 0.9996 | 0.53% |
+| `sqlite3.c` | p528 | 46.895 ms | 1.0006 | 0.9978 | 0.72% |
+| `sqlite3.c` | p1056 | 47.028 ms | 0.9990 | 0.9971 | 0.58% |
+| `sqlite3.c` | p1584 | 47.023 ms | 0.9988 | 0.9998 | 0.26% |
+| `sqlite3.c` | p2112 | 46.783 ms | 0.9986 | 1.0003 | 0.34% |
+| `sqlite3.c` | p2640 | 46.937 ms | 1.0011 | 0.9996 | 0.46% |
+| `sqlite3.c` | p3168 | 46.911 ms | 1.0050 | 0.9986 | 0.27% |
+| `sqlite3.c` | p3696 | 46.821 ms | 1.0007 | 0.9996 | 0.44% |
+| `shell.c` | p0 | 15.535 ms | 0.9969 | 1.0000 | 0.31% |
+| `shell.c` | p528 | 15.482 ms | 1.0029 | 0.9998 | 0.20% |
+| `shell.c` | p1056 | 15.472 ms | 1.0032 | 0.9998 | 0.21% |
+| `shell.c` | p1584 | 15.491 ms | 0.9970 | 0.9997 | 0.26% |
+| `shell.c` | p2112 | 15.489 ms | 0.9965 | 0.9975 | 0.56% |
+| `shell.c` | p2640 | 15.468 ms | 1.0014 | 0.9993 | 0.29% |
+| `shell.c` | p3168 | 15.466 ms | 1.0028 | 1.0004 | 0.18% |
+| `shell.c` | p3696 | 15.458 ms | 1.0014 | 1.0001 | 0.27% |
+
+| Unit | Counter (`perf stat -r 10`) | main | head |
+| --- | --- | --- | --- |
+| `sqlite3.c` | `instructions:u` | 464,090,235 | 464,090,254 (+0.00%) |
+| `sqlite3.c` | `cycles:u` | 233,403,698 | 231,793,638 (-0.69%) |
+| `sqlite3.c` | `branch-misses:u` | 3,403,925 | 3,377,150 (-0.79%) |
+| `shell.c` | `instructions:u` | 140,644,150 | 140,644,158 (+0.00%) |
+| `shell.c` | `cycles:u` | 67,441,637 | 67,044,191 (-0.59%) |
+| `shell.c` | `branch-misses:u` | 923,966 | 918,859 (-0.55%) |
