@@ -10,6 +10,121 @@ as clang does. None of the four corpora has a type whose layout changes, so thei
 - **Run:** `pair.sh`: `wf_bench --pair --copies 4`, arms base, head and base again (the A/A control), 25 rounds, musl 9.
 - **Ratios:** `ratio.py`, from the raw samples: the means of the copies' after-itself medians.
 
+## Run 4: the member loop keeps its registers
+
+Main `a8c8ac018` against `ec24c3741`, both drivers, after run 3's miss. **Every cell is within 1%**, but for one that could not be
+read (below). The largest ratio is 1.0064 in `buster-wf-cc` (shell p0); Lua at p2112, 1.0134 in run 3, is 1.0021. In
+`buster-wf-opt -O2` it is 1.0036.
+
+**What run 3's miss was.** Not placement alone, as run 3 has it. `step.c` single-steps a compile of `lapi.c` and counts every
+address: the struct body parser ran 5,720 more instructions of 7.1 M, about 25 for each of 226 members (`main.ann.txt`,
+`before.ann.txt`). The state for packing, requests, bit-fields and nested bodies was live in the member loop, so the token limit and
+more were spilled. Those are functions of their own now. Two guesses made before counting, fewer reads of the `packed` flag and an
+inline test for it, had made it worse.
+
+**musl at `-O2`, p2640, could not be read.** One of base's four copies ran in the machine's fast state (10% faster), so head and base
+again both read 1.0230, and head to base again 1.0000. Repeated (`again-p2640.log`), one of head's copies did: 0.9765, and its other
+three copies average 1.0004 of base.
+
+The pull request's head has since merged `main` `fba451c4f`, with a refusal of named `__int128` bit-fields in the bit-field function.
+Its instructions against that `main` are the same: Lua +0.04%, `sqlite3.c` 0.00%, musl +0.04% (`ins-final.log`).
+
+### buster-wf-cc, run 4
+
+| Corpus | Pad | base | head | base again | head to base again | base copies spread |
+|---|---|---:|---:|---:|---:|---:|
+| sqlite | p0 | 8.918 ms | 0.9978 | 0.9964 | 1.0015 | 1.54% |
+| sqlite | p528 | 8.855 ms | 1.0019 | 1.0068 | 0.9951 | 0.19% |
+| sqlite | p1056 | 8.913 ms | 0.9968 | 0.9972 | 0.9996 | 1.39% |
+| sqlite | p1584 | 8.867 ms | 0.9991 | 0.9995 | 0.9996 | 0.16% |
+| sqlite | p2112 | 8.895 ms | 0.9998 | 1.0013 | 0.9985 | 0.70% |
+| sqlite | p2640 | 8.881 ms | 1.0010 | 0.9998 | 1.0013 | 0.12% |
+| sqlite | p3168 | 8.899 ms | 0.9986 | 0.9998 | 0.9987 | 0.50% |
+| sqlite | p3696 | 8.866 ms | 1.0016 | 1.0002 | 1.0014 | 0.26% |
+| sqlite | mean | | 0.9996 | 1.0001 | 0.9995 | |
+| shell | p0 | 3.277 ms | 1.0064 | 1.0035 | 1.0029 | 0.37% |
+| shell | p528 | 3.273 ms | 1.0014 | 0.9997 | 1.0016 | 0.56% |
+| shell | p1056 | 3.288 ms | 0.9976 | 0.9976 | 1.0000 | 1.83% |
+| shell | p1584 | 3.277 ms | 1.0031 | 1.0019 | 1.0012 | 0.12% |
+| shell | p2112 | 3.299 ms | 0.9973 | 0.9977 | 0.9996 | 1.52% |
+| shell | p2640 | 3.275 ms | 1.0013 | 1.0003 | 1.0009 | 0.43% |
+| shell | p3168 | 3.284 ms | 1.0007 | 1.0029 | 0.9978 | 0.51% |
+| shell | p3696 | 3.283 ms | 1.0016 | 0.9995 | 1.0020 | 0.40% |
+| shell | mean | | 1.0012 | 1.0004 | 1.0008 | |
+| lua | p0 | 7.463 ms | 1.0044 | 1.0014 | 1.0030 | 0.22% |
+| lua | p528 | 7.462 ms | 1.0060 | 0.9999 | 1.0061 | 0.80% |
+| lua | p1056 | 7.521 ms | 1.0022 | 1.0017 | 1.0005 | 0.12% |
+| lua | p1584 | 7.512 ms | 0.9995 | 1.0011 | 0.9985 | 0.40% |
+| lua | p2112 | 7.486 ms | 1.0021 | 1.0001 | 1.0020 | 0.42% |
+| lua | p2640 | 7.474 ms | 1.0027 | 1.0013 | 1.0014 | 0.47% |
+| lua | p3168 | 7.497 ms | 1.0012 | 1.0004 | 1.0009 | 0.12% |
+| lua | p3696 | 7.510 ms | 0.9987 | 0.9985 | 1.0002 | 1.28% |
+| lua | mean | | 1.0021 | 1.0005 | 1.0016 | |
+| musl | p0 | 25.041 ms | 1.0017 | 1.0001 | 1.0016 | 0.37% |
+| musl | p528 | 25.057 ms | 1.0038 | 1.0014 | 1.0024 | 0.61% |
+| musl | p1056 | 25.141 ms | 1.0008 | 1.0026 | 0.9982 | 0.54% |
+| musl | p1584 | 25.136 ms | 0.9988 | 1.0033 | 0.9955 | 0.23% |
+| musl | p2112 | 25.099 ms | 1.0013 | 0.9999 | 1.0014 | 0.26% |
+| musl | p2640 | 25.106 ms | 1.0006 | 1.0003 | 1.0003 | 0.36% |
+| musl | p3168 | 25.110 ms | 1.0043 | 1.0009 | 1.0034 | 0.84% |
+| musl | p3696 | 25.189 ms | 1.0017 | 1.0002 | 1.0015 | 0.55% |
+| musl | mean | | 1.0016 | 1.0011 | 1.0005 | |
+
+| Corpus | Instructions, base | head | change |
+|---|---:|---:|---:|
+| sqlite | 103,633,301 | 103,632,617 | -0.00% |
+| shell | 36,504,683 | 36,508,152 | +0.01% |
+| lua | 85,824,008 | 85,858,671 | +0.04% |
+| musl | 282,833,210 | 282,932,336 | +0.04% |
+
+### buster-wf-opt -O2, run 4
+
+| Corpus | Pad | base | head | base again | head to base again | base copies spread |
+|---|---|---:|---:|---:|---:|---:|
+| sqlite | p0 | 46.252 ms | 1.0024 | 0.9993 | 1.0032 | 0.58% |
+| sqlite | p528 | 46.493 ms | 1.0028 | 1.0024 | 1.0005 | 0.07% |
+| sqlite | p1056 | 46.235 ms | 1.0009 | 1.0007 | 1.0002 | 0.21% |
+| sqlite | p1584 | 46.180 ms | 1.0009 | 1.0016 | 0.9993 | 0.52% |
+| sqlite | p2112 | 46.467 ms | 1.0013 | 1.0029 | 0.9984 | 0.42% |
+| sqlite | p2640 | 46.437 ms | 0.9986 | 0.9993 | 0.9993 | 0.16% |
+| sqlite | p3168 | 46.233 ms | 1.0004 | 0.9997 | 1.0008 | 0.38% |
+| sqlite | p3696 | 46.233 ms | 1.0007 | 0.9982 | 1.0025 | 0.90% |
+| sqlite | mean | | 1.0010 | 1.0005 | 1.0005 | |
+| shell | p0 | 15.332 ms | 1.0036 | 1.0016 | 1.0020 | 0.24% |
+| shell | p528 | 15.400 ms | 1.0027 | 1.0006 | 1.0021 | 0.34% |
+| shell | p1056 | 15.342 ms | 1.0014 | 0.9995 | 1.0019 | 0.26% |
+| shell | p1584 | 15.327 ms | 1.0022 | 1.0013 | 1.0009 | 0.26% |
+| shell | p2112 | 15.397 ms | 0.9990 | 0.9996 | 0.9994 | 0.15% |
+| shell | p2640 | 15.388 ms | 1.0004 | 0.9992 | 1.0012 | 0.25% |
+| shell | p3168 | 15.356 ms | 0.9986 | 0.9996 | 0.9990 | 0.42% |
+| shell | p3696 | 15.327 ms | 0.9994 | 0.9986 | 1.0008 | 0.32% |
+| shell | mean | | 1.0009 | 1.0000 | 1.0009 | |
+| lua | p0 | 66.582 ms | 0.9979 | 0.9979 | 1.0001 | 0.30% |
+| lua | p528 | 66.483 ms | 1.0006 | 1.0014 | 0.9991 | 0.11% |
+| lua | p1056 | 66.479 ms | 0.9989 | 1.0005 | 0.9984 | 0.19% |
+| lua | p1584 | 66.453 ms | 1.0010 | 1.0017 | 0.9994 | 0.19% |
+| lua | p2112 | 66.695 ms | 0.9963 | 0.9990 | 0.9974 | 0.51% |
+| lua | p2640 | 66.556 ms | 0.9982 | 1.0008 | 0.9974 | 0.46% |
+| lua | p3168 | 66.484 ms | 0.9997 | 1.0003 | 0.9994 | 0.38% |
+| lua | p3696 | 66.400 ms | 1.0003 | 0.9994 | 1.0008 | 0.53% |
+| lua | mean | | 0.9991 | 1.0001 | 0.9990 | |
+| musl | p0 | 355.976 ms | 1.0010 | 1.0029 | 0.9981 | 0.47% |
+| musl | p528 | 354.001 ms | 0.9973 | 0.9971 | 1.0002 | 0.49% |
+| musl | p1056 | 357.997 ms | 1.0002 | 0.9983 | 1.0019 | 0.34% |
+| musl | p1584 | 349.378 ms | 1.0010 | 0.9990 | 1.0020 | 0.72% |
+| musl | p2112 | 356.949 ms | 0.9984 | 0.9980 | 1.0005 | 0.77% |
+| musl | p2640 | 343.995 ms | 1.0230 | 1.0230 | 1.0000 | 10.16% |
+| musl | p3168 | 358.309 ms | 0.9989 | 0.9968 | 1.0022 | 0.75% |
+| musl | p3696 | 347.318 ms | 1.0013 | 1.0018 | 0.9995 | 0.28% |
+| musl | mean | | 1.0026 | 1.0021 | 1.0005 | |
+
+| Corpus | Instructions, base | head | change |
+|---|---:|---:|---:|
+| sqlite | 459,247,551 | 459,280,407 | +0.01% |
+| shell | 140,797,531 | 140,810,605 | +0.01% |
+| lua | 222,566,220 | 222,655,709 | +0.04% |
+| musl | 325,133,977 | 325,238,100 | +0.03% |
+
 ## Run 3: both drivers, on #6211
 
 `1e557930b` (#6211, which this branch contains and which landed first) against `6e93e275b`, the pull request's head, for
