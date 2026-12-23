@@ -1,0 +1,361 @@
+diff --git a/src/buster/compiler/c_wavefront.c b/src/buster/compiler/c_wavefront.c
+index 8df15ca..fdf9ddb 100644
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -4474,10 +4474,21 @@ static void wf_pop_unity_data_cold(WfEngine* eng)
+ }
+ #endif
+ 
++#if BUSTER_WF_X0
++#define BUSTER_WF_X0_TAPE 1
++#include "x0.h"
++#endif
++
+ // Run Stages 1-5. With elf_direct_data the result is consumed by wf_write_elf_file.
+ static bool wf_compile_memory(WfEngine* eng, bool timed)
+ {
++#if BUSTER_WF_X0
++    wf_x0_begin();
++#endif
+     wf_prepare_unit_cold(eng);
++#if BUSTER_WF_X0_CXX
++    wf_x0_cxx_setup(eng);
++#endif
+ #if BUSTER_WF_OPT
+     wf_opt_begin_unit_cold(eng);
+ #endif
+@@ -4757,12 +4768,18 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
+         const uint64_t t2 = timed ? wf_now_ns() : 0u;
+         tile->count = lower_end;
+         memset(tile->kind + lower_end, 0, BUSTER_WF_TILE_PAD);
++#if !BUSTER_WF_X0 // the tape takes whole tiles, so a tile may start inside brackets
+         eng->carry_brace = 0u;
+         eng->carry_paren = 0u;
++#endif
+         wf_structure_tile(eng);
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
++#if BUSTER_WF_X0
++        const uint32_t consumed = wf_x0_take_tile(eng, lower_end);
++#else
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++#endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+         if (BUSTER_UNLIKELY(eng->unity_pop_stage != 0u))
+@@ -4891,6 +4908,10 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
+         }
+     }
+ 
++#if BUSTER_WF_X0
++    wf_x0_end(eng);
++#endif
++
+ #if BUSTER_WF_OPT
+     if (!eng->failed && wf_opt_should_capture(eng))
+     {
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index cb3ee66..fa92da7 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -5967,10 +5967,28 @@ static inline bool wf_trace_active(const WfEngine* eng)
+ #endif
+ }
+ 
++// buster#6135 X0.1: BUSTER_WF_X0 stops a compile after preprocessing and counts its stages; BUSTER_WF_X0_CXX reads C++.
++#ifndef BUSTER_WF_X0
++#define BUSTER_WF_X0 0
++#endif
++#ifndef BUSTER_WF_X0_CXX
++#define BUSTER_WF_X0_CXX 0
++#endif
++#if BUSTER_WF_X0
++#include "x0.h"
++#endif
++
+ static inline uint32_t wf_perf_push(WfEngine* eng, uint32_t new_stage)
+ {
+     uint32_t result = WF_STG_COUNT;
+-#if BUSTER_WF_ENABLE_TRACE
++#if BUSTER_WF_X0
++    BUSTER_UNUSED(eng);
++    result = wf_x0.stage;
++    if (result != new_stage)
++    {
++        wf_x0_switch(new_stage);
++    }
++#elif BUSTER_WF_ENABLE_TRACE
+     if (BUSTER_UNLIKELY(eng->perf_stages != NULL))
+     {
+         result = eng->perf_stages->cur_stage;
+@@ -5988,7 +6006,13 @@ static inline uint32_t wf_perf_push(WfEngine* eng, uint32_t new_stage)
+ 
+ static inline void wf_perf_pop(WfEngine* eng, uint32_t prev_stage)
+ {
+-#if BUSTER_WF_ENABLE_TRACE
++#if BUSTER_WF_X0
++    BUSTER_UNUSED(eng);
++    if (wf_x0.stage != prev_stage)
++    {
++        wf_x0_switch(prev_stage);
++    }
++#elif BUSTER_WF_ENABLE_TRACE
+     if (BUSTER_UNLIKELY(eng->perf_stages != NULL))
+     {
+         if (eng->perf_stages->cur_stage != prev_stage)
+diff --git a/src/buster/compiler/c_wavefront_lex.c b/src/buster/compiler/c_wavefront_lex.c
+index 4faed29..4a02df1 100644
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -78,7 +78,10 @@ static const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
+     ['&'] = 1 | 32, ['|'] = 1 | 64, [':'] = 8,
+ };
+ static const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
+-    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64, [':'] = 16,
++    ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64,
++#if !BUSTER_WF_X0_CXX
++    [':'] = 16, // C++ keeps '<' apart in '<::' ([lex.pptoken]/3.2); here it always does, so the digraph '<:' is not read.
++#endif
+ };
+ 
+ // The 18 operator pairs the tables match and the digraphs '<:' and ':>' have distinct (cls + v_next) & 127 indices
+@@ -5891,6 +5894,40 @@ static uint64_t wf_lex_hash_warm(WfEngine* eng, uint64_t pos)
+     return next;
+ }
+ 
++#if BUSTER_WF_X0_CXX
++// The end of the raw string literal whose quote is at pos, or 0 when the quote's prefix is not R, u8R, uR, UR or LR.
++BUSTER_WF_COLD
++static uint64_t wf_x0_raw_string_end(const uint8_t* src, uint64_t pos, uint64_t len)
++{
++    uint64_t result = 0u;
++    uint64_t s = pos;
++    while (s != 0u && wf_ident_char_lut[src[s - 1u]] != 0u)
++    {
++        s -= 1u;
++    }
++    const uint64_t n = pos - s;
++    const bool raw = n != 0u && src[pos - 1u] == 'R' &&
++                     (n == 1u || (n == 2u && (src[s] == 'u' || src[s] == 'U' || src[s] == 'L')) || (n == 3u && src[s] == 'u' && src[s + 1u] == '8'));
++    if (raw)
++    {
++        uint64_t open = pos + 1u;
++        while (open < len && src[open] != '(')
++        {
++            open += 1u;
++        }
++        const uint64_t d = open - (pos + 1u);
++        for (uint64_t at = open + 1u; result == 0u && at + d + 1u < len; at += 1u)
++        {
++            if (src[at] == ')' && src[at + d + 1u] == '"' && memcmp(src + at + 1u, src + pos + 1u, d) == 0)
++            {
++                result = at + d + 2u;
++            }
++        }
++    }
++    return result;
++}
++#endif
++
+ // Single preserve_most full-O3 warm handler for #, multi-chunk ", escaped ', \, // (outside hot .text!).
+ BUSTER_WF_PRESERVE_WARM_FE
+ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
+@@ -5904,6 +5941,25 @@ static uint64_t wf_consume_special_rare(WfEngine* eng, uint64_t pos)
+     {
+         next = wf_lex_hash_warm(eng, pos);
+     }
++#if BUSTER_WF_X0_CXX
++    else if (c0 == '"' && wf_x0_raw_string_end(src, pos, len) != 0u)
++    {
++        const uint32_t idx = tile->count - 1u; // the prefix, which the vector loop read as a name
++        next = wf_x0_raw_string_end(src, pos, len);
++        tile->kind[idx] = WF_TOK_STR;
++        tile->tok_len[idx] = 255u;
++        tile->data[idx] = (uint32_t)pos;
++    }
++    else if (c0 == '\'' && tile->count != 0u && pos != 0u && wf_ident_char_lut[src[pos - 1u]] != 0u && tile->kind[tile->count - 1u] == WF_TOK_INT)
++    {
++        // A digit separator: the number goes on, and the interner gives its whole spelling to a WF_TOK_PP_NUMBER.
++        while (next < len && (wf_ident_char_lut[src[next]] != 0u || src[next] == '\''))
++        {
++            next += 1u;
++        }
++        tile->tok_len[tile->count - 1u] = (uint8_t)(next - tile->data[tile->count - 1u]);
++    }
++#endif
+     else if (c0 == '"')
+     {
+         bool newline = false;
+@@ -6819,7 +6875,11 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
+                 }
+                 else
+                 {
+-                    if (sc == '"' && sp < 63u)
++                    if (sc == '"' && sp < 63u
++#if BUSTER_WF_X0_CXX
++                        && !(pos + sp != 0u && src[pos + sp - 1u] == 'R')
++#endif
++                    )
+                     {
+                         // The first special byte or newline after the quote. A newline leaves the string open: no
+                         // backslash stands before it, so it isn't a splice, and the rare path takes it (#5894).
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 5dda964..3cde7ff 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -766,7 +766,7 @@ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count
+     eng->carry_brace = bdepth[count - 1u];
+     eng->carry_paren = pdepth[count - 1u];
+     const __m512i vn = _mm512_maskz_loadu_epi8(vmask >> 1, (const void*)(kinds + i + 1u));
+-    if (BUSTER_UNLIKELY(wf_pair_scan(_mm512_maskz_mov_epi8(vmask, vk), vn, &pair_before) != 0u))
++    if (BUSTER_UNLIKELY(wf_pair_scan(_mm512_maskz_mov_epi8(vmask, vk), vn, &pair_before) != 0u && !BUSTER_WF_X0_CXX))
+     {
+         wf_pair_fail_cold(eng, count);
+     }
+@@ -934,7 +934,7 @@ static void wf_structure_tile(WfEngine* eng)
+     eng->carry_paren = cp;
+     wf_paren_depth_check(eng, lp_min, rp_underflow, i);
+     wf_brace_depth_check(eng, lb_max, rb_underflow, i);
+-    if (BUSTER_UNLIKELY(pair_bad != 0u))
++    if (BUSTER_UNLIKELY(pair_bad != 0u && !BUSTER_WF_X0_CXX)) // C's rule: C++ still pays for the scan, without its verdict
+     {
+         wf_pair_fail_cold(eng, count);
+     }
+diff --git a/src/buster/compiler/c_wavefront_pp.c b/src/buster/compiler/c_wavefront_pp.c
+index 79a5976..e26757c 100644
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -14367,6 +14367,84 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
+ // 8. Full C17 #if / #elif 64-bit Signed/Unsigned Constant Expression Evaluator
+ // ---------------------------------------------------------------------------
+ 
++#if BUSTER_WF_X0_CXX
++#include "x0_has.h"
++
++static uint32_t wf_x0_query[4]; // __has_cpp_attribute, __has_declspec_attribute, __has_warning, __building_module
++static uint32_t wf_x0_standard;
++static uint32_t wf_x0_unknown;
++
++static inline bool wf_x0_is_query(uint32_t id)
++{
++    return id != 0u && (id == wf_x0_query[0] || id == wf_x0_query[1] || id == wf_x0_query[2] || id == wf_x0_query[3]);
++}
++
++BUSTER_WF_COLD
++static void wf_x0_cxx_setup(WfEngine* eng)
++{
++    static const char* const names[4] = { "__has_cpp_attribute", "__has_declspec_attribute", "__has_warning", "__building_module" };
++    for (uint32_t i = 0u; i < 4u; i += 1u)
++    {
++        const uint32_t n = (uint32_t)strlen(names[i]);
++        const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)names[i], n);
++        const uint32_t h = wf_hash_24_u32((const uint8_t*)names[i], n);
++        wf_x0_query[i] = id;
++        eng->is_defined_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
++        eng->defined_bloom[wf_bloom_word(h)] |= wf_bloom_mask(h);
++        eng->has_defines = true;
++    }
++    const char* const standard = getenv("X0_STD");
++    wf_x0_standard = standard != NULL && strcmp(standard, "c++20") == 0 ? 1u : standard != NULL && strcmp(standard, "c++23") == 0 ? 2u : 0u;
++}
++
++// clang's answer to the query, from the table that gen.py makes. A name that isn't there counts as unknown.
++BUSTER_WF_COLD
++static int64_t wf_x0_answer(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
++{
++    char key[160];
++    uint32_t n = 1u;
++    key[0] = qid == eng->has_builtin_id ? 'b' : qid == eng->has_attribute_id ? 'a' : qid == eng->has_feature_id ? 'f' : qid == eng->has_extension_id ? 'e' :
++             qid == wf_x0_query[0] ? 'c' : qid == wf_x0_query[1] ? 'd' : qid == wf_x0_query[2] ? 'w' : 'm';
++    for (uint32_t i = start; i < end && n + 80u < sizeof(key); i += 1u)
++    {
++        n += wf_pp_spell_tok_cold(eng, &toks[i], (uint8_t*)key + n, 79u);
++    }
++    if (key[0] == 'w' && n > 2u && key[1] == '"')
++    {
++        memmove(key + 1, key + 2, n - 3u);
++        n -= 2u;
++    }
++    key[n] = '\0';
++    uint32_t lo = 0u;
++    uint32_t hi = (uint32_t)(sizeof(wf_x0_has) / sizeof(wf_x0_has[0]));
++    int64_t result = key[0] == 'm' ? 0 : -1;
++    while (result < 0 && lo < hi)
++    {
++        const uint32_t mid = (lo + hi) / 2u;
++        const int c = strcmp(key, wf_x0_has[mid].key);
++        if (c == 0)
++        {
++            result = (int64_t)wf_x0_has[mid].value[wf_x0_standard];
++        }
++        else if (c < 0)
++        {
++            hi = mid;
++        }
++        else
++        {
++            lo = mid + 1u;
++        }
++    }
++    if (result < 0)
++    {
++        fprintf(stderr, "x0: no answer for %s\n", key);
++        wf_x0_unknown += 1u;
++        result = 0;
++    }
++    return result;
++}
++#endif
++
+ BUSTER_WF_WARM_FE
+ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPpTok* toks, uint32_t start, uint32_t end)
+ {
+@@ -14376,6 +14454,12 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
+     {
+         result = 0;
+     }
++#if BUSTER_WF_X0_CXX
++    else if (qid != eng->has_include_id && qid != eng->has_include_next_id)
++    {
++        result = wf_x0_answer(eng, qid, toks, start, end);
++    }
++#endif
+     else
+     {
+         if (qid == eng->has_include_id || qid == eng->has_include_next_id)
+@@ -14533,7 +14617,11 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in,
+         if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
+             (d == eng->has_builtin_id || d == eng->has_attribute_id ||
+              d == eng->has_feature_id || d == eng->has_extension_id ||
+-             d == eng->has_include_id || d == eng->has_include_next_id) &&
++             d == eng->has_include_id || d == eng->has_include_next_id
++#if BUSTER_WF_X0_CXX
++             || wf_x0_is_query(d)
++#endif
++             ) &&
+             i + 1u < nin && in[i + 1u].kind == WF_TOK_LPAREN)
+         {
+             uint32_t q = i + 2u;
+@@ -14767,7 +14855,11 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
+             const uint32_t d = raw[i].data;
+             if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
+                 d == eng->has_feature_id || d == eng->has_extension_id ||
+-                d == eng->has_include_id || d == eng->has_include_next_id)
++                d == eng->has_include_id || d == eng->has_include_next_id
++#if BUSTER_WF_X0_CXX
++                || wf_x0_is_query(d)
++#endif
++                )
+             {
+                 has_q = true;
+             }
+@@ -15670,6 +15762,9 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok*
+         }
+         ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
+                           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
++#if BUSTER_WF_X0_CXX
++                          !wf_x0_is_query(id) &&
++#endif
+                           id != eng->defined_ident_id);
+         if (!ok)
+         {

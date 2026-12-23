@@ -7,7 +7,7 @@ written. This record holds its inputs, tools and results.
 | --- | --- | --- |
 | The frozen sources and headers | [`corpus/`](corpus) | done |
 | What C++ units contain | [`census/`](census) | done |
-| X0.1 Text speed | `text/` | to come |
+| X0.1 Text speed | [`text/`](text) | tokens checked, timings to come |
 | X0.2 Templates | `templates/` | to come |
 | X0.3 The request model | `requests/` | to come |
 | X0.4 ABI feasibility | `abi/` | to come |

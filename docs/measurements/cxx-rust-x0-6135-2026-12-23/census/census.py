@@ -139,6 +139,16 @@ def bodies(name, ir):
           f'\ttimes_read={read / max(1, distinct):.2f}')
 
 
+def without_arguments(name):
+    kept = []
+    depth = 0
+    for letter in name:
+        depth += {'<': 1, '>': -1}.get(letter, 0)
+        if depth == 0 and letter != '>':
+            kept.append(letter)
+    return ''.join(kept)
+
+
 def trace(name, text):
     events = [e for e in json.loads(text)['traceEvents'] if e.get('ph') == 'X']
     kinds = {'InstantiateClass': 'class', 'InstantiateFunction': 'function', 'EvaluateAsConstantExpr': 'constant',
@@ -161,8 +171,9 @@ def trace(name, text):
             nested += bool(stack)
             deepest = max(deepest, len(stack))
         stack.append(e['ts'] + e['dur'])
+    templates = {without_arguments(e.get('args', {}).get('detail', '')) for e in events if e['name'] == 'InstantiateClass'}
     checks = [e.get('args', {}).get('detail', '') for e in events if e['name'] == 'CheckConstraintSatisfaction']
-    print(f'{name}\tclasses={total["class"]}\tfunctions={total["function"]}\tfunctions_before_the_end={early}\tnested={nested}\tof={counted}'
+    print(f'{name}\tclasses={total["class"]}\tclass_templates={len(templates)}\tfunctions={total["function"]}\tfunctions_before_the_end={early}\tnested={nested}\tof={counted}'
           f'\tdeepest={deepest}\tconstraint_checks={len(checks)}\tdistinct_checks={len(set(checks))}')
 
 
