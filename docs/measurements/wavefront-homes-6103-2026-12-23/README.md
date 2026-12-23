@@ -10,7 +10,7 @@ compiles, the speed of the programs that it makes, and #5601's gates again, all 
 | Compile time at `-O0` | The same: `buster-wf-cc` is `main`'s byte for byte |
 | Whole programs | 0.94 of `main`'s cycles in the geometric mean, and none more than 1% slower in the median |
 | Loop kernels | 0.95 in the geometric mean of 42. Byte search is slower, by 10 to 24%, and compaction by 2% ([why](#why-two-kernels-are-slower)) |
-| #5601's gates | All hold in the median. Capture and B1 at 46.95 M cycles are right at the limit of 47.0 M |
+| #5601's gates | All hold in the median. Capture and B1 take 46.80 M cycles as landed, right at the limit of 47.0 M |
 | B1 alone on Lua, `raddbg` and musl | 0.63 to 0.71 of `main`'s cycles, and 0.31 to 0.56 of the kernel cycles that it adds |
 
 ## What was compared
@@ -135,7 +135,7 @@ same range, and the head's took 1.10 of its time instead of 1.24. `clamp_i32` to
 ## #5601's gates
 
 `wf_opt_b1_test` on `sqlite3.c`, `perf stat -r 5`, three rounds, `scripts/gates5601.sh`, raw in `gates5601-head/`. "Opt-1 and B1" is all user cycles less #5523's
-fixed 22.35 M for the front end. This is the PR's head; `31013b690` gave 7.46, 46.99 and 3.82 M in the medians, raw in `gates5601/`.
+fixed 22.35 M for the front end. This is `4a744c37d`, [before the last fix](#what-landed); `31013b690` gave 7.46, 46.99 and 3.82 M in the medians, raw in `gates5601/`.
 
 | Arm, pad | full | without finalize | front end | Finalize | Opt-1 and B1 | Kernel, added | Instructions | Mispredicts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -167,6 +167,34 @@ Weighted spills and edge moves of K-RA (`wf_opt_b2_test --dump X.wfir --verify`)
 
 `raddbg`'s spills alone grow by 1.1%. Its edge moves fall by 36 times as much.
 
+### What landed
+
+The merge queue found one more mistake, whose fix (`2a4c18732`) is in B1's code. So here is `4e250adfd`, the commit that landed, against `main` at
+`b9bac09e6` and against itself without the fix. The same script, one hold, raw in `gates5601-landed/`.
+
+| Arm, pad | full | without finalize | front end | Finalize | Opt-1 and B1 | Kernel, added | Instructions | Mispredicts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| main, 0 | 107.17 M | 74.50 M | 27.12 M | 32.67 M | 84.82 M | 11.50 M | 233.77 M | 1395 K |
+| main, 528 | 107.22 M | 74.54 M | 27.02 M | 32.68 M | 84.87 M | 11.59 M | 233.77 M | 1397 K |
+| main, 1056 | 107.33 M | 74.53 M | 26.82 M | 32.79 M | 84.98 M | 11.62 M | 233.77 M | 1399 K |
+| main, 1584 | 107.11 M | 74.36 M | 26.75 M | 32.74 M | 84.76 M | 11.58 M | 233.77 M | 1395 K |
+| **main, median** | 107.20 M | 74.52 M | 26.92 M | 32.71 M | 84.85 M | 11.59 M | 233.77 M | 1396 K |
+| head without the fix, 0 | 69.68 M | 62.17 M | 25.50 M | 7.52 M | 47.33 M | 3.80 M | 159.98 M | 815 K |
+| head without the fix, 528 | 69.53 M | 62.13 M | 25.22 M | 7.40 M | 47.18 M | 3.84 M | 159.99 M | 816 K |
+| head without the fix, 1056 | 69.42 M | 61.95 M | 25.19 M | 7.47 M | 47.07 M | 3.75 M | 159.99 M | 815 K |
+| head without the fix, 1584 | 69.40 M | 61.75 M | 25.26 M | 7.65 M | 47.05 M | 3.86 M | 159.99 M | 816 K |
+| **head without the fix, median** | 69.47 M | 62.04 M | 25.24 M | 7.49 M | 47.12 M | 3.82 M | 159.99 M | 815 K |
+| head, 0 | 69.04 M | 61.77 M | 25.44 M | 7.28 M | 46.69 M | 3.82 M | 160.06 M | 813 K |
+| head, 528 | 69.56 M | 62.28 M | 25.61 M | 7.28 M | 47.21 M | 3.79 M | 160.06 M | 814 K |
+| head, 1056 | 69.02 M | 61.75 M | 25.39 M | 7.26 M | 46.67 M | 3.70 M | 160.06 M | 814 K |
+| head, 1584 | 69.26 M | 61.80 M | 25.40 M | 7.46 M | 46.91 M | 3.82 M | 160.06 M | 813 K |
+| **head, median** | 69.15 M | 61.78 M | 25.42 M | 7.28 M | 46.80 M | 3.80 M | 160.06 M | 814 K |
+
+**All three limits hold in the median:** 7.28 M, 46.80 M and 3.80 M. One of the four placements is over 47.0 M, at 47.21 M.
+
+**The fix adds 0.08 M instructions,** 0.05%. Without it the median is 0.32 M cycles higher, which can't be its doing: the head's placements alone differ
+by 0.54 M. So the limit of 47.0 M is met, but not by more than a placement can take away.
+
 ## B1 on three more corpora
 
 The same test on what else #5601 names, user cycles and kernel cycles in passes of their own, `perf stat -r 3`, medians of the four placements.
@@ -189,4 +217,4 @@ in batches on both sides, since its data exceeds the test's buffer.
 
 - `scripts/`: how the compilers and programs were built, the holds, the tables above. `WORK` stands for a local directory.
 - `scripts/genloop.py`, `genscope.py`, `one.sh`, `many.sh`: the random C programs of the PR's tests, against clang.
-- `compile/`, `programs/`, `gates5601/`, `gates5601-head/`, `corpora/`, `positions/`: the raw data.
+- `compile/`, `programs/`, `gates5601/`, `gates5601-head/`, `gates5601-landed/`, `corpora/`, `positions/`: the raw data.
