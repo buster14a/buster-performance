@@ -1,7 +1,8 @@
-"""Compares the reader's answers with clang's. usage: answers.py UNIT TAPE KEY READ_CHECK_OUTPUT [LIST]
+"""Compares the reader's answers with clang's. usage: answers.py UNIT TAPE KEY READ_CHECK_OUTPUT [list|every|classes]
 
 For every expression that both have (the same first and last token) in a template's body: does its type wait for the
-template's arguments? Prints one line, and with LIST the differences by clang's class with examples.
+template's arguments? Prints one line; with `list` also the differences by clang's class with examples, with `every` each difference on a line of
+its own, and with `classes` how many expressions of each class were compared.
 """
 import collections
 import sys
@@ -14,7 +15,8 @@ KINDS = ['name', 'literal', 'member', 'call', 'operator', 'cast', 'construct', '
 
 def main():
     unit, tape, key, got = sys.argv[1:5]
-    listed = len(sys.argv) > 5
+    mode = sys.argv[5] if len(sys.argv) > 5 else ''
+    listed = mode == 'list'
     mine = {}
     covered = {}
     body = None
@@ -67,6 +69,8 @@ def main():
                 differ += 1
                 name = f'{f[3]}: clang {"waits" if waits else "settled"}, here {"settled" if waits else "waits"}'
                 by_class[name] += 1
+                if mode == 'every':
+                    print(f'{unit}\t{f[3]}\t{"waits" if waits else "settled"}\t{"settled" if waits else "waits"}\t{place[0]}\t{place[1]}\t{words(place[0], place[1] + 1)}')
                 if listed and len(examples[name]) < 6:
                     examples[name].append(f'{place[0]}..{place[1]} {words(place[0], place[1] + 1)}')
             elif all((m[1] or m[2]) != (f[6] == '1') for m in found):
@@ -80,6 +84,15 @@ def main():
                     wrongly_bound += 1
                     if listed and len(examples['bound']) < 12:
                         examples['bound'].append(f'{place[0]} {words(place[0], place[1] + 1)}: clang {f[7]}, here {[m[3] for m in found]}')
+    if mode == 'classes':
+        wrong = collections.Counter()
+        for name, n in by_class.items():
+            if ': clang' in name:
+                wrong[name.split(':')[0]] += n
+        for name in sorted(set(all_class) | set(absent)):
+            print(f'{unit}\t{name}\t{all_class[name] + absent[name]}\t{all_class[name]}\t{wrong[name]}')
+    if mode in ('classes', 'every'):
+        return
     print(f'{unit}\t{functions}\t{functions - missing_functions}\t{tokens}\t{100 * read_tokens / tokens:.2f}\t{seen}\t{100 * both / max(1, seen):.2f}\t{differ}\t'
           f'{100 * differ / max(1, both):.3f}\t{value_differ}\t{bound}\t{wrongly_bound}')
     if listed:
