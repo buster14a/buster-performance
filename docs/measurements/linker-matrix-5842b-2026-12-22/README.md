@@ -91,6 +91,11 @@ This morning's scripts, with these changes:
 The large C and C++ inputs without debug information, hello and `sqlite3.o -O2` are byte for byte this morning's; the others are the same sources
 compiled in another folder. The outputs of the other linkers have this morning's sizes, or differ by the folder's name.
 
+**The intervals are too narrow by one source of noise, found the day after** ([record](../linker-merge-default-5841-2026-12-23)). Each linker
+writes over an output file of its own for a whole hold, and a file whose pages lie better in memory favours its linker for that
+hold. Two holds of a row are up to 5% apart in the lead at equal work, and up to 4% in what the two options cost. Main leads in every
+hold of every row, by 1.12x at the least. The cost of the options is measured without this in that record: 0 to 13%.
+
 ## Checks
 
 - 86,520 timed links, all exit 0; `compact_stall`, `compact_fail` and `thp_fault_fallback` stayed at 0.
