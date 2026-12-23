@@ -60,7 +60,7 @@ In `opt/`, one hold a unit and placement.
 | `shell.c` | `instructions:u` | 140,936,591 | 140,979,541 (+0.030%) |
 
 The first run, at `cabdcba7d`, had means of 1.0053 and 1.0054 and a largest ratio of 1.0084. The checks of an array of variable
-length had been inlined into `wf_sink_local_decl`, which grew from 5,975 to 7,012 bytes; out of line it is 5,975 again.
+length had been inlined into `wf_sink_local_decl`, which grew from 5,975 to 7,012 bytes; out of line it is 6,086.
 
 ## Programs
 
