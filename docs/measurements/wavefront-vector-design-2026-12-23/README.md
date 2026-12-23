@@ -70,4 +70,35 @@ banks of registers, and two sizes of slots. `experiment/run.sh BUSTER WORK` repe
 
 ## Results
 
-Not measured yet.
+Two runs of about 4 s each, not 20. Both give the same answers. `results/run1/verdicts.txt` is what `rules.py` prints for the run that decides.
+
+| Question | Run 1 | Run 2 | Answer |
+| --- | --- | --- | --- |
+| The tile, 16 bytes off ÷ aligned | 1.281 [1.243, 1.320] | 1.287 [1.255, 1.320] | **Align wide slots** |
+| `buster-wf-cc` on `sqlite3.c`, 16 bytes off ÷ aligned | 1.004 [1.000, 1.009] | 1.002 [1.000, 1.004] | below 1.02 |
+| SSE ÷ VEX beside 64-byte values | 1.415 [1.358, 1.475] | 1.424 [1.355, 1.497] | **VEX forms in stage 1b** |
+| SSE ÷ VEX beside 32-byte values | 1.193 [1.102, 1.291] | 1.189 [1.068, 1.324] | **VEX forms in stage 1b** |
+| The planted arm | 1.040 [1.039, 1.040] | 1.040 [1.039, 1.041] | seen |
+
+**Alignment matters where spills are hot, and only there.** Any offset costs the tile the same: 32 bytes off is as slow as 16, since a 64-byte access crosses a line at both. Alone, a
+misaligned reload halves the throughput (2 cycles for four reloads become 4), and a spill with its reload takes 14.3 cycles instead of 13. The compiler's spills are too rare to show it.
+
+**SSE beside dirty upper halves is slow in every kernel.**
+
+| Kernel, run 1 | 64 bytes: SSE ÷ VEX | 32 bytes: SSE ÷ VEX |
+| --- | ---: | ---: |
+| `axpy` | 1.44 | 1.24 |
+| `dot` | 1.41 | 1.13 |
+| `poly` | 1.75 | 1.27 |
+| `mix` | 1.13 | 1.14 |
+
+An SSE instruction keeps bits 128 and up of its result's register. If they aren't known to be zero, it waits for the register's last writer. Alone, a loop of four independent loads and products takes
+5.0 cycles with dirty upper halves and 2.0 with clean ones, and VEX forms take 2.0 in both. Even a chain of `addsd` goes from 2 to 3 cycles.
+
+**Clean registers do as well as VEX.** With the wide work in `zmm16`–`31`, SSE is within 1% of VEX. After `vzeroupper` it is 2% slower, and the interval of that contains 1. So VEX forms
+matter only in a function that writes wide values to `zmm0`–`15`: all of them with AVX2, and few with AVX-512 if the allocator prefers the upper bank.
+
+**Against the predictions:** the tile, `axpy`, `poly`, `mix` and the upper bank came out as predicted. The compiler lost less than predicted (0.2 to 0.4%, not 1 to 4%). `dot` was predicted to show little
+and didn't: its load waits for the last product in the same register, on top of the sum.
+
+**What this doesn't show.** The kernels are small and written for the question. How often `buster-wf-opt` will put wide and scalar work side by side isn't known until stage 1 exists.
