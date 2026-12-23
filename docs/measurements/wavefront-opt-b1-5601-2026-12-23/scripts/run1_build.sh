@@ -23,7 +23,8 @@ read -ra WFCC_FLAGS < <(awk '$1=="buster-wf-cc" && $2=="compile" { $1=""; $2="";
     cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor 2>/dev/null | sed 's/^/governor=/' || true
     echo "host_flags=${HOST_FLAGS[*]}"
     echo "wfcc_flags=${WFCC_FLAGS[*]}"
-    echo "base_sha=33c9b2e"
+    echo "base_sha=c8dac4c"
+    echo "head_sha=67d4f88"
 } > "$W/meta/env.txt"
 
 # Generate exact lua33.list (33 units) and musl1336.list (1,336 units matching wf_collect_musl_files)
