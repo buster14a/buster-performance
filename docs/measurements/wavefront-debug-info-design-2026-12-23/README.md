@@ -33,8 +33,10 @@ budget is estimated, as it says line by line. Tool versions, the CPU and buster'
   see one whose range is a numbered pair of offsets. Functions can stay numbered pairs in every reader tried.
 - **`.debug_aranges` is worth its 48 bytes.** elfutils 0.190 finds no lines without it. clang leaves it out by default, and
   elfutils finds none in clang's objects either.
-- **Saved registers must be restored at `ret`.** `perf` found the caller's caller from none of 112 samples on a `ret`
-  without those rows, and from all 131 with them.
+- **Functions past 2 MiB of text need four-byte offsets.** The usual three bytes don't reach, and `raddbg.o` has 4.2 MB.
+  Lists that count from an address slot of their own are read everywhere too, but valgrind then stops naming variables.
+- **Saved registers must be restored at `ret`.** `perf` found the caller's caller from none of 26 samples on a `ret`
+  without those rows, and from all 49 with them.
 - **A table without entries must be left out.** readelf warns about its header.
 - **A row must start at every label and at the prologue's end,** even when the position doesn't change. Clang marks some of
   those rows, and without this they don't exist.
@@ -46,7 +48,8 @@ budget is estimated, as it says line by line. Tool versions, the CPU and buster'
   how many rows its own positions give is not known.
 - The entry prototype uses clang's names, scopes and lines, but its variables' homes are made up, in the engine's
   proportions, and every entry has the same type. It leaves out 13 scopes that clang splits into several ranges.
-- The flags of a function's prologue and epilogue rows are given to the line-table prototype and aren't counted.
+- The flags of a function's prologue and epilogue rows are given to the line-table prototype and aren't counted. Finding
+  labels and jumps is counted, although the engine's encoder does that already.
 - The debuggers and other readers saw hand-made objects, not the engine's.
 - Not tried: the RAD Debugger's converter, gcc's choices, and anything on the 9700X.
 

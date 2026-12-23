@@ -14,6 +14,11 @@ def u3(e):
     return '\t.byte ((%s)&0x7f)|0x80,(((%s)>>7)&0x7f)|0x80,((%s)>>14)&0x7f\n' % (e, e, e)
 
 
+def u4(e):
+    """The same in four bytes, for offsets of 2 MiB and more."""
+    return '\t.byte ((%s)&0x7f)|0x80,(((%s)>>7)&0x7f)|0x80,(((%s)>>14)&0x7f)|0x80,((%s)>>21)&0x7f\n' % (e, e, e, e)
+
+
 def s3(v):
     """A signed number of three bytes, as a list of values."""
     v &= (1 << 21) - 1
@@ -33,22 +38,28 @@ def table(name, base, items):
 
 
 class Lists:
-    """The location and range lists of one unit whose base address is the label .Ltext0."""
+    """The location and range lists of one unit whose base address is the label .Ltext0. With `later`, a set of labels,
+    the lists that start at one of them first name a base of their own: the label `base`, in slot `slot` of .debug_addr.
+    `number` writes the offsets."""
 
-    def __init__(self):
+    def __init__(self, later=(), base='.Ltext0', slot=0, number=u3):
         self.locations, self.ranges = [], []
+        self.later, self.base, self.slot, self.number = later, base, slot, number
 
-    @staticmethod
-    def pair(a, b):
-        return '\t.byte 4\n' + u3(a + '-.Ltext0') + u3(b + '-.Ltext0')
+    def begin(self, a):
+        return '\t.byte 1,%d\n' % self.slot if a in self.later else ''  # DW_RLE_base_addressx, DW_LLE_base_addressx
+
+    def pair(self, a, b):
+        base = self.base if a in self.later else '.Ltext0'
+        return '\t.byte 4\n' + self.number('%s-%s' % (a, base)) + self.number('%s-%s' % (b, base))
 
     def loc(self, *entries):
         """(from, to, the expression's bytes) of one variable; returns its number, as DW_FORM_loclistx."""
-        self.locations.append(''.join(self.pair(a, b) + '\t.byte %d,%s\n' % (len(e.split(',')), e) for a, b, e in entries) + '\t.byte 0\n')
+        self.locations.append(self.begin(entries[0][0]) + ''.join(self.pair(a, b) + '\t.byte %d,%s\n' % (len(e.split(',')), e) for a, b, e in entries) + '\t.byte 0\n')
         return u3(str(len(self.locations) - 1))
 
     def rng(self, a, b):
-        self.ranges.append(self.pair(a, b) + '\t.byte 0\n')
+        self.ranges.append(self.begin(a) + self.pair(a, b) + '\t.byte 0\n')
         return u3(str(len(self.ranges) - 1))
 
     def sections(self):
