@@ -4,18 +4,19 @@ What [docs/c-types-and-constants.md](https://github.com/buster14a/buster/blob/ma
 states with numbers or about clang and gcc. Everything is a count or an answer. Nothing here was timed.
 
 - **Where:** a cloud container (4 CPUs, AVX-512), Ubuntu's clang 23.1.8 and gcc 13.3.
-- **What:** buster `e5e2dd1`, with the test matrix of buster#6200. The corpora are the ones that `tools/ci/fetch-pinned.c`
-  pins, with the flags of `tools/wavefront/wf_bench_corpora.c`.
+- **What:** the census and the calls at buster `e5e2dd1`; the test matrix of buster#6200 at `cf14cead3`, whose compiler is
+  `main`'s `1889e56db`. The corpora are the ones that `tools/ci/fetch-pinned.c` pins, with the flags of
+  `tools/wavefront/wf_bench_corpora.c`.
 
 ## 1. How often the engine is wrong: `wf_sema`
 
 `wf_sema-cc.txt` and `wf_sema-opt.txt` are the output of `wf_sema --check` for `buster-wf-cc` and for
-`buster-wf-opt --wf-opt -O2`: 21,248 forms in their places, judged against clang's and gcc's frozen answers.
+`buster-wf-opt --wf-opt -O2`: 22,548 forms in their places, judged against clang's and gcc's frozen answers.
 
 | Driver | Right | Wrong value | Missing refusal | False refusal | Abnormal end |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `buster-wf-cc` | 12,312 | 2,024 | 5,911 | 995 | 6 |
-| `buster-wf-opt -O2` | 12,318 | 2,021 | 5,911 | 996 | 2 |
+| `buster-wf-cc` | 13,052 | 2,082 | 6,024 | 1,384 | 6 |
+| `buster-wf-opt -O2` | 13,057 | 2,080 | 6,024 | 1,385 | 2 |
 
 The lines `known, SLICE:` split them by the slice of the design that owns the fix.
 
@@ -57,5 +58,44 @@ clang -std=c17 -O2 -Wall -Wextra -Werror census.c -o census /usr/lib/x86_64-linu
 
 ## 4. What clang and gcc do
 
-`facts.sh` asks both compilers again for each line of `facts.tsv`: the 32 statements of the design that no cell of `wf_sema`
+`facts.sh` asks both compilers again for each line of `facts.tsv`: the 41 statements of the design that no cell of `wf_sema`
 has. All hold.
+
+One more isn't a question of accepted or refused. `sizeof(*(int (*)[f()])0)` calls `f` and reads nothing at address 0: clang's
+code for it has a call and a multiplication, and no load.
+
+```sh
+echo 'int f(void); void t(void) { (void)sizeof(*(int (*)[f()])0); }' | clang -std=gnu17 -O0 -S -emit-llvm -o - -x c -
+```
+
+## 5. The rules for constants
+
+**`constants.tsv`** has 101 forms with three questions to both compilers: has it a value, is it accepted as an integer constant
+expression, and does `-pedantic-errors` report it. Beside them stands what the design says. It differs from clang in three, and
+C17 decides each: `(_Bool)2.5`, `1 ? 3 : (int)1e30` and `1 << 31`. `constants.sh` asks again.
+
+**`rules.c`** makes random expressions from about 30 kinds of operand and operator. It works out from the design's rules what
+clang must answer, and asks. The fourth question is whether the expression folds as the size of an array at file scope.
+`rules.txt` has the counts for a million expressions, 25 seeds of 40,000:
+
+| Question | Yes | No | Not compared | Predicted wrongly |
+| --- | ---: | ---: | ---: | ---: |
+| It has a value | 727,638 | 229,914 | 42,448 | 0 |
+| It is accepted | 477,110 | 480,442 | 42,448 | 0 |
+| `-pedantic-errors` doesn't report it | 398,428 | 335,232 | 266,340 | 0 |
+| It folds as an array's size | 685,420 | 272,132 | 42,448 | 0 |
+
+- **Not compared** are expressions in which C17 decides against clang, and for the third question those with GNU C that is reported
+  wherever it stands.
+- **The comparison can fail.** With one rule left out, 40,000 expressions show how many are accepted against the prediction: 2,512
+  if a cast keeps the mark of a floating constant, 720 if `__builtin_constant_p` chooses nothing, 46 if a builtin takes an operand
+  that overflows, and 22 if a comma is never accepted.
+- **It changed the design.** The first runs showed two rules that were missing: a builtin's operand must not overflow, and
+  `__builtin_constant_p` of something with a side effect is 0 at once.
+- **One thing that clang does isn't in the design:** where `__builtin_constant_p` chooses an operand, clang forgets an overflow in it
+  also for a builtin around it. The program knows it.
+
+```sh
+clang -std=gnu17 -O2 -Wall -Wextra -Werror rules.c -o rules -lm
+for seed in $(seq 1 25); do ./rules clang 40000 $seed; done
+```
