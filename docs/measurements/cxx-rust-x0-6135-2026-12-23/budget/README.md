@@ -1,8 +1,12 @@
 # X0.5: the budget with measured rates
 
-**With checking on, the `containers` unit should take about 10.4 ms and LLVM's headers about 19.0 ms** on one 9700X core. The
-plan said 8.5 and 16.0. `--unchecked` comes to 5.2 and 6.6 ms, and a header image to 1.3 and 0.4 ms. About 81% of the default
+**With checking on, the `containers` unit should take about 10.6 ms and LLVM's headers about 19.7 ms** on one 9700X core. The
+plan said 8.5 and 16.0. `--unchecked` comes to 5.3 and 6.7 ms, and a header image to 1.4 and 0.5 ms. About 82% of the default
 budget now rests on measured rates; before X0 it was 34%.
+
+**Being repeated:** `slots.md`, `fresh.md` and the figures from them below are from before the correction in
+[`../templates`](../templates). Everything else here is new. The first version of this budget (commit `598b34146e`) had 10.4 and
+19.0 ms, and pauses at 3.6% and 8.4%.
 
 For scale: `clang -fsyntax-only` takes 244 and 589 ms on the same files, `clang -O0 -c` 281 and 634 ms.
 
@@ -13,25 +17,25 @@ M cycles of one core at 5.46 GHz, cold process ([`budget.py`](budget.py) has eac
 | Text to tape | measured | 12.9 | 12.9 | 21.7 | 21.7 |
 | Files and start-up | measured | 4.7 | 4.7 | 6.5 | 6.5 |
 | Index | estimate | 0 | 0.6 | 0 | 0.7 |
-| Declarations | measured | 14.5 | 2.6 | 22.6 | 3.3 |
-| Template definitions | measured | 7.5 | 0.6 | 10.1 | 0.2 |
-| Plain bodies | measured | 0.8 | 0.1 | 5.6 | 0.1 |
-| Instances copied from the template tape | measured | 1.3 | 0.6 | 3.7 | 0.3 |
-| Pauses | measured | 2.0 | 1.0 | 8.8 | 0.8 |
+| Declarations | measured | 14.5 | 2.6 | 24.1 | 3.5 |
+| Template definitions | measured | 8.3 | 0.7 | 9.8 | 0.2 |
+| Plain bodies | measured | 0.8 | 0.1 | 5.8 | 0.1 |
+| Instances copied from the template tape | measured | 1.6 | 0.8 | 4.5 | 0.3 |
+| Pauses | measured | 2.4 | 1.2 | 10.5 | 0.9 |
 | Fresh memory for the tables | measured | 0.6 | 0.4 | 1.1 | 0.7 |
-| Arguments substituted into declarations | measured | 1.7 | 0.7 | 4.9 | 0.3 |
-| Overloads chosen, conversions | estimate | 1.8 | 0.3 | 8.2 | 0.2 |
+| Arguments substituted into declarations | measured | 1.6 | 0.7 | 4.8 | 0.3 |
+| Overloads chosen, conversions | estimate | 1.6 | 0.3 | 8.0 | 0.2 |
 | Classes made: finding the specialization, setting up | estimate | 1.5 | 0.7 | 7.1 | 0.6 |
 | Constraint checks | estimate | 5.1 | 1.0 | 0.7 | 0 |
 | Constants evaluated | estimate | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission | estimate | 0.7 | 0.7 | 0.1 | 0.1 |
 | Object | estimate | 1.2 | 1.2 | 0.4 | 0.4 |
-| **Measured rows** | | **46.1** (41 to 67) | **23.6** (19 to 31) | **84.8** (75 to 123) | **33.8** (27 to 43) |
-| **Estimated rows** | | **10.9** (6 to 27) | **4.8** (3 to 11) | **19.0** (10 to 41) | **2.3** (1 to 5) |
-| **Total** | | **57.0** (47 to 95) | **28.4** (22 to 42) | **103.8** (85 to 165) | **36.2** (29 to 48) |
-| **Time** | | **10.4 ms** (8.6 to 17.4) | **5.2 ms** (4.0 to 7.7) | **19.0 ms** (15.5 to 30.1) | **6.6 ms** (5.2 to 8.7) |
+| **Measured rows** | | **47.5** (43 to 69) | **24.0** (20 to 32) | **88.7** (78 to 129) | **34.2** (28 to 43) |
+| **Estimated rows** | | **10.7** (6 to 27) | **4.8** (3 to 11) | **18.7** (10 to 41) | **2.3** (1 to 5) |
+| **Total** | | **58.1** (48 to 96) | **28.8** (22 to 43) | **107.4** (88 to 170) | **36.5** (29 to 48) |
+| **Time** | | **10.6 ms** (8.8 to 17.7) | **5.3 ms** (4.1 to 7.8) | **19.7 ms** (16.0 to 31.1) | **6.7 ms** (5.3 to 8.8) |
 | The plan's total | | 46.2 = 8.5 ms | 24.1 = 4.4 ms | 87.4 = 16.0 ms | 32.2 = 5.9 ms |
-| Pauses, of the total | | 3.6% | 3.4% | 8.4% | 2.2% |
+| Pauses, of the total | | 4.2% | 4.1% | 9.7% | 2.6% |
 
 "Measured" means that the rate was measured, on a prototype where there is no other code yet. The prototype's reader leaves out
 checks that a real one makes (access, redeclarations, attributes), so the upper ends allow half as much again for its rows.
@@ -43,24 +47,24 @@ With a header image, only the unit's own work is left:
 | Start-up | measured | 0.62 | 0.62 |
 | Checking each header with statx | measured | 0.58 | 0.79 |
 | Mapping the image | estimate | 0.20 | 0.20 |
-| Instances copied from the template tape | measured | 0.52 | 0.04 |
-| Pauses | measured | 0.81 | 0.11 |
-| Arguments substituted into declarations | measured | 0.63 | 0.04 |
-| Overloads chosen, conversions | estimate | 0.25 | 0.03 |
+| Instances copied from the template tape | measured | 1.07 | 0.19 |
+| Pauses | measured | 1.00 | 0.13 |
+| Arguments substituted into declarations | measured | 0.59 | 0.04 |
+| Overloads chosen, conversions | estimate | 0.21 | 0.03 |
 | Classes made: finding the specialization, setting up | estimate | 0.61 | 0.08 |
 | Constraint checks | estimate | 0.84 | 0.00 |
 | Constants evaluated | estimate | 0.22 | 0.04 |
 | Emission | estimate | 0.70 | 0.10 |
 | Object | estimate | 1.20 | 0.40 |
-| **Total** | | **7.2 = 1.3 ms** (0.9 to 2.6) | **2.4 = 0.4 ms** (0.3 to 0.7) |
+| **Total** | | **7.8 = 1.4 ms** (1.0 to 2.7) | **2.6 = 0.5 ms** (0.3 to 0.8) |
 | The plan's total | | 7.2 = 1.3 ms (0.8 to 2.9) | 3.0 = 0.5 ms (0.4 to 1.0) |
 
 ## What moved
 
-- **Reading declarations is now the largest row but the text:** 66 cycles a token against the guess of 40. Only a header image
+- **Reading declarations is now the largest row but the text:** 66 to 71 cycles a token against the guess of 40. Only a header image
   or `--unchecked` avoids it.
 - **Checking everything needs no index pass.** The reader enters each name as it reads the declaration. `--unchecked` needs it.
-- **Instances got cheap:** a class costs 430 to 690 cycles to copy, against 2,500 planned for all of its instantiation. What
+- **Instances got cheap:** a class costs 420 to 620 cycles to copy, against 2,500 planned for all of its instantiation. What
   is left of it (finding the specialization, setting the class up) is still an estimate.
 - **Pauses and memory are new rows.**
 
@@ -68,21 +72,21 @@ With a header image, only the unit's own work is left:
 
 | What is interrupted, and by what | Cycles a pause |
 | --- | ---: |
-| Reading, by reading a class | 437 to 513 |
-| Reading, by reading another body | 196 to 360 |
-| Reading, by copying a class | 211 to 271 |
-| Reading, by copying a body | 75 to 173 |
-| Copying a class, by copying another | 17 to 67 |
+| Reading, by reading a class | 477 to 630 |
+| Reading, by reading another body | 183 to 388 |
+| Reading, by copying a class | 215 to 275 |
+| Reading, by copying a body | 119 to 216 |
+| Copying a class, by copying another | 32 to 95 |
 
 The plan assumed 100. The same bodies and instances were read apart and nested, with equal results (`pauses.md`). Saving the
 reader's state costs little, about 95 instructions. The rest is mispredicts and code that has to come back into the
-instruction caches: 7 to 9 and 120 to 200 L1I misses when a class is read in the middle of a body.
+instruction caches: 7 to 9 and 140 to 250 L1I misses when a class is read in the middle of a body.
 
 - **Most requests don't stop the reader** (`turns.tsv`): of 15,936 on `containers`, 11,276 are one template
-  instance or substitution asking for another, which costs 22 cycles there.
-- **Together they take 3.6% of `containers` and 8.4% of `llvm`.** The plan's limit was 5%, so `llvm` is over it.
-- **Asking for several things at once helps:** with four instances a pause, each costs 0.54 to 0.64 as much.
-- **Compiling the reader for less code doesn't:** `-O2` is 0.3% to 1.2% slower than `-O3`, `-Os` 4% to 8%.
+  instance or substitution asking for another, which costs 32 cycles there.
+- **Together they take 4.2% of `containers` and 9.7% of `llvm`.** The plan's limit was 5%, so `llvm` is over it.
+- **Asking for several things at once helps:** with four instances a pause, each costs 0.53 to 0.65 as much.
+- **Compiling the reader for less code doesn't:** `-O2` is as fast as `-O3`, and `-Os` 3% to 6% slower.
 
 Evaluating constants and constraints has no prototype. Pauses for it are counted at the price of reading.
 
@@ -126,8 +130,8 @@ headers are the first thing to try there (#4961, #5717).
 
 ## Still not measured
 
-- Choosing overloads, deduction and conversions: 3,611 choices on `containers`, 16,488 on `llvm`, counted at 500 cycles each.
-  At 1,000 they would add 1.8 and 8.2 M cycles.
+- Choosing overloads, deduction and conversions: 3,134 choices on `containers`, 15,962 on `llvm` (`choices.tsv`), counted at
+  500 cycles each. At 1,000 they would add 1.6 and 8.0 M cycles.
 - Finding a class's partial specialization, and setting up its bases and implicit members.
 - Constraint checks and constants; emission and the object, whose rows are the plan's.
 - The checks that the prototype leaves out, and what a reader several times its size (75 KB of code) does to the L1I.
@@ -135,9 +139,10 @@ headers are the first thing to try there (#4961, #5717).
 
 ## How it was measured
 
-On the 9700X, under the machine's lock, at eight code placements with 9 or 11 rounds each; the counters ran all the time.
-`time.sh` runs the parts. It puts two uncounted runs between the text's processes and the reader's: without them the
-kernel had no free 2 MiB pages for the next reader, whose first pass then took 111 cycles a token instead of 66.
+On the 9700X, under the machine's lock, at eight code placements with 9 rounds each; the counters ran all the time. `time.sh`
+runs the parts. Every measured run of the reader comes right after the same uncounted one. Whether a process gets 2 MiB pages
+for its tables depends on what ran before it: right after the text's processes the reader's first pass took 111 cycles a token
+instead of 66, every time, with the same instructions.
 
 ```sh
 budget/build.sh OUT 528 1056 1584 2112 2640 3168 3696

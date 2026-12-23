@@ -38,7 +38,9 @@ def main():
     units = [u for u in ('containers', 'regex', 'ranges', 'llvm', 'json') if any(k[0] == u for k in data)]
 
     def pads(unit, method, mode, events, name, counter):
-        return {p: statistics.median(r[counter] for r in runs) for p, runs in data[unit, method, mode, events, name].items()}
+        # Cycles are counted with either set of events: both count, so that no arm's figure hangs on its place in a round.
+        sets = ['A', 'B'] if counter == 0 and (unit, method, mode, 'B', name) in data else [events]
+        return {p: statistics.median(r[counter] for e in sets for r in data[unit, method, mode, e, name][p]) for p in data[unit, method, mode, sets[0], name]}
 
     def mean(*key):
         return statistics.mean(pads(*key).values())
@@ -102,8 +104,8 @@ def main():
                       f'{ratio:.2f} | {worst:.2f} | {f"{100 * saved / total:.1f}%" if total and method != "read" else ""} |')
 
     print('\n## What each method keeps and moves\n')
-    print('| Unit | Method | Entries kept | Side records | Members\' types | KiB kept | Loads, M | Stores, M | Instantiated entries | KiB kept an instantiation |')
-    print('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
+    print('| Unit | Method | Entries kept | Side records | Members\' types | KiB kept | Loads, M | Stores, M | Instantiated entries | Of them waiting | Their values filled in | KiB kept an instantiation |')
+    print('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
     for unit in units:
         for method in NAMES:
             c = {k: v for k, v in counts[unit, method, 'cold'].items()}
@@ -119,7 +121,8 @@ def main():
                 stores = sum(mean(unit, method, 'cold', 'M', n, 3) + mean(unit, method, 'cold', 'M', n, 4) for n in names)
                 moves = [f'{loads / 1e6:.1f}', f'{stores / 1e6:.1f}']
             instances = int(c['class_instances']) + int(c['function_instances'])
-            print(f'| `{unit}` | {NAMES[method]} | {entries:,} | {sides:,} | {kept:,} | {size / 1024:.0f} | {moves[0]} | {moves[1]} | {int(c["entries_reread"]):,} | {size / 1024 / instances:.2f} |')
+            print(f'| `{unit}` | {NAMES[method]} | {entries:,} | {sides:,} | {kept:,} | {size / 1024:.0f} | {moves[0]} | {moves[1]} | {int(c["entries_reread"]):,} | '
+                  f'{int(c["waiting_copied"]) if method == "tape" else ""} | {int(c["filled"]) if method == "tape" else ""} | {size / 1024 / instances:.2f} |')
 
     print('\n## Binding a definition\'s names, declarations and definitions together\n')
     print('| Unit | At the definition, M cycles | Later, with a limit | Later against at the definition | Worst and best placement |')

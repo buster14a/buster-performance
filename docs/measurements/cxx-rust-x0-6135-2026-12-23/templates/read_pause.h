@@ -63,7 +63,8 @@ static void make_instance(u32 i)
         const Body b = bodies[x.at];
         if (METHOD == METHOD_TAPE)
         {
-            copy_entries(&b);
+            const Args a = { .base = made_up + 5u * i, .self = made_up + 5u * i + 4u, .cls = b.cls, .depth = UINT16_MAX, .same = same_arguments };
+            copy_entries(&b, &a);
         }
         else
         {

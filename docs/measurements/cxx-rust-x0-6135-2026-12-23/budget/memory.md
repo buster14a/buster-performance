@@ -7,11 +7,11 @@
 | Declarations | 1,196 | 1,070 | 1,170 | 1,908 | 1,672 |
 | Scopes and their search orders | 939 | 835 | 988 | 1,148 | 1,157 |
 | Name lookup | 1,081 | 932 | 1,052 | 1,546 | 1,298 |
-| Types | 437 | 600 | 479 | 1,344 | 851 |
-| Type lookup | 1,452 | 1,692 | 1,593 | 2,000 | 1,849 |
+| Types | 439 | 603 | 480 | 1,346 | 854 |
+| Type lookup | 1,452 | 1,695 | 1,587 | 2,003 | 1,853 |
 | Typed and template tapes | 758 | 918 | 984 | 1,464 | 1,489 |
 | Bodies, classes, specializations | 271 | 254 | 276 | 529 | 371 |
-| **All** | **8,081** | **8,154** | **8,614** | **13,128** | **11,671** |
+| **All** | **8,084** | **8,160** | **8,609** | **13,132** | **11,679** |
 | Name lookup: rows in a line of five | 1.1 | 1.1 | 1.1 | 1.3 | 1.2 |
 
 ## What fresh memory costs, K cycles a MiB
@@ -35,9 +35,9 @@
 | `containers` | function instances | 811 | 71% | 7% | 22% | 7 |
 | `llvm` | declarations | 12,115 | 27% | 0% | 73% | 2,820 |
 | `llvm` | definitions | 13,102 | 66% | 0% | 34% | 0 |
-| `llvm` | plain bodies | 11,182 | 73% | 1% | 26% | 0 |
+| `llvm` | plain bodies | 11,188 | 73% | 1% | 26% | 0 |
 | `llvm` | class instances | 2,410 | 95% | 0% | 5% | 1 |
-| `llvm` | function instances | 2,981 | 81% | 8% | 12% | 3 |
+| `llvm` | function instances | 3,046 | 81% | 7% | 12% | 3 |
 
 ## Bytes moved for each instance that the object needs
 

@@ -13,6 +13,11 @@ pad=${2:-0}
 [ "$pad" = 0 ] && p= || p=-p$pad
 out=out/budget-$1-$pad.txt
 echo "# before $(cat /proc/loadavg)" > "$out"
+# Every measured run of the reader comes right after the same uncounted one (templates/time.sh says why).
+prime()
+{
+    X0_EVENTS=c3 taskset -c "$CPU" read8/read-tape-p$pad time tape/$1.tape key/$1.key key/$1.headers.key cold > /dev/null
+}
 case $1 in
 pause)
     for ((r = 0; r < R; r++)); do
@@ -21,20 +26,24 @@ pause)
                 for method in read tape; do
                     for order in apart nested; do
                         echo "= $unit $what $method $order $pad $r"
+                        prime $unit
                         X0_EVENTS=c3,20000048f,10000188e taskset -c "$CPU" budget8/pause-$method$p pause tape/$unit.tape key/$unit.key $what $order
                     done
                 done
             done
             for order in apart nested; do
                 echo "= $unit copies tape $order $pad $r"
+                prime $unit
                 X0_EVENTS=c3,20000048f,10000188e taskset -c "$CPU" budget8/pause-tape$p pause tape/$unit.tape key/$unit.key copies $order
             done
             echo "= $unit classes tape batch4 $pad $r"
+            prime $unit
             X0_BATCH=4 X0_EVENTS=c3,20000048f,10000188e taskset -c "$CPU" budget8/pause-tape$p pause tape/$unit.tape key/$unit.key classes nested
             for level in O2 Os; do
                 for what in classes functions; do
                     for order in apart nested; do
                         echo "= $unit $what read-$level $order $pad $r"
+                        prime $unit
                         X0_EVENTS=c3,20000048f,10000188e taskset -c "$CPU" budget8/pause-read-$level$p pause tape/$unit.tape key/$unit.key $what $order
                     done
                 done
@@ -51,14 +60,13 @@ split)
                 echo "= text $label $pad ${set%%:*} $r"
                 X0_COUNT=1 X0_EVENTS=${set#*:} X0_STD=$std taskset -c "$CPU" bin8/x0-$lang$p $args
             done < runs.tsv
-            # The text's processes leave the kernel without free 2 MiB pages, and the next reader's tables would come as small
-            # ones, 1.7 times as slow in the first pass. Two runs that aren't counted give the pages back.
-            for i in 1 2; do
-                X0_EVENTS=${set#*:} taskset -c "$CPU" read8/read-read-p$pad time tape/containers.tape key/containers.key key/containers.headers.key cold > /dev/null
-            done
+            # The text's processes leave the kernel without free 2 MiB pages: two uncounted runs give them back.
+            prime llvm
+            prime llvm
             for unit in containers regex ranges llvm json; do
                 for method in read tape; do
                     echo "= $method $unit $pad ${set%%:*} $r"
+                    prime $unit
                     X0_EVENTS=${set#*:} taskset -c "$CPU" read8/read-$method-p$pad time tape/$unit.tape key/$unit.key key/$unit.headers.key cold
                 done
             done
@@ -67,6 +75,7 @@ split)
             for unit in containers regex ranges llvm json; do
                 for arm in plain ahead; do
                     echo "= $arm $unit $pad ${set%%:*} $r"
+                    prime $unit
                     X0_EVENTS=${set#*:} taskset -c "$CPU" budget8/$arm-read$p time tape/$unit.tape key/$unit.key key/$unit.headers.key cold
                 done
             done
@@ -79,6 +88,7 @@ fresh)
             for method in read tape; do
                 for memory in ready fresh; do
                     echo "= $memory-$method $unit $pad K $r"
+                    prime $unit
                     X0_EVENTS=76,243,843 taskset -c "$CPU" budget8/$memory-$method$p time tape/$unit.tape key/$unit.key key/$unit.headers.key cold
                 done
             done

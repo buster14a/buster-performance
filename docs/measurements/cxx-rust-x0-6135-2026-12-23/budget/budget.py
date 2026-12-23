@@ -21,20 +21,45 @@ turns = {(r["unit"], r["run"]): {k: int(v) for k, v in r.items() if k not in ("u
 # text/results.md: whole processes, user and kernel cycles.
 TEXT = {"containers": 12.9, "llvm": 21.7}
 FILES = {"containers": 4.7, "llvm": 6.5}
-# templates/results.md: tokens and cycles a token; the template tape's method for definitions and instances.
-DECLARATIONS = {"containers": (220151, 65.8), "llvm": (338645, 66.6)}
-DEFINITIONS = {"containers": (135937, 7.52e6 / 135937), "llvm": (150520, 10.07e6 / 150520)}
-PLAIN = {"containers": (12438, 64.8), "llvm": (100075, 55.9)}
-CLASS = {"containers": (1527, 1.05e6 / 1527), "llvm": (7077, 3.05e6 / 7077)}
-FUNCTION = {"containers": (856, 0.11e6 / 856), "llvm": (3651, 0.31e6 / 3651)}
-MEMBER = {"containers": 151, "llvm": 118}  # a member's type, substituted
+
+
+def cells(path, title):
+    """The rows of the first table behind a title in a Markdown file, without marks and commas."""
+    text = open(os.path.join(here, path)).read()
+    text = text[text.index(title):]
+    rows = []
+    for line in text.split("\n"):
+        if line.startswith("|"):
+            rows.append([c.strip().strip("*`").replace(",", "") for c in line.strip("|").split("|")])
+        elif rows:
+            break
+    return rows[2:]
+
+
+# templates/results.md: tokens and cycles a token of reading; the template tape's cycles for definitions and instances.
+rates = {(r[0], r[1]): (int(r[2]), float(r[3])) for r in cells("../templates/results.md", "## Rates of reading")}
+tape = {r[0]: [float(x) * 1e6 for x in r[3:6]] for r in cells("../templates/results.md", "## The three methods") if r[1] == "cold" and r[2] == "template tape"}
+tape_image = {r[0]: [float(x) for x in r[3:6]] for r in cells("../templates/results.md", "## The three methods") if r[1] == "after an image" and r[2] == "template tape"}
+made = {r[0]: (int(r[2]), int(r[4])) for r in cells("../templates/results.md", "## The ceiling") if r[1] == "cold"}
+image_made = {r[0]: int(r[2]) for r in cells("../templates/results.md", "## The ceiling") if r[1] == "after an image"}
+DECLARATIONS = {u: rates[u, "declarations"] for u in UNITS}
+DEFINITIONS = {u: (rates[u, "definitions"][0], tape[u][0] / rates[u, "definitions"][0]) for u in UNITS}
+PLAIN = {u: rates[u, "plain"] for u in UNITS}
+CLASS = {u: (made[u][0], tape[u][1] / made[u][0]) for u in UNITS}
+FUNCTION = {u: (made[u][1], tape[u][2] / made[u][1]) for u in UNITS}
+MEMBERS = {"containers": 6642, "llvm": 25559}  # members' types that the copies make (the raw logs' members=)
+MEMBER = {u: tape[u][1] / MEMBERS[u] for u in UNITS}  # one, substituted
 # pauses.md: cycles a pause. Evaluation has no prototype: it is counted as the reader is.
-PAUSE = {"containers": {"reader": 512, "copying": 271, "copy": 22}, "llvm": {"reader": 513, "copying": 255, "copy": 67}}
+paused = {(r[0], r[1]): float(r[3]) for r in cells("pauses.md", "## What a pause costs")}
+PAUSE = {u: {"reader": paused["Reading a body by reading a class", u], "copying": paused["Reading a body by copying a class", u], "copy": paused["Copying a class by copying another", u]} for u in UNITS}
 # memory.md: the tables behind the text pass (without its tape and names) hold 6.0 and 9.7 MiB; packed into 2 MiB pages, a MiB
 # costs the kernel about 100 and 114 K cycles. High: the prototype's own sparse layout in 4 KiB pages (fresh.md).
 MEMORY = {"containers": (0.6, 5.4), "llvm": (1.1, 6.7)}
-# templates/read_trace.h's count: calls, operators and conversions whose function has to be chosen.
-CHOICES = {("containers", "checked"): 1420 + 738 + 26 + 1113 + 314, ("llvm", "checked"): 2096 + 8675 + 47 + 4179 + 1491}
+# choices.tsv (templates/read_trace.h's count): calls, operators and conversions whose function has to be chosen. Calls that
+# wait are chosen in the instance, settled ones at the definition.
+choices = {(r["unit"], r["pass"]): r for r in table("choices.tsv")}
+CHOICES = {(u, "checked"): sum(int(choices[u, p]["choices_settled"]) for p in ("declarations", "definitions", "plain")) + sum(int(choices[u, p]["calls_waiting"]) for p in ("class-instances", "function-instances"))
+           for u in UNITS}
 # docs/cxx-rust-frontends.md: the plan's rows, for what X0 didn't measure.
 PLAN = {
     ("containers", "checked"): {"Text to tape": 13.4, "Files and start-up": 2.5, "Index": 1.2, "Declarations": 9.1, "Template definitions": 4.5, "Bodies": 4.6, "Emission": 0.7, "Classes made": 3.9, "Constraints": 5.1, "Object": 1.2},
@@ -92,7 +117,7 @@ def rows(unit, mode):
 
 
 # text/results.md: files; templates/results.md: classes instantiated for the unit's own code, with an image.
-IMAGE = {"containers": (275, 614), "llvm": (375, 82)}
+IMAGE = {"containers": (275, image_made["containers"]), "llvm": (375, image_made["llvm"])}
 
 
 def image(unit):
@@ -102,7 +127,9 @@ def image(unit):
     r["Mapping the image"] = (0.2, 0.1, 0.6, False)
     share = classes / needed[unit, "unchecked"]["class_instances"]
     own = rows(unit, "unchecked")
-    for name in ("Instances copied from the template tape", "Pauses", "Arguments substituted into declarations", "Overloads chosen, conversions", "Classes made: finding the specialization, setting up",
+    x = sum(tape_image[unit])
+    r["Instances copied from the template tape"] = (x, x, 1.5 * x, True)  # measured so: with nothing of the image in the caches
+    for name in ("Pauses", "Arguments substituted into declarations", "Overloads chosen, conversions", "Classes made: finding the specialization, setting up",
                  "Constraint checks", "Constants evaluated"):
         c = own[name]
         r[name] = (c[0] * share, c[1] * share, c[2] * share, c[3])

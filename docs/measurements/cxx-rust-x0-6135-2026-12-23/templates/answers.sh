@@ -10,5 +10,5 @@ one()
     python3 -I "$here/answers.py" "$1" "$TAPES/$1.tape" "$KEYS/$1.key" "$OUT/$1.got"
 }
 export -f one
-printf 'unit\tfunctions\tread\ttokens\tread_%%\texpressions\tmatched_%%\tdiffer\tdiffer_%%\tdiffer_inside\tnames_bound\twrongly\n'
+printf 'unit\tfunctions\tread\ttokens\tread_%%\texpressions\tmatched_%%\tcompared\ttype_waits\ttype_falsely_settled\ttype_falsely_waiting\tany_waits\tany_falsely_settled\tany_falsely_waiting\tnames_bound\twrongly\n'
 printf '%s\n' "$@" | xargs -P "$(nproc)" -I{} bash -c 'one {}'

@@ -161,8 +161,10 @@ static u32 read_decltype(void)
         const u32 at = p;
         angle = 0;
         next();
+        INSIDE_BEGIN();
         const Ex e = read_expression();
         want(K_RPAREN);
+        INSIDE_END(at - 1u);
         angle = outside;
         t = e.waits ? make_type(T_DECLTYPE, 0, at, 0, true) : e.type != 0 && !waits(e.type) ? e.type : make_type(T_DECLTYPE, 0, at, 0, false);
     }
@@ -634,7 +636,9 @@ static Dcl read_declarator(u32 base, u32 flags, const Name* given)
             next();
             if (k != K_RBRACKET)
             {
+                INSIDE_BEGIN();
                 const Ex e = read_expression();
+                INSIDE_END(at + 1u);
                 wait = e.waits || e.value;
             }
             want(K_RBRACKET);
@@ -934,7 +938,9 @@ static void read_class_body(u32 d, u32 parent)
                 next();
             }
             bool known = true;
-            const u32 base = n.type != 0 ? scope_of(n.type, &known) : 0;
+            // A base that is another class inside the template can be specialized for some arguments, like any that waits.
+            const bool other = n.type != 0 && types[bare(n.type)].op == T_CLASS && waits(n.type) && !encloses(types[bare(n.type)].a);
+            const u32 base = n.type != 0 && !other ? scope_of(n.type, &known) : 0;
             if (!again)
             {
                 add_link(s, n.type, base);
@@ -1359,6 +1365,7 @@ static void read_simple_declaration(u32 tparm, u32 tparms)
             flags |= (s.flags & SP_AUTO) != 0 && types[types[d.type].a].op == T_AUTO ? F_AUTO : 0;
         }
         const bool hidden = (s.flags & SP_FRIEND) != 0;
+        decls[id].flags |= hidden ? F_HIDDEN : 0;
         if (!hidden && !qualified)
         {
             keep_member(id);
@@ -1392,7 +1399,8 @@ static void read_simple_declaration(u32 tparm, u32 tparms)
             }
             if (k == K_ASSIGN)
             {
-                // A template's constant, or one that depends on it.
+                // A template's constant, or one that depends on it; and an array whose length its initializer gives.
+                decls[id].flags |= d.type != 0 && types[d.type].op == T_ARRAY && tk[types[d.type].b + 1u] == K_RBRACKET && scopes[here].waits ? F_WAITS : 0;
                 decls[id].flags |= (s.flags & SP_CONST) != 0 && scopes[here].waits ? F_VALUE : 0;
                 next();
                 skip_initializer();

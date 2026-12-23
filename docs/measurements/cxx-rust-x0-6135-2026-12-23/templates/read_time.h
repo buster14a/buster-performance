@@ -1,7 +1,8 @@
 // buster#6135, X0.2: the timed passes. Each process runs them once, so that nothing is learned from a pass before it.
 //
 //   read time TAPE KEY HEADERS_KEY cold    declarations, template definitions, plain bodies, then what clang instantiates
-//   read time TAPE KEY HEADERS_KEY image   declarations, then what the unit's own code instantiates beyond its headers
+//   read time TAPE KEY HEADERS_KEY image   what the unit's own code instantiates beyond its headers, with everything that a
+//                                          header image would hold made before the clock starts, and none of it in the caches
 #include "counters.h"
 
 typedef struct Instance Instance;
@@ -162,6 +163,7 @@ static u64 read_bodies(bool wait)
 // What the tables hold at the end, in bytes.
 static void print_tables(void)
 {
+    printf("inside\t%u\n", inside_types);
     u32 sym_lines = 0;
     u32 sym_rows = 0;
     u32 lines = 0;
@@ -256,7 +258,8 @@ static u64 reread(const Instances* r, bool cls, u64* digests)
                 const Body b = bodies[at];
                 if (METHOD == METHOD_TAPE)
                 {
-                    copy_entries(&b);
+                    const Args a = { .base = made_up + 5u * i, .self = made_up + 5u * i + 4u, .cls = b.cls, .depth = UINT16_MAX, .same = same_arguments };
+                    copy_entries(&b, &a);
                 }
                 else
                 {
@@ -449,6 +452,14 @@ static int time_binding(const char* how)
                 const u32 op = out_op[j] & 0x7fu;
                 const bool named = op == O_NAME || op == O_MEMBER || op == O_DECLARE;
                 h = (h ^ out_op[j]) * 1099511628211u;
+#if TRACE
+                // A type's row number depends on the order of reading. The check builds compare what it means.
+                if (out_op[j] == (O_SIZEOF | O_WAITS))
+                {
+                    h = (h ^ type_digest(out_arg[j])) * 1099511628211u;
+                    continue;
+                }
+#endif
                 h = (h ^ (named && out_arg[j] < decl_count ? decls[out_arg[j]].pos : out_arg[j])) * 1099511628211u;
             }
             if (getenv("X0_SHOW") != NULL && (u32)atoi(getenv("X0_SHOW")) == bodies[i].begin)
@@ -475,6 +486,24 @@ static int time_binding(const char* how)
         printf("counts\ttokens=%u\trunning=%.2f\n", tn, x0_share());
     }
     return 0;
+}
+
+// Reads twice the 9700X's L3, line by line: what was in the caches isn't any more. The tables' own unused memory serves for it,
+// because more memory would leave the next process without 2 MiB pages.
+static void empty_caches(void)
+{
+    const struct { const void* memory; size_t bytes; } parts[] = {
+        { out_type, (size_t)4u << 21 }, { out_arg, (size_t)4u << 21 }, { types, sizeof(Type) * (size_t)MAX_TYPES }, { decls, sizeof(Decl) * (size_t)MAX_DECLS },
+    };
+    u64 sum = 0;
+    for (u32 i = 0; i < sizeof(parts) / sizeof(parts[0]); i += 1)
+    {
+        for (size_t at = 0; at < parts[i].bytes; at += 64)
+        {
+            sum += ((const u8*)parts[i].memory)[at];
+        }
+    }
+    __asm__ volatile("" : : "r"(sum));
 }
 
 static int time_passes(int argc, char** argv)
@@ -522,6 +551,15 @@ static int time_passes(int argc, char** argv)
             out_defined = out_count;
             plain = read_bodies(false);
             d = x0_now();
+        }
+        else
+        {
+            if (METHOD != METHOD_READ)
+            {
+                read_bodies(true); // the image has the definitions' results
+                out_defined = out_count;
+            }
+            empty_caches();
         }
         const u32 chosen_before = chosen;
         const Instances r = read_instances(argv[0], other, others);
@@ -572,9 +610,9 @@ static int time_passes(int argc, char** argv)
         x0_print("class-instances", classes, e, f);
         x0_print("function-instances", functions, f, g);
         printf("counts\ttokens=%u\tdeclarators=%u\tskipped=%llu\trows=%u\ttypes=%u\tclass_instances=%u\tfunction_instances=%u\tunread=%u\tentries_defined=%u\tentries_reread=%u\tchosen=%u\tmembers=%u\tkept_types=%u\tsides=%u\t"
-               "names_settled=%u\tnames_waiting=%u\trefused=%u\trunning=%.2f\tsum=%llu\n",
+               "names_settled=%u\tnames_waiting=%u\trefused=%u\tfilled=%u\twaiting_copied=%u\trunning=%.2f\tsum=%llu\n",
                tn, declarators, (unsigned long long)skipped, rows, type_count, class_count, r.count - class_count, r.unread, out_defined - out_before, out_count - out_reread,
-               chosen - chosen_before, METHOD == METHOD_TAPE ? made_count : member_count, METHOD == METHOD_TAPE ? kept_count : 0, METHOD == METHOD_SIDE ? side_count : 0, names_read[0], names_read[1], refused, share, (unsigned long long)(sum & 1u));
+               chosen - chosen_before, METHOD == METHOD_TAPE ? made_count : member_count, METHOD == METHOD_TAPE ? kept_count : 0, METHOD == METHOD_SIDE ? side_count : 0, names_read[0], names_read[1], refused, METHOD == METHOD_TAPE ? filled : 0, METHOD == METHOD_TAPE ? todo_count : 0, share, (unsigned long long)(sum & 1u));
         result = 0;
     }
     return result;

@@ -665,6 +665,10 @@ static Name read_name_fresh(u32 flags)
             {
                 settle_name(&n, d);
                 n.waits = decls[d].kind == D_USING_WAITS;
+                if (CAREFUL && body_waits && !n.qualified && n.kind == N_VALUE && local_of(name) != 0 && decls[local_of(name)].kind == D_USING)
+                {
+                    n.waits = true; // a using-declaration in the body itself
+                }
                 if (!known && n.kind == N_TYPE && waits(n.type))
                 {
                     // A member type of a settled specialization: settled, but not computed here.
@@ -700,7 +704,7 @@ static Name read_name_fresh(u32 flags)
                     // An injected class name stands for its template here.
                     const u32 templ = decls[d].kind == D_TYPEDEF && decls[d].inner != 0 ? decls[d].inner : d;
                     n.kind = N_TYPE;
-                    n.type = spec_type(templ, args, (flags & (NF_DECLARATION | NF_DECLARATOR | NF_HEAD)) != 0 && block == 0);
+                    n.type = spec_type(templ, args, block == 0 && ((flags & NF_HEAD) != 0 || ((flags & (NF_DECLARATION | NF_DECLARATOR)) != 0 && class_name == 0 && k == K_SCOPE)));
                 }
                 else if (n.kind == N_TYPE)
                 {
@@ -723,6 +727,11 @@ static Name read_name_fresh(u32 flags)
                 {
                     outer = n.kind == N_TYPE ? n.type : make_type(T_MEMBER_NAME, 0, outer, name, true);
                     scope = scope_of(outer, &known);
+                    // A class inside a template can be specialized for some arguments: from outside, its members aren't known.
+                    if (scope != 0 && types[bare(outer)].op == T_CLASS && waits(outer) && !encloses(types[bare(outer)].a) && !((flags & (NF_DECLARATION | NF_DECLARATOR | NF_HEAD)) != 0 && block == 0))
+                    {
+                        scope = 0;
+                    }
                 }
                 else
                 {
@@ -838,7 +847,9 @@ static u32 read_template_args(bool* wait)
         else
         {
             const u8 first = k;
+            INSIDE_BEGIN();
             const Ex e = named ? read_assignment_after(n) : read_assignment();
+            INSIDE_END(at);
             const bool single = done == at;
             t = single && named && e.decl != 0 && decls[e.decl].kind == D_TPARM_VALUE ? make_type(T_VALUE, 2, decls[e.decl].inner, 0, true)
                 : single && (first == K_TRUE || first == K_FALSE) ? make_type(T_VALUE, 1, first == K_TRUE, 0, false)

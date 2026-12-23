@@ -1,8 +1,12 @@
-"""Compares the reader's answers with clang's. usage: answers.py UNIT TAPE KEY READ_CHECK_OUTPUT [list|every|classes]
+"""Compares the reader's answers with clang's. usage: answers.py UNIT TAPE KEY READ_CHECK_OUTPUT [every|classes|named]
 
 For every expression that both have (the same first and last token) in a template's body: does its type wait for the
-template's arguments? Prints one line; with `list` also the differences by clang's class with examples, with `every` each difference on a line of
-its own, and with `classes` how many expressions of each class were compared.
+template's arguments, and does its value? The two directions are counted apart. FALSELY SETTLED is the dangerous one: clang
+lets it wait and the reader doesn't, so that an instance would go without something it needs. FALSELY WAITING costs time only.
+
+Prints one line: functions, those read, their tokens in percent, clang's expressions, the compared share in percent, then
+settled and waiting by type, and by type or value or anything inside (clang's instantiation-dependent). `every` prints each
+difference, `classes` the counts for clang's classes, and `named` those for the constructs that C++ singles out.
 """
 import collections
 import sys
@@ -10,105 +14,82 @@ import sys
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 from tape import read
 
-KINDS = ['name', 'literal', 'member', 'call', 'operator', 'cast', 'construct', 'braced list', 'lambda', 'this', 'other']
+PARAMETER = 11  # read.c's NOTE_PARAMETER
+
+NAMED = {
+    'a non-type parameter': lambda c, kinds: PARAMETER in kinds,
+    "a member of something that waits (T::x, t.x)": lambda c, kinds: c in ('DependentScopeDeclRefExpr', 'CXXDependentScopeMemberExpr'),
+    'sizeof, alignof': lambda c, kinds: c == 'UnaryExprOrTypeTraitExpr',
+    'sizeof...(pack)': lambda c, kinds: c == 'SizeOfPackExpr',
+    'a type trait, noexcept(...), requires': lambda c, kinds: c in ('TypeTraitExpr', 'CXXNoexceptExpr', 'ConceptSpecializationExpr', 'RequiresExpr'),
+    "a member of the template's own class": lambda c, kinds: c in ('MemberExpr', 'UnresolvedMemberExpr'),
+    'a call': lambda c, kinds: c in ('CallExpr', 'CXXMemberCallExpr', 'CXXOperatorCallExpr'),
+}
 
 
 def main():
     unit, tape, key, got = sys.argv[1:5]
     mode = sys.argv[5] if len(sys.argv) > 5 else ''
-    listed = mode == 'list'
-    mine = {}
-    covered = {}
-    body = None
+    mine, covered = {}, {}
     for line in open(got):
         f = line.split()
         if f[0] == 'F':
-            body = int(f[1])
-            covered[body] = (int(f[2]), f[3] == '1')
+            covered[int(f[1])] = (int(f[2]), f[3] == '1')
         else:
-            mine.setdefault((int(f[1]), int(f[2])), []).append((int(f[3]), f[4] == '1', f[5] == '1', int(f[6])))
-    tokens = read_tokens = 0
-    functions = missing_functions = 0
-    seen = both = differ = value_differ = 0
-    bound = wrongly_bound = 0
-    by_class = collections.Counter()
-    all_class = collections.Counter()
-    examples = collections.defaultdict(list)
-    absent = collections.Counter()
-    ok = False
+            mine.setdefault((int(f[1]), int(f[2])), []).append((int(f[3]), f[4] == '1', f[4] == '1' or f[5] == '1', int(f[6])))
     kinds, data, text = read(tape)
 
     def words(a, b):
         return ' '.join(text[data[i]] if kinds[i] == 1 else f'<{kinds[i]}>' for i in range(a, min(b, a + 14)))
 
+    n = collections.Counter()
+    classes = collections.defaultdict(collections.Counter)
+    named = collections.defaultdict(collections.Counter)
+    ok = False
     for line in open(key):
         f = line.split()
         if f[0] == 'F':
             first, last = int(f[2]), int(f[3])
-            functions += 1
-            tokens += last - first + 1
-            ok = first in covered and covered[first][1] and covered[first][0] == last
-            read_tokens += last - first + 1 if ok else 0
-            if not ok:
-                missing_functions += 1
-                if listed and missing_functions < 12:
-                    print(f'  function not read: {f[5]} at {first}..{last}: {words(first - 12, first + 2)}')
+            ok = first in covered and covered[first] == (last, True)
+            n['functions'] += 1
+            n['functions read'] += ok
+            n['tokens'] += last - first + 1
+            n['tokens read'] += last - first + 1 if ok else 0
         elif f[0] == 'E' and ok:
-            seen += 1
             place = (int(f[1]), int(f[2]))
+            of_type, of_value, inside = (x == '1' for x in f[4:7])
             found = mine.get(place)
+            n['expressions'] += 1
+            classes[f[3]]['expressions'] += 1
             if found is None:
-                absent[f[3]] += 1
-                if listed and len(examples['absent ' + f[3]]) < 4:
-                    examples['absent ' + f[3]].append(f'{place[0]}..{place[1]} {words(place[0], place[1] + 1)}')
                 continue
-            both += 1
-            waits = f[4] == '1'
-            all_class[f[3]] += 1
-            if all(m[1] != waits for m in found):
-                differ += 1
-                name = f'{f[3]}: clang {"waits" if waits else "settled"}, here {"settled" if waits else "waits"}'
-                by_class[name] += 1
-                if mode == 'every':
-                    print(f'{unit}\t{f[3]}\t{"waits" if waits else "settled"}\t{"settled" if waits else "waits"}\t{place[0]}\t{place[1]}\t{words(place[0], place[1] + 1)}')
-                if listed and len(examples[name]) < 6:
-                    examples[name].append(f'{place[0]}..{place[1]} {words(place[0], place[1] + 1)}')
-            elif all((m[1] or m[2]) != (f[6] == '1') for m in found):
-                value_differ += 1
-                by_class[f'{f[3]}: only what waits inside differs, clang {f[6]}'] += 1
-                if listed and len(examples['v' + f[3] + f[6]]) < 3:
-                    examples['v' + f[3] + f[6]].append(f'{place[0]}..{place[1]} {words(place[0], place[1] + 1)}')
+            here_kinds = {m[0] for m in found}
+            tallies = [n, classes[f[3]]] + [named[name] for name, test in NAMED.items() if test(f[3], here_kinds)]
+            # Where several of the reader's expressions stand in one place, each has to be right.
+            for what, clang, here in (('type', of_type, [m[1] for m in found]), ('any', of_type or of_value or inside, [m[2] for m in found])):
+                settled = clang and not all(here)
+                waiting = not clang and any(here)
+                for t in tallies:
+                    t[what + ' waits'] += clang
+                    t[what + ' settled'] += settled
+                    t[what + ' waiting'] += waiting
+                if mode == 'every' and (settled or waiting):
+                    print(f'{unit}\t{f[3]}\t{"type" if what == "type" else "type or value"}\t{"falsely settled" if settled else "falsely waiting"}\t{place[0]}\t{place[1]}\t{words(place[0], place[1] + 1)}')
+            for t in tallies:
+                t['compared'] += 1
             if int(f[7]) >= 0 and any(m[3] >= 0 for m in found):
-                bound += 1
-                if all(m[3] != int(f[7]) for m in found if m[3] >= 0):
-                    wrongly_bound += 1
-                    if listed and len(examples['bound']) < 12:
-                        examples['bound'].append(f'{place[0]} {words(place[0], place[1] + 1)}: clang {f[7]}, here {[m[3] for m in found]}')
+                n['bound'] += 1
+                n['bound otherwise'] += all(m[3] != int(f[7]) for m in found if m[3] >= 0)
+    columns = ('compared', 'type waits', 'type settled', 'type waiting', 'any waits', 'any settled', 'any waiting')
     if mode == 'classes':
-        wrong = collections.Counter()
-        for name, n in by_class.items():
-            if ': clang' in name:
-                wrong[name.split(':')[0]] += n
-        for name in sorted(set(all_class) | set(absent)):
-            print(f'{unit}\t{name}\t{all_class[name] + absent[name]}\t{all_class[name]}\t{wrong[name]}')
-    if mode in ('classes', 'every'):
-        return
-    print(f'{unit}\t{functions}\t{functions - missing_functions}\t{tokens}\t{100 * read_tokens / tokens:.2f}\t{seen}\t{100 * both / max(1, seen):.2f}\t{differ}\t'
-          f'{100 * differ / max(1, both):.3f}\t{value_differ}\t{bound}\t{wrongly_bound}')
-    if listed:
-        for name, n in by_class.most_common(60):
-            print(f'  {n:6} {name}')
-            for e in examples.get(name, []):
-                print(f'           {e}')
-        for name, n in absent.most_common(16):
-            print(f'  {n:6} not found here: {name}')
-            for e in examples['absent ' + name]:
-                print(f'           {e}')
-        for e in examples['bound']:
-            print(f'  bound: {e}')
-        for name in examples:
-            if name.startswith('v'):
-                print(f'  inside {name[1:]}: {examples[name]}')
+        for name in sorted(classes):
+            print('\t'.join([unit, name, str(classes[name]['expressions'])] + [str(classes[name][c]) for c in columns]))
+    elif mode == 'named':
+        for name in NAMED:
+            print('\t'.join([unit, name] + [str(named[name][c]) for c in columns]))
+    elif mode != 'every':
+        print('\t'.join(map(str, (unit, n['functions'], n['functions read'], n['tokens'], f"{100 * n['tokens read'] / n['tokens']:.2f}", n['expressions'], f"{100 * n['compared'] / max(1, n['expressions']):.2f}",
+                                  *(n[c] for c in columns), n['bound'], n['bound otherwise']))))
 
 
 main()

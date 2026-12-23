@@ -4,31 +4,31 @@
 
 | Unit | Pass | Tokens | Cycles a token | Placements | Instructions | Mispredicts | Op-cache misses | L1I misses | From L2 | From L3 | Memory |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `containers` | declarations | 220,151 | **65.8** | 65.1 to 66.3 | 155 | 0.46 | 5.27 | 4.05 | 200 | 227 | 21 |
-| `containers` | definitions | 135,937 | **57.6** | 56.9 to 58.3 | 177 | 0.55 | 4.90 | 3.50 | 155 | 113 | 6 |
-| `containers` | plain | 12,438 | **64.8** | 63.7 to 65.4 | 191 | 0.60 | 5.21 | 3.48 | 254 | 207 | 10 |
-| `containers` | class-instances | 106,430 | **52.0** | 51.4 to 52.7 | 164 | 0.34 | 4.02 | 3.11 | 304 | 132 | 8 |
-| `containers` | function-instances | 26,814 | **60.0** | 59.3 to 60.7 | 180 | 0.52 | 5.83 | 3.95 | 325 | 198 | 7 |
-| `regex` | declarations | 196,919 | **64.3** | 63.8 to 64.8 | 156 | 0.49 | 5.44 | 4.13 | 202 | 223 | 19 |
-| `regex` | definitions | 142,158 | **57.8** | 57.2 to 58.6 | 173 | 0.58 | 5.01 | 3.51 | 154 | 111 | 6 |
-| `regex` | plain | 12,015 | **63.1** | 62.4 to 63.8 | 192 | 0.58 | 5.00 | 3.35 | 248 | 192 | 8 |
-| `regex` | class-instances | 130,298 | **47.4** | 47.1 to 47.7 | 155 | 0.29 | 3.80 | 2.90 | 420 | 96 | 7 |
-| `regex` | function-instances | 67,084 | **51.7** | 51.1 to 52.4 | 177 | 0.37 | 4.95 | 3.24 | 418 | 115 | 4 |
-| `ranges` | declarations | 230,247 | **63.3** | 62.7 to 64.3 | 154 | 0.46 | 5.50 | 4.12 | 204 | 226 | 23 |
-| `ranges` | definitions | 149,420 | **57.8** | 57.0 to 58.6 | 178 | 0.55 | 5.03 | 3.51 | 169 | 127 | 7 |
-| `ranges` | plain | 13,793 | **57.8** | 57.1 to 58.6 | 184 | 0.50 | 4.34 | 3.00 | 223 | 166 | 8 |
-| `ranges` | class-instances | 77,785 | **48.6** | 48.3 to 49.3 | 150 | 0.32 | 4.10 | 3.02 | 395 | 116 | 10 |
-| `ranges` | function-instances | 69,799 | **51.6** | 51.1 to 52.2 | 178 | 0.38 | 4.81 | 3.17 | 296 | 95 | 4 |
-| `llvm` | declarations | 338,645 | **66.6** | 66.1 to 67.5 | 152 | 0.47 | 5.13 | 4.11 | 212 | 206 | 29 |
-| `llvm` | definitions | 150,520 | **58.9** | 58.3 to 59.6 | 171 | 0.60 | 5.00 | 3.48 | 156 | 120 | 9 |
-| `llvm` | plain | 100,075 | **55.9** | 55.4 to 56.5 | 183 | 0.44 | 4.11 | 2.89 | 197 | 144 | 8 |
-| `llvm` | class-instances | 401,164 | **49.3** | 49.0 to 49.8 | 162 | 0.28 | 3.99 | 2.98 | 416 | 91 | 8 |
-| `llvm` | function-instances | 88,707 | **50.7** | 50.2 to 51.2 | 174 | 0.34 | 4.27 | 2.97 | 352 | 101 | 4 |
-| `json` | declarations | 301,803 | **65.6** | 64.2 to 68.8 | 156 | 0.42 | 4.83 | 3.72 | 178 | 198 | 29 |
-| `json` | definitions | 244,479 | **52.2** | 51.5 to 52.8 | 170 | 0.45 | 4.15 | 2.98 | 119 | 88 | 6 |
-| `json` | plain | 21,775 | **58.9** | 58.0 to 59.6 | 179 | 0.51 | 4.32 | 3.00 | 207 | 217 | 15 |
-| `json` | class-instances | 189,821 | **49.2** | 48.6 to 49.7 | 157 | 0.28 | 3.87 | 2.90 | 400 | 106 | 10 |
-| `json` | function-instances | 98,460 | **48.8** | 48.4 to 49.3 | 171 | 0.36 | 3.98 | 2.78 | 254 | 91 | 3 |
+| `containers` | declarations | 220,151 | **66.0** | 65.0 to 68.2 | 155 | 0.48 | 6.09 | 4.19 | 200 | 226 | 25 |
+| `containers` | definitions | 135,937 | **59.1** | 58.5 to 59.6 | 184 | 0.57 | 5.40 | 3.73 | 152 | 113 | 7 |
+| `containers` | plain | 12,438 | **66.5** | 66.0 to 66.9 | 199 | 0.62 | 5.55 | 3.50 | 253 | 209 | 11 |
+| `containers` | class-instances | 106,430 | **53.3** | 52.6 to 56.6 | 164 | 0.35 | 4.63 | 3.19 | 300 | 131 | 9 |
+| `containers` | function-instances | 26,814 | **61.6** | 60.9 to 62.3 | 186 | 0.54 | 6.55 | 4.23 | 323 | 200 | 8 |
+| `regex` | declarations | 196,919 | **66.6** | 65.7 to 69.1 | 156 | 0.51 | 6.27 | 4.32 | 201 | 221 | 22 |
+| `regex` | definitions | 142,158 | **59.5** | 58.9 to 60.3 | 179 | 0.60 | 5.37 | 3.73 | 150 | 111 | 7 |
+| `regex` | plain | 12,015 | **65.5** | 65.2 to 66.1 | 200 | 0.60 | 5.31 | 3.37 | 242 | 197 | 10 |
+| `regex` | class-instances | 130,298 | **49.0** | 48.2 to 51.9 | 155 | 0.29 | 4.36 | 2.96 | 412 | 95 | 8 |
+| `regex` | function-instances | 67,084 | **53.2** | 52.6 to 53.7 | 182 | 0.38 | 5.62 | 3.41 | 417 | 115 | 5 |
+| `ranges` | declarations | 230,247 | **66.2** | 65.2 to 69.0 | 155 | 0.48 | 6.31 | 4.29 | 204 | 225 | 26 |
+| `ranges` | definitions | 149,420 | **60.1** | 59.5 to 60.6 | 184 | 0.57 | 5.50 | 3.74 | 167 | 126 | 8 |
+| `ranges` | plain | 13,793 | **60.1** | 59.6 to 60.6 | 192 | 0.52 | 4.65 | 3.07 | 227 | 173 | 9 |
+| `ranges` | class-instances | 77,785 | **50.2** | 49.7 to 52.6 | 151 | 0.33 | 4.57 | 3.17 | 393 | 116 | 10 |
+| `ranges` | function-instances | 69,799 | **53.3** | 52.6 to 53.8 | 184 | 0.40 | 5.30 | 3.40 | 293 | 94 | 4 |
+| `llvm` | declarations | 338,645 | **71.2** | 69.8 to 74.5 | 153 | 0.48 | 5.78 | 4.13 | 212 | 197 | 39 |
+| `llvm` | definitions | 150,520 | **61.1** | 60.4 to 61.7 | 177 | 0.61 | 5.53 | 3.76 | 150 | 119 | 11 |
+| `llvm` | plain | 100,075 | **58.1** | 57.8 to 58.5 | 192 | 0.45 | 4.51 | 3.07 | 198 | 141 | 9 |
+| `llvm` | class-instances | 401,164 | **51.4** | 50.7 to 54.5 | 162 | 0.29 | 4.52 | 3.05 | 414 | 90 | 9 |
+| `llvm` | function-instances | 88,707 | **52.3** | 52.0 to 52.7 | 180 | 0.35 | 4.85 | 3.13 | 356 | 101 | 4 |
+| `json` | declarations | 301,803 | **68.0** | 66.3 to 69.9 | 156 | 0.43 | 5.54 | 3.86 | 177 | 197 | 33 |
+| `json` | definitions | 244,479 | **53.9** | 53.3 to 54.5 | 176 | 0.47 | 4.55 | 3.21 | 116 | 87 | 7 |
+| `json` | plain | 21,775 | **61.4** | 61.1 to 62.0 | 187 | 0.53 | 4.70 | 3.10 | 207 | 219 | 18 |
+| `json` | class-instances | 189,821 | **50.8** | 50.3 to 53.2 | 157 | 0.29 | 4.43 | 2.94 | 399 | 105 | 12 |
+| `json` | function-instances | 98,460 | **50.5** | 50.0 to 51.1 | 177 | 0.38 | 4.53 | 2.97 | 251 | 90 | 4 |
 
 The last three are fills for 1,000 tokens.
 
@@ -36,78 +36,78 @@ The last three are fills for 1,000 tokens.
 
 | Unit | When | Classes | Their members, M cycles | Functions | Their bodies, M cycles | Together | Settled calls | At 1,000 cycles each | Plan's budget | Share | With the charge |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `containers` | cold | 1,527 | 5.53 | 856 | 1.61 | 7.14 | 409 | 0.41 | 46.3 | 15.4% | 16.2% |
-| `containers` | after an image | 614 | 2.15 | 414 | 0.82 | 2.96 | 117 | 0.12 | 7.2 | 41.1% | 42.1% |
-| `regex` | cold | 2,860 | 6.18 | 2,392 | 3.47 | 9.65 | 866 | 0.87 |  |  |  |
-| `regex` | after an image | 1,867 | 3.86 | 1,816 | 2.73 | 6.60 | 589 | 0.59 |  |  |  |
-| `ranges` | cold | 2,426 | 3.78 | 1,154 | 3.60 | 7.39 | 1,131 | 1.13 |  |  |  |
-| `ranges` | after an image | 736 | 1.14 | 188 | 0.46 | 1.60 | 54 | 0.05 |  |  |  |
-| `llvm` | cold | 7,077 | 19.79 | 3,651 | 4.50 | 24.29 | 1,268 | 1.27 | 87.3 | 27.8% | 28.9% |
-| `llvm` | after an image | 82 | 0.40 | 50 | 0.16 | 0.56 | 53 | 0.05 | 3.0 | 18.7% | 20.1% |
-| `json` | cold | 5,042 | 9.33 | 2,135 | 4.81 | 14.14 | 1,384 | 1.38 |  |  |  |
-| `json` | after an image | 687 | 0.89 | 296 | 1.13 | 2.02 | 501 | 0.50 |  |  |  |
+| `containers` | cold | 1,527 | 5.67 | 856 | 1.65 | 7.32 | 312 | 0.31 | 46.3 | 15.8% | 16.4% |
+| `containers` | after an image | 614 | 4.22 | 414 | 1.17 | 5.39 | 69 | 0.07 | 7.2 | 74.8% | 75.1% |
+| `regex` | cold | 2,860 | 6.38 | 2,392 | 3.57 | 9.95 | 672 | 0.67 |  |  |  |
+| `regex` | after an image | 1,867 | 5.84 | 1,816 | 3.38 | 9.22 | 431 | 0.43 |  |  |  |
+| `ranges` | cold | 2,426 | 3.91 | 1,154 | 3.72 | 7.62 | 1,052 | 1.05 |  |  |  |
+| `ranges` | after an image | 736 | 1.98 | 188 | 0.67 | 2.64 | 52 | 0.05 |  |  |  |
+| `llvm` | cold | 7,077 | 20.62 | 3,651 | 4.64 | 25.26 | 1,005 | 1.00 | 87.3 | 28.9% | 29.7% |
+| `llvm` | after an image | 82 | 0.86 | 50 | 0.23 | 1.09 | 26 | 0.03 | 3.0 | 36.4% | 37.0% |
+| `json` | cold | 5,042 | 9.65 | 2,135 | 4.97 | 14.62 | 1,163 | 1.16 |  |  |  |
+| `json` | after an image | 687 | 1.65 | 296 | 1.52 | 3.18 | 469 | 0.47 |  |  |  |
 
 ## The three methods, M cycles
 
 | Unit | When | Method | Definitions | Classes | Functions | All three | Against reading again | Worst placement | Share of the budget saved |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `containers` | cold | read again | 7.82 | 5.53 | 1.61 | 14.97 | 1.00 | 1.00 |  |
-| `containers` | cold | side table | 10.72 | 6.02 | 1.54 | 18.28 | 1.22 | 1.24 | -7.2% |
-| `containers` | cold | template tape | 7.52 | 1.05 | 0.11 | 8.67 | 0.58 | 0.59 | 13.6% |
-| `containers` | after an image | read again | 0.00 | 2.15 | 0.82 | 2.96 | 1.00 | 1.00 |  |
-| `containers` | after an image | side table | 0.00 | 2.37 | 0.96 | 3.33 | 1.12 | 1.13 | -5.1% |
-| `containers` | after an image | template tape | 0.00 | 0.47 | 0.01 | 0.48 | 0.16 | 0.16 | 34.4% |
-| `regex` | cold | read again | 8.21 | 6.18 | 3.47 | 17.86 | 1.00 | 1.00 |  |
-| `regex` | cold | side table | 11.48 | 6.78 | 3.26 | 21.52 | 1.20 | 1.22 |  |
-| `regex` | cold | template tape | 8.41 | 1.09 | 0.20 | 9.69 | 0.54 | 0.55 |  |
-| `regex` | after an image | read again | 0.00 | 3.86 | 2.73 | 6.60 | 1.00 | 1.00 |  |
-| `regex` | after an image | side table | 0.00 | 4.25 | 3.21 | 7.47 | 1.13 | 1.14 |  |
-| `regex` | after an image | template tape | 0.00 | 0.69 | 0.04 | 0.72 | 0.11 | 0.11 |  |
-| `ranges` | cold | read again | 8.64 | 3.78 | 3.60 | 16.03 | 1.00 | 1.00 |  |
-| `ranges` | cold | side table | 12.57 | 4.17 | 3.01 | 19.75 | 1.23 | 1.25 |  |
-| `ranges` | cold | template tape | 9.14 | 0.71 | 0.15 | 10.00 | 0.62 | 0.64 |  |
-| `ranges` | after an image | read again | 0.00 | 1.14 | 0.46 | 1.60 | 1.00 | 1.00 |  |
-| `ranges` | after an image | side table | 0.00 | 1.25 | 0.55 | 1.80 | 1.13 | 1.14 |  |
-| `ranges` | after an image | template tape | 0.00 | 0.23 | 0.01 | 0.24 | 0.15 | 0.15 |  |
-| `llvm` | cold | read again | 8.87 | 19.79 | 4.50 | 33.16 | 1.00 | 1.00 |  |
-| `llvm` | cold | side table | 13.87 | 22.28 | 4.68 | 40.83 | 1.23 | 1.26 | -8.8% |
-| `llvm` | cold | template tape | 10.07 | 3.05 | 0.31 | 13.43 | 0.40 | 0.47 | 22.6% |
-| `llvm` | after an image | read again | 0.00 | 0.40 | 0.16 | 0.56 | 1.00 | 1.00 |  |
-| `llvm` | after an image | side table | 0.00 | 0.44 | 0.19 | 0.63 | 1.12 | 1.14 | -2.2% |
-| `llvm` | after an image | template tape | 0.00 | 0.07 | 0.00 | 0.08 | 0.14 | 0.14 | 16.1% |
-| `json` | cold | read again | 12.75 | 9.33 | 4.81 | 26.89 | 1.00 | 1.00 |  |
-| `json` | cold | side table | 17.78 | 10.44 | 4.62 | 32.83 | 1.22 | 1.25 |  |
-| `json` | cold | template tape | 13.24 | 1.53 | 0.26 | 15.04 | 0.56 | 0.57 |  |
-| `json` | after an image | read again | 0.00 | 0.89 | 1.13 | 2.02 | 1.00 | 1.00 |  |
-| `json` | after an image | side table | 0.00 | 0.96 | 1.31 | 2.28 | 1.13 | 1.15 |  |
-| `json` | after an image | template tape | 0.00 | 0.17 | 0.01 | 0.18 | 0.09 | 0.09 |  |
+| `containers` | cold | read again | 8.04 | 5.67 | 1.65 | 15.36 | 1.00 | 1.00 |  |
+| `containers` | cold | side table | 11.41 | 6.07 | 1.61 | 19.09 | 1.24 | 1.28 | -8.1% |
+| `containers` | cold | template tape | 8.29 | 0.94 | 0.28 | 9.50 | 0.62 | 0.68 | 12.6% |
+| `containers` | after an image | read again | 0.00 | 4.22 | 1.17 | 5.39 | 1.00 | 1.00 |  |
+| `containers` | after an image | side table | 0.00 | 4.44 | 1.25 | 5.69 | 1.06 | 1.07 | -4.2% |
+| `containers` | after an image | template tape | 0.00 | 0.87 | 0.20 | 1.07 | 0.20 | 0.20 | 60.0% |
+| `regex` | cold | read again | 8.46 | 6.38 | 3.57 | 18.41 | 1.00 | 1.00 |  |
+| `regex` | cold | side table | 11.72 | 6.88 | 3.41 | 22.01 | 1.20 | 1.23 |  |
+| `regex` | cold | template tape | 8.68 | 1.01 | 0.52 | 10.20 | 0.55 | 0.61 |  |
+| `regex` | after an image | read again | 0.00 | 5.84 | 3.38 | 9.22 | 1.00 | 1.00 |  |
+| `regex` | after an image | side table | 0.00 | 6.24 | 3.32 | 9.57 | 1.04 | 1.05 |  |
+| `regex` | after an image | template tape | 0.00 | 1.17 | 0.50 | 1.67 | 0.18 | 0.18 |  |
+| `ranges` | cold | read again | 8.98 | 3.91 | 3.72 | 16.61 | 1.00 | 1.00 |  |
+| `ranges` | cold | side table | 12.84 | 4.23 | 3.10 | 20.18 | 1.22 | 1.27 |  |
+| `ranges` | cold | template tape | 9.19 | 0.66 | 0.39 | 10.24 | 0.62 | 0.68 |  |
+| `ranges` | after an image | read again | 0.00 | 1.98 | 0.67 | 2.64 | 1.00 | 1.00 |  |
+| `ranges` | after an image | side table | 0.00 | 2.11 | 0.70 | 2.81 | 1.06 | 1.08 |  |
+| `ranges` | after an image | template tape | 0.00 | 0.42 | 0.09 | 0.52 | 0.20 | 0.20 |  |
+| `llvm` | cold | read again | 9.20 | 20.62 | 4.64 | 34.46 | 1.00 | 1.00 |  |
+| `llvm` | cold | side table | 13.31 | 22.46 | 4.81 | 40.58 | 1.18 | 1.21 | -7.0% |
+| `llvm` | cold | template tape | 9.75 | 2.95 | 0.74 | 13.44 | 0.39 | 0.42 | 24.1% |
+| `llvm` | after an image | read again | 0.00 | 0.86 | 0.23 | 1.09 | 1.00 | 1.00 |  |
+| `llvm` | after an image | side table | 0.00 | 0.91 | 0.22 | 1.13 | 1.03 | 1.05 | -1.3% |
+| `llvm` | after an image | template tape | 0.00 | 0.15 | 0.04 | 0.18 | 0.17 | 0.17 | 30.3% |
+| `json` | cold | read again | 13.18 | 9.65 | 4.97 | 27.81 | 1.00 | 1.00 |  |
+| `json` | cold | side table | 18.02 | 10.55 | 4.80 | 33.37 | 1.20 | 1.23 |  |
+| `json` | cold | template tape | 13.47 | 1.45 | 0.68 | 15.59 | 0.56 | 0.63 |  |
+| `json` | after an image | read again | 0.00 | 1.65 | 1.52 | 3.18 | 1.00 | 1.00 |  |
+| `json` | after an image | side table | 0.00 | 1.73 | 1.41 | 3.13 | 0.99 | 1.00 |  |
+| `json` | after an image | template tape | 0.00 | 0.29 | 0.19 | 0.48 | 0.15 | 0.15 |  |
 
 ## What each method keeps and moves
 
-| Unit | Method | Entries kept | Side records | Members' types | KiB kept | Loads, M | Stores, M | Instantiated entries | KiB kept an instantiation |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `containers` | read again | 0 | 0 | 0 | 0 | 15.0 | 10.8 | 10,720 | 0.00 |
-| `containers` | side table | 58,665 | 30,377 | 0 | 1996 | 17.0 | 11.8 | 10,720 | 0.84 |
-| `containers` | template tape | 58,665 | 0 | 6,161 | 540 | 9.2 | 6.6 | 10,720 | 0.23 |
-| `regex` | read again | 0 | 0 | 0 | 0 | 18.2 | 13.1 | 24,839 | 0.00 |
-| `regex` | side table | 62,755 | 31,716 | 0 | 2098 | 20.1 | 14.1 | 24,839 | 0.40 |
-| `regex` | template tape | 62,755 | 0 | 5,996 | 575 | 9.8 | 6.9 | 24,839 | 0.11 |
-| `ranges` | read again | 0 | 0 | 0 | 0 | 16.3 | 11.7 | 29,713 | 0.00 |
-| `ranges` | side table | 63,929 | 33,191 | 0 | 2183 | 17.8 | 12.3 | 29,713 | 0.61 |
-| `ranges` | template tape | 63,929 | 0 | 6,829 | 589 | 9.8 | 7.0 | 29,713 | 0.16 |
-| `llvm` | read again | 0 | 0 | 0 | 0 | 33.2 | 24.1 | 31,727 | 0.00 |
-| `llvm` | side table | 65,208 | 55,365 | 0 | 2891 | 36.0 | 25.5 | 31,727 | 0.27 |
-| `llvm` | template tape | 65,208 | 0 | 15,108 | 632 | 12.4 | 8.7 | 31,727 | 0.06 |
-| `json` | read again | 0 | 0 | 0 | 0 | 27.6 | 20.0 | 41,088 | 0.00 |
-| `json` | side table | 104,663 | 55,087 | 0 | 3596 | 30.8 | 21.6 | 41,088 | 0.50 |
-| `json` | template tape | 104,663 | 0 | 8,831 | 954 | 15.4 | 11.0 | 41,088 | 0.13 |
+| Unit | Method | Entries kept | Side records | Members' types | KiB kept | Loads, M | Stores, M | Instantiated entries | Of them waiting | Their values filled in | KiB kept an instantiation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `containers` | read again | 0 | 0 | 0 | 0 | 15.3 | 10.8 | 10,720 |  |  | 0.00 |
+| `containers` | side table | 58,665 | 30,136 | 0 | 1988 | 17.4 | 11.9 | 10,720 |  |  | 0.83 |
+| `containers` | template tape | 58,665 | 0 | 6,161 | 540 | 9.7 | 6.7 | 10,720 | 6856 | 776 | 0.23 |
+| `regex` | read again | 0 | 0 | 0 | 0 | 18.6 | 13.2 | 24,839 |  |  | 0.00 |
+| `regex` | side table | 62,755 | 31,300 | 0 | 2085 | 20.7 | 14.2 | 24,839 |  |  | 0.40 |
+| `regex` | template tape | 62,755 | 0 | 5,996 | 575 | 10.5 | 7.2 | 24,839 | 16529 | 2328 | 0.11 |
+| `ranges` | read again | 0 | 0 | 0 | 0 | 16.8 | 11.7 | 29,713 |  |  | 0.00 |
+| `ranges` | side table | 63,929 | 32,940 | 0 | 2175 | 18.4 | 12.5 | 29,713 |  |  | 0.61 |
+| `ranges` | template tape | 63,929 | 0 | 6,829 | 589 | 10.5 | 7.2 | 29,713 | 15544 | 2382 | 0.16 |
+| `llvm` | read again | 0 | 0 | 0 | 0 | 33.6 | 24.1 | 31,727 |  |  | 0.00 |
+| `llvm` | side table | 65,198 | 54,891 | 0 | 2876 | 36.7 | 25.6 | 31,727 |  |  | 0.27 |
+| `llvm` | template tape | 65,198 | 0 | 15,108 | 632 | 13.2 | 9.0 | 31,727 | 20582 | 2745 | 0.06 |
+| `json` | read again | 0 | 0 | 0 | 0 | 28.3 | 20.1 | 41,088 |  |  | 0.00 |
+| `json` | side table | 104,663 | 54,442 | 0 | 3576 | 31.7 | 21.8 | 41,088 |  |  | 0.50 |
+| `json` | template tape | 104,663 | 0 | 8,831 | 954 | 16.4 | 11.3 | 41,088 | 25981 | 2250 | 0.13 |
 
 ## Binding a definition's names, declarations and definitions together
 
 | Unit | At the definition, M cycles | Later, with a limit | Later against at the definition | Worst and best placement |
 | --- | ---: | ---: | ---: | ---: |
-| `containers` | 22.29 | 21.58 | 0.968 | 0.978, 0.959 |
-| `regex` | 21.25 | 20.71 | 0.975 | 0.982, 0.968 |
-| `ranges` | 23.79 | 23.02 | 0.967 | 0.972, 0.961 |
-| `llvm` | 32.67 | 32.01 | 0.980 | 1.035, 0.968 |
-| `json` | 32.80 | 32.03 | 0.977 | 0.986, 0.972 |
+| `containers` | 23.67 | 22.54 | 0.952 | 0.981, 0.929 |
+| `regex` | 22.45 | 21.55 | 0.960 | 0.985, 0.940 |
+| `ranges` | 25.10 | 24.28 | 0.967 | 0.999, 0.954 |
+| `llvm` | 34.16 | 33.24 | 0.973 | 1.017, 0.930 |
+| `json` | 34.44 | 33.63 | 0.977 | 1.029, 0.945 |

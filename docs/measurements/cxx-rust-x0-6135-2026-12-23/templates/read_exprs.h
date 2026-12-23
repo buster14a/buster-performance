@@ -8,6 +8,8 @@ static Ex read_postfix(Ex e);
 static void read_statement(void);
 static void read_compound(void);
 
+static bool in_friend; // the body is a friend's, defined in a class
+
 static inline Ex settled(u32 begin, u32 type)
 {
     return (Ex){ .begin = begin, .type = type };
@@ -53,7 +55,7 @@ static bool set_waits(u32 d)
     {
         const u32 e = follow(d);
         const bool own = scopes[decls[e].scope].kind == S_CLASS && scopes[decls[e].scope].waits != 0;
-        result = own && ((decls[e].flags & F_WAITS) != 0 || (CLANG_RULES && ((decls[e].flags & F_STATIC) == 0 || decls[d].prev != 0)));
+        result = own && ((decls[e].flags & F_WAITS) != 0 || (CAREFUL && ((decls[e].flags & (F_STATIC | F_TEMPLATE)) != F_STATIC || decls[d].prev != 0)));
     }
     return result;
 }
@@ -62,8 +64,8 @@ static bool set_waits(u32 d)
 static bool of_settled_base(const Name* n)
 {
     const Decl* const x = &decls[n->decl];
-    return n->member && this_type != 0 && waits(this_type) && (x->kind == D_FIELD || (x->kind == D_FUNC && (x->flags & F_STATIC) == 0)) && scopes[x->scope].kind == S_CLASS &&
-           scopes[x->scope].waits == 0;
+    return (n->member || n->qualified) && this_type != 0 && waits(this_type) && (x->kind == D_FIELD || (x->kind == D_FUNC && (x->flags & F_STATIC) == 0)) && scopes[x->scope].kind == S_CLASS &&
+           (scopes[x->scope].waits == 0 || n->foreign);
 }
 
 static Ex name_value(const Name* n)
@@ -74,7 +76,7 @@ static Ex name_value(const Name* n)
     {
         e.kind = X_FUNCTIONS;
         e.value = e.waits;
-        emit(e.waits ? O_NAME | O_WAITS : O_NAME, 0, n->name | 0x80000000u); // a name, not a row
+        emit(MARK(e, O_NAME), 0, n->name | 0x80000000u); // a name, not a row
     }
     else
     {
@@ -86,15 +88,20 @@ static Ex name_value(const Name* n)
             e.kind = x->kind == D_FUNC ? X_FUNCTIONS : X_PLAIN;
         }
         {
-            e.value = (x->flags & F_VALUE) != 0;
+            // A constant that depends on the arguments, or a member of an instance: it is reached through `this`, or is
+            // the instance's own.
+            const Scope* const in = &scopes[x->scope];
+            e.value = (x->flags & F_VALUE) != 0 || (in->kind == S_CLASS && (in->waits || (n->member && this_type != 0 && waits(this_type) && (x->flags & F_STATIC) == 0 &&
+                                                                                         (x->kind == D_FIELD || x->kind == D_FUNC))));
         }
         if (n->foreign)
         {
+            e.waits = e.waits || (CAREFUL && of_settled_base(n));
         }
         else if (x->kind == D_FUNC)
         {
             e.kind = X_FUNCTIONS;
-            e.waits = e.waits || set_waits(d) || (CLANG_RULES && of_settled_base(n));
+            e.waits = e.waits || set_waits(d) || (CAREFUL && of_settled_base(n));
             if ((x->flags & F_AUTO) != 0 && scopes[x->scope].waits && scopes[x->scope].kind == S_CLASS)
             {
                 e.waits = true;
@@ -108,13 +115,13 @@ static Ex name_value(const Name* n)
         }
         else
         {
-            e.waits = e.waits || (x->flags & F_WAITS) != 0 || (CLANG_RULES && of_settled_base(n));
+            e.waits = e.waits || (x->flags & F_WAITS) != 0 || (CAREFUL && of_settled_base(n));
         }
         e.value = e.value || e.waits;
-        emit(e.waits ? O_NAME | O_WAITS : O_NAME, e.type, d);
+        emit(MARK(e, O_NAME), e.type, d);
     }
     names_read[e.waits] += 1;
-    note(e.begin, done, NOTE_NAME, e.waits, e.value, e.kind == X_FUNCTIONS ? 0 : d);
+    note(e.begin, done, d != 0 && decls[d].kind == D_TPARM_VALUE ? NOTE_PARAMETER : NOTE_NAME, e.waits, e.value, e.kind == X_FUNCTIONS ? 0 : d);
     return e;
 }
 
@@ -123,6 +130,7 @@ static Ex construct(u32 begin, u32 type, bool deduced)
 {
     Ex e = settled(begin, type);
     bool any = false;
+    bool value = false;
     e.waits = type != 0 && waits(type);
     if (k == K_LBRACE)
     {
@@ -131,16 +139,20 @@ static Ex construct(u32 begin, u32 type, bool deduced)
     }
     else
     {
+        const bool outer_value = value_seen;
+        value_seen = false;
         any = read_arguments();
         want(K_RPAREN);
+        value = value_seen;
+        value_seen = outer_value;
     }
-    e.value = any || e.waits;
+    e.value = any || value || e.waits;
     e.waits = e.waits || (deduced && any);
     if (!e.waits && !any && is_class_like(type))
     {
         chosen += 1;
     }
-    emit(e.waits ? O_MAKE | O_WAITS : O_MAKE, e.type, 0);
+    emit(MARK(e, O_MAKE), e.type, 0);
     note(begin, done, NOTE_MAKE, e.waits, e.value, 0);
     return e;
 }
@@ -533,7 +545,7 @@ static Ex read_named_cast(void)
     Ex e = settled(begin, type);
     e.waits = waits(type);
     e.value = e.waits || x.waits || x.value;
-    emit(e.waits ? O_CAST | O_WAITS : O_CAST, type, 0);
+    emit(MARK(e, O_CAST), type, 0);
     note(begin, done, NOTE_CAST, e.waits, e.value, 0);
     return e;
 }
@@ -555,6 +567,7 @@ static Ex read_sizeof(void)
     const u32 begin = p;
     const u8 word = k;
     bool wait = false;
+    u32 of = 0;
     next();
     if (k == K_ELLIPSIS)
     {
@@ -567,18 +580,19 @@ static Ex read_sizeof(void)
     else if (k == K_LPAREN && (word == K_ALIGNOF ? starts_type_at(p + 1u) : opens_cast()))
     {
         next();
-        const u32 t = read_type_id();
+        of = read_type_id();
         want(K_RPAREN);
-        wait = waits(t);
+        wait = waits(of);
     }
     else
     {
         const Ex e = read_unary();
-        wait = e.waits || (word == K_NOEXCEPT && e.value);
+        wait = e.waits || ((CAREFUL || word == K_NOEXCEPT) && e.value);
+        of = e.type;
     }
     Ex e = settled(begin, word == K_NOEXCEPT ? B_BOOL : B_ULONG);
     e.value = wait;
-    emit(O_SIZEOF, e.type, begin);
+    emit(MARK(e, O_SIZEOF), e.type, wait ? of : begin);
     note(begin, done, NOTE_OTHER, false, wait, 0);
     return e;
 }
@@ -589,6 +603,7 @@ static Ex read_trait(u32 type)
     const u32 begin = p;
     const u32 outside = angle;
     bool wait = false;
+    u32 of = 0;
     next();
     want(K_LPAREN);
     angle = 0;
@@ -597,6 +612,7 @@ static Ex read_trait(u32 type)
         if (starts_type())
         {
             const u32 t = read_type_id();
+            of = waits(t) ? t : of;
             wait = wait || waits(t);
         }
         else
@@ -622,7 +638,7 @@ static Ex read_trait(u32 type)
     angle = outside;
     Ex e = settled(begin, type);
     e.value = wait;
-    emit(O_SIZEOF, type, begin);
+    emit(MARK(e, O_SIZEOF), type, wait ? of : begin);
     note(begin, done, NOTE_OTHER, false, wait, 0);
     return e;
 }
@@ -631,6 +647,8 @@ static Ex read_new(u32 begin)
 {
     bool wait = false;
     u32 type = 0;
+    const bool outer_value = value_seen;
+    value_seen = false;
     next();
     const u32 outside = angle;
     angle = 0;
@@ -672,17 +690,19 @@ static Ex read_new(u32 begin)
     {
         const Ex e = read_braced();
         wait = wait || e.waits;
+        value_seen = value_seen || e.value;
     }
     angle = outside;
     Ex e = settled(begin, 0);
     e.waits = type != 0 && waits(type);
     e.type = pointer_to(type);
-    e.value = e.waits || wait;
+    e.value = e.waits || wait || value_seen;
+    value_seen = outer_value;
     if (!e.waits && !wait && is_class_like(type))
     {
         chosen += 1;
     }
-    emit(e.waits ? O_NEW | O_WAITS : O_NEW, e.type, 0);
+    emit(MARK(e, O_NEW), e.type, 0);
     note(begin, done, NOTE_MAKE, e.waits, e.value, 0);
     return e;
 }
@@ -739,19 +759,22 @@ static Ex read_primary(void)
         case K_TYPEID:
         {
             const bool type = starts_type_at(p + 2u) && peek(3) != K_LPAREN;
+            bool wait;
             next();
             if (type)
             {
                 next();
-                read_type_id();
+                wait = waits(read_type_id());
                 want(K_RPAREN);
             }
             else
             {
-                read_parenthesized_operand();
+                const Ex x = read_parenthesized_operand();
+                wait = x.waits || x.value;
             }
             e = settled(begin, 0);
-            note(begin, done, NOTE_OTHER, false, false, 0);
+            e.value = wait;
+            note(begin, done, NOTE_OTHER, false, wait, 0);
             break;
         }
         case K_TRAIT: e = read_trait(B_BOOL); break;
@@ -824,20 +847,13 @@ static Ex read_primary(void)
             if (type_word(k))
             {
                 // A built-in type's name makes a value: int(x), char{}.
-                u32 t = 0;
-                if (k == K_TRANSFORM || k == K_TYPEOF || k == K_AUTO)
-                {
-                    t = read_specs(0, NULL).type;
-                }
-                else
-                {
-                    t = read_specs(0, NULL).type;
-                }
+                const bool copies = k == K_AUTO; // auto(x): x's type
+                const u32 t = read_specs(0, NULL).type;
                 if (k != K_LPAREN && k != K_LBRACE)
                 {
                     refuse("a built-in type where a value belongs");
                 }
-                e = construct(begin, t, false);
+                e = construct(begin, t, copies);
             }
             else
             {
@@ -886,7 +902,7 @@ static Ex read_postfix(Ex e)
                 r.type = r.waits ? 0 : result_of(&e);
                 chosen += !r.waits && (named || is_class_like(e.type));
                 calls_read[r.waits] += 1;
-                emit(r.waits ? O_CALL | O_WAITS : O_CALL, r.type, 0);
+                emit(MARK(r, O_CALL), r.type, 0);
                 note(r.begin, done, NOTE_CALL, r.waits, r.value, 0);
                 e = r;
                 break;
@@ -919,7 +935,7 @@ static Ex read_postfix(Ex e)
                 {
                     chosen += !r.waits;
                 }
-                emit(r.waits ? O_INDEX | O_WAITS : O_INDEX, r.type, 0);
+                emit(MARK(r, O_INDEX), r.type, 0);
                 note(r.begin, done, NOTE_OPERATOR, r.waits, r.value, 0);
                 e = r;
                 break;
@@ -946,7 +962,8 @@ static Ex read_postfix(Ex e)
                 }
                 bool known = true;
                 const u32 scope = t != 0 ? scope_of(t, &known) : 0;
-                const bool current = scope != 0 && types[bare(t)].op == T_CLASS && encloses(types[bare(t)].a);
+                // In a friend that is defined in the class, clang doesn't know the class for the current one.
+                const bool current = scope != 0 && types[bare(t)].op == T_CLASS && encloses(types[bare(t)].a) && !(CAREFUL && in_friend);
                 const bool foreign = scope != 0 && waits(t) && !current; // a class that waits, seen from outside
 
                 bool plain = k == K_IDENT && peek(1) != K_SCOPE;
@@ -963,7 +980,8 @@ static Ex read_postfix(Ex e)
                     const u32 d = scope != 0 ? find_member(scope, name, &open) : 0;
                     next();
                     bool args_wait = false;
-                    if (k == K_LT && (told || (d != 0 && any_template(d)) || (d == 0 && scope != 0 && !waits(t) && starts_type_at(p + 1u))))
+                    // A member that nothing here declares, because this prototype doesn't instantiate its class: name<x>( is a call.
+                    if (k == K_LT && (told || (d != 0 && any_template(d)) || (d == 0 && scope != 0 && !waits(t) && (starts_type_at(p + 1u) || (peek(2) == K_GT && peek(3) == K_LPAREN)))))
                     {
                         read_template_args(&args_wait);
                     }
@@ -980,7 +998,8 @@ static Ex read_postfix(Ex e)
                         {
                             r.waits = current && (decls[d].flags & F_WAITS) != 0;
                         }
-                        r.waits = r.waits || args_wait || foreign || (CLANG_RULES && current && scopes[decls[d].scope].waits == 0 && e.waits);
+                        // An object that waits and isn't the class itself: its members are the instance's.
+                        r.waits = r.waits || args_wait || foreign || (e.waits && !current) || (CAREFUL && current && scopes[decls[d].scope].waits == 0 && e.waits);
                         r.type = r.waits ? r.type : settle(r.type);
                     }
                     else
@@ -1005,7 +1024,7 @@ static Ex read_postfix(Ex e)
                 }
                 r.value = r.waits || e.waits || e.value;
                 names_read[r.waits] += 1;
-                emit(r.waits ? O_MEMBER | O_WAITS : O_MEMBER, r.waits ? 0 : r.type, r.decl);
+                emit(MARK(r, O_MEMBER), r.waits ? 0 : r.type, r.decl);
                 note(r.begin, done, NOTE_MEMBER, r.waits, r.value, r.kind == X_FUNCTIONS ? 0 : r.decl);
                 e = r;
                 break;
@@ -1014,7 +1033,7 @@ static Ex read_postfix(Ex e)
                 next();
                 e.kind = X_PLAIN;
                 chosen += !e.waits && is_class_like(e.type);
-                emit(e.waits ? O_UNARY | O_WAITS : O_UNARY, e.type, K_INC);
+                emit(MARK(e, O_UNARY), e.type, K_INC);
                 note(e.begin, done, NOTE_OPERATOR, e.waits, e.value, 0);
                 break;
             default: more = false; break;
@@ -1079,7 +1098,7 @@ static Ex read_unary_fresh(void)
                 e.type = is_arithmetic(t) ? arithmetic(t, t) : x.type;
             }
             chosen += !e.waits && op != K_AMP && is_class_like(x.type);
-            emit(e.waits ? O_UNARY | O_WAITS : O_UNARY, e.waits ? 0 : e.type, op);
+            emit(MARK(e, O_UNARY), e.waits ? 0 : e.type, op);
             note(begin, done, NOTE_OPERATOR, e.waits, e.value, 0);
             break;
         }
@@ -1104,7 +1123,7 @@ static Ex read_unary_fresh(void)
                 e = settled(begin, type);
                 e.waits = waits(type);
                 e.value = e.waits || x.waits || x.value;
-                emit(e.waits ? O_CAST | O_WAITS : O_CAST, type, 0);
+                emit(MARK(e, O_CAST), type, 0);
                 note(begin, done, NOTE_CAST, e.waits, e.value, 0);
                 e = read_postfix(e);
             }
@@ -1126,7 +1145,7 @@ static Ex read_unary_fresh(void)
             const Ex x = read_unary();
             e = settled(begin, B_VOID);
             e.value = x.waits || x.value;
-            emit(O_DELETE, B_VOID, 0);
+            emit(MARK(e, O_DELETE), B_VOID, 0);
             note(begin, done, NOTE_OTHER, false, e.value, 0);
             break;
         }
@@ -1185,7 +1204,7 @@ static Ex read_operators(Ex left, u32 least)
                          : types[lt].op == T_POINTER ? is_arithmetic(right.type) ? left.type : B_LONG : 0;
                 chosen += !plain && (is_class_like(left.type) || is_class_like(right.type));
             }
-            emit(e.waits ? O_BINARY | O_WAITS : O_BINARY, e.type, op);
+            emit(MARK(e, O_BINARY), e.type, op);
             note(e.begin, done, NOTE_OPERATOR, e.waits, e.value, 0);
             keep_value(&e, UINT32_MAX);
             left = e;
@@ -1214,7 +1233,7 @@ static Ex read_conditional_after(Ex e)
         r.waits = e.waits || a.waits || b.waits;
         r.value = r.waits || e.value || a.value || b.value;
         r.type = r.waits ? 0 : r.type;
-        emit(r.waits ? O_CONDITIONAL | O_WAITS : O_CONDITIONAL, r.type, 0);
+        emit(MARK(r, O_CONDITIONAL), r.type, 0);
         note(r.begin, done, NOTE_OPERATOR, r.waits, r.value, 0);
         keep_value(&r, UINT32_MAX);
         e = r;
@@ -1248,7 +1267,7 @@ static Ex read_assignment_tail(Ex e)
             r.value = r.waits || e.value || right.value;
             r.type = r.waits ? 0 : e.type;
             chosen += !r.waits && is_class_like(e.type);
-            emit(r.waits ? O_ASSIGN | O_WAITS : O_ASSIGN, r.type, op);
+            emit(MARK(r, O_ASSIGN), r.type, op);
             note(r.begin, done, NOTE_OPERATOR, r.waits, r.value, 0);
             keep_value(&r, UINT32_MAX);
             e = r;
@@ -1263,14 +1282,17 @@ static Ex read_assignment(void)
     if (UNLIKELY(k == K_THROW))
     {
         const u32 begin = p;
+        bool value = false;
         next();
         if (k != K_SEMI && k != K_RPAREN && k != K_COLON && k != K_COMMA)
         {
-            read_assignment();
+            const Ex x = read_assignment();
+            value = x.waits || x.value;
         }
         e = settled(begin, B_VOID);
-        emit(O_THROW, B_VOID, 0);
-        note(begin, done, NOTE_OTHER, false, false, 0);
+        e.value = value;
+        emit(MARK(e, O_THROW), B_VOID, 0);
+        note(begin, done, NOTE_OTHER, false, value, 0);
     }
     else
     {
@@ -1306,7 +1328,7 @@ static Ex read_expression_tail(Ex e)
             Ex r = settled(e.begin, b.type);
             r.waits = e.waits || b.waits;
             r.value = r.waits || e.value || b.value;
-            emit(r.waits ? O_BINARY | O_WAITS : O_BINARY, r.type, K_COMMA);
+            emit(MARK(r, O_BINARY), r.type, K_COMMA);
             note(r.begin, done, NOTE_OPERATOR, r.waits, r.value, 0);
             e = r;
         }
@@ -1416,14 +1438,18 @@ static void read_block_declarators(const Specs* s, bool range)
             {
                 // auto takes its initializer's answer.
                 decls[id].flags |= e.waits ? F_WAITS : 0;
-                decls[id].type = types[bare(d.type)].op == T_AUTO ? e.waits && (e.type == 0 || !waits(e.type)) ? 0 : e.type : d.type;
+                decls[id].type = types[bare(d.type)].op == T_AUTO ? e.waits ? 0 : e.type : d.type;
             }
-            if ((s->flags & SP_CONST) != 0 && (e.waits || e.value))
+            if (kind == D_VAR && types[d.type].op == T_ARRAY && tk[types[d.type].b + 1u] == K_RBRACKET && (e.waits || e.value))
+            {
+                decls[id].flags |= F_WAITS; // its initializer gives its length
+            }
+            if (((s->flags & SP_CONST) != 0 || types[d.type].op == T_LREF || types[d.type].op == T_RREF) && (e.waits || e.value))
             {
                 decls[id].flags |= F_VALUE;
             }
             chosen += !e.waits && !wait && kind == D_VAR && is_class_like(d.type) && (s->flags & SP_AUTO) == 0;
-            emit(wait || e.waits ? O_DECLARE | O_WAITS : O_DECLARE, d.type, id);
+            emit(wait || e.waits || e.value ? O_DECLARE | O_WAITS : O_DECLARE, d.type, id);
             (void)init;
             more = k == K_COMMA;
             if (more)
@@ -1753,6 +1779,7 @@ static void read_handlers(void)
 
 static void read_body(const Body* b)
 {
+    const bool outer_friend = in_friend;
     const u32 mark = undo_count;
     const u32 outer = here;
     const u32 outer_this = this_type;
@@ -1761,6 +1788,7 @@ static void read_body(const Body* b)
     here = b->scope;
     class_name = 0;
     body_waits = b->waits != 0;
+    in_friend = (decls[b->decl].flags & F_HIDDEN) != 0;
     this_type = b->cls != 0 ? make_type(T_POINTER, 0, decls[b->cls].type, 0, waits(decls[b->cls].type)) : 0;
     for (u32 i = 0; i < b->tparms; i += 1)
     {
@@ -1815,4 +1843,5 @@ static void read_body(const Body* b)
     this_type = outer_this;
     class_name = outer_class;
     body_waits = outer_waits;
+    in_friend = outer_friend;
 }

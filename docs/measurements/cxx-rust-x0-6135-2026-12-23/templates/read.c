@@ -12,10 +12,10 @@
 #ifndef CHECK
 #define CHECK 0
 #endif
-// 1: a member function of the template's own class always waits, as clang has it. 0: only if its declared type does, as
-// the standard and the design have it ([temp.dep.expr]).
-#ifndef CLANG_RULES
-#define CLANG_RULES 0
+// 0: an expression waits by the standard's rule, which the design uses ([temp.dep.expr], [temp.dep.constexpr]). 1: also
+// where clang is more cautious, so that nothing that clang lets wait is taken for settled: the rule for the timings.
+#ifndef CAREFUL
+#define CAREFUL 1
 #endif
 #ifndef WRITE
 #define WRITE 1
@@ -60,7 +60,7 @@ enum
     O_NAME = 1, O_CONST, O_THIS, O_MEMBER, O_CALL, O_INDEX, O_UNARY, O_BINARY, O_ASSIGN, O_CONDITIONAL, O_CAST, O_MAKE, O_NEW, O_DELETE, O_THROW, O_SIZEOF, O_LAMBDA, O_FOLD,
     O_DECLARE, O_BRANCH, O_RETURN, O_WAITS = 0x80,
 };
-enum { NOTE_NAME, NOTE_LITERAL, NOTE_MEMBER, NOTE_CALL, NOTE_OPERATOR, NOTE_CAST, NOTE_MAKE, NOTE_LIST, NOTE_LAMBDA, NOTE_THIS, NOTE_OTHER };
+enum { NOTE_NAME, NOTE_LITERAL, NOTE_MEMBER, NOTE_CALL, NOTE_OPERATOR, NOTE_CAST, NOTE_MAKE, NOTE_LIST, NOTE_LAMBDA, NOTE_THIS, NOTE_OTHER, NOTE_PARAMETER };
 
 static u8* out_op;
 static u32* out_type;
@@ -85,6 +85,9 @@ static u32 chain_epoch = 1;
 static u32* chain_made;
 static bool rereading;   // a class template's members for new arguments: their names are the pattern's
 static const u8* bad_body;
+
+// On the typed tape an entry waits if its type or its value does.
+#define MARK(e, op) ((e).waits || (e).value ? (u8)((op) | O_WAITS) : (u8)(op))
 
 static inline void emit(u8 op, u32 type, u32 arg)
 {
