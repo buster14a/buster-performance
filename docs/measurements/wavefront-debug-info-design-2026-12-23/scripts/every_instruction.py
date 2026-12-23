@@ -28,8 +28,9 @@ def push(n):
 
 def code(fault):
     restore = lambda n: '' if fault == 'no restore at ret' else ''.join('\t.cfi_restore %s\n' % r for r in ['rbp'] + [r for r, _ in SAVED[:n]])
-    leave = lambda n: '\tleave\n\t.cfi_def_cfa rsp,8\n' + restore(n) + '.L%s_ret:\tret\n'
+    leave = lambda n: '\tleave\n' + ('' if fault == 'stale row after leave' else '\t.cfi_def_cfa rsp,8\n') + restore(n) + '.L%s_ret:\tret\n'
     rule = fault != 'no temporary rule'
+    stale = fault == 'stale row after the first restore of rbp'
     f = {}
     # int bsaved(int keep): cpuid while keep lives in rbx, which the prologue saved
     f['bsaved'] = PROLOGUE + push(1) + '''\tsub rsp,264
@@ -122,10 +123,9 @@ def code(fault):
 \tadd eax,dword ptr [rbp-64]
 \tjmp .Lre_ep
 .Lre_ep:\tmov rbp,qword ptr [rbp]
-\t.cfi_def_cfa rbp,16
-\t.cfi_remember_state
+''' + ('' if stale else '\t.cfi_def_cfa rbp,16\n') + '''\t.cfi_remember_state
 .Lre_sw:\tmov rbx,qword ptr [rbp-8]
-.Lre_r:''' + leave(1) % 're7' + ('' if fault == 'no rules for the stub' else '\t.cfi_restore_state\n') + '''.Lre_stub:\tlea r11,[rbp-32]
+.Lre_r:''' + leave(1) % 're7' + ('' if fault == 'no rules for the stub' else '\t.cfi_restore_state\n' + ('\t.cfi_def_cfa rbp,16\n' if stale else '')) + '''.Lre_stub:\tlea r11,[rbp-32]
 \tand r11,-64
 \tlea rsp,[r11-256]
 \tmov qword ptr [r11],rbp
@@ -425,11 +425,12 @@ if __name__ == '__main__':
         print('  ' + r)
     caught = 0
     faults = ('no split for the borrow', 'body range deleted', 'range one instruction late', 'register kept past the epilogue', 'new owner before its value',
-              'switch after the first store', 'original slot in the body', 'nothing in the stub', 'no temporary rule', 'no rules for the stub', 'no restore at ret')
+              'switch after the first store', 'original slot in the body', 'nothing in the stub', 'no temporary rule', 'no rules for the stub',
+              'stale row after the first restore of rbp', 'stale row after leave', 'no restore at ret')
     print('planted faults, each of which must be caught')
     for fault in faults:
         r = results(build(fault), ('ret',) if fault == 'no restore at ret' else ('gdb',))[0]
         ok = re.search(r', 0 wrong', r) is None and 'no result' not in r
         caught += ok
-        print('  %-32s %s  %s' % (fault, 'caught' if ok else 'MISSED', r[:230]))
+        print('  %-40s %s  %s' % (fault, 'caught' if ok else 'MISSED', r[:230]))
     print('caught %d of %d' % (caught, len(faults)))
