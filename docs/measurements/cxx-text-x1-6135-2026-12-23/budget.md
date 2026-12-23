@@ -1,7 +1,7 @@
 | Row | Basis | Containers, default | `--unchecked` | LLVM headers, default | `--unchecked` |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Text to tape | measured | 10.7 | 10.7 | 19.1 | 19.1 |
-| Files and start-up | measured | 4.2 | 4.2 | 5.9 | 5.9 |
+| Text to tape | measured | 10.8 | 10.8 | 19.2 | 19.2 |
+| Files and start-up | measured | 4.2 | 4.2 | 5.7 | 5.7 |
 | Index | measured | 0 | 1.9 | 0 | 2.6 |
 | Declarations | measured | 14.5 | 2.6 | 24.1 | 3.5 |
 | Template definitions | measured | 8.3 | 0.7 | 9.8 | 0.2 |
@@ -16,12 +16,12 @@
 | Constants evaluated | estimate | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission | estimate | 0.7 | 0.7 | 0.1 | 0.1 |
 | Object | estimate | 1.2 | 1.2 | 0.4 | 0.4 |
-| **Measured rows** | | **44.1** (43 to 61) | **22.8** (22 to 28) | **84.4** (79 to 119) | **33.0** (32 to 39) |
+| **Measured rows** | | **44.2** (43 to 61) | **22.9** (22 to 28) | **84.3** (79 to 119) | **32.9** (32 to 38) |
 | **Estimated rows** | | **11.3** (6 to 33) | **4.5** (2 to 13) | **19.8** (11 to 47) | **2.3** (1 to 8) |
-| **Total** | | **55.4** (49 to 94) | **27.3** (24 to 41) | **104.2** (90 to 166) | **35.2** (33 to 46) |
-| **Time** | | **10.1 ms** (8.9 to 17.1) | **5.0 ms** (4.4 to 7.5) | **19.1 ms** (16.5 to 30.5) | **6.5 ms** (6.1 to 8.5) |
+| **Total** | | **55.5** (49 to 94) | **27.4** (24 to 41) | **104.2** (90 to 166) | **35.2** (33 to 46) |
+| **Time** | | **10.2 ms** (8.9 to 17.2) | **5.0 ms** (4.5 to 7.5) | **19.1 ms** (16.5 to 30.5) | **6.4 ms** (6.1 to 8.4) |
 | The plan's total | | 46.2 = 8.5 ms | 24.1 = 4.4 ms | 87.4 = 16.0 ms | 32.2 = 5.9 ms |
-| Pauses, of the total | | 4.4% | 4.4% | 10.0% | 2.7% |
+| Pauses, of the total | | 4.4% | 4.3% | 10.0% | 2.7% |
 
 With a header image, only the unit's own work is left:
 

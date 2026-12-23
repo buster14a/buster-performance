@@ -9,7 +9,7 @@ of both. The design is `docs/cxx-rust-frontends.md` in buster, the guide `docs/c
 | --- | --- |
 | Tokens equal clang's | Yes, in all 17 units of X0: 10,602,765 tokens |
 | Declarations equal clang's | Yes, in the same units: 174,284 rows, none missing and none extra |
-| The text costs at most 38.5 user cycles a token (1.25 times X0's 30.8) | **33.8**, 33.7 to 34.0 over eight code placements |
+| The text costs at most 38.5 user cycles a token (1.25 times X0's 30.8) | **34.1**, 34.0 to 34.2 over eight code placements |
 | C's objects are identical, C's speed within 1% | `buster-wf-cc` is the same file as main's, and so are the objects of the other three C programs |
 | A tiny unit gets no 2 MiB page for the tables | It gets none: six pages for an empty file with the index and without it, all for the engine's own set-up |
 
@@ -20,21 +20,22 @@ one core, under the machine's lock, nine runs for each figure after one that isn
 
 | | Text, user cycles a token | Kernel, M cycles over 17 units | Page faults over 17 units |
 | --- | ---: | ---: | ---: |
-| X0's prototype | 34.4 | 111.0 | 16,374 |
-| X1 | 33.8 | 99.3 | 3,623 |
+| X0's prototype | 34.5 | 111.2 | 16,374 |
+| X1 | 34.1 | 99.2 | 3,622 |
 
-- **By unit** the text costs 25.3 cycles a token (`<ranges>`) to 45.1 (pugixml). Five units cost more than in the prototype:
-  pugixml (45.1 against 37.1), APInt, fmt, SimplifyCFG and Verifier. The other twelve cost less.
-- **30.8 and 34.4 are the same prototype.** The first is the text stages alone, by their own counters. The second is the
-  whole process, as X1's 33.8 is. The limit was set from the first, so it is the harder comparison.
+- **It is the text stage only.** `buster-wf-cxx` writes the tape and compiles nothing.
+- **By unit** the text costs 25.5 cycles a token (`<ranges>`) to 45.4 (pugixml). Six units cost more than in the prototype:
+  pugixml (45.4 against 37.1), APInt, fmt, SimplifyCFG, Verifier and, by 0.1, json. The other eleven cost less.
+- **30.8 and 34.5 are the same prototype.** The first is the text stages alone, by their own counters. The second is the
+  whole process, as X1's 34.1 is. The limit was set from the first, so it is the harder comparison.
 - **The index** costs 283 cycles for each declaration, with 783 instructions and 3.0 mispredicts: 1.9 M cycles on the
   containers unit and 2.6 M on llvm's. The design had guessed 0.6 and 0.7.
-- **Small units:** an empty file takes 0.17 ms, a `<cstdio>` program 0.45 and `<vector>` 1.15, each with the index.
-- **The budget.** [`budget.md`](budget.md) is X0's with X1's three measured rows: 10.1 ms for the containers unit and 19.1
+- **Small units:** an empty file takes 0.16 ms, a `<cstdio>` program 0.45 and `<vector>` 1.16, each with the index.
+- **The budget.** [`budget.md`](budget.md) is X0's with X1's three measured rows: 10.2 ms for the containers unit and 19.1
   for llvm's, where it said 10.6 and 19.7.
 
-An earlier run of `time.sh` counted `taskset`'s own start in each process, about 60 page faults. It was thrown away, and so was
-one of a version before the last fixes (34.0 cycles a token).
+The timed binaries (`sha256.txt`) are buster#6234 after its merge with buster#6214. Two earlier versions gave 34.0 and 33.8
+cycles a token. The very first run counted `taskset`'s own start in each process, about 60 page faults, and was thrown away.
 
 ## Compared with clang
 
@@ -45,8 +46,8 @@ clang is 23.1.8 (`8bd1f7f0e771`), as in X0. buster's `tools/wavefront/wf_cxx_che
 | --- | --- |
 | Keywords, predefined macros and feature queries in 12 dialects (`--facts`) | 288 words, 1,388 answers, all equal |
 | 217 spellings in every place that a macro can put them, 67 conditions (`--places`) | 1,936 units, none different |
-| Random units (`--generate`) | 6,000 from three seeds, all equal |
-| Fixtures (`--fixtures`) | 19, six of them refused by both compilers |
+| Random units (`--generate`), with macro calls over several lines | 16,000 from four seeds, all equal |
+| Fixtures (`--fixtures`), with clang 23.1.4 as well | 25, six of them refused by both compilers |
 | The same checks, and X0's 17 units, in an ASan and UBSan build | no report |
 | 22,000 damaged programs in that build (`declarations/damage.py`, seeds 6, 7 and 8) | no crash, no hang |
 
@@ -59,11 +60,12 @@ clang is 23.1.8 (`8bd1f7f0e771`), as in X0. buster's `tools/wavefront/wf_cxx_che
 
 The first set's differences were fixed as they showed, so it says little about code that X1 hasn't seen. The four units that
 aren't equal are libc++'s, which the driver refuses: its headers use `_Pragma("push_macro")`. The second set was chosen
-when the first had passed. **At the first try, 59 of its 65 units were right** ([`results-2-before.txt`](libraries/results-2-before.txt)).
+when the first had passed. **At the first try, 52 of its 65 units were right** ([`results-2-before.txt`](libraries/results-2-before.txt)).
 The others:
 
 | Unit | What was wrong |
 | --- | --- |
+| Cap'n Proto, CGAL, OpenCV, Protobuf, SOCI, VTK, Xerces, and five of those below | `__LINE__` in a macro call over several lines had the call's first line. For one that is written on a later line, gcc and clang agree on another number (buster#6237, C has it too) |
 | Qt | `<QtCore>` found the directory of that name before the file, and read it as an empty header (buster#6217, C has it too) |
 | PCL | its lists of point types filled a table, and the unit was refused |
 | libtorrent, Imath | names brought by a using-declaration were not followed to what they name, so functions were taken for variables |
@@ -72,15 +74,17 @@ The others:
 
 **What isn't counted as a difference:**
 
-- **`__LINE__` in a macro call over several lines.** clang gives the line of its last token, gcc and buster the first line.
-  `compare.py` counts them, also where a macro pastes the number into a name.
 - **`struct A { struct B *b; };`** also declares `B`, beside `A`. The index has no row for it, by design. Where a later
   declaration mentions `B` first, it gets the row that clang gave the member ("named in a class first").
 - **boost-wave** holds `__TIME__`, so it is equal only when both compilers run in the same second.
 - The plugin leaves out what clang makes up by itself: implicit instantiations, static assertions, empty declarations.
 
-**In C.** The comparisons showed twelve bugs that C's text stages have too: buster#6197, #6198 (five), #6207, #6208, #6212,
-#6213 (two) and #6217. `buster-wf-cxx` gets seven right. It shares #6198's five, and the older #5913 and #5916.
+**A correction.** Until the review of buster#6234 the checker took a number a little lower than clang's for a line number, and
+accepted it. That would have passed ordinary mismatches, and it hid the fault in the table's first row: this record first said
+59 of 65. No difference in tokens is accepted now, and all results here are from the strict checker.
+
+**In C.** The comparisons showed thirteen bugs that C's text stages have too: buster#6197, #6198 (five), #6207, #6208, #6212,
+#6213 (two), #6217 and #6237. `buster-wf-cxx` gets eight right. It shares #6198's five, and the older #5913 and #5916.
 
 ## Files
 

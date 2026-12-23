@@ -96,18 +96,12 @@ def one(name):
     hidden={l.split()[3] for l in theirs if l.split()[1]=='hidden'}; theirs=[l for l in theirs if l.split()[1]!='hidden']
     x,y=collections.Counter(theirs),collections.Counter(ours); m=list((x-y).elements()); e=list((y-x).elements())
     named=[l for l in e if re.match(r'\d+ class - ',l) and l.split()[3] in hidden]; e=[l for l in e if l not in named]
-    # names that a macro ended with __LINE__, in a call over several lines: clang gives its last line, gcc and buster its first
-    cut=lambda l: re.sub(r'\d+$','',l); lines=collections.Counter(map(cut,m))&collections.Counter(map(cut,e)); lines=collections.Counter({k:v for k,v in lines.items() if re.search(r'[A-Za-z_]$',k)})
-    for part in (m,e):
-        left=collections.Counter(lines)
-        for l in list(part):
-            if left[cut(l)]>0: left[cut(l)]-=1; part.remove(l)
     open(f'{O}/{name}.diff','w').write(''.join('< '+l+'\n' for l in m)+''.join('> '+l+'\n' for l in e)+a.stderr)
     t=subprocess.run([W+'/check','--unit',drv,'clang','-std='+st]+flags+[f],capture_output=True,text=True,errors='replace',timeout=300).stdout.strip().split('\n')
     open(f'{O}/{name}.tokens','w').write('\n'.join(t))
     count=lambda n,what: f', {n} {what}' if n else ''
     refused=re.search(r'refused (\d+)',a.stdout)
-    return name,f'{len(theirs)} declarations, missing {len(m)}, extra {len(e)}{count(int(refused.group(1)) if refused else 0,"refused")}{" (exit "+str(a.returncode)+")" if a.returncode else ""}{count(len(named),"named in a class first")}{count(sum(lines.values()),"with line numbers")}; {re.sub(r"^.*?: ","",t[-1])}; {open(f).read().count("#include")} headers'
+    return name,f'{len(theirs)} declarations, missing {len(m)}, extra {len(e)}{count(int(refused.group(1)) if refused else 0,"refused")}{" (exit "+str(a.returncode)+")" if a.returncode else ""}{count(len(named),"named in a class first")}; {re.sub(r"^.*?: ","",t[-1])}; {open(f).read().count("#include")} headers'
 
 if __name__=='__main__':
     drv=os.path.abspath(sys.argv[1]); U={'first':first,'second':second}[sys.argv[2]](); want=sys.argv[3:]
