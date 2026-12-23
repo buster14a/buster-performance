@@ -7,10 +7,10 @@ written. This record holds its inputs, tools and results.
 | --- | --- | --- |
 | The frozen sources and headers | [`corpus/`](corpus) | done |
 | What C++ units contain | [`census/`](census) | done |
-| X0.1 Text speed | [`text/`](text) | tokens checked, timings to come |
-| X0.2 Templates | `templates/` | to come |
-| X0.3 The request model | `requests/` | to come |
-| X0.4 ABI feasibility | `abi/` | to come |
+| X0.1 Text speed | [`text/`](text) | done: 30.8 user cycles a token, under the stop rule's 45 |
+| X0.2 Templates | [`templates/`](templates) | done: a template tape beats reading again on every unit |
+| X0.3 The request model | [`requests/`](requests) | done: sound; the cost of pauses goes to X0.5 |
+| X0.4 ABI feasibility | [`abi/`](abi) | done: feasible, without new micro-op codes |
 | X0.5 Budget and memory | `budget/` | to come |
 
 ## The corpus
