@@ -3,6 +3,8 @@
 2026-12-23, Ryzen 7 9700X. **B, the copy, ships.** It compiles in 9.4% fewer cycles than A over the six rows, its programs run no slower, and it needs less
 memory. The rules below were pushed before the first timing (commit `69e1b9dd10`), and are unchanged.
 
+**`both-methods.patch` is what was timed. `step-2.patch` is what buster#6090's second step ships, before its rebase.**
+
 ## Result
 
 **Compile time,** M cycles of user and kernel, mean of three placements. The last column is a second copy of B's executable, the control.
@@ -95,6 +97,40 @@ until buster#6086 is fixed.
 
 The rules are those of the plan that the owner approved on 2026-12-23, in buster#6090.
 
+## B since then
+
+The timing showed that B's own cost was too high for `always_inline` alone: 1.0% to 3.8% of the compile over no inliner, at a limit of 64 rows for a body. `step-2.patch` is what became of it, on
+the same base, as one method in one file. It costs no compile time (M cycles, user and kernel, mean of three placements, `tables-final.txt`):
+
+| | B now | Without an inliner | To B now | B now, second copy |
+| --- | ---: | ---: | ---: | ---: |
+| `raddbg_main.c` | 675.7 | 677.5 | 1.003 | 1.000 |
+| `lnk.c` | 250.0 | 249.9 | 1.000 | 1.000 |
+| `sqlite3.c` | 230.1 | 230.2 | 1.001 | 0.998 |
+| `radbin_main.c` | 168.4 | 168.4 | 1.000 | 1.000 |
+| Lua | 155.6 | 156.3 | 1.004 | 1.001 |
+| `raddbg_server_main.c` | 91.3 | 91.3 | 1.000 | 1.000 |
+| `metagen_main.c` | 71.6 | 71.7 | 1.002 | 1.000 |
+
+What changed:
+
+- **A body has at most 32 rows of its own, not 64.** The bodies between the two are operations on 32-byte vectors, which live in memory until buster#6125.
+- **Functions are looked at when a call of them is met,** not all at the start, and the tables have small pages.
+- **The value of a body's only `return`** is the call's value. Before, each structure went through one more object.
+
+Bytes of `.text` of RAD's programs:
+
+| | `metagen` | `radbin` | `radlink` | `raddbg` | `raddbg_server` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Without an inliner | 145,030 | 656,638 | 1,071,664 | 3,506,720 | 217,341 |
+| B now | 141,206 | 651,762 | 1,072,752 | 3,503,536 | 215,805 |
+| | -2.6% | -0.7% | +0.1% | -0.1% | -0.7% |
+| B now with 64 rows | 153,574 | 671,522 | 1,094,320 | 3,523,296 | 228,173 |
+| | +5.9% | +2.3% | +2.1% | +0.5% | +5.0% |
+
+**Random programs with every function inlined,** compared with clang: 547 of YARPGen's (seeds 41 to 740) and 344 of Csmith's (6001 to 6400, `wf_opt_diff csmith --inline`) are right at `-O1` to `-O3`, and none is wrong.
+7 more of Csmith's have a body over the limit of 131,072 rows.
+
 ## How it was run
 
 - **The code** is `both-methods.patch`: both methods behind `BUSTER_WF_INL_METHOD` and `BUSTER_WF_INL_SETTING`. It applies to buster#6103's head `1a9bbb76a` merged into
@@ -104,6 +140,8 @@ The rules are those of the plan that the owner approved on 2026-12-23, in buster
   (SQLite 3.53.2) and Lua 5.4.8 with each.
 - **Runs:** `scripts/queue2.sh` with `plan-ab2`: 13 holds of the host's lock, 13 to 49 seconds each. `scripts/hold.sh` runs the arms in turn, 25 rounds and a warm-up, every second round
   backwards, each arm from a fresh copy of its executable, on CPU 2 under `perf stat`.
+- **Placements:** both knobs of buster's guide had the same value, so the hot functions moved: B1's `wf_sink_walk_body` starts at bytes 0x740, 0xc80 and 0xf10 of its page in B. The first two have the
+  same place in a cache line.
 - **Arms:** `a1` and `b1` are A and B at setting 1, `a2` and `b2` at setting 2, `c1` and `c2` second copies of B's files, `n0` the same tree without an inliner, `m0` `main` at `9dd989d2e`.
 - `scripts/med2.py raw/*.txt` makes `tables.txt`. Each file in `raw/` has the SHA-256 of its executables, the kernel and the load, and a line for each run: arm, round, exit status, cycles
   (user, kernel), instructions (user, kernel), mispredicts.

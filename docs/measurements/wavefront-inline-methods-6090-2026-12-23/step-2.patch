@@ -1,0 +1,2515 @@
+diff --git a/docs/commands/wavefront.md b/docs/commands/wavefront.md
+index b629ebb90..018695726 100644
+--- a/docs/commands/wavefront.md
++++ b/docs/commands/wavefront.md
+@@ -568,11 +568,9 @@ without the expansion. `c_wavefront_always_inline.c` has all of it.
+ - **Measured:** see the [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-5830-always-inline-2026-12-22).
+ - **Above `-O0`** ([#6080](https://github.com/buster14a/buster/issues/6080)) the expansion serves the functions that take
+   `-O0`'s code there. The bodies come from the optimizer's store, where all of a unit's are by the time the first function is
+-  lowered, so one behind its caller is expanded too, as clang does. The optimizing path itself has no inliner yet
+-  ([#6090](https://github.com/buster14a/buster/issues/6090)) and calls these functions. Where that leaves a call with nothing
+-  to call, of a C17 inline definition whose body can be expanded, the calling function takes `-O0`'s code. The pass that
+-  checks each function first finds these calls (`wf_ai_note_needed`), those in code that never runs included. It expands
+-  nothing itself: each called body is checked once, on its own.
++  lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
++  [an inliner of their own](#inlined-calls-in-optimized-code-6090). The pass that checks each function first expands nothing: each
++  called body is checked once, on its own.
+ - **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `tests/wavefront/values`, below.
+ 
+ ## Header declarations are read by the phrase in front of their name (#5928)
+@@ -2049,7 +2047,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
+ stack has another alignment than the register's class), inline assembly but for the forms below, atomic updates that need a
+ compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+ and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
+-([above](#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)). The report names the assembly's template and
++and that [can't be inlined](#inlined-calls-in-optimized-code-6090). The report names the assembly's template and
+ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
+ `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
+ needs more again with eight times as much.
+@@ -2143,6 +2141,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
+   `always_inline_scope.c`: functions that nothing defines but inline
+   ([#6080](https://github.com/buster14a/buster/issues/6080)), at each level and, at `-O2`, with `--bisect-fn` ending after each
+   function in turn. The first program calls its functions before it defines them.
++- `tests/wavefront/opt_exec/inline.c` and `inline_sizes.c`: [the inliner's programs](#inlined-calls-in-optimized-code-6090).
+ - `tests/wavefront/opt_exec/abi.c`: 21 aggregates, vectors of 1 to 64 bytes, narrow integers, `__int128`, `long double`, `va_arg` and calls without a
+   prototype, between every two of clang `-O0`, clang `-O2`, `buster-wf-cc` and `buster-wf-opt`.
+ - `tests/wavefront/opt_exec/wide_abi.c`: 32- and 64-byte vectors, and aggregates that hold them, between every two of clang,
+@@ -2163,6 +2162,45 @@ division by zero, one that overflows, and a shift past the width stay as they ar
+   ([below](#instructions-outside-baseline-x86-64-5981)). `wf_opt_fallbacks` has the instructions outside it that a fixture's
+   source asks for, by mnemonic and count, and how many of them are in functions that `--opt-report` doesn't name.
+ 
++## Inlined calls in optimized code (#6090)
++
++From `-O1` on, a call of an `always_inline` function takes the function's body. `c_wavefront_opt_inline.c`, which B1's sink includes,
++has all of it. No other call is inlined yet. The next steps are in [#6090](https://github.com/buster14a/buster/issues/6090).
++
++- **What is inlined:** a body of one block with at most 32 rows of its own, and 256 with the bodies in it. A vector made of lanes
++  counts as four rows: with constant or equal lanes it comes to about that. Where nothing defines the function but inline (C17
++  6.7.4p7), a call has nothing to call, so any body of up to 131,072 rows is inlined, with loops, `switch`, `goto` and early returns.
++- **What stays a call:**
++  - a function that is `noinline`, weak or variadic, returns twice or calls one that does, or calls itself;
++  - a body with a `static` object, `__func__`, a stack that grows or the address of a label;
++  - a callee that B1 refuses or that `--bisect-fn` leaves out, and one with another `FENV_ACCESS` than its caller;
++  - a call whose arguments don't fit the parameters.
++
++  A caller that needs such a body takes `-O0`'s code, which [expands the call](#calls-of-always_inline-functions-are-expanded-where-they-stand-5830)
++  within its own limits.
++- **32 rows** is where vectors wider than 16 bytes begin: they live in memory still ([#6125](https://github.com/buster14a/buster/issues/6125)), and
++  `_mm256_xor_si256` has 39. With 64 rows loops over them run about twice as fast, but two of RAD's programs have 5% and 6% more code. An
++  operation on 16 bytes is one to four rows.
++- **Order** (`wf_inl_prepare`): a function is lowered before the first one that it goes into, its own callees first. A vector scan of the
++  tokens finds each `name (`, and the name's binding says whether it is `always_inline`. A callee's check, `-O0`'s lowering, comes
++  just before and once. Its finished rows stay for its callers and for its own code, which is written only if something refers to it.
++- **The copy** (`wf_inl_take`): names, labels, types and modes are resolved in the rows. What changes is where a value is, so four rows at a
++  time go over with their operands looked up in a table. A parameter's place is the argument. Calls, stack objects, branches, phis and
++  pooled constants have a bit in a mask and go through the builder's own functions, which keep its counts. So do rows that a
++  constant argument reaches, which fold again. A vector made of lanes is made anew, since B1 noted its lanes.
++- **Variables:** a block writes its homes together at its end, so all values are read before the first write. What waits on the expression
++  stack, and the arguments, are read before a body of several blocks begins.
++- **Structures:** the body copies an argument at its start, so `f(a, &a)` sees the old `a`. The value of a body's only `return`, at its end, is
++  the call's. Where there are several, each copies its value into an object of the caller's. A function whose end is reached without one has
++  no value, and no address to copy from.
++- **Why a copy:** lowering the callee's tokens again at each call was built too. It takes 2% to 6% more cycles for RAD's programs, and
++  12% to 20% more once small functions are inlined as well ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-inline-methods-6090-2026-12-23)).
++- **Programs, in `wf_gates`' `self` gate:** `opt_exec/inline.c` has what the caller's code must keep: arguments, structures, names, control flow, stack objects,
++  constants, calls, and the functions that stay calls. It runs at each level with `--opt-strict`, against clang's output. The object of
++  `opt_exec/inline_sizes.c` shows what a program's output can't: functions written with intrinsics have the same size as with the operators that they stand
++  for, and calls that must stay calls still have something to call.
++- **Random programs:** `wf_opt_diff csmith` and `yarpgen` with `--inline --allow-refusals` make each generated function one whose calls have to take its body.
++
+ ## Instructions outside baseline x86-64 (#5981)
+ 
+ `buster-wf-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
+diff --git a/src/buster/compiler/c_wavefront_always_inline.c b/src/buster/compiler/c_wavefront_always_inline.c
+index 7f441ea8d..49e630bbc 100644
+--- a/src/buster/compiler/c_wavefront_always_inline.c
++++ b/src/buster/compiler/c_wavefront_always_inline.c
+@@ -993,27 +993,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
+     return result;
+ }
+ 
+-#if BUSTER_WF_OPT
+-// A function that is only checked keeps its calls, since each called body gets a check of its own (wf_opt_codegen_check_left).
+-// But a call of an inline definition without an external one is noted if the body can be expanded: the optimizer would call
+-// it, and there is nothing to call (#6080).
+-BUSTER_WF_AI_TEXT
+-static void wf_ai_note_needed(WfEngine* eng, uint32_t id, WfBind bv)
+-{
+-    // The intrinsics are static: only another function's definition is worth reading.
+-    if (eng->opt->needs_expansion == 0u && (bv & (BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_EXTDEF_BIT)) == 0u)
+-    {
+-        WfAlwaysInline* const st = wf_ai_state_cold(eng);
+-        bool ok = false;
+-        const uint32_t fi = st != NULL ? wf_ai_fn(eng, st, id, &ok) : 0u;
+-        if (ok && (st->fns[fi].flags & WF_AI_REFUSE) == 0u && (wf_ai_captured_def(eng, st->fns[fi].def).inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u)
+-        {
+-            eng->opt->needs_expansion = id;
+-        }
+-    }
+-}
+-#endif
+-
+ // A direct call of an always_inline function, after wf_eval_direct_call_hot's set-up: its expansion, or the call it would
+ // have been.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -1028,11 +1007,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
+     const bool traced = false;
+ #endif
+ #if BUSTER_WF_OPT
++    // A function that is only checked keeps its calls: each called body has a check of its own.
+     const bool checked = wf_only_checking(eng);
+-    if (checked && !eng->failed)
+-    {
+-        wf_ai_note_needed(eng, id, bv);
+-    }
+ #else
+     const bool checked = false;
+ #endif
+diff --git a/src/buster/compiler/c_wavefront_opt.c b/src/buster/compiler/c_wavefront_opt.c
+index 594fdfd56..3e57726b3 100644
+--- a/src/buster/compiler/c_wavefront_opt.c
++++ b/src/buster/compiler/c_wavefront_opt.c
+@@ -1026,6 +1026,7 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
+         s->tok_kind_used = 0u;
+         s->tok_data_used = 0u;
+         s->fn_count = 0u;
++        s->always_inline = false;
+         s->param_used = 0u;
+         s->line_span_used = 0u;
+         s->bind_log_count = 0u;
+@@ -4390,6 +4391,8 @@ static bool wf_opt_capture_fn_cold(
+             }
+             const uint32_t aidx = wf_opt_record_attr(opt, &attr);
+             wf_opt_bind_log_update_meta(eng, name_id, opt_fn_ty != 0u ? opt_fn_ty : opt_ret, attr.flags, aidx);
++            // By this declaration or one before.
++            s->always_inline = s->always_inline || (wf_decl_always_inline_bit(eng) | (eng->binds[name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) != 0u;
+ 
+             // 2. Pack body tokens 64B-aligned with zero tail guard (#5304 layout).
+             const uint32_t toff = (s->tok_kind_used + 63u) & ~63u;
+@@ -4727,6 +4730,8 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
+     const bool strict = opt->cfg.opt_strict && ((fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u);
+     const char* incompat_reason = NULL;
+     const bool compat = wf_opt_check_fallback_compat(&opt->cfg, &incompat_reason);
++    // Finishing the function binds its name without it. Later callers are still to take its body.
++    const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
+     bool optimized = false;
+ #if BUSTER_WF_OPT_CODEGEN
+     const char* why = NULL;
+@@ -4785,6 +4790,10 @@ static void wf_opt_lower_captured_fallback_fn(WfEngine* eng, WfOptFnDesc* fn, ui
+         wf_opt_record_fallback_refs(eng, fn, r0, eng->reloc_count, dr0, eng->data_reloc_count, tr0,
+                                     eng->init_other.reloc_count);
+     }
++    if (always != 0u && !eng->failed)
++    {
++        wf_set_bind(eng, fn->name_id, eng->binds[fn->name_id] | always);
++    }
+ }
+ 
+ BUSTER_WF_COLD
+diff --git a/src/buster/compiler/c_wavefront_opt.h b/src/buster/compiler/c_wavefront_opt.h
+index d7310dcd8..a819474fd 100644
+--- a/src/buster/compiler/c_wavefront_opt.h
++++ b/src/buster/compiler/c_wavefront_opt.h
+@@ -431,6 +431,7 @@ struct WfOptUnitStore
+     bool tok_huge;
+     bool tok_owned;
+     bool tok_tail_dirty;
++    bool always_inline; // a function of the unit is: there is something to inline (c_wavefront_opt_inline.c)
+ 
+     WfOptFnDesc* fns;
+     uint32_t fn_count;
+@@ -528,7 +529,6 @@ struct WfOptCtx
+     bool unit_finished;
+     bool emitting_fallback;
+     bool checking; // -O0's lowering runs for its checks alone, and B1 knows builtins that it doesn't
+-    uint32_t needs_expansion; // a function that the one being checked calls and nothing defines but inline (#6080), or 0
+     char fallback_diag[160];
+     // The driver's, or NULL: called for each function that takes -O0's code. WHY is NULL when --bisect-fn left it out.
+     void (*fell_back)(const char* name, uint32_t length, const char* why);
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_c17.c b/src/buster/compiler/c_wavefront_opt_b1_c17.c
+index 1475bffcb..7e7352a0c 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_c17.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_c17.c
+@@ -1126,6 +1126,7 @@ static uint32_t wf_b1d_func_name_mod_sym(WfB1FnCtx* fc)
+                 {
+                     fc->mc->mod->syms[result].flags |= BUSTER_WF_IR_SYM_STATIC;
+                     fc->func_name_mod_sym = result;
++                    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
+                 }
+             }
+         }
+@@ -1339,6 +1340,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
+     const uint32_t al = req_align > own_align ? req_align : own_align;
+     char sname[64];
+     const int sn = snprintf(sname, sizeof(sname), "__wf_sloc_%u_%u", fc->fn_desc->fn_index, fc->mc->static_loc_seq++);
++    fc->mc->inl.fn_flags |= WF_INL_OWN_DATA;
+     const uint32_t slen = sn > 0 ? (uint32_t)sn : 10u;
+     (void)name_id;
+ 
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_common.c b/src/buster/compiler/c_wavefront_opt_b1_common.c
+index 6214ef2f6..8d268833d 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_common.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_common.c
+@@ -79,6 +79,102 @@ struct WfB1DirectFn
+ };
+ _Static_assert(sizeof(WfB1DirectFn) == 64u, "WfB1DirectFn must fit in one 64-byte cache line");
+ 
++enum WfInlState
++{
++    WF_INL_NEW = 0,
++    WF_INL_OPEN = 1,   // it or its callees are being lowered: a call of it is recursion
++    WF_INL_CALLED = 2, // its calls stay calls
++    WF_INL_TAKEN = 3,  // its body goes into its callers
++};
++
++enum WfInlFlag
++{
++    WF_INL_ONE_BLOCK = 1u,
++    WF_INL_GOTO = 2u,      // its blocks may form a loop with two entries
++    WF_INL_OWN_DATA = 4u,  // it has a static object or its name
++    WF_INL_LAST_RET = 8u,  // it returns once, at its end
++    WF_INL_MAY = 16u,      // always_inline, and nothing in its declarations keeps its calls
++    WF_INL_NEEDED = 32u,   // always_inline, and nothing defines it but inline (C17 6.7.4p7): its calls have nothing to call
++    WF_INL_SEEN = 64u,     // its declarations have been looked at for the two above
++};
++
++// A function of the unit as a callee (c_wavefront_opt_inline.c), by its index in the capture store.
++typedef struct WfInlFn WfInlFn;
++struct WfInlFn
++{
++    uint32_t func;    // its finished rows in the module, or UINT32_MAX
++    uint32_t special; // the mask of its rows that need more than a copy, in WfInline.special
++    uint32_t lists;   // its vectors made of lanes, in WfInline.lists
++    uint32_t list_count;
++    uint32_t rows;    // its size: its own rows and those of the bodies that it takes, by their sizes
++    uint8_t state;    // enum WfInlState
++    uint8_t flags;    // enum WfInlFlag
++};
++
++// What a vector made of lanes counts as in a function's size. With constants or one value for the lanes, as in _mm_set1_epi8,
++// it comes to about that.
++#define BUSTER_WF_INL_LIST_ROWS 4u
++
++// A vector that B1 made of lanes, which are rows, by the rows [first, end).
++typedef struct WfInlList WfInlList;
++struct WfInlList
++{
++    uint32_t wty;
++    uint32_t lanes; // in WfInline.lanes, all that the type has
++    uint32_t first;
++    uint32_t end;
++    uint32_t ptr;    // the row with its object's address, or BUSTER_WF_IR_VAL_NONE for one in a register
++    uint32_t result; // the row that it is, if it is in a register
++};
++
++// The rows, blocks and variables that a function's calls may bring.
++typedef struct WfInlRoom WfInlRoom;
++struct WfInlRoom
++{
++    uint32_t insts;
++    uint32_t blocks;
++    uint32_t vars;
++};
++
++typedef struct WfInline WfInline;
++struct WfInline
++{
++    WfOptIrArena arena;
++    WfInlFn* fns;  // NULL where no function of the unit is always_inline
++    uint32_t last; // the function that was lowered last
++    uint32_t twice[8]; // the symbols, among the first twice_seen, of functions that can return twice
++    uint32_t twice_count;
++    uint32_t twice_seen;
++    WfInlRoom room; // for the one being lowered
++    uint64_t* special;
++    uint32_t special_used;
++    uint32_t special_cap;
++    WfInlList* lists;
++    uint32_t list_count;
++    uint32_t list_cap;
++    uint32_t* lanes;
++    uint32_t lane_count;
++    uint32_t lane_cap;
++    // For the body being taken: where each row of the callee is in the caller, then each home as the current block has it;
++    // the variables that the homes are, behind them the values of one block's writes; the homes that the current block has
++    // read; the blocks; the rows left to handle.
++    uint32_t* map;
++    uint32_t* homes;
++    uint32_t* reads;
++    uint32_t read_count;
++    uint32_t* blocks;
++    uint64_t* todo;
++    // Of the function being lowered: its rows at the end of its walk, those that came from others, the sizes of these, the rows
++    // that its own vectors made of lanes have more than they count, and its flags.
++    uint32_t walked;
++    uint32_t copied;
++    uint32_t taken_rows;
++    uint32_t list_rows;
++    uint8_t fn_flags;
++};
++
++typedef void WfInlCheck(void* data, uint32_t fi);
++
+ typedef struct WfB1ModuleCtx WfB1ModuleCtx;
+ struct WfB1ModuleCtx
+ {
+@@ -139,6 +235,7 @@ struct WfB1ModuleCtx
+     bool log_refusals;
+     bool skip_finalize;
+     WfB1Stats stats;
++    WfInline inl;
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -811,6 +908,7 @@ static void wf_b1_mod_ctx_destroy(WfB1ModuleCtx* mc)
+         }
+         wf_opt_ssa_bind_mod(mc->ssa, NULL);
+     }
++    wf_opt_ir_arena_destroy(&mc->inl.arena);
+     wf_opt_ir_arena_destroy(&mc->map_arena);
+     memset(mc, 0, sizeof(*mc));
+ }
+@@ -4811,6 +4909,9 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
+     return described;
+ }
+ 
++static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret);
++static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty);
++
+ BUSTER_WF_OPT_B1_COLD_OZ
+ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
+ {
+@@ -4972,7 +5073,16 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
+                     }
+                 }
+             }
+-            if (BUSTER_LIKELY(wf_b1_ok(fc)))
++            const uint32_t body = wf_b1_ok(fc) && is_direct && fc->mc->inl.fns != NULL
++                                      ? wf_inl_body(fc, wf_b1_v_fn_ident(callee), dst_args, passed, nargs, wf_b1_ir_ty_from_wfty(fc->eng, ret_wty))
++                                      : UINT32_MAX;
++            if (body != UINT32_MAX)
++            {
++                uint32_t mine[64]; // the body's own calls go where the arguments are
++                memcpy(mine, dst_args, (size_t)nargs * sizeof(uint32_t));
++                res = wf_inl_take(fc, body, mine, nargs, ret_wty, ret_opt_ty);
++            }
++            else if (BUSTER_LIKELY(wf_b1_ok(fc)))
+             {
+                 ssa->call_arg_count = arg_off + nargs;
+                 const uint8_t ret_irty = wf_b1_ir_ty_from_wfty(fc->eng, ret_wty);
+@@ -5300,6 +5410,7 @@ static void wf_b1_emit_computed_goto(WfB1FnCtx* fc, WfB1Val target_val)
+     }
+ }
+ 
++
+ BUSTER_WF_OPT_B1_COLD_OZ
+ static void wf_b1_emit_return_val(WfB1FnCtx* fc, bool has_val, WfB1Val rv)
+ {
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_sink.c b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+index 8b61ce095..87768549a 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_sink.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+@@ -1007,6 +1007,8 @@ static WfB1Val wf_sink_eval_call_args_and_emit(WfB1SinkCtx* sink, WfB1Val callee
+     return wf_b1_ok(fc) ? wf_b1_emit_call(fc, callee, args, n) : wf_b1_v_none();
+ }
+ 
++static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id);
++
+ BUSTER_WF_OPT_B1_WARM
+ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
+ {
+@@ -1062,8 +1064,9 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
+                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
+                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
+                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
++                // The calls that take their callee's body go the slow way (wf_b1_emit_call).
+                 const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
+-                                    !(opt_sig != NULL && opt_sig->is_kr != 0u);
++                                    !(opt_sig != NULL && opt_sig->is_kr != 0u) && !wf_inl_may_take(mc, id);
+                 if (ret_ok && sig_ok)
+                 {
+                     const uint32_t idx = mc->fn_cache_count;
+@@ -4905,6 +4908,10 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
+     *out_variadic = pr.is_variadic;
+ }
+ 
++static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx);
++
++#include <buster/compiler/c_wavefront_opt_inline.c>
++
+ BUSTER_WF_OPT_B1_COLD_OZ
+ static void wf_b1_sink_record_refusal_cold(WfB1ModuleCtx* mc, const WfB1FnCtx* fc, const WfOptFnDesc* fn)
+ {
+@@ -4972,7 +4979,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+     mc->last_refused = WF_B1_OK;
+     WfB1FnCtx fc;
+     const uint32_t room = mc->roomy ? 8u : 1u;
+-    if (wf_b1_fn_ctx_begin(&fc, mc, fn, ps.est_blocks * room, ps.est_insts * room, (ps.est_vars + nparams) * room))
++    const WfInlRoom taken = mc->inl.room;
++    if (wf_b1_fn_ctx_begin(&fc, mc, fn, (ps.est_blocks + taken.blocks) * room, (ps.est_insts + taken.insts) * room, (ps.est_vars + nparams + taken.vars) * room))
+     {
+         WfOptSsaBuilder* const ssa = fc.ssa;
+         ssa->has_expr_bb_switch = false;
+@@ -5186,6 +5194,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
+             wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
+             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
++            mc->inl.walked = ssa->draft_count;
+             if (BUSTER_UNLIKELY(eng->vm_types && wf_b1_ok(&fc)))
+             {
+                 wf_b1_refuse(&fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified type");
+@@ -5263,10 +5272,18 @@ static bool wf_b1_sink_build_unit_ex(WfEngine* eng, WfOptModule* mod, WfOptSsaBu
+                     wf_b1_enqueue_fn_desc(&mc, fi);
+                 }
+             }
++            const bool inlines = !skip_finalize && wf_inl_begin(&mc) && mc.inl.fns != NULL;
+             while (mc.fn_work_head < mc.fn_work_tail)
+             {
+                 const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+-                (void)wf_b1_sink_lower_fn(&mc, fi);
++                if (inlines)
++                {
++                    wf_inl_prepare(&mc, fi, wf_inl_no_check, NULL);
++                }
++                else
++                {
++                    (void)wf_b1_sink_lower_fn(&mc, fi);
++                }
+             }
+             ok = true;
+         }
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_vec.c b/src/buster/compiler/c_wavefront_opt_b1_vec.c
+index e30ab5b42..01ee699bc 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_vec.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_vec.c
+@@ -885,19 +885,14 @@ static uint32_t wf_b1_vec_build(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t n, c
+     return r;
+ }
+ 
+-// The vector of type WTY whose lanes, COUNT of them, are at LANES; the rest are zero.
++// Makes the vector whose lanes are all at LANES, in the object at PTR when it doesn't fit a register. Returns its last piece.
+ BUSTER_WF_COLD
+-static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count)
++static uint32_t wf_b1_vec_fill(WfB1FnCtx* fc, const WfB1VecTy* t, const uint32_t* lanes, uint32_t ptr)
+ {
++    WfInline* const inl = &fc->mc->inl;
+     const uint32_t total = t->size / t->lane;
+-    const uint8_t ty = t->fp ? (uint8_t)(t->lane == 8u ? WF_IR_TY_F64 : WF_IR_TY_F32) : wf_b1_vec_lane_ir(t->lane);
+-    const uint32_t zero = count >= total ? BUSTER_WF_IR_VAL_NONE : t->fp ? wf_b1_emit_fconst(fc, ty, 0u) : wf_b1_emit_iconst(fc, ty, 0u);
+-    for (uint32_t k = count; k < total; k += 1u)
+-    {
+-        lanes[k] = zero;
+-    }
+-    const uint32_t ptr = wf_b1_vec_open(fc, t);
+     const uint32_t n = t->size < 16u ? t->size : 16u;
++    const uint32_t first = fc->ssa->draft_count;
+     uint32_t r = BUSTER_WF_IR_VAL_NONE;
+     for (uint32_t off = 0u; off < t->size && wf_b1_ok(fc); off += n)
+     {
+@@ -907,7 +902,44 @@ static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t*
+             wf_b1_vec_store(fc, ptr, off, n, r);
+         }
+     }
+-    return wf_b1_vec_close(ptr, r, t->wty);
++    // A variable that another block wrote has no row yet.
++    bool rows = inl->fns != NULL && fc->ssa->draft_count > first && inl->list_count < inl->list_cap && inl->lane_count + total <= inl->lane_cap && wf_b1_ok(fc);
++    for (uint32_t k = 0u; k < total && rows; k += 1u)
++    {
++        rows = lanes[k] < first;
++    }
++    if (rows)
++    {
++        // A caller that this function goes into may have constants for the lanes, or one value for several.
++        inl->lists[inl->list_count] = (WfInlList){
++            .wty = t->wty,
++            .lanes = inl->lane_count,
++            .first = first,
++            .end = fc->ssa->draft_count,
++            .ptr = ptr,
++            .result = r,
++        };
++        memcpy(inl->lanes + inl->lane_count, lanes, (size_t)total * sizeof(uint32_t));
++        inl->list_count += 1u;
++        inl->lane_count += total;
++        inl->list_rows += fc->ssa->draft_count - first - BUSTER_WF_INL_LIST_ROWS;
++    }
++    return r;
++}
++
++// The vector of type WTY whose lanes, COUNT of them, are at LANES; the rest are zero.
++BUSTER_WF_COLD
++static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count)
++{
++    const uint32_t total = t->size / t->lane;
++    const uint8_t ty = t->fp ? (uint8_t)(t->lane == 8u ? WF_IR_TY_F64 : WF_IR_TY_F32) : wf_b1_vec_lane_ir(t->lane);
++    const uint32_t zero = count >= total ? BUSTER_WF_IR_VAL_NONE : t->fp ? wf_b1_emit_fconst(fc, ty, 0u) : wf_b1_emit_iconst(fc, ty, 0u);
++    for (uint32_t k = count; k < total; k += 1u)
++    {
++        lanes[k] = zero;
++    }
++    const uint32_t ptr = wf_b1_vec_open(fc, t);
++    return wf_b1_vec_close(ptr, wf_b1_vec_fill(fc, t, lanes, ptr), t->wty);
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_edge.c b/src/buster/compiler/c_wavefront_opt_b2_edge.c
+index f0e382418..014708d04 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_edge.c
++++ b/src/buster/compiler/c_wavefront_opt_b2_edge.c
+@@ -448,7 +448,13 @@ static __attribute__((noinline, cold)) void wf_b2_resolve_parallel_edge(WfOptIrA
+     }
+ 
+     // Emit rematerializable constants / frame addrs AFTER all reg/slot reads have completed!
++    // The registers that the copies have filled are taken, whether or not the successor's entry says so: a block's home writes
++    // come before its end.
+     uint64_t rlive = succ_live_reg_mask;
++    for (uint32_t i = 0u; i < nc; i += 1u)
++    {
++        rlive |= copies[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << copies[i].dst_loc : 0u;
++    }
+     for (uint32_t i = 0u; i < nr && !buf->oom; i += 1u)
+     {
+         if (remats[i].dst_loc < BUSTER_WF_B2_PHYS_REG_COUNT)
+diff --git a/src/buster/compiler/c_wavefront_opt_codegen.c b/src/buster/compiler/c_wavefront_opt_codegen.c
+index 3ccea0a44..2943ecdb1 100644
+--- a/src/buster/compiler/c_wavefront_opt_codegen.c
++++ b/src/buster/compiler/c_wavefront_opt_codegen.c
+@@ -94,7 +94,7 @@ static bool wf_opt_codegen_begin(WfOptCodegen* cg, WfEngine* eng)
+               wf_opt_ssa_init_sub_top(&cg->ssa, &cg->mod, ssa_sz) && wf_b2_work_init(&cg->b2, (size_t)1u << 31) &&
+               wf_opt_ir_arena_init(&cg->arena, (size_t)BUSTER_WF_OPT_CG_OPS * 96u + (32u << 20)) &&
+               wf_opt_enc_work_init(&cg->enc, &cg->arena, BUSTER_WF_OPT_CG_OPS) &&
+-              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) &&
++              wf_b1_mod_ctx_init(&cg->mc, eng, &cg->mod, &cg->ssa) && wf_b1_import_unit_globals(&cg->mc) && wf_inl_begin(&cg->mc) &&
+               (!eng->opt->cfg.opt_verify || wf_opt_ir_arena_init(&cg->verify, (size_t)1u << 31));
+     if (ok)
+     {
+@@ -268,6 +268,7 @@ static void wf_opt_codegen_rewind(WfOptCodegen* cg, WfEngine* eng, const WfOptMa
+ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
+ {
+     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
++    const WfBind always = eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
+     if (fn->tok_count > BUSTER_WF_TILE_MAX - 64u)
+     {
+         wf_fail_cold(eng, "captured function exceeds tile capacity");
+@@ -281,6 +282,11 @@ static void wf_opt_codegen_check(WfOptCodegen* cg, WfEngine* eng, const WfOptFnD
+     if (!eng->failed)
+     {
+         wf_opt_codegen_rewind(cg, eng, &mark);
++        if (always != 0u)
++        {
++            // Finishing a function binds its name without it.
++            wf_set_bind(eng, fn->name_id, eng->binds[fn->name_id] | always);
++        }
+     }
+ }
+ 
+@@ -297,29 +303,35 @@ static bool wf_opt_codegen_check_left(WfOptCodegen* cg, WfEngine* eng, const WfO
+     return left;
+ }
+ 
+-// ---------------------------------------------------------------------------
+-// Symbols and data
+-// ---------------------------------------------------------------------------
++// What the check of a callee needs that goes into its callers (wf_inl_prepare).
++typedef struct WfOptCheck WfOptCheck;
++struct WfOptCheck
++{
++    WfOptCodegen* cg;
++    WfEngine* eng;
++    uint8_t* own_kind;
++    uint32_t* own_data;
++};
+ 
+-// Whether FN calls a function that can return twice, as clang's returns_twice list has them.
+-static bool wf_opt_codegen_returns_twice(const WfOptModule* mod, const WfOptFunc* fn)
++// Checks function FI before it is lowered for its callers. Its check comes once: not again for its own code, nor because a
++// caller's -O0 code refers to it.
++static void wf_opt_codegen_check_callee(void* data, uint32_t fi)
+ {
+-    static const char* const names[] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
+-    bool result = false;
+-    for (uint32_t i = 0u; i < fn->inst_count && !result; i += 1u)
++    const WfOptCheck* const c = (const WfOptCheck*)data;
++    const WfOptFnDesc* const fn = &c->eng->opt->store.fns[fi];
++    wf_opt_codegen_check(c->cg, c->eng, fn, c->own_kind, c->own_data);
++    c->eng->tile->kind = c->own_kind;
++    c->eng->tile->data = c->own_data;
++    if (fn->name_id < c->cg->referred_cap)
+     {
+-        if (fn->insts[i].op == WF_IR_OP_CALL && fn->aux[i].alias_id < mod->sym_count)
+-        {
+-            const WfOptSymbol* const s = &mod->syms[fn->aux[i].alias_id];
+-            for (uint32_t k = 0u; k < sizeof(names) / sizeof(names[0]); k += 1u)
+-            {
+-                result = result || (s->name_len == strlen(names[k]) && memcmp(mod->str_pool + s->name_off, names[k], s->name_len) == 0);
+-            }
+-        }
++        c->cg->referred[fn->name_id] = WF_OPT_REFERRED_CHECKED;
+     }
+-    return result;
+ }
+ 
++// ---------------------------------------------------------------------------
++// Symbols and data
++// ---------------------------------------------------------------------------
++
+ static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
+ {
+     const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
+@@ -658,22 +670,30 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+     {
+         wf_flush_and_patch_tile(eng);
+     }
+-    // B1 reserves room by the token, and few functions need more than that.
+-    bool built = wf_b1_sink_lower_fn(&cg->mc, fi);
+-    if (!built && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
++    // With the inliner it has been lowered (wf_inl_prepare). One that B1 refused before another function is lowered again for
++    // the reason.
++    const bool lowered = cg->mc.inl.fns != NULL && (cg->mc.inl.fns[fi].func != UINT32_MAX || cg->mc.inl.last == fi);
++    uint32_t built = lowered ? cg->mc.inl.fns[fi].func : UINT32_MAX;
++    if (!lowered)
+     {
+-        cg->mc.roomy = true;
+-        built = wf_b1_sink_lower_fn(&cg->mc, fi);
+-        cg->mc.roomy = false;
++        // B1 reserves room by the token, and few functions need more than that.
++        bool ok = wf_b1_sink_lower_fn(&cg->mc, fi);
++        if (!ok && cg->mc.last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
++        {
++            cg->mc.roomy = true;
++            ok = wf_b1_sink_lower_fn(&cg->mc, fi);
++            cg->mc.roomy = false;
++        }
++        built = ok && cg->mod.func_count == funcs + 1u ? funcs : UINT32_MAX;
+     }
+-    if (!built || cg->mod.func_count != funcs + 1u)
++    if (built == UINT32_MAX)
+     {
+         cg->why = cg->mc.last_refusal != NULL ? cg->mc.last_refusal : "B1 can't lower it";
+     }
+     const bool verify = eng->opt->cfg.opt_verify;
+     if (verify && cg->why == NULL && !eng->failed)
+     {
+-        wf_opt_codegen_verify_ir(cg, eng, fn, funcs);
++        wf_opt_codegen_verify_ir(cg, eng, fn, built);
+     }
+     WfOptB2FuncOut b2;
+     WfOptEmitOut emit;
+@@ -682,11 +702,11 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+     memset(&emit, 0, sizeof(emit));
+     if (cg->why == NULL && !eng->failed)
+     {
+-        const WfOptFunc* const ir = &cg->mod.funcs[funcs];
++        const WfOptFunc* const ir = &cg->mod.funcs[built];
+         const size_t mark = cg->mod.arena.used;
+-        cg->b2.unshared_slots = wf_opt_codegen_returns_twice(&cg->mod, ir);
++        cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+         if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
+-            !wf_b2_soa_run_func(&cg->b2, &soa, funcs, WF_B2_K_ALL, verify, &b2))
++            !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
+         {
+             cg->why = "B2 ran out of memory";
+         }
+@@ -697,7 +717,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+         else if (verify)
+         {
+             // Not before K-Emit: it refuses functions with vector values, whose spills B2's checker doesn't know.
+-            wf_opt_codegen_verify_b2(cg, eng, fn, funcs, &b2);
++            wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
+         }
+         cg->mod.arena.used = mark;
+     }
+@@ -769,20 +789,21 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
+     }
+     if (ok)
+     {
+-        eng->opt->needs_expansion = 0u;
+-        wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
++        const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
++        const bool inlines = cg->mc.inl.fns != NULL;
++        if (!inlines || cg->mc.inl.fns[fi].state == WF_INL_NEW)
++        {
++            wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
++        }
++        // B1 writes parameters into the tile, which may still be a body in the store.
+         eng->tile->kind = own_kind;
+         eng->tile->data = own_data;
+-        const uint32_t needed = eng->failed ? 0u : eng->opt->needs_expansion;
+-        if (needed != 0u)
++        if (inlines && !eng->failed)
+         {
+-            // B1 has no inliner yet (#6090). -O0's lowering expands the call.
+-            snprintf(cg->msg, sizeof(cg->msg), "it calls '%.*s', which has only an inline definition",
+-                     (int)(eng->ident_str_len[needed] < 64u ? eng->ident_str_len[needed] : 64u), (const char*)wf_ident_ptr(eng, needed));
+-            cg->why = cg->msg;
+-            cg->refused += 1u;
++            WfOptCheck check = { cg, eng, own_kind, own_data };
++            wf_inl_prepare(&cg->mc, fi, wf_opt_codegen_check_callee, &check);
+         }
+-        ok = !eng->failed && needed == 0u && wf_opt_codegen_fn(cg, eng, (uint32_t)(fn - eng->opt->store.fns));
++        ok = !eng->failed && wf_opt_codegen_fn(cg, eng, fi);
+         *why = eng->failed ? NULL : cg->why;
+     }
+     return ok;
+diff --git a/src/buster/compiler/c_wavefront_opt_inline.c b/src/buster/compiler/c_wavefront_opt_inline.c
+new file mode 100644
+index 000000000..0bfa4149e
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_opt_inline.c
+@@ -0,0 +1,807 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Wavefront optimizing path: calls that take their callee's body (#6090, #5520 Opt-4).
++//
++// Order: a function is lowered before the first function that it goes into, its own callees first (wf_inl_prepare). Its finished
++// rows stay in the module, for its callers and, if the object needs it, for its own code. wf_inl_judge decides once, from the
++// rows, whether they may stand inside another function; wf_inl_body decides for each call whether the arguments fit.
++//
++// The copy (wf_inl_take): names, labels, types and modes are resolved in the rows. What changes is where a value is: a table has
++// the place in the caller of each row of the callee, and rows go over four at a time with their operands looked up in it. A
++// parameter's place is the argument. The rows that need more than that have a bit in the callee's mask (wf_inl_note_rows): they go
++// through the builder's own functions, which keep its counts and lists. So do rows that a constant argument reaches, which B1 may
++// fold, and a vector made of lanes is made again, since a constant or a repeated lane has cheaper instructions.
++//
++// Included by c_wavefront_opt_b1_sink.c.
++#pragma once
++
++// The most rows of a body, without its parameters.
++#define BUSTER_WF_INL_OWN_ROWS 32u      // without the bodies that it takes
++#define BUSTER_WF_INL_ALL_ROWS 256u     // with them
++#define BUSTER_WF_INL_NEEDED_ROWS 131072u // where nothing defines the function but inline, so that no call can stay one
++#define BUSTER_WF_INL_DEPTH 64u
++#define BUSTER_WF_INL_BLOCKS 8192u
++#define BUSTER_WF_INL_FOLDS 256u // the constants whose users are looked for in one body: each one is a scan of its rows
++
++// Makes room for the unit's functions, if one of them is always_inline. False without memory. Of the tables only the start is used:
++// they get small pages.
++BUSTER_WF_COLD
++static bool wf_inl_begin(WfB1ModuleCtx* mc)
++{
++    const WfOptCtx* const opt = mc->eng->opt;
++    WfInline* const inl = &mc->inl;
++    memset(inl, 0, sizeof(*inl));
++    bool ok = true;
++    if (opt != NULL && opt->store.always_inline)
++    {
++        const uint32_t count = opt->store.fn_count;
++        inl->special_cap = 1u << 17;
++        inl->list_cap = 1u << 16;
++        inl->lane_cap = 1u << 20;
++        const size_t map = BUSTER_WF_INL_NEEDED_ROWS * 2u + 64u;
++        const size_t bytes = (size_t)count * sizeof(WfInlFn) + (size_t)inl->special_cap * sizeof(uint64_t) + (size_t)inl->list_cap * sizeof(WfInlList) +
++                             (size_t)inl->lane_cap * sizeof(uint32_t) + map * sizeof(uint32_t) * 3u + BUSTER_WF_INL_BLOCKS * sizeof(uint32_t) +
++                             BUSTER_WF_INL_NEEDED_ROWS / 8u + 4096u;
++        ok = wf_opt_ir_arena_init_ex(&inl->arena, bytes, false);
++        WfInlFn* const fns = ok ? (WfInlFn*)wf_opt_ir_arena_zalloc(&inl->arena, (size_t)count * sizeof(WfInlFn), 64u) : NULL;
++        inl->special = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->special_cap * sizeof(uint64_t), 64u) : NULL;
++        inl->lists = ok ? (WfInlList*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->list_cap * sizeof(WfInlList), 64u) : NULL;
++        inl->lanes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, (size_t)inl->lane_cap * sizeof(uint32_t), 64u) : NULL;
++        inl->map = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, map * sizeof(uint32_t), 64u) : NULL;
++        inl->homes = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, map * sizeof(uint32_t), 64u) : NULL;
++        inl->reads = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, map * sizeof(uint32_t), 64u) : NULL;
++        inl->blocks = ok ? (uint32_t*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_BLOCKS * sizeof(uint32_t), 64u) : NULL;
++        inl->todo = ok ? (uint64_t*)wf_opt_ir_arena_alloc(&inl->arena, BUSTER_WF_INL_NEEDED_ROWS / 8u + 64u, 64u) : NULL;
++        ok = fns != NULL && inl->special != NULL && inl->lists != NULL && inl->lanes != NULL && inl->map != NULL && inl->homes != NULL &&
++             inl->reads != NULL && inl->blocks != NULL && inl->todo != NULL;
++        inl->fns = ok ? fns : NULL;
++        inl->last = UINT32_MAX;
++    }
++    return ok;
++}
++
++// Finds out what the declarations of function FI say about its calls.
++BUSTER_WF_COLD
++static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
++{
++    const WfOptCtx* const opt = mc->eng->opt;
++    const WfOptFnDesc* const fn = &opt->store.fns[fi];
++    WfInlFn* const f = &mc->inl.fns[fi];
++    const WfBind b = mc->eng->binds[fn->name_id];
++    const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
++    const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
++    const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
++    const bool may = always && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
++                     (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
++    f->func = UINT32_MAX;
++    f->flags = (uint8_t)(WF_INL_SEEN | (may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u));
++}
++
++// The function that a call of ID calls, if it is always_inline and defined in the unit. Else UINT32_MAX.
++static inline uint32_t wf_inl_callee(WfB1ModuleCtx* mc, uint32_t id)
++{
++    const bool always = id < mc->ident_cap && (mc->eng->binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
++    const uint32_t fi = always ? mc->ident_to_fn_desc[id] - 1u : UINT32_MAX;
++    if (fi != UINT32_MAX && (mc->inl.fns[fi].flags & WF_INL_SEEN) == 0u)
++    {
++        wf_inl_look(mc, fi);
++    }
++    return fi;
++}
++
++// The next one behind token *AT of function FI that it calls, or UINT32_MAX.
++static uint32_t wf_inl_next_callee(WfB1ModuleCtx* mc, uint32_t fi, uint32_t* at)
++{
++    const WfOptUnitStore* const s = &mc->eng->opt->store;
++    const WfOptFnDesc* const fn = &s->fns[fi];
++    const uint8_t* const kinds = s->tok_kind + fn->tok_off;
++    const uint32_t* const datas = s->tok_data + fn->data_off;
++    const __m512i names = _mm512_set1_epi8((char)WF_TOK_IDENT);
++    const __m512i parens = _mm512_set1_epi8((char)WF_TOK_LPAREN);
++    uint32_t result = UINT32_MAX;
++    uint32_t i = *at;
++    while (i < fn->tok_count && result == UINT32_MAX)
++    {
++        // A `(` in the last of the 64 is the next step's first token.
++        const uint32_t left = fn->tok_count - i;
++        const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
++        uint64_t calls = _mm512_cmpeq_epi8_mask(k, names) & (_mm512_cmpeq_epi8_mask(k, parens) >> 1);
++        calls = left < 64u ? _bzhi_u64(calls, left) : calls;
++        const uint32_t from = i;
++        i += 63u;
++        while (calls != 0u && result == UINT32_MAX)
++        {
++            const uint32_t t = from + (uint32_t)_tzcnt_u64(calls);
++            result = wf_inl_callee(mc, datas[t]);
++            i = result != UINT32_MAX ? t + 1u : i;
++            calls = _blsr_u64(calls);
++        }
++    }
++    *at = i;
++    return result;
++}
++
++// Whether G calls a function that can return twice, as clang's returns_twice list has them. Each symbol of the module is looked
++// at once, and G's rows only where the unit has such a function.
++static bool wf_inl_returns_twice(WfB1ModuleCtx* mc, const WfOptFunc* g)
++{
++    static const char names[7][12] = { "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "savectx", "vfork", "getcontext" };
++    const WfOptModule* const mod = mc->mod;
++    WfInline* const inl = &mc->inl;
++    for (uint32_t i = inl->twice_seen; i < mod->sym_count; i += 1u)
++    {
++        const WfOptSymbol* const s = &mod->syms[i];
++        const bool may = s->name_len >= 5u && s->name_len <= 11u;
++        for (uint32_t k = 0u; k < 7u && may; k += 1u)
++        {
++            if (s->name_len == strlen(names[k]) && memcmp(mod->str_pool + s->name_off, names[k], s->name_len) == 0 && inl->twice_count < 8u)
++            {
++                inl->twice[inl->twice_count] = i;
++                inl->twice_count += 1u;
++            }
++        }
++    }
++    inl->twice_seen = mod->sym_count;
++    bool result = false;
++    for (uint32_t i = 0u; i < g->inst_count && inl->twice_count != 0u && !result; i += 1u)
++    {
++        for (uint32_t k = 0u; k < inl->twice_count; k += 1u)
++        {
++            result = result || (g->insts[i].op == WF_IR_OP_CALL && g->aux[i].alias_id == inl->twice[k]);
++        }
++    }
++    return result;
++}
++
++// Notes which rows of G need more than a copy.
++BUSTER_WF_COLD
++static void wf_inl_note_rows(WfB1ModuleCtx* mc, WfInlFn* f, const WfOptFunc* g)
++{
++    WfInline* const inl = &mc->inl;
++    const uint32_t words = (g->inst_count + 63u) / 64u;
++    f->special = inl->special_used;
++    if (inl->special_used + words > inl->special_cap)
++    {
++        f->state = WF_INL_CALLED;
++    }
++    else
++    {
++        uint64_t* const bits = inl->special + f->special;
++        memset(bits, 0, words * sizeof(uint64_t));
++        inl->special_used += words;
++        for (uint32_t i = 0u; i < g->inst_count; i += 1u)
++        {
++            const WfOptInst* const in = &g->insts[i];
++            const bool pooled = in->op == WF_IR_OP_FCONST && in->ty != WF_IR_TY_F32 && in->ty != WF_IR_TY_F64;
++            const bool more = in->op == WF_IR_OP_ALLOCA || in->op == WF_IR_OP_PHI2 || in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND ||
++                              in->op == WF_IR_OP_CALL_HELPER || (in->flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) != 0u || pooled;
++            bits[i / 64u] |= more ? UINT64_C(1) << (i % 64u) : 0u;
++        }
++        for (uint32_t l = 0u; l < f->list_count; l += 1u)
++        {
++            const uint32_t first = inl->lists[f->lists + l].first;
++            bits[first / 64u] |= UINT64_C(1) << (first % 64u);
++        }
++    }
++}
++
++// Marks the rows of G behind row I that have it as an operand.
++static void wf_inl_mark_users(const WfOptFunc* g, uint32_t i, uint64_t* todo)
++{
++    const __m512i v = _mm512_set1_epi32((int)i);
++    for (uint32_t r = i & ~UINT32_C(3); r < g->inst_count; r += 4u)
++    {
++        const uint32_t lanes = _mm512_mask_cmpeq_epi32_mask(0xEEEEu, _mm512_loadu_si512((const void*)(g->insts + r)), v);
++        const uint64_t rows = _pext_u32((lanes >> 1) | (lanes >> 2) | (lanes >> 3), 0x1111u);
++        todo[r / 64u] |= rows << (r % 64u);
++    }
++}
++
++// The first row from I on that has its bit in TODO, or LAST.
++static inline uint32_t wf_inl_next_row(const uint64_t* todo, uint32_t i, uint32_t last)
++{
++    uint32_t w = i / 64u;
++    uint64_t bits = todo[w] & (UINT64_MAX << (i % 64u));
++    while (bits == 0u && (w + 1u) * 64u < last)
++    {
++        w += 1u;
++        bits = todo[w];
++    }
++    const uint32_t at = bits != 0u ? w * 64u + (uint32_t)_tzcnt_u64(bits) : last;
++    return at < last ? at : last;
++}
++
++// What operand OP of G is in the caller. A home of G is a variable there, and the current block reads it here first.
++static uint32_t wf_inl_value(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t op)
++{
++    WfInline* const inl = &fc->mc->inl;
++    uint32_t id = op;
++    if (op != BUSTER_WF_IR_VAL_NONE)
++    {
++        if (op >= g->inst_count && inl->map[op] == BUSTER_WF_IR_VAL_NONE)
++        {
++            inl->map[op] = wf_opt_ssa_read_var(fc->ssa, inl->homes[op - g->inst_count], 0u, 0u);
++            inl->reads[inl->read_count] = op;
++            inl->read_count += 1u;
++        }
++        id = inl->map[op];
++    }
++    return id;
++}
++
++// Copies the rows [FROM, TO) of G behind the caller's last row.
++static void wf_inl_copy_plain(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t from, uint32_t to)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    uint32_t* const map = fc->mc->inl.map;
++    const __m512i none = _mm512_set1_epi32(-1);
++    const uint32_t count = to - from;
++    if (g->home_count != 0u)
++    {
++        // The reads come before the rows that use them.
++        const __m512i first_home = _mm512_set1_epi32((int)g->inst_count);
++        for (uint32_t i = 0u; i < count; i += 4u)
++        {
++            const uint32_t rows = _bzhi_u32(0xFFFFu, (count - i) * 4u < 16u ? (count - i) * 4u : 16u);
++            const __m512i in = _mm512_loadu_si512((const void*)(g->insts + from + i));
++            uint32_t reads = _mm512_mask_cmpge_epu32_mask((__mmask16)(rows & 0xEEEEu), in, first_home) & _mm512_cmpneq_epi32_mask(in, none);
++            while (reads != 0u)
++            {
++                const uint32_t lane = _tzcnt_u32(reads);
++                (void)wf_inl_value(fc, g, ((const uint32_t*)(const void*)(g->insts + from + i))[lane]);
++                reads = _blsr_u32(reads);
++            }
++        }
++    }
++    const uint32_t at = ssa->draft_count;
++    if (at + count + 4u > ssa->draft_cap)
++    {
++        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body");
++    }
++    else
++    {
++        __m512i places = _mm512_add_epi32(_mm512_set1_epi32((int)at), _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
++        for (uint32_t i = 0u; i < count; i += 16u)
++        {
++            const uint32_t left = count - i;
++            _mm512_mask_storeu_epi32((void*)(map + from + i), (__mmask16)_bzhi_u32(0xFFFFu, left < 16u ? left : 16u), places);
++            places = _mm512_add_epi32(places, _mm512_set1_epi32(16));
++        }
++        for (uint32_t i = 0u; i < count; i += 4u)
++        {
++            // Lanes 1 to 3 of a row are its operands. The rows behind the last may be of another function.
++            const uint32_t rows = _bzhi_u32(0xEEEEu, (count - i) * 4u < 16u ? (count - i) * 4u : 16u);
++            const __m512i in = _mm512_loadu_si512((const void*)(g->insts + from + i));
++            const __mmask16 operands = _mm512_mask_cmpneq_epi32_mask((__mmask16)rows, in, none);
++            _mm512_storeu_si512((void*)(ssa->draft_inst + at + i), _mm512_mask_i32gather_epi32(in, operands, in, (const void*)map, 4));
++            _mm512_storeu_si512((void*)(ssa->draft_aux + at + i), _mm512_loadu_si512((const void*)(g->aux + from + i)));
++        }
++        ssa->draft_count = at + count;
++        for (uint32_t i = 0u; i < count && BUSTER_UNLIKELY(!ssa->cur_bb_contig); i += 1u)
++        {
++            wf_opt_ssa_emit_link_cold(ssa, ssa->cur_bb, at + i);
++        }
++    }
++}
++
++// Copies COUNT entries of G's constant pool from FROM on. Returns where they are.
++static uint32_t wf_inl_copy_pool(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t from, uint32_t count)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    const uint32_t at = ssa->const_pool_count;
++    if (at + count > ssa->const_pool_cap || at + count > (UINT32_C(1) << (32u - BUSTER_WF_IR_CALL_ABI_SHIFT)) - 2u)
++    {
++        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many constants in inlined bodies");
++    }
++    else
++    {
++        memcpy(ssa->const_pool + at, g->const_pool + from, (size_t)count * sizeof(WfOptConst128));
++        ssa->const_pool_count = at + count;
++    }
++    return at;
++}
++
++// Copies the call in row I of G, with its arguments and the descriptors of the aggregates that it passes and returns.
++BUSTER_WF_COLD
++static uint32_t wf_inl_copy_call(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t i)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    const WfOptInst in = g->insts[i];
++    WfOptInstAux ax = g->aux[i];
++    const uint32_t from = wf_ir_aux_lo(ax.imm_u64);
++    const uint32_t count = wf_ir_aux_hi(ax.imm_u64);
++    const uint32_t callee = wf_inl_value(fc, g, in.op0);
++    const uint32_t at = ssa->call_arg_count;
++    uint32_t id = BUSTER_WF_IR_VAL_NONE;
++    if (at + count > ssa->call_arg_cap)
++    {
++        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many arguments in inlined bodies");
++    }
++    else
++    {
++        uint32_t aggregates = in.ty == WF_IR_TY_AGG ? 1u : 0u;
++        for (uint32_t a = 0u; a < count; a += 1u)
++        {
++            const uint32_t v = wf_inl_value(fc, g, g->call_args[from + a]);
++            ssa->call_args[at + a] = v;
++            aggregates += wf_opt_ssa_val_ty(ssa, v) == WF_IR_TY_AGG ? 1u : 0u;
++        }
++        ssa->call_arg_count = at + count;
++        const uint32_t described = in.op != WF_IR_OP_CALL_HELPER ? ax.meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
++        if (described != 0u)
++        {
++            const uint32_t pool = wf_inl_copy_pool(fc, g, described - 1u, aggregates);
++            ax.meta = _bzhi_u32(ax.meta, BUSTER_WF_IR_CALL_ABI_SHIFT) | ((pool + 1u) << BUSTER_WF_IR_CALL_ABI_SHIFT);
++        }
++        id = wf_b1_emit_checked(fc, in.op, in.ty, in.flags, callee, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(at, count), ax.alias_id, ax.meta);
++    }
++    return id;
++}
++
++// Copies row I of G through the function that emits such rows, in block K.
++BUSTER_WF_COLD
++static uint32_t wf_inl_copy_row(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t i, uint32_t k)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    const uint32_t* const blocks = fc->mc->inl.blocks;
++    const WfOptInst in = g->insts[i];
++    const WfOptInstAux ax = g->aux[i];
++    uint32_t id = BUSTER_WF_IR_VAL_NONE;
++    if (in.op == WF_IR_OP_CALL || in.op == WF_IR_OP_CALL_IND || in.op == WF_IR_OP_CALL_HELPER)
++    {
++        id = wf_inl_copy_call(fc, g, i);
++    }
++    else if (in.op == WF_IR_OP_ALLOCA)
++    {
++        id = wf_opt_ssa_emit_stack(ssa, wf_ir_aux_lo(ax.imm_u64), (uint16_t)wf_ir_aux_hi(ax.imm_u64));
++    }
++    else if (in.op == WF_IR_OP_PHI2)
++    {
++        const uint32_t* const preds = g->preds + g->blocks[k].pred_off;
++        id = wf_opt_ssa_emit_direct_phi2(ssa, in.ty, blocks[preds[0]], wf_inl_value(fc, g, in.op0), blocks[preds[1]], wf_inl_value(fc, g, in.op1));
++    }
++    else if (in.op == WF_IR_OP_FCONST)
++    {
++        const uint32_t from = wf_ir_aux_lo(ax.imm_u64);
++        id = in.ty == WF_IR_TY_V128 ? wf_b1_vec_const(fc, g->const_pool[from].lo, g->const_pool[from].hi)
++                                    : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, in.op0, in.op1, in.op2,
++                                                         wf_ir_aux_pack(wf_inl_copy_pool(fc, g, from, 1u), wf_ir_aux_hi(ax.imm_u64)), ax.alias_id, ax.meta);
++    }
++    else
++    {
++        const uint32_t a = wf_inl_value(fc, g, in.op0);
++        const uint32_t b = wf_inl_value(fc, g, in.op1);
++        const uint32_t c = wf_inl_value(fc, g, in.op2);
++        const bool binary = in.op >= WF_IR_OP_ADD && in.op <= WF_IR_OP_ASHR;
++        const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
++        id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, a, b)
++             : in.op == WF_IR_OP_ICMP ? wf_b1_emit_icmp(fc, (uint8_t)ax.imm_u64, a, b)
++                                      : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, a, b, c, ax.imm_u64, ax.alias_id, ax.meta);
++    }
++    if (id == BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc))
++    {
++        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body");
++    }
++    return id;
++}
++
++// Copies the last row of block K of G. A `return` writes the value to variable RET, or the object at it, and goes to EXIT.
++BUSTER_WF_COLD
++static void wf_inl_copy_branch(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t k, uint32_t ret, uint32_t exit)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    WfInline* const inl = &fc->mc->inl;
++    const uint32_t* const blocks = inl->blocks;
++    const WfOptBlock* const b = &g->blocks[k];
++    const WfOptInst in = g->insts[b->inst_off + b->inst_count - 1u];
++    const uint64_t imm = g->aux[b->inst_off + b->inst_count - 1u].imm_u64;
++    uint32_t v = in.op == WF_IR_OP_RET || in.op == WF_IR_OP_COND_BR || in.op == WF_IR_OP_BR_TABLE ? wf_inl_value(fc, g, in.op0) : BUSTER_WF_IR_VAL_NONE;
++    // A block writes its homes together, behind its last read: one may take another's old value.
++    const WfOptHomeWrite* const writes = g->home_writes + b->hw_off;
++    uint32_t* const values = inl->homes + BUSTER_WF_INL_NEEDED_ROWS;
++    for (uint32_t w = 0u; w < b->hw_count; w += 1u)
++    {
++        values[w] = wf_inl_value(fc, g, writes[w].val);
++    }
++    for (uint32_t w = 0u; w < b->hw_count && wf_b1_ok(fc); w += 1u)
++    {
++        if (!wf_opt_ssa_write_var(ssa, inl->homes[writes[w].home], values[w], 0u, 0u))
++        {
++            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's variables");
++        }
++    }
++    if (in.op == WF_IR_OP_RET)
++    {
++        if (in.op0 != BUSTER_WF_IR_VAL_NONE && g->ret_ty == WF_IR_TY_AGG)
++        {
++            // Where the body's end is reached without a `return`, there's nothing to copy, not even an address.
++            if (g->ret_agg_size != 0u && g->insts[in.op0].op != WF_IR_OP_UNDEF)
++            {
++                (void)wf_b1_emit_checked(fc, WF_IR_OP_AGG_STORE, WF_IR_TY_VOID, 0u, ret, v, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(g->ret_agg_size, 0u), 0u,
++                                         wf_ir_meta_pack(1u, 0u));
++            }
++        }
++        else if (in.op0 != BUSTER_WF_IR_VAL_NONE && !wf_opt_ssa_write_var(ssa, ret, v, 0u, 0u))
++        {
++            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's result");
++        }
++        wf_b1_emit_br(fc, exit);
++    }
++    else if (in.op == WF_IR_OP_BR)
++    {
++        wf_b1_emit_br(fc, blocks[wf_ir_aux_lo(imm)]);
++    }
++    else if (in.op == WF_IR_OP_COND_BR)
++    {
++        wf_b1_emit_cond_br(fc, v, blocks[in.op1], blocks[in.op2]);
++    }
++    else if (in.op == WF_IR_OP_BR_TABLE)
++    {
++        const uint32_t from = wf_ir_aux_lo(imm);
++        const uint32_t count = wf_ir_aux_hi(imm);
++        const uint32_t at = ssa->switch_case_count;
++        if (at + count > ssa->switch_case_cap)
++        {
++            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case table cap");
++        }
++        else
++        {
++            for (uint32_t c = 0u; c < count; c += 1u)
++            {
++                ssa->switch_cases[at + c] = (WfOptSwitchCase){
++                    .value = g->switch_cases[from + c].value,
++                    .target_bb = blocks[g->switch_cases[from + c].target_bb],
++                    .edge_ord = 0u,
++                };
++            }
++            ssa->switch_case_count = at + count;
++            wf_opt_ssa_ensure_late_stack(ssa);
++            v = wf_opt_ssa_freeze_clobbered_read(ssa, v);
++            (void)wf_b1_emit_checked(fc, WF_IR_OP_BR_TABLE, WF_IR_TY_VOID, 0u, v, blocks[in.op1], 0u, wf_ir_aux_pack(at, count), 0u, 0u);
++            fc->cur_terminated = true;
++        }
++    }
++    else
++    {
++        (void)wf_b1_emit_checked(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, 0u, 0u, 0u);
++        fc->cur_terminated = true;
++    }
++}
++
++// Makes the caller's variables and blocks for a body G of several blocks, whose first one goes on in the caller's. EXITS is
++// 1 for one more, which its returns go to, or 0.
++BUSTER_WF_COLD
++static void wf_inl_copy_begin_blocks(WfB1FnCtx* fc, const WfOptFunc* g, uint32_t exits)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    WfInline* const inl = &fc->mc->inl;
++    WfB1SinkCtx* const sink = (WfB1SinkCtx*)fc->opt->b1_sink;
++    // What waits for the call's end, and the arguments, are read in this block and used in others.
++    const uint32_t depth = sink->expr_depth;
++    wf_sink_freeze_all_live(sink, ssa, depth != 0u ? sink->vstk_sb[depth - 1u] : 0u, depth != 0u ? sink->vstk_vsp[depth - 1u] : 0u);
++    for (uint32_t i = 0u; i < g->param_count; i += 1u)
++    {
++        inl->map[i] = wf_opt_ssa_freeze_read(ssa, inl->map[i]);
++    }
++    bool ok = true;
++    for (uint32_t h = 0u; h < g->home_count && ok; h += 1u)
++    {
++        inl->homes[h] = wf_opt_ssa_decl_local(ssa, g->home_tys[h], false, false, 0u, 0u);
++        ok = inl->homes[h] != UINT32_MAX;
++    }
++    inl->blocks[0] = ssa->cur_bb;
++    for (uint32_t k = 1u; k < g->block_count + exits && ok; k += 1u)
++    {
++        inl->blocks[k] = wf_opt_ssa_new_block(ssa);
++        ok = inl->blocks[k] != BUSTER_WF_IR_BB_NONE;
++    }
++    if (!ok)
++    {
++        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's blocks");
++    }
++}
++
++// The value of a call of function FI with ARGS: the function's rows, copied into the caller's current block and new ones.
++static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty)
++{
++    WfOptSsaBuilder* const ssa = fc->ssa;
++    WfInline* const inl = &fc->mc->inl;
++    const WfInlFn* const f = &inl->fns[fi];
++    const WfOptFunc* const g = &fc->mc->mod->funcs[f->func];
++    const uint32_t n = g->inst_count;
++    const uint32_t before = ssa->draft_count;
++    const uint32_t list_rows = inl->list_rows;
++    const bool one = (f->flags & WF_INL_ONE_BLOCK) != 0u;
++    const bool falls_out = (f->flags & WF_INL_LAST_RET) != 0u;
++    const bool aggregate = g->ret_ty == WF_IR_TY_AGG;
++    uint32_t* const map = inl->map;
++    uint64_t* const todo = inl->todo;
++    memcpy(map, args, (size_t)nargs * sizeof(uint32_t));
++    if (!one)
++    {
++        wf_inl_copy_begin_blocks(fc, g, falls_out ? 0u : 1u);
++        ssa->has_goto = ssa->has_goto || (f->flags & WF_INL_GOTO) != 0u;
++    }
++    // The value of the only return, at the body's end, is the call's: an aggregate too, whose value no store changes. Others go
++    // into a variable, or an object that only the copies here reach.
++    const uint32_t returned = g->insts[n - 1u].op0;
++    const bool copied = aggregate && (!falls_out || returned == BUSTER_WF_IR_VAL_NONE || g->insts[returned].op == WF_IR_OP_UNDEF);
++    const uint32_t size = g->ret_agg_size != 0u ? g->ret_agg_size : 1u; // an empty one has a byte, as elsewhere in B1
++    uint32_t ret = BUSTER_WF_IR_VAL_NONE;
++    if (copied)
++    {
++        ret = wf_opt_ssa_emit_stack(ssa, size, 16u);
++    }
++    else if (!aggregate && !falls_out && g->ret_ty != WF_IR_TY_VOID)
++    {
++        ret = wf_opt_ssa_decl_local(ssa, g->ret_ty, false, false, 0u, 0u);
++        if (ret == UINT32_MAX)
++        {
++            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for an inlined body's result");
++        }
++    }
++    memcpy(todo, inl->special + f->special, (size_t)((n + 63u) / 64u) * sizeof(uint64_t));
++    uint32_t folds = 0u;
++    for (uint32_t a = 0u; a < nargs; a += 1u)
++    {
++        if (wf_b1_is_iconst(ssa, map[a]))
++        {
++            wf_inl_mark_users(g, a, todo);
++            folds += 1u;
++        }
++    }
++    memset(map + n, 0xFF, (size_t)g->home_count * sizeof(uint32_t));
++    inl->read_count = 0u;
++    const WfInlList* list = inl->lists + f->lists;
++    const WfInlList* const lists_end = list + f->list_count;
++    uint32_t id = BUSTER_WF_IR_VAL_NONE;
++    for (uint32_t k = 0u; k < g->block_count && wf_b1_ok(fc); k += 1u)
++    {
++        const WfOptBlock* const b = &g->blocks[k];
++        const uint32_t last = b->inst_off + b->inst_count - 1u;
++        uint32_t i = k == 0u ? nargs : b->inst_off;
++        if (k != 0u)
++        {
++            wf_opt_ssa_set_block(ssa, inl->blocks[k]);
++            fc->cur_terminated = false;
++        }
++        // Each block reads the variables anew.
++        for (uint32_t r = 0u; r < inl->read_count; r += 1u)
++        {
++            map[inl->reads[r]] = BUSTER_WF_IR_VAL_NONE;
++        }
++        inl->read_count = 0u;
++        while (i < last && wf_b1_ok(fc))
++        {
++            const uint32_t t = wf_inl_next_row(todo, i, last);
++            if (t != i)
++            {
++                wf_inl_copy_plain(fc, g, i, t);
++            }
++            i = t;
++            if (i < last && list != lists_end && list->first == i)
++            {
++                const WfB1VecTy vector = wf_b1_vec_ty(fc, list->wty);
++                uint32_t lanes[128];
++                for (uint32_t l = 0u; l < vector.size / vector.lane; l += 1u)
++                {
++                    lanes[l] = wf_inl_value(fc, g, inl->lanes[list->lanes + l]);
++                }
++                map[list->result] = wf_b1_vec_fill(fc, &vector, lanes, wf_inl_value(fc, g, list->ptr));
++                i = list->end;
++                list += 1u;
++            }
++            else if (i < last)
++            {
++                map[i] = wf_inl_copy_row(fc, g, i, k);
++                if (folds < BUSTER_WF_INL_FOLDS && wf_b1_is_iconst(ssa, map[i]))
++                {
++                    wf_inl_mark_users(g, i, todo);
++                    folds += 1u;
++                }
++                i += 1u;
++            }
++        }
++        if (k + 1u == g->block_count && falls_out && wf_b1_ok(fc))
++        {
++            id = wf_inl_value(fc, g, g->insts[last].op0);
++        }
++        else if (wf_b1_ok(fc))
++        {
++            wf_inl_copy_branch(fc, g, k, ret, inl->blocks[g->block_count]);
++        }
++    }
++    if (wf_b1_ok(fc))
++    {
++        if (!falls_out)
++        {
++            wf_opt_ssa_set_block(ssa, inl->blocks[g->block_count]);
++            fc->cur_terminated = false;
++            id = ret != BUSTER_WF_IR_VAL_NONE && !aggregate ? wf_opt_ssa_read_var(ssa, ret, 0u, 0u) : id;
++        }
++        if (copied)
++        {
++            id = wf_b1_emit_checked(fc, WF_IR_OP_AGG_LOAD, WF_IR_TY_AGG, 0u, ret, BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(size, 0u), 0u, wf_ir_meta_pack(1u, 0u));
++        }
++        inl->copied += ssa->draft_count - before;
++        inl->taken_rows += f->rows;
++        inl->list_rows = list_rows;
++    }
++    return g->ret_ty == WF_IR_TY_VOID ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_opt_ty);
++}
++
++// Whether the rows of G, which F's lowering just made, may stand inside another function.
++BUSTER_WF_COLD
++static bool wf_inl_judge(WfB1ModuleCtx* mc, WfInlFn* f, const WfOptFunc* g)
++{
++    const bool needed = (f->flags & WF_INL_NEEDED) != 0u;
++    const bool one = g->block_count == 1u;
++    const uint32_t n = g->inst_count;
++    // The bodies that it takes count with their own sizes: what they come to here depends on their arguments.
++    const uint32_t own = mc->inl.walked - g->param_count - mc->inl.copied - mc->inl.list_rows;
++    f->rows = own + mc->inl.taken_rows;
++    bool ok = (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS - 1u && n + g->home_count < BUSTER_WF_INL_NEEDED_ROWS &&
++              (needed || (one && own <= BUSTER_WF_INL_OWN_ROWS && f->rows <= BUSTER_WF_INL_ALL_ROWS));
++    uint32_t returns = 0u;
++    for (uint32_t i = 0u; i < n && ok; i += 1u)
++    {
++        const WfOptInst* const in = &g->insts[i];
++        const bool param = in->op == WF_IR_OP_PARAM;
++        returns += in->op == WF_IR_OP_RET ? 1u : 0u;
++        ok = in->op != WF_IR_OP_BLOCKADDR && in->op != WF_IR_OP_INDIRECT_BR && in->op != WF_IR_OP_PHI && in->op != WF_IR_OP_VA_START &&
++             (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) && param == (i < g->param_count) &&
++             (!param || wf_ir_aux_lo(g->aux[i].imm_u64) == i);
++    }
++    ok = ok && returns != 0u && !wf_inl_returns_twice(mc, g);
++    f->flags |= (one ? WF_INL_ONE_BLOCK : 0u) | (returns == 1u && n != 0u && g->insts[n - 1u].op == WF_IR_OP_RET ? WF_INL_LAST_RET : 0u);
++    return ok;
++}
++
++// Lowers function FI, whose callees have been, and says what its calls become. Its rows are kept either way.
++static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
++{
++    WfInline* const inl = &mc->inl;
++    WfInlFn* const f = &inl->fns[fi];
++    const uint32_t lists = inl->list_count;
++    const uint32_t lanes = inl->lane_count;
++    const uint32_t funcs = mc->mod->func_count;
++    inl->copied = 0u;
++    inl->taken_rows = 0u;
++    inl->list_rows = 0u;
++    inl->fn_flags = 0u;
++    bool built = wf_b1_sink_lower_fn(mc, fi);
++    if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
++    {
++        inl->list_count = lists;
++        inl->lane_count = lanes;
++        inl->copied = 0u;
++        inl->taken_rows = 0u;
++        inl->list_rows = 0u;
++        inl->fn_flags = 0u;
++        mc->roomy = true;
++        built = wf_b1_sink_lower_fn(mc, fi);
++        mc->roomy = false;
++    }
++    built = built && mc->mod->func_count == funcs + 1u;
++    inl->last = fi;
++    const WfOptFunc* const g = &mc->mod->funcs[funcs];
++    // Rows that were moved when the function was finished have other numbers than its lists.
++    const bool moved = built && g->insts != mc->ssa->draft_inst;
++    f->func = built ? funcs : UINT32_MAX;
++    f->flags = (uint8_t)((f->flags & (WF_INL_MAY | WF_INL_NEEDED | WF_INL_SEEN)) | inl->fn_flags | (built && mc->ssa->has_goto ? WF_INL_GOTO : 0u));
++    f->lists = lists;
++    f->list_count = moved ? 0u : inl->list_count - lists;
++    f->state = built && (f->flags & WF_INL_MAY) != 0u && wf_inl_judge(mc, f, g) ? WF_INL_TAKEN : WF_INL_CALLED;
++    if (f->state == WF_INL_TAKEN)
++    {
++        wf_inl_note_rows(mc, f, g);
++    }
++    else
++    {
++        inl->list_count = lists;
++        inl->lane_count = lanes;
++    }
++}
++
++// Whether the calls of ID may take its body, or must.
++static bool wf_inl_may_take(WfB1ModuleCtx* mc, uint32_t id)
++{
++    const uint32_t fi = mc->inl.fns != NULL ? wf_inl_callee(mc, id) : UINT32_MAX;
++    return fi != UINT32_MAX && (mc->inl.fns[fi].state == WF_INL_TAKEN || (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u);
++}
++
++static void wf_inl_no_check(void* data, uint32_t fi)
++{
++    BUSTER_UNUSED(data);
++    BUSTER_UNUSED(fi);
++}
++
++// Adds what a call of function FI may bring to ROOM.
++static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t fi, WfInlRoom* room)
++{
++    const WfInlFn* const f = &mc->inl.fns[fi];
++    if (f->state == WF_INL_TAKEN)
++    {
++        const WfOptFunc* const g = &mc->mod->funcs[f->func];
++        room->insts += g->inst_count + 32u;
++        room->blocks += g->block_count + 1u;
++        room->vars += g->home_count + g->param_count + 2u;
++    }
++}
++
++// Lowers function ROOT if it hasn't been, after every function that may go into it, each one's callees first. CHECK is called
++// for each of them before.
++static void wf_inl_prepare(WfB1ModuleCtx* mc, uint32_t root, WfInlCheck* check, void* data)
++{
++    WfInline* const inl = &mc->inl;
++    uint32_t fns[BUSTER_WF_INL_DEPTH];
++    uint32_t ats[BUSTER_WF_INL_DEPTH];
++    WfInlRoom rooms[BUSTER_WF_INL_DEPTH];
++    if ((inl->fns[root].flags & WF_INL_SEEN) == 0u)
++    {
++        wf_inl_look(mc, root);
++    }
++    uint32_t depth = inl->fns[root].state == WF_INL_NEW ? 1u : 0u;
++    fns[0] = root;
++    ats[0] = 0u;
++    rooms[0] = (WfInlRoom){ 0 };
++    inl->fns[root].state = depth != 0u ? WF_INL_OPEN : inl->fns[root].state;
++    while (depth != 0u && !mc->eng->failed)
++    {
++        const uint32_t callee = wf_inl_next_callee(mc, fns[depth - 1u], &ats[depth - 1u]);
++        if (callee == UINT32_MAX)
++        {
++            depth -= 1u;
++            inl->room = rooms[depth];
++            wf_inl_lower(mc, fns[depth]);
++            inl->room = (WfInlRoom){ 0 };
++            if (depth != 0u)
++            {
++                wf_inl_add_room(mc, fns[depth], &rooms[depth - 1u]);
++            }
++        }
++        else if (inl->fns[callee].state == WF_INL_NEW && depth < BUSTER_WF_INL_DEPTH)
++        {
++            inl->fns[callee].state = WF_INL_OPEN;
++            check(data, callee);
++            fns[depth] = callee;
++            ats[depth] = 0u;
++            rooms[depth] = (WfInlRoom){ 0 };
++            depth += 1u;
++        }
++        else
++        {
++            wf_inl_add_room(mc, callee, &rooms[depth - 1u]);
++        }
++    }
++}
++
++// The function whose body the call of ID with these NARGS arguments, of types WTYS, takes, or UINT32_MAX. RET is the IR type of
++// the call's value.
++static uint32_t wf_inl_body(WfB1FnCtx* fc, uint32_t id, const uint32_t* args, const uint32_t* wtys, uint32_t nargs, uint8_t ret)
++{
++    WfB1ModuleCtx* const mc = fc->mc;
++    const WfOptFnDesc* const fns = mc->eng->opt->store.fns;
++    const uint32_t fi = wf_inl_callee(mc, id);
++    uint32_t result = UINT32_MAX;
++    if (fi != UINT32_MAX && mc->inl.fns[fi].state == WF_INL_TAKEN && fns[fi].fenv_access == fc->fn_desc->fenv_access)
++    {
++        const WfOptFunc* const g = &mc->mod->funcs[mc->inl.fns[fi].func];
++        bool fits = g->param_count == nargs && g->ret_ty == ret;
++        for (uint32_t i = 0u; i < nargs && fits; i += 1u)
++        {
++            const uint8_t ty = mc->mod->param_tys[g->param_off + i];
++            fits = wf_opt_ssa_val_ty(fc->ssa, args[i]) == ty &&
++                   (ty != WF_IR_TY_AGG || mc->mod->param_agg_sizes[g->param_off + i] == wf_type_byte_size(mc->eng, wf_ty_strip_bitfield(wtys[i])));
++        }
++        result = fits ? fi : UINT32_MAX;
++    }
++    if (fi != UINT32_MAX && result == UINT32_MAX && (mc->inl.fns[fi].flags & WF_INL_NEEDED) != 0u)
++    {
++        // -O0's code expands the call.
++        snprintf(mc->refusal, sizeof(mc->refusal), "it calls '%.*s', which has only an inline definition",
++                 (int)(mc->eng->ident_str_len[id] < 32u ? mc->eng->ident_str_len[id] : 32u), (const char*)wf_ident_ptr(mc->eng, id));
++        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, mc->refusal);
++    }
++    return result;
++}
+diff --git a/src/buster/compiler/c_wavefront_opt_verify.c b/src/buster/compiler/c_wavefront_opt_verify.c
+index 542bfd306..b0c542fd5 100644
+--- a/src/buster/compiler/c_wavefront_opt_verify.c
++++ b/src/buster/compiler/c_wavefront_opt_verify.c
+@@ -707,6 +707,11 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
+                 {
+                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store requires size > 0");
+                 }
++                else if (res->ok && inst->op1 < fn->inst_count && fn->insts[inst->op1].op == WF_IR_OP_UNDEF)
++                {
++                    // An aggregate's value is the address of its copy, and this one has none.
++                    wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "agg.store of an undefined aggregate, which has no address");
++                }
+                 break;
+             case WF_IR_OP_ATOMIC_RMW:
+                 if (res->ok)
+diff --git a/tests/wavefront/opt_exec/inline.c b/tests/wavefront/opt_exec/inline.c
+new file mode 100644
+index 000000000..ad32faca5
+--- /dev/null
++++ b/tests/wavefront/opt_exec/inline.c
+@@ -0,0 +1,387 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Calls that take their callee's body (#6090): what the optimizing driver's code must keep where a function's body stands inside
++// another. The functions are C17 inline ones that nothing else defines, so that each call has to be expanded, but for the ones
++// that stay calls. clang's code prints the same.
++#include <emmintrin.h>
++#include <fenv.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define AI inline __attribute__((always_inline))
++#define CALLED static __attribute__((noinline))
++
++typedef struct Pair Pair;
++struct Pair { int x, y; };
++typedef struct Large Large;
++struct Large { long v[5]; };
++typedef struct Empty Empty;
++struct Empty {};
++
++int order;
++CALLED int step(int at, int value) { order = order * 10 + at; return value; }
++CALLED Large opaque_large(Large l, int k) { l.v[k & 3] += k; return l; }
++
++// Arguments: each is evaluated once, also where the body doesn't use it, and is the parameter's type.
++AI int first(int a, int b) { (void)b; return a; }
++AI int as_char(signed char c) { return c; }
++AI unsigned as_short(unsigned short s) { return s + 1u; }
++AI _Bool as_bool(_Bool b) { return b; }
++AI int assigned(int a) { a += 5; return a * a; }
++AI int twice(int a) { return a + a; }
++
++int arguments(int x)
++{
++    order = 0;
++    int r = first(step(1, x), step(2, 9)) + twice(step(3, x)) * 3;
++    r += as_char(x * 100) + (int)as_short(x * 70000) + as_bool(x & 4) * 7;
++    const int kept = x;
++    r += assigned(x) + (x == kept ? 1000 : 0);
++    return r + order;
++}
++
++// Structures by value: the body has a copy of its own.
++AI int through(Large l, Large* p) { p->v[0] = 50; p->v[4] = 60; return (int)(l.v[0] + l.v[4]); }
++AI int changes(Pair p, const Pair* q) { p.x = 7; return p.x * 10 + q->x; }
++AI __m128i vector_through(__m128i v, __m128i* p) { *p = _mm_setzero_si128(); return v; }
++AI Large made(int k) { Large l = { { k, k + 1, k + 2, k + 3, k + 4 } }; return l; }
++AI Large passed(Large l) { l.v[1] = -l.v[1]; return l; }
++AI Pair chosen(int k, Pair a, Pair b) { if (k) return a; return b; }
++AI Empty nothing(Empty e) { return e; }
++AI long both(Large a, Large b) { return a.v[0] * 10 + b.v[0] - a.v[4]; }
++CALLED long called_both(Large a, Large b) { return a.v[1] * 10 + b.v[1] - a.v[3]; }
++
++Large global_large;
++AI Large from_global(void) { return global_large; }
++CALLED int poke(void) { global_large.v[2] += 100; return 0; }
++
++long structures(int x)
++{
++    Large a = { { x, 1, 2, 3, x * 2 } };
++    long r = through(a, &a);
++    r += a.v[0] + a.v[4];
++    Pair p = { x, 2 };
++    r += changes(p, &p) + p.x;
++    __m128i v = _mm_set1_epi32(x);
++    r += _mm_cvtsi128_si32(vector_through(v, &v)) + _mm_cvtsi128_si32(v);
++    r += made(x).v[3] + passed(made(x + 1)).v[1] + opaque_large(passed(a), x).v[1];
++    const Pair c = chosen(x & 1, p, (Pair){ 11, 12 });
++    r += c.x * 3 + c.y;
++    global_large = made(x);
++    const Large before = from_global();
++    poke();
++    r += before.v[2] * 10 + from_global().v[2];
++    (void)nothing((Empty){});
++    // Two results wait for one call.
++    r += both(made(x), made(x + 5)) + called_both(passed(made(x)), made(x * 3)) * 3 + both(from_global(), passed(made(7)));
++    // Two results at once, and one that a later statement changes.
++    Large two[2] = { made(1), made(2) };
++    two[0] = passed(two[1]);
++    return r + two[0].v[1] * 7 + two[1].v[1];
++}
++
++// A body whose end is reached without a `return` has no value, nor the address of one, and a caller that doesn't use it may go on.
++// An empty structure has nothing to copy.
++int ended;
++AI Large may_end(int x) { ended += x; if (x > 3) { const Large l = { { x } }; return l; } ended *= 2; }
++AI Large ends_behind_loop(int x) { while (x > 3) { ended += x; x -= 1; } ended += 9; }
++AI Large ends(int x) { ended += x * 2; }
++AI int ends_int(int x) { while (x > 0) { ended += 1; x -= 2; } }
++AI Empty ends_empty(int x) { ended += x; }
++int endings(int x)
++{
++    ended = 1;
++    may_end(x);
++    const long kept = x > 3 ? may_end(x).v[0] : 5;
++    ends_behind_loop(x);
++    ends(x);
++    ends_int(x);
++    const Empty e = ends_empty(2);
++    const Empty f = nothing(e);
++    (void)f;
++    return ended * 10 + (int)kept;
++}
++
++// Names: the body's are its own file's, whatever the caller calls the same.
++enum { LIMIT = 3 };
++typedef unsigned char Word;
++struct Tag { char c[9]; };
++int shared = 40;
++AI int names(int n)
++{
++    int total = 0;
++    Word w = (Word)(n + 250);
++    for (int i = 0; i < LIMIT; i++) total += w + shared + (int)sizeof(struct Tag);
++    if (n > 2) goto done;
++    total += 1;
++done:
++    return total;
++}
++
++int hides(int n)
++{
++    enum { LIMIT = 100 };
++    typedef double Word;
++    struct Tag { char c[77]; };
++    int shared = 5, total = 6, i = 7, w = 8;
++    if (n > 90) goto done;
++    const int r = names(n) + names(n + 5);
++done:
++    return n > 90 ? -1 : r + shared + total + i + w + LIMIT + (int)sizeof(struct Tag) + (int)sizeof(Word);
++}
++
++// Control: loops, several returns, `switch`, a loop that swaps two variables, and values that wait for a body of many blocks.
++AI int fibonacci(int n) { int a = 0, b = 1; while (n-- > 0) { const int t = a + b; a = b; b = t; } return a; }
++AI int swaps(int n, int a, int b) { for (int i = 0; i < n; i++) { const int t = a; a = b; b = t; } return a * 100 + b; }
++AI int search(const int* p, int n, int key) { for (int i = 0; i < n; i++) if (p[i] == key) return i; return -1; }
++AI int classes(int k)
++{
++    switch (k)
++    {
++    case 0: return 5;
++    case 1:
++    case 2: k += 10; break;
++    case 7: k *= 3; // falls through
++    case 8: k += 1; break;
++    case 100: return k;
++    default: k = -k;
++    }
++    return k * 2;
++}
++AI int logic(int a, int b, int c) { return (a && b) + (b || c) * 2 + (a ? b : c) * 4 + (a > b ? a : b); }
++AI void sets(int* p, int v) { if (v < 0) return; *p = v; }
++AI int nested(int n) { return n > 3 ? fibonacci(n) + classes(n) : logic(n, n - 1, 2); }
++AI int two_entries(int n, int late) { int s = 1, k = 0; if (late) goto middle; while (k < n) { s = s * 3 + k; middle: k += 1; s ^= k * 2; } return s; }
++
++unsigned control(int x)
++{
++    static const int keys[6] = { 3, 1, 4, 1, 5, 9 };
++    unsigned r = (unsigned)(x + fibonacci(x + 5) * (x - fibonacci(x & 7)));
++    r += swaps(x & 3, 4, 7) + swaps(5, x, 2);
++    r += search(keys, 6, x) + search(keys, 6, 5) * 3 + search(keys, 6, 77);
++    for (int i = -1; i < 10; i++) r = r * 3 + classes(i) + nested(i);
++    r += classes(100) + logic(x, 0, 1) + logic(0, x, 3) + logic(x, x + 1, 0);
++    int t = 1;
++    sets(&t, x - 3);
++    sets(&t, -1);
++    r += two_entries(x & 7, x & 1) + two_entries(5, 1) * 3 + two_entries(x, 0);
++    // The left side waits while the right one runs a loop, twice over.
++    return r + t + (x + 1) * (fibonacci(x & 3) + (x ^ 5) * search(keys, 6, 9)) + (x > 2 && fibonacci(x) > 3 ? classes(x) : swaps(1, x, x + 1));
++}
++
++// An operand and an argument that are a variable's old value, which the same block changes before the body's own blocks begin.
++int waits(int n)
++{
++    int r = 0, v = n, w = 1;
++    for (int i = 0; i < 6; i++)
++    {
++        const int old = v, older = w;
++        v = i * 3 + 1;
++        w = old;
++        r = (int)old + fibonacci(i & 3) * 5 + r;
++        r += swaps(i & 1, older, old) - classes(older & 7);
++    }
++    return r + v + w;
++}
++
++// Stack objects of a body in the first block, behind a branch and in a loop.
++AI int through_memory(int n) { int a[4] = { n, n + 1, n + 2, n + 3 }; int* const p = a + (n & 3); *p += 10; return a[0] + a[1] * 2 + a[2] * 3 + a[3] * 4; }
++AI int address(int n) { int v = n; int* const p = &v; *p += step(1, 2); return v; }
++unsigned objects(int x)
++{
++    unsigned r = (unsigned)through_memory(x);
++    if (x > 1) r += (unsigned)through_memory(x + 1) * 3;
++    for (int i = 0; i < 6; i++) r = r * 5 + (unsigned)through_memory(i) + (unsigned)address(i);
++    return r;
++}
++
++// Constants reach the body, and equal and constant lanes its vectors.
++AI int scale(int x, int by, int plus) { return by == 1 ? x + plus : x * by + plus * 0 + (plus << 2) / by; }
++AI __m128i lanes(int a, int b, int c, int d) { return (__m128i)(__v4si){ a, b, c, d }; }
++unsigned constants(int x)
++{
++    unsigned r = (unsigned)scale(x, 1, 0) + scale(x, 8, 0) + scale(5, 7, 9) + scale(x, -1, 3);
++    int out[4];
++    _mm_storeu_si128((__m128i*)out, _mm_add_epi32(lanes(1, 2, 3, 4), _mm_add_epi32(lanes(x, x, x, x), lanes(x, 0, 0, x))));
++    for (int i = 0; i < 4; i++) r = r * 31 + (unsigned)out[i];
++    _mm_storeu_si128((__m128i*)out, _mm_add_epi8(_mm_set1_epi8((char)x), _mm_set1_epi8(3)));
++    for (int i = 0; i < 4; i++) r = r * 31 + (unsigned)out[i];
++    return r;
++}
++
++// Volatile objects are read and written as often as the body says.
++volatile int device;
++AI int reads_twice(void) { return device + device; }
++AI void writes_twice(int v) { device = v; device = v + 1; }
++int volatiles(int x) { writes_twice(x); const int r = reads_twice(); return r * 2 + reads_twice(); }
++
++// Functions that call others, with structures and a variable number of arguments, and through a pointer.
++CALLED int sum(int n, ...) { va_list ap; va_start(ap, n); int r = 0; while (n-- > 0) r += va_arg(ap, int); va_end(ap); return r; }
++AI int calls(int x) { return sum(3, x, x + 1, step(4, x)) + (int)opaque_large(made(x), 2).v[2]; }
++AI int through_pointer(int (*f)(int, int), int x) { return f(5, x) + f(6, x + 1); }
++// The caller passes a smaller structure to a call of its own before the body passes a large one.
++CALLED int called_pair(Pair p) { return p.x * 3 + p.y; }
++int calls_too(int x) { const int r = called_pair((Pair){ x, 2 }); return r * 10 + calls(x); }
++AI double mixes(float f, long double l, __int128 i) { return f * 2 + (double)(l * 3) + (double)(i >> 3); }
++
++// An old-style definition gets its arguments promoted, a vector parameter may be written lane by lane, and a parameter's name may
++// be the caller's.
++static __attribute__((always_inline)) int old_style(c, s, f) signed char c; short s; float f; { c += 1; return c * 100 + s + (int)(f * 2); }
++AI int lane_written(__v4si v, int x) { v[1] = x; v[x & 3] += 4; return v[0] + v[1] * 2 + v[2] * 3 + v[3] * 4; }
++AI int same_names(int x, int y) { { int x = y * 2; y += x; } return x * 10 + y; }
++int parameters(int x)
++{
++    int y = x + 1;
++    const __v4si v = { 1, x, 3, 4 };
++    // Arguments of other types are undefined where they are passed, and this never is.
++    y += x > 1000 ? old_style(x * 1e300, 3.0, 4L) : 0;
++    return old_style(x * 90, x * 40000 & 0x7fff, (float)x) + lane_written(v, x) + v[1] + same_names(y, x) + same_names(x, y) + y;
++}
++
++// A `return` of the body in a statement expression ends the body and not its caller.
++AI int leaves(int x) { const int r = ({ if (x > 2) return x * 7; x + 1; }); return r * 2; }
++int statement_values(int x) { return ({ const int a = leaves(x); a + leaves(x + 2); }) + 1; }
++
++// Vectors wider than a register, by value.
++typedef int Wide __attribute__((vector_size(32)));
++AI int wide_through(Wide w, Wide* p) { *p += 1; return w[0] + w[7]; }
++AI Wide wide_made(int x) { return (Wide){ x, 1, 2, 3, x, 5, 6, x + 7 }; }
++int wide(int x) { Wide w = wide_made(x); const int r = wide_through(w, &w); const Wide k = wide_made(4); return r * 100 + w[7] + k[0] + k[7]; }
++
++// These stay calls: a stack that grows, with a static object, that calls itself, and one that nothing forces.
++static AI int grows(int n) { char* const p = __builtin_alloca((unsigned)n + 1); memset(p, 1, (unsigned)n + 1); return p[n]; }
++static AI int array_grows(int n) { int v[n + 1]; v[n] = n; v[0] += v[n] - v[0]; return v[0]; }
++static AI int counts(void) { static int n; n += 1; return n; }
++static AI int recursive(int n) { return n <= 0 ? 0 : n + recursive(n - 1); }
++static AI const char* its_name(void) { return __func__; }
++int stays(int x) { return counts() * 1000 + recursive(x) + (int)strlen(its_name()) + counts(); }
++int many(int n) { int r = 0; for (int i = 0; i < n; i++) r += grows(4000) + array_grows(1000 + (i & 1)); return r / 1000; }
++
++// The rounding direction that a body asks for is its own function's affair, which a caller without it must not lose.
++#pragma STDC FENV_ACCESS ON
++static AI double thirds(double x) { return x / 3; }
++static AI double thirds_to(int way, double x) { const int old = fegetround(); fesetround(way); const double r = x / 3; fesetround(old); return r; }
++#pragma STDC FENV_ACCESS OFF
++double rounded(int x) { return thirds(x) * 3 + thirds(1); }
++int directions(int x) { return (thirds_to(FE_UPWARD, x) > thirds_to(FE_DOWNWARD, x)) * 2 + (thirds_to(FE_UPWARD, 1) > thirds_to(FE_DOWNWARD, 1)); }
++
++// A helper for a processor that this one may not be is never run without the check.
++static inline __attribute__((target("avx2"))) int with_avx2(int x) { return x + 2; }
++volatile int has_avx2;
++int checked(int x) { return has_avx2 ? with_avx2(x) : x + 2; }
++
++// Bodies of one to four rows that are lowered right before their caller, whose first rows read variables: rows go over four at a
++// time, and what lies behind the callee's last one is the caller's.
++AI int rows1(int a) { return a; }
++AI int rows2(int a) { return -a; }
++AI int rows3(int a) { return a + 3; }
++AI int rows4(int a) { return a * 3 + a; }
++AI int rows5(int a, int b) { return (a ^ 5) + (b & 6); }
++int tail1(int n) { int s = 1, t = n; for (int i = 0; i < n; i++) { s += t; t = rows1(s) + i; } return s + t; }
++int tail2(int n) { int s = 1, t = n; for (int i = 0; i < n; i++) { s += t; t = rows2(s) + i; } return s + t; }
++int tail3(int n) { int s = 1, t = n; for (int i = 0; i < n; i++) { s += t; t = rows3(s) & 0xffff; } return s + t; }
++unsigned tail4(int n) { unsigned s = 1, t = (unsigned)n; for (int i = 0; i < n; i++) { s += t; t = (unsigned)rows4((int)(s & 0xfff)) + (unsigned)i; } return s + t; }
++int tail5(int n) { int s = 1, t = n; for (int i = 0; i < n; i++) { s = (s + t) & 0xffff; t = rows5(s, i) + i; } return s + t; }
++
++// A caller's own tags, types and constants two blocks deep, where the body closes blocks of its own.
++AI int up_to_mark(const char* s) { int n = 0; while (s[n] != 0) { if (s[n] == '!') { break; } n++; } return n; }
++int scopes(int n)
++{
++    int r = 0;
++    for (int i = 0; i < 2; i++)
++    {
++        if (n != 90)
++        {
++            struct Pair { char c[3]; short s; };
++            typedef struct Pair Two[2];
++            enum { SIZE = sizeof(struct Pair) };
++            struct Pair p = { { 1, 2, 3 }, (short)n };
++            r += up_to_mark("abc!d");
++            struct Pair* const q = &p;
++            r = r * 10 + q->s + q->c[2] + SIZE + (int)sizeof(Two) + (int)sizeof(struct Pair);
++        }
++    }
++    return r;
++}
++
++// A call inside many blocks. The body has some of its own.
++AI int inner(int x) { int r = 0; for (int i = 0; i < 3; i++) { if (i == 1) { while (x > 9) { x -= 7; r++; } } else { r += x; } } return r; }
++#define DEEP4(a, b, c, d) for (int a = 0; a < 1; a++) { if (x != a - 50) { for (int b = 0; b < 1; b++) { switch (c) { default: { for (int d = 0; d < 2; d++) {
++#define SHUT4 r++; } } } } } }
++int deep(int x)
++{
++    int r = 0;
++    const int one = 1;
++    DEEP4(a0, b0, one, d0) DEEP4(a1, b1, one, d1) DEEP4(a2, b2, one, d2) DEEP4(a3, b3, one, d3) DEEP4(a4, b4, one, d4)
++    r += inner(x + r % 5) + 1;
++    SHUT4 SHUT4 SHUT4 SHUT4 SHUT4
++    return r;
++}
++
++// Constants from the function's pool, and a string literal, which is one object wherever its function's body stands.
++AI long double tenth(long double x) { return x * 0.1L + 1e-30L; }
++AI __m128i mask(__m128i v) { return _mm_and_si128(v, _mm_setr_epi32(-1, 0, 255, 0x7fffffff)); }
++AI const char* text(int k) { return k ? "the same object" : "another"; }
++int pools(int x)
++{
++    int out[4];
++    _mm_storeu_si128((__m128i*)out, _mm_or_si128(mask(_mm_set1_epi32(x * 0x01010101)), mask(_mm_setr_epi32(x, x, 0x1234, x))));
++    const long double t = tenth(x) + tenth(tenth(x + 1));
++    return (out[0] ^ out[1]) + (out[2] ^ out[3]) + (int)(t * 1000) + (text(1) == text(1)) * 3 + (text(x) == text(x)) * 5 + (int)strlen(text(x & 1));
++}
++
++// More than 64 rows, with rows behind the 64th that need more than a copy, and constants that reach them.
++AI unsigned long_body(unsigned a, unsigned b, int k)
++{
++    unsigned v[4] = { a, b, a ^ b, 7u };
++#define ROUND(i) a = a * 33u + (b >> (i)); b ^= a + (i); v[(i) & 3] += a - b;
++    ROUND(1) ROUND(2) ROUND(3) ROUND(4) ROUND(5) ROUND(6) ROUND(7) ROUND(8) ROUND(9) ROUND(10) ROUND(11) ROUND(12)
++    if (k == 3) { a += 1000u; } else if (k > 3) { a -= b * (unsigned)k; }
++    ROUND(13) ROUND(14) ROUND(15) ROUND(16) ROUND(17) ROUND(18)
++#undef ROUND
++    return a + b + v[0] * 3u + v[1] * 5u + v[k & 3] + (k ? 1u : 2u);
++}
++unsigned longer(int x) { return long_body((unsigned)x, 5u, 3) + long_body(1u, 2u, x) * 3u + long_body(0u, 0u, 0); }
++
++// Many variables change in the body's loop at once.
++AI unsigned rotates(unsigned n)
++{
++    unsigned a = n, b = n + 1u, c = n + 2u, d = n + 3u, e = n + 4u, f = n + 5u, g = n + 6u, h = n + 7u, i = 0u, sum = 0u;
++    do
++    {
++        const unsigned t = a; a = b; b = c; c = d; d = e; e = f; f = g; g = h; h = t + i;
++        sum = sum * 3u + a - h;
++        if (sum & 1u) { const unsigned u = c; c = f; f = u; }
++    } while (++i < 20u);
++    return sum + a * 2u + b * 3u + c * 5u + d * 7u + e * 11u + f * 13u + g * 17u + h * 19u;
++}
++unsigned homes(int x) { unsigned r = 0u; for (int i = 0; i < 3; i++) { r = r * 7u + rotates((unsigned)(x + i)) + rotates(r & 15u); } return r; }
++
++// Atomic objects, and a function that doesn't return on one path.
++_Atomic int counter;
++AI int bump(int by) { counter += by; const int old = counter++; return old * 2 + counter; }
++CALLED _Noreturn void stop(int code) { printf("stopped %d\n", code); exit(code); }
++AI int checks(int x) { if (x < -100) { stop(3); } return x + 1; }
++int atomics(int x) { return bump(x) + bump(2) + checks(x); }
++
++int main(void)
++{
++    for (int x = -2; x < 12; x++)
++    {
++        order = 0;
++        printf("%d: %d %ld %d %u %d %u ", x, arguments(x), structures(x), hides(x), control(x), waits(x), objects(x));
++        order = 0;
++        printf("%u %d %d %d %d %g\n", constants(x), volatiles(x), calls(x), calls_too(x), through_pointer(step, x), mixes((float)x, x, x * ((__int128)1 << 40)));
++    }
++    printf("%d\n", hides(95));
++    for (int x = -1; x < 6; x++) printf("%d %d %d %d %g %d ", parameters(x), statement_values(x), wide(x), stays(x), rounded(x), directions(x));
++    printf("\n%d %d\n", many(100000), checked(5));
++    for (int x = -1; x < 14; x += 3)
++    {
++        printf("%d %d %d %u %d %d ", tail1(x), tail2(x), tail3(x), tail4(x), tail5(x), endings(x));
++        printf("%d %d %d %u %u %d\n", scopes(x), deep(x), pools(x), longer(x), homes(x), atomics(x));
++    }
++    return 0;
++}
+diff --git a/tests/wavefront/opt_exec/inline_late.c b/tests/wavefront/opt_exec/inline_late.c
+index f4e4f19c8..7f045052f 100644
+--- a/tests/wavefront/opt_exec/inline_late.c
++++ b/tests/wavefront/opt_exec/inline_late.c
+@@ -83,11 +83,26 @@ static AI const int (*late_row(int n, const int a[n][n]))[3]
+     return (const int(*)[3])a[n - 2];
+ }
+ 
++// The optimizer gives `left` up at its end, for the assembly, and leaves its rows behind: `opposite`'s begin where they did, so
++// that what follows `opposite` is of `left`.
++int left(int n)
++{
++    while (n > 0)
++    {
++        n -= 3;
++        n -= n & 1;
++    }
++    __asm__("mfence");
++    return n;
++}
++static AI int opposite(int a) { return -a; }
++int behind(int a) { return opposite(a); }
++
+ int main(void)
+ {
+     for (int x = -1; x < 14; x += 1)
+     {
+-        printf("%d %d %d %d\n", before(x), never(x), sums(x), pointer()(x));
++        printf("%d %d %d %d %d %d\n", before(x), never(x), sums(x), pointer()(x), left(x), behind(x));
+     }
+     printf("%d\n", seen);
+     return 0;
+diff --git a/tests/wavefront/opt_exec/inline_sizes.c b/tests/wavefront/opt_exec/inline_sizes.c
+new file mode 100644
+index 000000000..ba31fd7f4
+--- /dev/null
++++ b/tests/wavefront/opt_exec/inline_sizes.c
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// What the inliner (#6090) does and a program's output can't show: the gate reads it from the object.
++// - An intrinsic costs nothing. Each function comes twice, `wrapped_` with the wrappers of emmintrin.h and `written_` with the vector
++//   operators and lists that they stand for. Both must have the same instructions, so their sizes are compared. Lanes that are
++//   constants or one value reach the wrappers as arguments. Other always_inline functions cost nothing either.
++// - A call that has to stay one: each function `calls_` calls one named `kept_`, which must have code of its own.
++#include <emmintrin.h>
++#include <setjmp.h>
++#include <stddef.h>
++
++typedef __v16qi B;
++typedef __v8hi H;
++typedef __v4si W;
++typedef __v2di Q;
++typedef __m128i V;
++
++V wrapped_same_constant(void) { return _mm_set1_epi8('x'); }
++V written_same_constant(void) { return (V)(B){ 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x' }; }
++V wrapped_constants(void) { return _mm_setr_epi16(1, 2, 3, 4, 5, 6, 7, -8); }
++V written_constants(void) { return (V)(H){ 1, 2, 3, 4, 5, 6, 7, -8 }; }
++V wrapped_same_byte(char c) { return _mm_set1_epi8(c); }
++V written_same_byte(char c) { return (V)(B){ c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c }; }
++V wrapped_same_word(int c) { return _mm_set1_epi32(c); }
++V written_same_word(int c) { return (V)(W){ c, c, c, c }; }
++V wrapped_same_pair(long long c) { return _mm_set1_epi64x(c); }
++V written_same_pair(long long c) { return (V)(Q){ c, c }; }
++V wrapped_some_constants(int a, int b) { return _mm_setr_epi32(a, b, 3, 4); }
++V written_some_constants(int a, int b) { return (V)(W){ a, b, 3, 4 }; }
++V wrapped_zero(void) { return _mm_setzero_si128(); }
++V written_zero(void) { return (V)(Q){ 0, 0 }; }
++V wrapped_add(V a, V b) { return _mm_add_epi8(a, b); }
++V written_add(V a, V b) { return (V)((B)a + (B)b); }
++V wrapped_equal(V a, V b) { return _mm_cmpeq_epi8(a, b); }
++V written_equal(V a, V b) { return (V)((B)a == (B)b); }
++V wrapped_load(const V* p) { return _mm_loadu_si128(p); }
++V written_load(const V* p) { return *(const __m128i_u*)p; }
++V wrapped_masked(V a) { return _mm_and_si128(a, _mm_set1_epi16(0xff)); }
++V written_masked(V a) { return (V)((Q)a & (Q)(H){ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }); }
++int wrapped_mask(V a, V b) { return _mm_movemask_epi8(_mm_cmpeq_epi8(a, b)); }
++int written_mask(V a, V b) { return __builtin_ia32_pmovmskb128((B)((B)a == (B)b)); }
++
++// Functions that aren't inline: their own code is written before their callers are looked at.
++static int plain(int x) __attribute__((always_inline));
++static int plain(int x) { return x * 3; }
++int wrapped_plain(int x) { return plain(x) + 1; }
++int written_plain(int x) { return x * 3 + 1; }
++__attribute__((always_inline)) int external(int x, int y) { return x - y; }
++int wrapped_external(int x) { return external(x, 5); }
++int written_external(int x) { return x - 5; }
++
++// A constant argument reaches the body's arithmetic.
++static inline __attribute__((always_inline)) unsigned field(unsigned x, int at, int bits) { return (x >> at) & ((1u << bits) - 1u); }
++unsigned wrapped_field(unsigned x) { return field(x, 8, 4); }
++unsigned written_field(unsigned x) { return (x >> 8) & 15u; }
++
++// Loops: each vector is loaded, worked on and stored without a call.
++void wrapped_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
++{
++    const V one = _mm_set1_epi8(1);
++    for (size_t i = 0; i < n; i += 16)
++    {
++        const V x = _mm_loadu_si128((const __m128i_u*)(a + i));
++        const V y = _mm_loadu_si128((const __m128i_u*)(b + i));
++        _mm_storeu_si128((__m128i_u*)(to + i), _mm_add_epi8(_mm_xor_si128(x, y), one));
++    }
++}
++void written_loop(unsigned char* to, const unsigned char* a, const unsigned char* b, size_t n)
++{
++    const V one = (V)(B){ 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
++    for (size_t i = 0; i < n; i += 16)
++    {
++        const V x = *(const __m128i_u*)(a + i);
++        const V y = *(const __m128i_u*)(b + i);
++        *(__m128i_u*)(to + i) = (V)((B)((Q)x ^ (Q)y) + (B)one);
++    }
++}
++int wrapped_count(const unsigned char* p, size_t n, unsigned char c)
++{
++    int r = 0;
++    for (size_t i = 0; i < n; i += 16)
++    {
++        r += __builtin_popcount((unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u*)(p + i)), _mm_set1_epi8((char)c))));
++    }
++    return r;
++}
++int written_count(const unsigned char* p, size_t n, unsigned char c)
++{
++    const char k = (char)c;
++    int r = 0;
++    for (size_t i = 0; i < n; i += 16)
++    {
++        const B list = { k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k };
++        r += __builtin_popcount((unsigned)__builtin_ia32_pmovmskb128((B)((B)(*(const __m128i_u*)(p + i)) == list)));
++    }
++    return r;
++}
++
++// These stay calls: with an object or a name that there is once, that call themselves, whose stack grows, that return twice, that
++// another definition may replace, with a variable number of arguments, that ask for the rounding direction, with more than 32 rows, and
++// with a loop, where the file has a definition to call.
++#define KEPT static __attribute__((always_inline))
++KEPT int kept_static(void) { static int n; n += 1; return n; }
++KEPT const char* kept_name(void) { return __func__; }
++KEPT int kept_recursive(int n) { return n + kept_recursive(n - 1); }
++KEPT void kept_stack(char** p, int n) { *p = __builtin_alloca((unsigned)n); }
++KEPT int kept_twice(jmp_buf b) { return _setjmp(b); }
++__attribute__((always_inline, weak)) int kept_weak(int x) { return x + 1; }
++KEPT int kept_variadic(int n, ...) { return n + 1; }
++#pragma STDC FENV_ACCESS ON
++KEPT double kept_rounding(double x) { return x / 3; }
++#pragma STDC FENV_ACCESS OFF
++KEPT unsigned kept_large(unsigned x)
++{
++    x = (x ^ (x >> 15)) * 0x2c1b3c6du;
++    x = (x ^ (x >> 12)) * 0x297a2d39u;
++    x = (x ^ (x >> 13)) * 0x4cf5ad43u;
++    x = (x ^ (x >> 11)) * 0x1b873593u;
++    x = (x ^ (x >> 16)) * 0x85ebca6bu;
++    x = (x ^ (x >> 14)) * 0xc2b2ae35u;
++    return x ^ (x >> 17);
++}
++inline __attribute__((always_inline)) int kept_loop(int n) { int s = 0; while (n > 0) { s += n * n; n -= 1; } return s; }
++extern int kept_loop(int n);
++int calls_static(void) { return kept_static() + kept_static(); }
++int calls_name(void) { return kept_name()[0]; }
++int calls_recursive(int n) { return kept_recursive(n); }
++int calls_stack(char** p) { kept_stack(p, 40); return 1; }
++int calls_twice(jmp_buf b) { return kept_twice(b) + 1; }
++int calls_weak(int x) { return kept_weak(x); }
++int calls_variadic(int x) { return kept_variadic(x, 1, 2.0); }
++double calls_rounding(void) { return kept_rounding(1); }
++unsigned calls_large(unsigned x) { return kept_large(x); }
++int calls_loop(int n) { return kept_loop(n); }
+diff --git a/tools/wavefront/wf_gates_opt.c b/tools/wavefront/wf_gates_opt.c
+index 2ae73d149..e431eb61a 100644
+--- a/tools/wavefront/wf_gates_opt.c
++++ b/tools/wavefront/wf_gates_opt.c
+@@ -254,13 +254,12 @@ struct WfOptFallback
+     uint32_t asked;
+ };
+ 
+-// The always_inline ones have functions that call what nothing defines but inline (C17 6.7.4p7), and the path has no inliner
+-// yet (#6090). -O0's code of those functions has such calls expanded (#6080), and so nothing refers to the callee that the
+-// path refuses in always_inline.c.
++// The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
++// the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
+ static const WfOptFallback wf_opt_fallbacks[] = {
+     { "always_inline", 1u, "", 0u },
+-    { "always_inline_c99", 5u, "", 0u },
+-    { "always_inline_needed", 15u, "", 0u },
++    { "always_inline_c99", 1u, "", 0u },
++    { "always_inline_needed", 1u, "", 0u },
+     { "always_inline_scope", 3u, "", 0u },
+     { "atomic_rmw", 4u, "", 0u },
+     { "attr_cleanup", 17u, "", 0u },
+@@ -598,7 +597,8 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
+         { "int fine(int x) { return x + 1; }\nint g(int x) { __asm__(\"mfence\"); return x; }\n", "'g'", "inline assembly, mfence" },
+         { "int fine(int x) { return x + 1; }\nint h(double _Complex* z) { return *z == 1.0; }\n", "'h'", "a complex value" },
+         { "int fine(int x) { return x + 1; }\nint i(__float128* q) { return *q > 1; }\n", "'i'", "a binary128 value" },
+-        { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return x; }\nint k(int x) { return only(x); }\n", "'k'",
++        { "int fine(int x) { return x + 1; }\ninline __attribute__((always_inline)) int only(int x) { return *(int*)__builtin_alloca(x) = x; }\n"
++          "int k(int x) { return only(x); }\n", "'k'",
+           "it calls 'only', which has only an inline definition" },
+         { "typedef int V __attribute__((vector_size(32)));\ntypedef struct __attribute__((packed)) { V v; } P;\nint fine(V v) { return v[1]; }\nP kept(P* p) { return *p; }\n"
+           "int j(P p) { return p.v[1]; }\n", "'j'", "a packed aggregate argument that is a vector wider than 16 bytes" },
+@@ -698,6 +698,8 @@ static bool wf_opt_pragmas(const WfGateCfg* cfg)
+ // Functions that nothing defines but inline need no other definition (#6080), whichever of a unit's functions are optimized.
+ // opt_exec/inline_late.c calls its own before it defines them, which buster-wf-cc can't. An item is a program and a number:
+ // the levels first, and then -O2 with --bisect-fn leaving out all functions after the first ones, one more with each number.
++// opt_exec/inline.c is the inliner's program (#6090). It has only the levels, with --opt-strict: its bodies are also such that
++// -O0's lowering can't expand.
+ #define BUSTER_WF_OPT_INLINE_LEVELS 3u
+ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
+ {
+@@ -706,7 +708,8 @@ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
+     char name[128], range[64], src[PATH_MAX], main_o[PATH_MAX + 160], want[PATH_MAX + 160], base[PATH_MAX + 160], obj[PATH_MAX + 168], out[PATH_MAX + 168], log[PATH_MAX + 168];
+     unsigned number = 0u;
+     const bool read = sscanf(pool->names[item], "%127s %u", name, &number) == 2;
+-    const bool late = read && strcmp(name, "inline_late") == 0;
++    const bool strict = read && strcmp(name, "inline") == 0;
++    const bool late = read && (strict || strcmp(name, "inline_late") == 0);
+     snprintf(src, sizeof(src), "%s/tests/wavefront/%s/%s.c", cfg->repo, late ? "opt_exec" : "values", name);
+     snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool->dir, name);
+     snprintf(want, sizeof(want), "%s/%s.want", pool->dir, name);
+@@ -715,7 +718,7 @@ static bool wf_opt_inline_item(const WfOptPool* pool, uint32_t item)
+     snprintf(out, sizeof(out), "%s.out", base);
+     snprintf(log, sizeof(log), "%s.log", base);
+     snprintf(range, sizeof(range), "--bisect-fn=0..%u", number >= BUSTER_WF_OPT_INLINE_LEVELS ? number - BUSTER_WF_OPT_INLINE_LEVELS : UINT32_MAX - 1u);
+-    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", range, "--opt-verify", "-c", src, "-o", obj, NULL };
++    char* cc[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", "-w", number < BUSTER_WF_OPT_INLINE_LEVELS ? (char*)levels[number] : "-O2", strict ? "--opt-strict" : range, "--opt-verify", "-c", src, "-o", obj, NULL };
+     char* ld[] = { obj, late ? "-lm" : main_o, "-lm", "-o", base, NULL };
+     const bool ok = read && wf_run_proc(cc, pool->dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_link(cfg, ld, false, pool->dir, log, 30u) &&
+                     wf_opt_run_to(base, pool->dir, out) == 0 && wf_files_equal(want, out);
+@@ -748,14 +751,14 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
+ 
+ static bool wf_opt_inline_only(const WfGateCfg* cfg)
+ {
+-    static const char* const fixtures[4] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late" };
++    static const char* const fixtures[5] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "inline_late", "inline" };
+     static char found[BUSTER_WF_OPT_ITEMS][64];
+     WfOptPool pool;
+     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
+-    for (uint32_t f = 0u; f < 4u && ok; f += 1u)
++    for (uint32_t f = 0u; f < 5u && ok; f += 1u)
+     {
+         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
+-        const bool late = f == 3u;
++        const bool late = f >= 3u;
+         snprintf(src, sizeof(src), "%s/tests/wavefront/%s/%s.c", cfg->repo, late ? "opt_exec" : "values", fixtures[f]);
+         snprintf(harness, sizeof(harness), "%s/tests/wavefront/values/%s_main.c", cfg->repo, fixtures[f]);
+         snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool.dir, fixtures[f]);
+@@ -768,8 +771,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
+         char* ld[] = { unit_o, late ? "-lm" : main_o, "-lm", "-o", exe, NULL };
+         ok = wf_run_proc(cc, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0 && (late || wf_run_proc(cc_main, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0) &&
+              wf_link(cfg, ld, true, pool.dir, log, 60u) && wf_opt_run_to(exe, pool.dir, want) == 0;
+-        const uint32_t functions = ok ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
+-        ok = functions != 0u && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
++        const uint32_t functions = ok && f != 4u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
++        ok = ok && (functions != 0u || f == 4u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
+         for (uint32_t n = 0u; n < BUSTER_WF_OPT_INLINE_LEVELS + functions && ok; n += 1u)
+         {
+             snprintf(found[pool.count], sizeof(found[0]), "%s %u", fixtures[f], n);
+@@ -786,12 +789,85 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
+     if (ok)
+     {
+         printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls), at -O1 to -O3 and with "
+-               "--bisect-fn after each function: %u builds link and print what clang's code does PASS\n", pool.count);
++               "--bisect-fn after each function, and the inliner's (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
+     }
+     wf_opt_pool_close(&pool);
+     return ok;
+ }
+ 
++// What only the object shows of the inliner (#6090). opt_exec/inline_sizes.c has functions twice, `wrapped_` with intrinsics and
++// `written_` with the operators that they stand for, which must have the same size. Its functions `calls_` each call one named
++// `kept_` that has to stay a call, so it has code of its own.
++static bool wf_opt_inline_sizes(const WfGateCfg* cfg)
++{
++    enum
++    {
++        KEPT,
++        CALLS,
++        WRAPPED,
++        WRITTEN,
++        KINDS,
++    };
++    static const char* const levels[3] = { "-O1", "-O2", "-O3" };
++    static const char* const prefixes[KINDS] = { "kept_", "calls_", "wrapped_", "written_" };
++    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX];
++    snprintf(src, sizeof(src), "%s/tests/wavefront/opt_exec/inline_sizes.c", cfg->repo);
++    snprintf(obj, sizeof(obj), "%s/opt_inline_sizes.o", cfg->tmp_dir);
++    snprintf(log, sizeof(log), "%s/opt_inline_sizes.log", cfg->tmp_dir);
++    uint32_t pairs = 0u;
++    uint32_t calls = 0u;
++    bool ok = true;
++    for (uint32_t l = 0u; l < 3u && ok; l += 1u)
++    {
++        char* av[] = { (char*)cfg->wf_opt_cc_bin, "-std=gnu17", (char*)levels[l], "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
++        (void)unlink(obj);
++        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
++        // Sorted, the ones of each kind follow each other in the same order.
++        WfFxLines lines = wf_fx_view(obj, WF_FX_SIZES);
++        uint32_t first[KINDS] = { 0 };
++        uint32_t count[KINDS] = { 0 };
++        for (uint32_t i = lines.count; i > 0u; i -= 1u)
++        {
++            for (uint32_t k = 0u; k < KINDS; k += 1u)
++            {
++                const bool is = strncmp(lines.line[i - 1u], prefixes[k], strlen(prefixes[k])) == 0;
++                first[k] = is ? i - 1u : first[k];
++                count[k] += is ? 1u : 0u;
++            }
++        }
++        pairs = count[WRAPPED];
++        calls = count[KEPT];
++        ok = ok && lines.ok && pairs != 0u && pairs == count[WRITTEN];
++        if (ok && (calls == 0u || calls != count[CALLS]))
++        {
++            fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: %u functions `calls_` need as many `kept_` with code of their own, and there are %u\n", levels[l], count[CALLS], calls);
++            ok = false;
++        }
++        for (uint32_t i = 0u; i < pairs && ok; i += 1u)
++        {
++            const char* const a = lines.line[first[WRAPPED] + i];
++            const char* const b = lines.line[first[WRITTEN] + i];
++            ok = strcmp(a + strlen(prefixes[WRAPPED]), b + strlen(prefixes[WRITTEN])) == 0;
++            if (!ok)
++            {
++                fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c %s: two functions and their sizes should agree: %s, %s\n", levels[l], a, b);
++            }
++        }
++        wf_fx_free(&lines);
++    }
++    if (ok)
++    {
++        printf("  [self] intrinsics cost nothing (#6090): %u functions of opt_exec/inline_sizes.c with them and with operators have the same sizes, and %u others stay calls, at "
++               "-O1 to -O3 PASS\n", pairs, calls);
++    }
++    else
++    {
++        fprintf(stderr, "[self] FAIL: opt_exec/inline_sizes.c with buster-wf-opt --opt-strict --opt-verify:\n");
++        wf_print_file_tail(log, 2048u);
++    }
++    return ok;
++}
++
+ // The required diagnostics (#5564) from the optimizing driver: -O0's lowering, which has the checks, sees every body first.
+ static bool wf_opt_diagnostics(const WfGateCfg* cfg)
+ {
+@@ -1287,6 +1363,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
+     const bool refusals = wf_opt_refusals(cfg);
+     const bool late = wf_opt_late_refusals(cfg);
+     const bool inline_only = wf_opt_inline_only(cfg);
++    const bool inline_sizes = wf_opt_inline_sizes(cfg);
+     const bool isa = wf_opt_isa_control(cfg);
+     const bool unseen = wf_opt_unseen(cfg);
+     const bool abi = wf_opt_abi(cfg);
+@@ -1296,7 +1373,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
+     const bool diagnostics = wf_opt_diagnostics(cfg);
+     const bool pragmas = wf_opt_pragmas(cfg);
+     const bool values = wf_opt_values(cfg);
+-    return verifies && records && room && diff && refusals && late && inline_only && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
++    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && isa && unseen && abi && wide_abi && wide_local && thread_local_objects && diagnostics && pragmas && values;
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/tools/wavefront/wf_opt_b1_test.c b/tools/wavefront/wf_opt_b1_test.c
+index f41972972..f5793d22b 100644
+--- a/tools/wavefront/wf_opt_b1_test.c
++++ b/tools/wavefront/wf_opt_b1_test.c
+@@ -1528,6 +1528,53 @@ static bool b1_run_tls_symbols(void)
+     return ok;
+ }
+ 
++// Suite 1f: the mark for a loop with two entries goes along with the body (#6090). B2 builds other intervals for a function that
++// has one, and no program's output shows that it is missing.
++static bool b1_run_inlined_goto(void)
++{
++    static const char* const src =
++        "#define AI inline __attribute__((always_inline))\n"
++        "AI int two(int n, int late)\n"
++        "{\n"
++        "    int s = 1, k = 0;\n"
++        "    if (late) goto middle;\n"
++        "    while (k < n) { s = s * 3 + k; middle: k += 1; }\n"
++        "    return s;\n"
++        "}\n"
++        "AI int one(int n) { int s = 1; while (n > 0) { s = s * 3 + n; n -= 1; } return s; }\n"
++        "int has_two(int n) { return two(n, n & 1); }\n"
++        "int has_one(int n) { return one(n); }\n";
++    bool ok = false;
++    WfOptModule mod;
++    WfOptSsaBuilder ssa;
++    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20))
++    {
++        fprintf(stderr, "FAIL [inlined_goto]: allocation failed\n");
++    }
++    else
++    {
++        WfB1Stats st;
++        uint32_t two = 0u;
++        uint32_t one = 0u;
++        memset(&st, 0, sizeof(st));
++        ok = b1_compile_and_build_mem("inlined_goto", src, &mod, &ssa, &st) && st.refused_fns == 0u && b1_find_func_by_name(&mod, "has_two", &two) &&
++             b1_find_func_by_name(&mod, "has_one", &one);
++        const uint32_t both = BUSTER_WF_IR_FN_LEAF | BUSTER_WF_IR_FN_HAS_IRREDUCIBLE;
++        ok = ok && (mod.funcs[two].flags & both) == both && (mod.funcs[one].flags & both) == BUSTER_WF_IR_FN_LEAF && mod.funcs[one].loop_count == 1u;
++        if (ok)
++        {
++            printf("[inlined_goto] PASS (a loop with two entries is one in the function that takes its body, too)\n");
++        }
++        else
++        {
++            fprintf(stderr, "FAIL [inlined_goto]: a body isn't inlined, or its loop with two entries isn't marked\n");
++        }
++        wf_opt_ssa_destroy(&ssa);
++        wf_opt_mod_destroy(&mod);
++    }
++    return ok;
++}
++
+ // Suite 1c: static initializers that compute with label addresses (#5857). B1's label tables hold `&&label` pointers
+ // alone; a difference, an offset or a cast must be refused, never read as a list of addresses.
+ static bool b1_run_label_diff_refusal(void)
+@@ -2488,6 +2535,10 @@ int main(int argc, char** argv)
+         {
+             all_ok = false;
+         }
++        if (!b1_run_inlined_goto())
++        {
++            all_ok = false;
++        }
+     }
+     if (run_t1_self && !b1_run_t1_self_test())
+     {
+diff --git a/tools/wavefront/wf_opt_diff.c b/tools/wavefront/wf_opt_diff.c
+index ae9019f61..cc6b97fa4 100644
+--- a/tools/wavefront/wf_opt_diff.c
++++ b/tools/wavefront/wf_opt_diff.c
+@@ -10,8 +10,8 @@
+ //   wf_opt_diff self-test [options]                          planted faults must be found, and named, in time
+ //
+ // Options: --wf-opt BIN and --wf-cc BIN (the drivers), --objcheck BIN (wf_objcheck, #5837), --clang BIN, --csmith BIN,
+-// --csmith-include DIR, --yarpgen BIN, --known FILE, --allow-refusals, --jobs N, --dir DIR (kept; by default a directory that is removed when
+-// nothing is wrong).
++// --csmith-include DIR, --yarpgen BIN, --known FILE, --allow-refusals, --inline, --jobs N, --dir DIR (kept; by default a directory that is
++// removed when nothing is wrong).
+ //
+ // A program's answer is its exit status and what it prints. clang gives it at -O0 and at -O2, and where the two differ, or
+ // the program doesn't end in time, the program is left out and counted. buster-wf-cc and buster-wf-opt at -O1, -O2 and -O3
+@@ -30,6 +30,9 @@
+ // does a listed one that is right, that fails in another way, or whose case the run leaves out or doesn't have. So a fix
+ // removes its lines, and a fault of another kind in the same program isn't taken for the known one.
+ //
++// --inline makes each generated function but main one whose calls have to take its body (#6090). Bodies grow with each other, so
++// some programs are past the inliner's limits: --allow-refusals goes with it.
++//
+ // Layout: processes and files; programs (diff_compile, diff_link, diff_answers); the search (DiffTarget, diff_probe,
+ // diff_bisect); one case (diff_judge); many (diff_run_cases, diff_report); the faulty compiler and the self-test; main.
+ #define _GNU_SOURCE
+@@ -79,6 +82,7 @@ struct DiffCfg
+     const char* csmith_include;
+     const char* yarpgen;
+     bool from_yarpgen; // the seeds are YARPGen's, and not Csmith's
++    bool inline_all;   // --inline
+     const char* known;
+     const char* test;
+     char dir[PATH_MAX - 512];
+@@ -465,6 +469,41 @@ static bool diff_yarpgen(const DiffCfg* cfg, uint32_t seed, const char* path, co
+     return diff_exec(argv, dir, log, NULL, 10u) == 0 && diff_write(path, unit, sizeof(unit) - 1u);
+ }
+ 
++// Makes the functions of the generated file PATH, but main, ones that nothing defines but inline (C17 6.7.4p7) and that are
++// `always_inline`. Their declarations and definitions begin a line: with `static` in Csmith's files, where variables do too, and with `void` in YARPGen's.
++static bool diff_inline_all(const DiffCfg* cfg, const char* path)
++{
++    static const char always[] = "inline __attribute__((always_inline)) ";
++    size_t bytes = 0u;
++    char* const text = diff_read(path, &bytes);
++    size_t lines = 1u;
++    for (size_t i = 0u; i < bytes; i += 1u)
++    {
++        lines += text[i] == '\n' ? 1u : 0u;
++    }
++    char* const out = text != NULL ? malloc(bytes + lines * sizeof(always)) : NULL;
++    size_t length = 0u;
++    size_t at = 0u;
++    while (out != NULL && at < bytes)
++    {
++        const char* const line = text + at;
++        const size_t left = strcspn(line, "\n");
++        const char* const name = strstr(line, "func_");
++        const bool made = cfg->from_yarpgen ? strncmp(line, "void ", 5u) == 0 : strncmp(line, "static ", 7u) == 0 && name != NULL && name < line + left;
++        const size_t skip = made && !cfg->from_yarpgen ? 7u : 0u;
++        const size_t rest = left - skip + (at + left < bytes ? 1u : 0u);
++        memcpy(out + length, always, made ? sizeof(always) - 1u : 0u);
++        length += made ? sizeof(always) - 1u : 0u;
++        memcpy(out + length, line + skip, rest);
++        length += rest;
++        at += left + 1u;
++    }
++    const bool ok = out != NULL && diff_write(path, out, length);
++    free(out);
++    free(text);
++    return ok;
++}
++
+ // The last line of LOG that says something, for a report.
+ static void diff_last_line(const char* log, char* out, size_t cap)
+ {
+@@ -722,6 +761,12 @@ static void diff_run_case(const DiffCfg* cfg, uint32_t i, DiffCase* result)
+             ok = ok && (unlink(unit) == 0 || errno == ENOENT);
+         }
+         ok = ok && (cfg->from_yarpgen ? diff_yarpgen : diff_csmith)(cfg, cfg->seed_first + i, unit, dir, log);
++        for (uint32_t f = cfg->from_yarpgen ? 1u : 3u; f < (cfg->from_yarpgen ? 3u : 4u) && cfg->inline_all && ok; f += 1u)
++        {
++            char file[PATH_MAX];
++            snprintf(file, sizeof(file), "%s/%s", dir, files[f]);
++            ok = diff_inline_all(cfg, file);
++        }
+     }
+     if (ok)
+     {
+@@ -1103,7 +1148,7 @@ struct DiffCheck
+     uint32_t functions; // of a generated program that is searched, or 0
+     const char* unit;   // else a program that is judged
+     const char* known;  // the text of --known, or NULL
+-    int status;         // of a judged program: 0 or 1, and 2 or 3 the same with an object checker that rejects everything
++    int status;         // of a judged program: 0 or 1, plus 2 with an object checker that rejects everything, plus 4 with --inline
+     const char* says;
+ };
+ 
+@@ -1167,6 +1212,10 @@ static const DiffCheck diff_yarpgen_checks[] = {
+     { "a wrong program of YARPGen's, in driver.c", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 1, "function 1 of 2, 'main', in 1 steps; wrong alone too" },
+     { "a wrong program of YARPGen's that is known by its seed", "f0", "0", 0u, BUSTER_DIFF_FUNC,
+       "7\tO1\twrong: it prints\t#1\n7\tO2\twrong: it prints\t#1\n7\tO3\twrong: it prints\t#1\n", 1, "3 known failures, 0 new, 0 listed that didn't happen" },
++    { "a right program of YARPGen's with --inline", NULL, NULL, 0u, BUSTER_DIFF_FUNC, NULL, 4, "O2: 1 right, 0 wrong, 0 refused" },
++    { "a fault in a function that has no code of its own with --inline", "f0", "0", 0u, BUSTER_DIFF_FUNC, NULL, 5, "O2 is refused: faulty-cc: " },
++    { "a wrong program of YARPGen's with --inline: main alone can't take f0's body, and has -O0's code", "main", "1", 0u, BUSTER_DIFF_FUNC, NULL, 5,
++      "function 1 of 2, 'main', in 1 steps; right when it alone is optimized" },
+     { "a YARPGen that fails", NULL, NULL, 0u, NULL, NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+     { "a YARPGen that succeeds without func.c, which an earlier run left", NULL, NULL, 0u, "", NULL, 1, "1 programs, 0 compared with clang's answers, 1 left out: no program" },
+ };
+@@ -1220,11 +1269,15 @@ static bool diff_check(const DiffCfg* cfg, uint32_t i)
+         argv[n++] = (char*)c->fault;
+         argv[n++] = (char*)c->index;
+     }
+-    if (c->status > 1)
++    if ((c->status & 2) != 0)
+     {
+         argv[n++] = "--objcheck";
+         argv[n++] = "/bin/false";
+     }
++    if ((c->status & 4) != 0)
++    {
++        argv[n++] = "--inline";
++    }
+     if (c->known != NULL)
+     {
+         ok = ok && diff_write(known, c->known, strlen(c->known));
+@@ -1381,6 +1434,11 @@ static int diff_options(DiffCfg* cfg, int argc, char** argv, int at)
+             cfg->allow_refusals = true;
+             taken = 1;
+         }
++        else if (strcmp(a, "--inline") == 0)
++        {
++            cfg->inline_all = true;
++            taken = 1;
++        }
+         else if (a[0] != '-' || strcmp(a, "--") == 0)
+         {
+             more = false;
+@@ -1486,7 +1544,7 @@ int main(int argc, char** argv)
+         {
+             fprintf(stderr, "usage: wf_opt_diff csmith --seeds A..B | yarpgen --seeds A..B | units FILE.c... | bisect --test COMMAND -- ARGS... | self-test, with\n"
+                             "       --wf-opt BIN [--wf-cc BIN] [--objcheck BIN] [--clang BIN] [--csmith BIN] [--csmith-include DIR]\n"
+-                            "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--jobs N] [--dir DIR]\n");
++                            "       [--yarpgen BIN] [--known FILE] [--allow-refusals] [--inline] [--jobs N] [--dir DIR]\n");
+         }
+         else if (!cfg.keep_dir && (snprintf(cfg.dir, sizeof(cfg.dir), "%s/wf_opt_diff.XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp") < 0 || mkdtemp(cfg.dir) == NULL))
+         {
