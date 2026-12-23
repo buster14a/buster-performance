@@ -1,6 +1,6 @@
 # Wavefront: a packed bit-field's access stays inside its record (buster#6006)
 
-Two runs of the same change. Run 2 is the one that counts: it has the `main` that the pull request merges into. The 1% gate
+Two runs of the same change. Run 2 is the one that counts: it has the `main` that the pull request had merged in. The 1% gate
 holds in both.
 
 `page-end-bitfields.py` is the generator behind the correctness counts in the pull request.
