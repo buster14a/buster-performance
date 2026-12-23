@@ -292,6 +292,182 @@ static void wf_x0_dump(WfEngine* eng, const char* path)
     }
 }
 
+#include "../templates/cxx_tape.h"
+
+typedef struct WfX0Names WfX0Names;
+struct WfX0Names
+{
+    char* text;
+    uint32_t* at;
+    uint32_t* slot;
+    uint32_t count;
+    uint32_t bytes;
+};
+
+static uint32_t wf_x0_name(WfX0Names* names, const char* s, uint32_t len)
+{
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0u; i < len; i += 1u)
+    {
+        h = (h ^ (uint8_t)s[i]) * 16777619u;
+    }
+    uint32_t at = h & 0xfffffu;
+    while (names->slot[at] != 0u && !(names->at[names->slot[at]] - names->at[names->slot[at] - 1u] == len && memcmp(names->text + names->at[names->slot[at] - 1u], s, len) == 0))
+    {
+        at = (at + 1u) & 0xfffffu;
+    }
+    if (names->slot[at] == 0u)
+    {
+        memcpy(names->text + names->bytes, s, len);
+        names->bytes += len;
+        names->count += 1u;
+        names->at[names->count] = names->bytes;
+        names->slot[at] = names->count;
+    }
+    return names->slot[at] - 1u;
+}
+
+// The unit as a C++ tape for templates/ (cxx_tape.h): C's pieces of ::, ..., ->*, .* and <=> are joined where they touch,
+// a string's suffix joins it, and C++'s keywords get their kinds. Names keep one number each.
+static void wf_x0_write_tape(WfEngine* eng, const char* path)
+{
+    static const struct { const char* text; uint8_t kind; } words[] = {
+#define X(name, text) { text, K_##name },
+        X0_KEYWORDS(X)
+#undef X
+#define X(text, kind) { text, kind },
+        X0_ALIASES(X)
+#undef X
+    };
+    static const struct { const char* text; uint8_t kind; } traits[] = {
+#define X(name, kind) { #name, kind },
+#include "../templates/traits.inc"
+#undef X
+    };
+    static uint8_t buf[1u << 20];
+    static uint8_t word_kind[1u << 20];
+    WfX0Names names = { 0 };
+    names.text = (char*)calloc(1u, 1u << 24);
+    names.at = (uint32_t*)calloc(1u << 20, 4u);
+    names.slot = (uint32_t*)calloc(1u << 20, 4u);
+    uint8_t* const kind = (uint8_t*)calloc(wf_x0_count + 64u, 1u);
+    uint32_t* const data = (uint32_t*)calloc(wf_x0_count + 64u, 4u);
+    uint32_t* const place = (uint32_t*)calloc(wf_x0_count + 64u, 4u);
+    for (uint32_t i = 0u; i < sizeof(words) / sizeof(words[0]); i += 1u)
+    {
+        if (words[i].text != NULL)
+        {
+            word_kind[wf_x0_name(&names, words[i].text, (uint32_t)strlen(words[i].text))] = words[i].kind;
+        }
+    }
+    for (uint32_t i = 0u; i < sizeof(traits) / sizeof(traits[0]); i += 1u)
+    {
+        word_kind[wf_x0_name(&names, traits[i].text, (uint32_t)strlen(traits[i].text))] = traits[i].kind;
+    }
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < wf_x0_count; i += 1u)
+    {
+        const uint8_t k = wf_x0_kind[i];
+        const uint32_t d = wf_x0_data[i];
+        // How many of the tokens from here touch: a punctuator's datum is its place in the source.
+        const bool two = i + 1u < wf_x0_count && wf_x0_data[i + 1u] == d + 1u;
+        const uint8_t k1 = i + 1u < wf_x0_count ? wf_x0_kind[i + 1u] : 0u;
+        uint8_t to = k;
+        uint32_t datum = 0u;
+        uint32_t take = 1u;
+        place[i] = n;
+        if (k == WF_TOK_COLON && k1 == WF_TOK_COLON && two)
+        {
+            to = K_SCOPE;
+            take = 2u;
+        }
+        else if (k == WF_TOK_DOT && k1 == WF_TOK_DOT)
+        {
+            to = K_ELLIPSIS;
+            take = 3u;
+        }
+        else if (k == WF_TOK_DOT && k1 == WF_TOK_STAR && two)
+        {
+            to = K_DOTSTAR;
+            take = 2u;
+        }
+        else if (k == WF_TOK_ARROW && k1 == WF_TOK_STAR && wf_x0_data[i + 1u] == d + 2u)
+        {
+            to = K_ARROWSTAR;
+            take = 2u;
+        }
+        else if (k == WF_TOK_LE && k1 == WF_TOK_GT && wf_x0_data[i + 1u] == d + 2u)
+        {
+            to = K_SPACESHIP;
+            take = 2u;
+        }
+        else if (k == WF_TOK_PRAGMA_PACK)
+        {
+            take = 0u;
+        }
+        else if (k >= WF_TOK_LPAREN && k <= WF_TOK_RBRACKET)
+        {
+            datum = d;
+        }
+        else if (k == WF_TOK_INT64)
+        {
+            to = K_LIT_INT;
+            datum = 0x80000000u | ((uint32_t)eng->i64_pool[d] & 0x7fffffffu);
+        }
+        else if (k == WF_TOK_INT)
+        {
+            datum = d & 0x7fffffffu;
+        }
+        else if (k == WF_TOK_FLOAT)
+        {
+            datum = eng->f64_kind[d];
+        }
+        else if (k == WF_TOK_STR)
+        {
+            // A name behind a string is its suffix, unless the string is extern's.
+            datum = k1 == WF_TOK_IDENT && !(i > 0u && n > 0u && kind[n - 1u] == K_EXTERN) ? 1u : 0u;
+            take = datum + 1u;
+        }
+        else if (k == WF_TOK_CHAR || k == WF_TOK_PP_NUMBER)
+        {
+            to = k == WF_TOK_CHAR ? K_LIT_CHAR : K_LIT_INT;
+        }
+        else if (k >= WF_TOK_KW_FIRST || k == WF_TOK_IDENT)
+        {
+            const WfPpTok t = { .kind = k, .len = 1u, .data = d };
+            const uint32_t len = wf_pp_spell_tok_cold(eng, &t, buf, (uint32_t)sizeof(buf) - 1u);
+            datum = wf_x0_name(&names, (const char*)buf, len);
+            to = word_kind[datum] != 0u ? word_kind[datum] : K_IDENT;
+        }
+        if (take != 0u)
+        {
+            kind[n] = to;
+            data[n] = datum;
+            n += 1u;
+        }
+        for (uint32_t j = 1u; j < take; j += 1u)
+        {
+            place[i + j] = n - 1u;
+        }
+        i += take != 0u ? take - 1u : 0u;
+    }
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        data[i] = kind[i] >= K_LPAREN && kind[i] <= K_RBRACKET ? place[data[i]] : data[i];
+    }
+    FILE* const f = fopen(path, "w");
+    if (f != NULL)
+    {
+        const X0TapeHeader h = { X0_TAPE_MAGIC, n, names.count, names.bytes };
+        fwrite(&h, sizeof(h), 1u, f);
+        fwrite(kind, 1u, (n + 3u) & ~3u, f);
+        fwrite(data, 4u, n, f);
+        fwrite(names.at, 4u, names.count + 1u, f);
+        fwrite(names.text, 1u, names.bytes, f);
+        fclose(f);
+    }
+}
+
 // Prints one line a stage and ends the process.
 static __attribute__((noreturn)) void wf_x0_end(WfEngine* eng)
 {
@@ -328,6 +504,10 @@ static __attribute__((noreturn)) void wf_x0_end(WfEngine* eng)
         if (path != NULL)
         {
             wf_x0_dump(eng, path);
+        }
+        if (getenv("X0_TAPE") != NULL)
+        {
+            wf_x0_write_tape(eng, getenv("X0_TAPE"));
         }
     }
     _exit(status);
