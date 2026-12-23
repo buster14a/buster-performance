@@ -175,7 +175,7 @@ The next section has the timing against buster's `main`.
 
 Buster's `4bafae535` (step 2 on buster#6103 as it landed) over its base `626b6db2c`.
 
-**Compile time:** `wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, 25 rounds, identity `64e55a2ac4095183` ([`pr/sweep.md`](pr/sweep.md), [`pr/manifest`](pr/manifest), samples in `pr/raw/sweep/`):
+**Compile time:** `wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, 25 rounds, identity `64e55a2ac4095183` ([`pr/sweep.md`](pr/sweep.md), [`pr/manifest`](pr/manifest), samples in `pr/raw/sweep/`, which `ARCHIVED.tsv` says how to get):
 
 | | Mean of the placements | Fastest | Slowest | `main` again |
 | --- | ---: | ---: | ---: | ---: |
