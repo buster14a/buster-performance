@@ -1,7 +1,7 @@
 # X0.5: the budget with measured rates
 
 **With checking on, the `containers` unit should take about 10.6 ms and LLVM's headers about 19.7 ms** on one 9700X core. The
-plan said 8.5 and 16.0. `--unchecked` comes to 5.3 and 6.7 ms, and a header image to 1.4 and 0.5 ms. About 82% of the default
+plan said 8.5 and 16.0. `--unchecked` comes to 5.3 and 6.7 ms, and a header image to 1.4 and 0.5 ms. About 81% of the default
 budget now rests on measured rates; before X0 it was 34%.
 
 **Corrected on 2026-12-23:** the first version (commit `598b34146e`) had 10.4 and 19.0 ms, and pauses at 3.6% and 8.4%. All
@@ -22,7 +22,7 @@ M cycles of one core at 5.46 GHz, cold process ([`budget.py`](budget.py) has eac
 | Plain bodies | measured | 0.8 | 0.1 | 5.8 | 0.1 |
 | Instances copied from the template tape | measured | 1.6 | 0.8 | 4.5 | 0.3 |
 | Pauses | measured | 2.4 | 1.2 | 10.5 | 0.9 |
-| Fresh memory for the tables | measured | 0.6 | 0.4 | 1.1 | 0.7 |
+| Fresh memory for the tables | estimate | 0.6 | 0.4 | 1.1 | 0.7 |
 | Arguments substituted into declarations | measured | 1.6 | 0.7 | 4.8 | 0.3 |
 | Overloads chosen, conversions | estimate | 1.6 | 0.3 | 8.0 | 0.2 |
 | Classes made: finding the specialization, setting up | estimate | 1.5 | 0.7 | 7.1 | 0.6 |
@@ -30,14 +30,15 @@ M cycles of one core at 5.46 GHz, cold process ([`budget.py`](budget.py) has eac
 | Constants evaluated | estimate | 0.6 | 0.3 | 2.4 | 0.3 |
 | Emission | estimate | 0.7 | 0.7 | 0.1 | 0.1 |
 | Object | estimate | 1.2 | 1.2 | 0.4 | 0.4 |
-| **Measured rows** | | **47.5** (43 to 70) | **24.0** (20 to 32) | **88.7** (78 to 129) | **34.2** (28 to 43) |
-| **Estimated rows** | | **10.7** (6 to 27) | **4.8** (3 to 11) | **18.7** (10 to 41) | **2.3** (1 to 5) |
+| **Measured rows** | | **46.9** (42 to 64) | **23.6** (19 to 29) | **87.6** (77 to 122) | **33.6** (27 to 39) |
+| **Estimated rows** | | **11.3** (6 to 33) | **5.1** (3 to 14) | **19.8** (11 to 47) | **3.0** (2 to 9) |
 | **Total** | | **58.1** (48 to 97) | **28.8** (22 to 43) | **107.4** (88 to 170) | **36.5** (29 to 48) |
 | **Time** | | **10.6 ms** (8.8 to 17.7) | **5.3 ms** (4.1 to 7.9) | **19.7 ms** (16.0 to 31.1) | **6.7 ms** (5.3 to 8.8) |
 | The plan's total | | 46.2 = 8.5 ms | 24.1 = 4.4 ms | 87.4 = 16.0 ms | 32.2 = 5.9 ms |
 | Pauses, of the total | | 4.2% | 4.1% | 9.7% | 2.6% |
 
-"Measured" means that the rate was measured, on a prototype where there is no other code yet. The prototype's reader leaves out
+"Measured" means that the rate was measured, on a prototype where there is no other code yet. **Fresh memory is an estimate:** it applies `pages.tsv`, which times the pages alone,
+to the prototype's live bytes. No packed reader was run. The prototype's reader leaves out
 checks that a real one makes (access, redeclarations, attributes), so the upper ends allow half as much again for its rows.
 
 With a header image, only the unit's own work is left:

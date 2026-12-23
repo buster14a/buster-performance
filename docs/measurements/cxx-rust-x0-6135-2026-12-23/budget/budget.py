@@ -101,7 +101,7 @@ def rows(unit, mode):
     r["Pauses"] = (x, 0.55 * x, 1.5 * x, True)
     low, high = MEMORY[unit]
     share = 1.0 if checked else 0.6
-    r["Fresh memory for the tables"] = (low * share, 0.8 * low * share, high * share, True)
+    r["Fresh memory for the tables"] = (low * share, 0.8 * low * share, high * share, False)  # from pages.tsv, not from a packed reader
     x = MEMBER[unit] * n["substitutions"] / 1e6
     r["Arguments substituted into declarations"] = (x, x, 2 * x, True)
     choices = CHOICES[unit, "checked"] * (1.0 if checked else (n["instance_body_tokens"] + n["template_body_tokens"] + n["plain_body_tokens"]) / (all_n["instance_body_tokens"] + all_n["template_body_tokens"] + all_n["plain_body_tokens"]))
