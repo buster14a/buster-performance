@@ -112,6 +112,7 @@ static void close_members(u32 own, u32 before)
     memcpy(kept_types + kept_count, member_types + before, 4u * (size_t)n);
     class_bodies[own].kept = kept_count;
     class_bodies[own].members = n;
+    TRACE_RANGE(2, kept_count, kept_count + n);
     kept_count += n;
     member_count = before;
 }
@@ -122,6 +123,7 @@ static void copy_entries(const Body* b)
     const u32 n = b->entries;
     const u32 from = b->entry;
     const u32 to = out_count;
+    TRACE_RANGE(1, from, from + n);
     const __m512i count = _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
     for (u32 i = 0; i < n; i += 64)
     {
@@ -207,11 +209,36 @@ static u32 substitute(u32 t, const Args* a)
     return r;
 }
 
+#if PAUSE
+static u32 pause_member = UINT32_MAX; // the member in front of which another instance is made
+static u32 memo_last;
+static __attribute__((noinline)) void pause_copy(void);
+#endif
+
 static void copy_members(const ClassBody* c, const Args* a)
 {
+#if PAUSE
+    memo_epoch = ++memo_last;
+    const u32 epoch = memo_epoch;
+    const u32 stop = pause_member;
+    TRACE_RANGE(2, c->kept, c->kept + c->members);
+    u32* const out = made_types + made_count;
+    made_count += c->members;
+    for (u32 i = 0; i < c->members; i += 1)
+    {
+        if (UNLIKELY(i == stop))
+        {
+            pause_copy();
+            memo_epoch = epoch;
+        }
+        out[i] = substitute(kept_types[c->kept + i], a);
+    }
+    return;
+#endif
     memo_epoch += 1;
     const u32* const from = kept_types + c->kept;
     u32* const to = made_types + made_count;
+    TRACE_RANGE(2, c->kept, c->kept + c->members);
     for (u32 i = 0; i < c->members; i += 1)
     {
         to[i] = substitute(from[i], a);

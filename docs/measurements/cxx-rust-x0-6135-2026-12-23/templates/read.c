@@ -20,6 +20,18 @@
 #ifndef WRITE
 #define WRITE 1
 #endif
+// 1: X0.5's cost of a pause (read_pause.h).
+#ifndef PAUSE
+#define PAUSE 0
+#endif
+// 1: X0.5's record of what is read of the tapes, in order, and what the tables hold at the end (read_trace.h).
+#ifndef TRACE
+#define TRACE 0
+#endif
+// 1: at each lookup, the lines are fetched where a name further on will be looked for.
+#ifndef AHEAD
+#define AHEAD 0
+#endif
 
 typedef struct Ex Ex;
 struct Ex
@@ -138,6 +150,7 @@ static void read_local_bodies(u32 first);
 static u32 read_class(u32 flags);
 static u32 read_enum(void);
 
+#include "read_trace.h"
 #include "read_names.h"
 #include "read_keep.h"
 #include "read_decls.h"
@@ -355,7 +368,7 @@ static void load(const char* path)
 static void prepare(void)
 {
     make_tables();
-    local = (u32*)reserve(((size_t)name_count + NAME_EXTRA + 1u) * 4u);
+    local = (Local*)reserve(((size_t)name_count + NAME_EXTRA + 1u) * sizeof(Local));
     undo = reserve(sizeof(*undo) * (1u << 16));
     bodies = (Body*)reserve(sizeof(Body) * (1u << 17));
     class_bodies = (ClassBody*)reserve(sizeof(ClassBody) * (1u << 16));
@@ -421,6 +434,9 @@ static void read_unit(void)
 }
 
 #include "read_time.h"
+#if PAUSE
+#include "read_pause.h"
+#endif
 
 #if CHECK
 static int check(const char* path)
@@ -487,6 +503,12 @@ int main(int argc, char** argv)
         {
             result = time_passes(argc - 3, argv + 3);
         }
+#if PAUSE
+        if (strcmp(argv[1], "pause") == 0)
+        {
+            result = time_pauses(argc - 3, argv + 3);
+        }
+#endif
     }
     if (result == 2)
     {

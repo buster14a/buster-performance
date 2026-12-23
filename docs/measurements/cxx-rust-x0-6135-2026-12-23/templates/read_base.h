@@ -30,14 +30,22 @@ static u32 name_count;
 static const u32* name_at;
 static const char* name_text;
 
+// 0: a table's memory is there before the clock starts. 1: it comes as 4 KiB pages on demand (X0.5).
+#ifndef SMALL_PAGES
+#define SMALL_PAGES 0
+#endif
+
 static void* reserve(size_t bytes)
 {
-    void* const p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0);
+    void* const p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | (SMALL_PAGES ? MAP_NORESERVE : MAP_POPULATE), -1, 0);
     if (p == MAP_FAILED)
     {
         perror("mmap");
         exit(2);
     }
+#if SMALL_PAGES
+    (void)madvise(p, bytes, MADV_NOHUGEPAGE);
+#endif
     return p;
 }
 

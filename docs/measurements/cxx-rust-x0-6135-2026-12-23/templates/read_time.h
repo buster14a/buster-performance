@@ -149,6 +149,7 @@ static u64 read_bodies(bool wait)
                 read_body(&b);
             }
             bodies[i].entries = out_count - bodies[i].entry;
+            TRACE_RANGE(1, bodies[i].entry, out_count);
             tokens += b.end + 1u - b.begin;
         }
     }
@@ -156,6 +157,30 @@ static u64 read_bodies(bool wait)
     writing = true;
     return tokens;
 }
+
+#if TRACE
+// What the tables hold at the end, in bytes.
+static void print_tables(void)
+{
+    u32 sym_lines = 0;
+    u32 sym_rows = 0;
+    u32 lines = 0;
+    for (u32 i = 0; i < SYM_LINES; i += 1)
+    {
+        sym_lines += syms[i].full != 0;
+        sym_rows += syms[i].full;
+    }
+    for (u32 i = 0; i < TYPE_LINES; i += 1)
+    {
+        lines += type_lines[i][0] != 0;
+    }
+    printf("tables\ttape=%zu\tnames=%zu\tlocals=%zu\tdeclarations=%zu\tscopes=%zu\tlinks=%zu\tchains=%zu\tlookup=%zu\ttypes=%zu\ttype_lookup=%zu\tspecializations=%zu\tbodies=%zu\tclasses=%zu\t"
+           "typed_entries=%zu\tmember_types=%zu\tlookup_rows=%u\n",
+           (size_t)tn * 5u, (size_t)name_at[name_count] + 4u * (size_t)name_count, (size_t)name_count * sizeof(Local), decl_count * sizeof(Decl), scope_count * sizeof(Scope), link_count * sizeof(Link),
+           chain_count * sizeof(Chain), (size_t)sym_lines * 64u, type_count * sizeof(Type), (size_t)lines * 64u, spec_count * sizeof(Spec), body_count * sizeof(Body), class_body_count * sizeof(ClassBody),
+           (size_t)out_count * 9u, (size_t)(METHOD == METHOD_TAPE ? kept_count + made_count : member_count) * 4u, sym_rows);
+}
+#endif
 
 // A class template's members again, for new arguments: new types, found through the pattern's names.
 static void reread_class(const ClassBody* c)
@@ -473,9 +498,13 @@ static int time_passes(int argc, char** argv)
             sum += td[i] + tk[i];
         }
         x0_open_counters();
+#if TRACE
+        trace_file = getenv("X0_TRACE") != NULL ? fopen(getenv("X0_TRACE"), "wb") : NULL;
+#endif
         const X0Counts a = x0_now();
         read_unit();
         const X0Counts b = x0_now();
+        TRACE_PASS(1);
         const u64 bodies_all = body_tokens;
         const u64 skipped = skipped_tokens;
         const u32 rows = decl_count;
@@ -489,6 +518,7 @@ static int time_passes(int argc, char** argv)
         {
             defined = read_bodies(true);
             c = x0_now();
+            TRACE_PASS(2);
             out_defined = out_count;
             plain = read_bodies(false);
             d = x0_now();
@@ -506,13 +536,23 @@ static int time_passes(int argc, char** argv)
         {
             plant_fault((u32)atoi(getenv("X0_FAULT")), &r);
         }
+        TRACE_PASS(3);
         const X0Counts e = x0_now();
         const u64 classes = reread(&r, true, digests);
         const X0Counts f = x0_now();
+        TRACE_PASS(4);
         const u32 out_reread = out_count;
         const u64 functions = reread(&r, false, digests);
         const X0Counts g = x0_now();
         const double share = x0_share();
+#if TRACE
+        TRACE_PASS(5);
+        print_tables();
+        if (trace_file != NULL)
+        {
+            fclose(trace_file);
+        }
+#endif
         if (compare)
         {
             for (u32 i = 0; i < r.count; i += 1)

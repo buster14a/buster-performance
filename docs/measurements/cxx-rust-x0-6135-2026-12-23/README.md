@@ -9,9 +9,12 @@ written. This record holds its inputs, tools and results.
 | What C++ units contain | [`census/`](census) | done |
 | X0.1 Text speed | [`text/`](text) | done: 30.8 user cycles a token, under the stop rule's 45 |
 | X0.2 Templates | [`templates/`](templates) | done: a template tape beats reading again on every unit |
-| X0.3 The request model | [`requests/`](requests) | done: sound; the cost of pauses goes to X0.5 |
+| X0.3 The request model | [`requests/`](requests) | done: sound; pauses take 3.6% and 8.4% of the budget, the limit was 5% |
 | X0.4 ABI feasibility | [`abi/`](abi) | done: feasible, without new micro-op codes |
-| X0.5 Budget and memory | `budget/` | to come |
+| X0.5 Budget and memory | [`budget/`](budget) | done: 10.4 and 19.0 ms with checking, 8.5 and 16.0 planned |
+
+Each directory's README has its result, how it was checked and how to run it again. The raw logs of the timings
+(`text/raw/`, `templates/raw/`, `budget/raw/`) are off main's tree: `ARCHIVED.tsv` says how to get them.
 
 ## The corpus
 

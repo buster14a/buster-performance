@@ -6,8 +6,13 @@ static u8 k;
 static u32 done; // the last token used
 static u32 angle; // inside template arguments, where > ends an expression
 static u32 here;  // the scope whose names are visible, besides the locals
-static u32* local; // a name's innermost local declaration
-static struct { u32 name; u32 was; }* undo;
+#if PAUSE
+typedef u64 Local;     // the reading that declared it, above the declaration: a paused body's names aren't seen
+#else
+typedef u32 Local;
+#endif
+static Local* local;   // a name's innermost local declaration
+static struct { u32 name; Local was; }* undo;
 static u32 undo_count;
 static u32 limit = UINT32_MAX; // declarations from this token on aren't seen (binding late)
 static u32 class_name; // the class being read, for its constructors
@@ -15,6 +20,35 @@ static u32 block; // reading a body
 static u32 unfound; // names that nothing declares
 static u32 refused;
 static u32 lambda_depth;
+
+#if PAUSE
+// X0.5: every PAUSE_EVERYth lookup, the reader stops, something else is read, and it goes on (read_pause.h).
+static u32 level;
+static u32 pause_left = UINT32_MAX;
+static u32 lookups;
+static __attribute__((noinline)) void pause_reader(void);
+
+static inline u32 local_of(u32 name)
+{
+    const u64 x = local[name];
+    return (u32)(x >> 32) == level ? (u32)x : 0u;
+}
+
+static inline Local local_row(u32 id)
+{
+    return ((u64)level << 32) | id;
+}
+#else
+static inline u32 local_of(u32 name)
+{
+    return local[name];
+}
+
+static inline Local local_row(u32 id)
+{
+    return id;
+}
+#endif
 
 typedef struct Body Body;
 struct Body
@@ -70,6 +104,10 @@ static inline void next(void)
 
 static inline void jump(u32 to)
 {
+#if TRACE
+    trace_range(0, trace_from, p + 1u);
+    trace_from = to;
+#endif
     p = to;
     k = tk[p];
 }
@@ -237,7 +275,30 @@ static inline u32 follow(u32 d)
 
 static u32 lookup(u32 name)
 {
-    u32 d = local[name];
+#if PAUSE
+    lookups += 1;
+    pause_left -= 1;
+    if (UNLIKELY(pause_left == 0))
+    {
+        pause_reader();
+    }
+#endif
+    u32 d = local_of(name);
+#if AHEAD
+    // The fourth name from here, in the first three scopes that this one is looked for in.
+    const u32 names = (u32)_mm256_cmpeq_epi8_mask(_mm256_loadu_si256((const __m256i*)(tk + p + 1u)), _mm256_set1_epi8(K_IDENT));
+    const u32 fourth = _pdep_u32(8u, names);
+    if (fourth != 0)
+    {
+        const u32 n = td[p + 1u + _tzcnt_u32(fourth)];
+        const Chain* const ahead = chain_of(here);
+        _mm_prefetch((const char*)&local[n], _MM_HINT_T0);
+        for (u32 i = 0; i < 3u && i < ahead->count; i += 1)
+        {
+            _mm_prefetch((const char*)&syms[sym_hash(((u64)ahead->scope[i] << 32) | n)], _MM_HINT_T0);
+        }
+    }
+#endif
     if (d == 0)
     {
         const Chain* const c = chain_of(here);
@@ -294,7 +355,7 @@ static void bind_local(u32 id)
     undo[undo_count].name = name;
     undo[undo_count].was = local[name];
     undo_count += 1;
-    local[name] = id;
+    local[name] = local_row(id);
 }
 
 static void unbind(u32 to)
@@ -594,7 +655,7 @@ static Name read_name_fresh(u32 flags)
                 {
                     d = lookup_scope_name(name);
                 }
-                n.member = d != 0 && scopes[decls[d].scope].kind == S_CLASS && local[name] == 0;
+                n.member = d != 0 && scopes[decls[d].scope].kind == S_CLASS && local_of(name) == 0;
             }
             else if (scope != 0)
             {

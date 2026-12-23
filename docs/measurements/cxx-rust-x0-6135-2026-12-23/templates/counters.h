@@ -14,6 +14,10 @@
 #include <x86intrin.h>
 
 #define X0_EVENT_MAX 5u
+// 1: the first raw event becomes the kernel's cycles (X0.5's page faults).
+#ifndef X0_KERNEL
+#define X0_KERNEL 0
+#endif
 static struct
 {
     struct perf_event_mmap_page* page[X0_EVENT_MAX];
@@ -61,6 +65,12 @@ static void x0_open_counters(void)
         a.type = e < 2 ? PERF_TYPE_HARDWARE : PERF_TYPE_RAW;
         a.config = config[e];
         a.exclude_kernel = 1;
+#if X0_KERNEL
+        a.exclude_kernel = e != 2;
+        a.exclude_user = e == 2;
+        a.type = e == 2 ? PERF_TYPE_HARDWARE : a.type;
+        a.config = e == 2 ? PERF_COUNT_HW_CPU_CYCLES : a.config;
+#endif
         a.exclude_hv = 1;
         a.pinned = e == 0;
         a.disabled = e == 0;

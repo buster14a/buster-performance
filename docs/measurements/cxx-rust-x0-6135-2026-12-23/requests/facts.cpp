@@ -10,6 +10,7 @@
 //   P id                         a body that nothing asks for: read for the default check
 //   R id                         a definition that the object must have
 //   M id name                    a fact's symbol
+//   W id first last              its text: token numbers
 //   X what count                 things this plugin has no rule for
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/CXXInheritance.h"
@@ -1223,9 +1224,10 @@ std::string symbol(const Fact& f)
     return name;
 }
 
-int tokens_of(const Fact& f)
+int tokens_of(const Fact& f, int* first)
 {
     int result = 0;
+    *first = -1;
     if (f.decl != nullptr)
     {
         SourceRange r = f.decl->getSourceRange();
@@ -1240,6 +1242,7 @@ int tokens_of(const Fact& f)
         const int a = number(r.getBegin());
         const int b = number(r.getEnd());
         result = a >= 0 && b >= a ? b - a + 1 : 0;
+        *first = a;
     }
     return result;
 }
@@ -1294,8 +1297,14 @@ struct Consumer : SemaConsumer
             const bool made = f.decl != nullptr && ((isa<FunctionDecl>(f.decl) && cast<FunctionDecl>(f.decl)->isTemplateInstantiation()) ||
                                                     (isa<CXXRecordDecl>(f.decl) && cast<CXXRecordDecl>(f.decl)->getTemplateInstantiationPattern() != nullptr) ||
                                                     (isa<VarDecl>(f.decl) && cast<VarDecl>(f.decl)->getTemplateInstantiationPattern() != nullptr));
-            fprintf(out, "N %u %c %d %d %d %s\n", id, f.inside ? 'L' : f.kind, f.inside ? 0 : tokens_of(f), at.isValid() && files.isInMainFile(at), made,
+            int first;
+            const int tokens = tokens_of(f, &first);
+            fprintf(out, "N %u %c %d %d %d %s\n", id, f.inside ? 'L' : f.kind, f.inside ? 0 : tokens, at.isValid() && files.isInMainFile(at), made,
                     f.decl != nullptr && isa<NamedDecl>(f.decl) ? cast<NamedDecl>(f.decl)->getNameAsString().c_str() : "-");
+            if (tokens > 0 && !f.inside)
+            {
+                fprintf(out, "W %u %d %d\n", id, first, first + tokens - 1);
+            }
             for (const auto& n : f.needs)
             {
                 if (n.first == 0)
