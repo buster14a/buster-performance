@@ -14,9 +14,10 @@ compiles, the speed of the programs that it makes, and #5601's gates again, all 
 
 ## What was compared
 
-- **main:** `81b11189a`. **Head:** `31013b690`. The PR's head after it changes one line of the docs.
+- **main:** `81b11189a`. **Head:** `31013b690`. After it the PR has one line of docs and a merge of `main` with buster#6211, which changes the bit-fields of
+  packed records.
 - **The programs** come from earlier builds of both, `a6659d601` and `33255e73c`. All 38 objects of each are the same as those that the two compilers above
-  make, compared byte for byte, so the times hold for them.
+  make, compared byte for byte, and as those after the merge (`534f42d6f` and `4a744c37d`), so the times hold for them.
 - **Host:** the Ryzen 7 9700X, CPU 2 (the positions: CPU 5), under the lock, each hold below two minutes. Its log is `queue.log`, and `sums.txt` has the
   hashes of the 24 compilers.
 - **Placements:** the first record's padding didn't move B1's code
