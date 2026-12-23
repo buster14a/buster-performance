@@ -3,7 +3,7 @@
 2026-12-23, Ryzen 7 9700X. **B, the copy, ships.** It compiles in 9.4% fewer cycles than A over the six rows, its programs run no slower, and it needs less
 memory. The rules below were pushed before the first timing (commit `69e1b9dd10`), and are unchanged.
 
-**`both-methods.patch` is what was timed. `step-2.patch` is what buster#6090's second step ships, before its rebase.**
+**`both-methods.patch` is what the comparison timed. `step-2.patch` is what buster#6090's second step ships,** until buster#6103 is on `main`.
 
 ## Result
 
@@ -99,8 +99,8 @@ The rules are those of the plan that the owner approved on 2026-12-23, in buster
 
 ## B since then
 
-The timing showed that B's own cost was too high for `always_inline` alone: 1.0% to 3.8% of the compile over no inliner, at a limit of 64 rows for a body. `step-2.patch` is what became of it, on
-the same base, as one method in one file. It costs no compile time (M cycles, user and kernel, mean of three placements, `tables-final.txt`):
+The timing showed that B's own cost was too high for `always_inline` alone: 1.0% to 3.8% of the compile over no inliner, at a limit of 64 rows for a body. The next version was one method in one file, on
+the same base, with 32 rows. It cost no compile time (M cycles, user and kernel, mean of three placements, `tables-final.txt`):
 
 | | B now | Without an inliner | To B now | B now, second copy |
 | --- | ---: | ---: | ---: | ---: |
@@ -130,6 +130,34 @@ Bytes of `.text` of RAD's programs:
 
 **Random programs with every function inlined,** compared with clang: 547 of YARPGen's (seeds 41 to 740) and 344 of Csmith's (6001 to 6400, `wf_opt_diff csmith --inline`) are right at `-O1` to `-O3`, and none is wrong.
 7 more of Csmith's have a body over the limit of 131,072 rows.
+
+## No size limit
+
+**David decided to follow clang and GCC.** Neither has a size limit for `always_inline` functions. `scripts/limits/limits.sh` counts the calls that they leave: none at `-O0` to `-O3`, with clang 23.1.8 and GCC 13.3, of a
+function with 3,000 statements, of one with loops and a `switch`, and of `_mm256_*` wrappers. So every body of one block is inlined. Bodies with several blocks that have a definition to call wait for the third step:
+inlining them too makes `radlink` 35.8% larger.
+
+M cycles, user and kernel, mean of three placements, 25 rounds (`tables-no-limit.txt`, `raw/no-limit/`):
+
+| | No limit | Second copy of it | 32 rows | Without an inliner | No limit to none |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `raddbg_main.c` | 676.0 | 676.0 | 676.0 | 677.7 | 0.998 |
+| `lnk.c` | 251.7 | 251.6 | 250.3 | 249.5 | 1.009 |
+| `radbin_main.c` | 168.8 | 168.7 | 168.4 | 168.0 | 1.005 |
+| `raddbg_server_main.c` | 91.9 | 92.1 | 91.3 | 91.4 | 1.005 |
+| `metagen_main.c` | 72.0 | 72.1 | 71.6 | 71.5 | 1.008 |
+
+**Then the code of 32-byte vectors got smaller.** They live in memory, and B1 aligned each of their objects to 32 bytes at run time, with five instructions. It reads and writes them 16 bytes at a time, so the alignment only matters
+where the program sees the address. Elsewhere it is gone, and `_mm256_xor_si256` has 21 rows instead of 39. Bytes of `.text`, to the same tree without an inliner:
+
+| | `metagen` | `radbin` | `radlink` | `raddbg` | `raddbg_server` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No limit | 153,574 | 671,522 | 1,109,008 | 3,523,296 | 228,173 |
+| | +5.9% | +2.3% | +3.5% | +0.5% | +5.0% |
+| No limit, aligned only where it shows | 135,526 | 644,370 | 1,081,856 | 3,496,144 | 210,125 |
+| | -6.6% | -1.9% | +1.0% | -0.3% | -3.3% |
+
+`step-2.patch` is this version, against buster's `main` at `81b11189a` with buster#6103's head `1a9bbb76a`. Its timing against `main` comes with the pull request.
 
 ## How it was run
 
