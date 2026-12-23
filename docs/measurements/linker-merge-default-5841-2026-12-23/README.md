@@ -63,6 +63,37 @@ Ryzen 7 9700X (`benchpress`), every run under `exclusive.sh`. The inputs are tho
 | 128 C++ objects `-O2` | 0.995 [0.987, 1.006] | 0.999 [0.991, 1.016] | 0.999 [0.996, 1.002] | 1.001 [0.999, 1.004] |
 | 128 C++ objects `-O2 -g` | 0.997 [0.992, 1.009] | 1.002 [0.988, 1.015] | 0.999 [0.996, 1.003] | 0.999 [0.996, 1.003] |
 
+## Edits through the daemon
+
+Asked for in [buster#6108's review](https://github.com/buster14a/buster/pull/6108#issuecomment-7985118984). One object is rewritten in place, then relinked through
+`buster-ld`'s daemon: ms from the client's start to its exit, default lanes, medians of 120 rounds in three holds, each with a fresh
+pair of daemons an edit. Both columns are the default options of each build.
+
+| Edit | Input | main, ms | here, ms | here - main, ms | here / main |
+| --- | --- | ---: | ---: | ---: | ---: |
+| a function's byte | 512 C objects | 0.437 | 0.417 | -0.052 [-0.074, +0.020] | 0.89 [0.86, 1.04] |
+| a function's byte | buster's 45 objects | 0.297 | 0.294 | +0.032 [-0.003, +0.044] | 1.10 [0.99, 1.15] |
+| a function's byte | 128 C++ objects, `-g` | 0.521 | 0.529 | +0.009 [-0.011, +0.044] | 1.02 [0.98, 1.11] |
+| an unwind record | 512 C objects | 0.493 | 0.516 | +0.013 [-0.012, +0.069] | 1.03 [0.98, 1.16] |
+| an unwind record | buster's 45 objects | 0.318 | 0.325 | -0.010 [-0.040, +0.014] | 0.96 [0.87, 1.06] |
+| a letter of a string of its own | 512 C objects | 0.403 | 0.513 | +0.098 [+0.067, +0.143] | 1.25 [1.12, 1.34] |
+| a letter of a string of its own | buster's 45 objects | 0.247 | 0.318 | +0.050 [+0.022, +0.096] | 1.20 [1.09, 1.37] |
+| a letter of a string of its own | 128 C++ objects, `-g` | 0.516 | 0.543 | +0.021 [-0.004, +0.048] | 1.04 [0.99, 1.11] |
+| a letter of a string that another object has | 512 C objects | 0.692 | 20.398 | +19.761 [+19.600, +19.898] | 29.80 [28.15, 32.22] |
+| a letter of a string that another object has | buster's 45 objects | 0.549 | 29.784 | +29.249 [+29.152, +29.410] | 55.28 [49.80, 59.87] |
+| a letter of a string that another object has | 128 C++ objects, `-g` | 0.653 | 52.011 | +51.329 [+51.046, +51.490] | 79.33 [72.85, 84.40] |
+| a byte of a constant | buster's 45 objects | 0.541 | 29.218 | +28.667 [+28.612, +28.749] | 54.24 [48.68, 59.68] |
+| a string that grows, `--incremental` | 512 C objects | 20.215 | 21.471 | +1.253 [+1.014, +1.461] | 1.06 [1.05, 1.07] |
+| a string that grows, `--incremental` | buster's 45 objects | 28.716 | 30.579 | +1.791 [+1.672, +1.829] | 1.06 [1.06, 1.06] |
+
+- **Edits that both daemons patch** (code, unwind records, a string that no other object has) cost the same, or up to 0.1 ms more.
+- **A letter of a shared literal, or a byte of a constant,** was patched in about 0.6 ms and is now a full link, 20 to 52 ms.
+- **A string that grows** is a full link on both, with `--incremental` too, since string sections have no slot.
+
+The objects are `scripts/daemon/mk.py`'s and #5900's. Every last output but the grown strings' was a fresh link's, byte for byte (72 of 72), and `--time` says whether
+a daemon patched or linked in full (`results/daemon/*/check.txt`). One offset of the code. A constant only in buster's objects: the C program
+has none, and the C++ one none that the script takes.
+
 ## Method
 
 [The matrix's](../linker-matrix-5842b-2026-12-22) harness and lists, with four 16-byte offsets of the code, two a hold, and two holds an input. One change:
