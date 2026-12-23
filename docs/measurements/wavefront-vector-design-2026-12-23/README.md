@@ -61,6 +61,8 @@ banks of registers, and two sizes of slots. `experiment/run.sh BUSTER WORK` repe
 - **Nine functions** go through the real SSA builder, the IR's verifier, the allocator and its checker. Each gives plain C's result in 20,000 random runs, with wild addresses in
   the inactive lanes (`show.txt`).
 - **15 planted faults** are all refused by the checker (`faults.txt`).
+- **Code without wide values doesn't change:** the copy gives main's object for `sqlite3.c`, Lua's 34 files and 407 of the wavefront fixtures, and both refuse the other 108
+  (`same_output.sh`).
 - **It found a flaw in the design.** With `k7` never allocated, one function had a cycle of masks that contained a move from slot to slot. `k0` was meant to hold the cycle's saved
   mask and also to carry such moves, so the second overwrote the first. Now `k0` only carries, and the saved mask goes to an emergency slot. The old rule is one of the 15 faults.
 
