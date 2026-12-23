@@ -1,6 +1,6 @@
 # buster-wf-opt expands the calls that nothing else defines: what it costs to compile (buster#6080)
 
-2026-12-23, Ryzen 7 9700X. Base is buster `9dd989d2e` (`main`), head is `31e579b71`, its only commit.
+2026-12-23, Ryzen 7 9700X. Base is buster `9dd989d2e` (`main`), head is `31e579b82`, its only commit.
 
 **No measurable cost.** The four programs below call no function that the change is for, their objects are the same bytes, and the
 instruction counts differ by less than 0.02%.
@@ -19,10 +19,10 @@ instruction counts differ by less than 0.02%.
 
 ## How it was run
 
-- `build.sh` builds the drivers for the Zen 5 host target in a cloud container (clang 23.1.4), at the guide's eight placements:
+- `build.sh` builds the drivers for the Zen 5 host target in a cloud container (clang 23.1.8), at the guide's eight placements:
   `BUSTER_WF_HOT_PAD_BYTES` and `wf_pad.c` at the same 0, 528, 1056, 1584, 2112, 2640, 3168 and 3696 bytes.
   `wf_bench --check-placements` found no two alike, and head's hot symbols at base's offsets.
-- `queue-s1.sh` and `queue-s1d.sh` run `run2.sh` under the host's lock, four holds of under two minutes: `wf_bench --pair`, base and
+- `queue-s1.sh` and `queue-s1d.sh` run `run2.sh` under the host's lock, in four holds: `wf_bench --pair`, base and
   head interleaved, 10 to 15 rounds. `sqlite3.c` was run a second time with four fresh copies of each file. That run is the one in the
   table above; the first, with one copy, read 1.005 on average (`table.tsv`).
 - Counts are `perf stat -r 5` at the first placement.
