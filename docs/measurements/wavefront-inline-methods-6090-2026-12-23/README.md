@@ -157,7 +157,19 @@ where the program sees the address. Elsewhere it is gone, and `_mm256_xor_si256`
 | No limit, aligned only where it shows | 135,526 | 644,370 | 1,081,856 | 3,496,144 | 210,125 |
 | | -6.6% | -1.9% | +1.0% | -0.3% | -3.3% |
 
-`step-2.patch` is this version, against buster's `main` at `81b11189a` with buster#6103's head `1a9bbb76a`. Its timing against `main` comes with the pull request.
+`step-2.patch` is this version, against buster's `main` at `81b11189a` with buster#6103's head `1a9bbb76a`: buster's branch `claude/lucid-fermi-y3u12k` at `d8cdbe715`. **It compiles four of RAD's five programs faster than the same tree
+without it.** M cycles, user and kernel, mean of three placements (0, 1,056 and 1,584 bytes, which are three places in a cache line), 25 rounds (`tables-no-limit-aligned.txt`, `raw/no-limit-aligned/`):
+
+| | With the inliner | Second copy of it | Without | With to without | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `raddbg_main.c` | 674.1 | 673.9 | 678.5 | 0.994 | 0.997 |
+| `lnk.c` | 250.7 | 250.4 | 249.1 | 1.007 | 1.007 |
+| `sqlite3.c` | 229.7 | 229.7 | 229.8 | 0.999 | 0.997 |
+| `radbin_main.c` | 167.2 | 167.4 | 168.3 | 0.993 | 0.994 |
+| `raddbg_server_main.c` | 90.5 | 90.0 | 91.4 | 0.991 | 0.994 |
+| `metagen_main.c` | 70.9 | 71.0 | 71.9 | 0.985 | 0.990 |
+
+The pull request will have the timing against buster's `main` once buster#6103 is there.
 
 ## How it was run
 
