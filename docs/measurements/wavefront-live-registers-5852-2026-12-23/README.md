@@ -53,5 +53,6 @@ Wrong cases against clang 23.1.8 `-O0`:
 | `random-gen.py`, seeds 301 to 330, 700 functions each | 21,000 | 12,627 | 2 (buster#6181) |
 
 `mutants.py` plants faults in the fix; its first two patterns needed a second spelling to build. `deep_operand.c` catches
-all but `fix`, the save of rsi and rdi around `__fixdfti`, which this libgcc doesn't write. The scripts name the session's
+all nine; `fix`, the save of rsi and rdi around `__fixdfti`, needs the harness's own helper (buster c9e7317), as this
+libgcc's writes neither. The scripts name the session's
 scratch directory.
