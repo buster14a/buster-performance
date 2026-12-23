@@ -169,7 +169,47 @@ without it.** M cycles, user and kernel, mean of three placements (0, 1,056 and 
 | `raddbg_server_main.c` | 90.5 | 90.0 | 91.4 | 0.991 | 0.994 |
 | `metagen_main.c` | 70.9 | 71.0 | 71.9 | 0.985 | 0.990 |
 
-The pull request will have the timing against buster's `main` once buster#6103 is there.
+The next section has the timing against buster's `main`.
+
+## The pull request against `main`
+
+Buster's `4bafae535` (step 2 on buster#6103 as it landed) over its base `626b6db2c`.
+
+**Compile time:** `wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, 25 rounds, identity `64e55a2ac4095183` ([`pr/sweep.md`](pr/sweep.md), [`pr/manifest`](pr/manifest), samples in `pr/raw/sweep/`):
+
+| | Mean of the placements | Fastest | Slowest | `main` again |
+| --- | ---: | ---: | ---: | ---: |
+| `radbin_main.c` | 0.9937 | 0.9879 | 0.9987 | 1.0008 |
+| `shell.c` | 0.9950 | 0.9911 | 0.9998 | 1.0001 |
+| `raddbg_main.c` | 0.9961 | 0.9901 | 1.0016 | 0.9996 |
+| `sqlite3.c` | 0.9992 | 0.9950 | 1.0041 | 0.9997 |
+| Lua | 0.9993 | 0.9952 | 1.0020 | 0.9997 |
+| `lnk.c` | **1.0088** | 1.0021 | **1.0137** | 1.0000 |
+
+**`lnk.c` is over buster's 1% gate,** at two of eight placements, 1.0115 and 1.0137. One thing makes it slower: BLAKE3's portable compression, 56 rounds of one `always_inline` function, now stands in both functions that
+use it, as with clang. That is 16.7 KB of code, and `lnk.c`'s whole code grows by 10.3 KB. clang needs 3.1 to 3.3 KB for each of the two, we need 8.3 and 8.9: a rotation takes five instructions, because `buster-wf-opt` has
+no rotate, and the state stays in memory.
+
+**Code,** bytes of `.text`:
+
+| | `metagen` | `raddbg_server` | `radbin` | `raddbg` | `radlink` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `main` | 142,082 | 213,277 | 645,263 | 3,550,784 | 1,047,984 |
+| With the inliner | 132,546 | 206,029 | 633,011 | 3,539,968 | 1,058,272 |
+| | -6.7% | -3.4% | -1.9% | -0.3% | +1.0% |
+
+**Run time,** user cycles, mean of three placements (0, 16 and 32 bytes in front of the code), 9 rounds for the loops and 25 for `radbin` (`pr/tables-run.txt`, `pr/raw/run/`). The loops go over 4 KiB (`scripts/loops.c`):
+
+| Cycles a vector | `main` | With the inliner | The same loop with operators | clang -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| `_mm_xor_si128`, `_mm_add_epi8` | 21.3 | **2.1** | 2.1 | 1.3 |
+| `_mm_cmpeq_epi8`, `_mm_movemask_epi8` | 17.2 | **2.2** | 2.2 | 1.1 |
+| `_mm256_cmpeq_epi8`, `_mm256_movemask_epi8` | 44.0 | **15.9** | | 1.2 |
+| `_mm256_add_epi32` over an array | 65.5 | **28.6** | | 1.2 |
+
+`radbin --rdi` on its own debug information takes 627.2 M cycles instead of 639.1 M (0.981, a second copy of the same program 0.992).
+
+**Peak memory,** MiB: `lnk.c` 79.1 instead of 74.8, `raddbg_main.c` 183.4 instead of 183.2, `sqlite3.c` 66.6 as before.
 
 ## How it was run
 
