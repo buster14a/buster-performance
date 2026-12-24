@@ -1,0 +1,97 @@
+diff --git a/src/buster/compiler/c_wavefront_opt.h b/src/buster/compiler/c_wavefront_opt.h
+index 779f97ced..8a8ab5196 100644
+--- a/src/buster/compiler/c_wavefront_opt.h
++++ b/src/buster/compiler/c_wavefront_opt.h
+@@ -7,6 +7,11 @@
+ //   - WfOptCfg & Fallback Compatibility Contract: CLI flags, Clang 23.1.4 predefines, strict/incompatible refusal.
+ #pragma once
+ 
++// Timing builds of #6089's prototype. The default is the prototype itself.
++#ifndef BUSTER_WF_FIRST_LOWERING
++#define BUSTER_WF_FIRST_LOWERING 0 // 1: -O0's lowering still checks each function before B1 reads it
++#endif
++
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_common.c b/src/buster/compiler/c_wavefront_opt_b1_common.c
+index fdd48eccc..cccbcac5f 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_common.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_common.c
+@@ -553,6 +553,18 @@ static inline __attribute__((always_inline)) bool wf_b1_opt_ty_needs_meta(const
+     return need;
+ }
+ 
++// The parameters of function ID, whose prototype may still be stored as tokens. A bound in it such as `a[n]` doesn't make this
++// function's own types variable.
++static inline void wf_b1_materialize_proto(WfEngine* eng, uint32_t id)
++{
++    if (BUSTER_UNLIKELY(eng->fn_proto_idx[id] != 0u && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC))
++    {
++        const bool saved_vm = eng->vm_types;
++        wf_materialize_fn_proto_cold(eng, id);
++        eng->vm_types = saved_vm;
++    }
++}
++
+ static inline void wf_b1_extract_opt_mem_meta(const WfOptCtx* opt, uint32_t opt_ty, uint16_t* out_flags, uint32_t* out_alias)
+ {
+     uint16_t fl = 0u;
+@@ -5099,6 +5111,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
+             const uint32_t fid = wf_b1_v_fn_ident(callee);
+             if (BUSTER_LIKELY(fid != 0u && fid <= fc->eng->ident_count))
+             {
++                wf_b1_materialize_proto(fc->eng, fid);
+                 const WfBind fb = fc->eng->binds[fid];
+                 if (BUSTER_LIKELY(wf_bind_sym_kind(fb) == WF_SYM_FUNC))
+                 {
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_sink.c b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+index e06474c07..57d64c359 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_sink.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+@@ -1018,6 +1018,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
+     WfEngine* const eng = fc->eng;
+     if (id != 0u && id < mc->ident_cap)
+     {
++        wf_b1_materialize_proto(eng, id);
+         if (id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC && mc->fn_cache_count < mc->fn_cache_cap)
+         {
+             const WfBind fb = eng->binds[id];
+@@ -5075,6 +5076,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+     eng->tok_kind = kinds;
+     eng->tok_data = datas;
+ 
++    // The bracket depths and masks that the shared readers look at.
++    eng->carry_brace = 0u;
++    eng->carry_paren = 0u;
++    wf_structure_tile(eng);
+     // 1. Single-pass AVX-512 prescan: computes amp_mask + brace_depth + tight caps!
+     const WfB1SinkPrescan ps = wf_b1_sink_prescan(tile, kinds, fn->tok_count);
+     eng->fn_at_bloom = 0u;
+diff --git a/src/buster/compiler/c_wavefront_opt_codegen.c b/src/buster/compiler/c_wavefront_opt_codegen.c
+index 771a338e5..25f201ba2 100644
+--- a/src/buster/compiler/c_wavefront_opt_codegen.c
++++ b/src/buster/compiler/c_wavefront_opt_codegen.c
+@@ -319,7 +319,9 @@ static void wf_opt_codegen_check_callee(void* data, uint32_t fi)
+ {
+     const WfOptCheck* const c = (const WfOptCheck*)data;
+     const WfOptFnDesc* const fn = &c->eng->opt->store.fns[fi];
++#if BUSTER_WF_FIRST_LOWERING
+     wf_opt_codegen_check(c->cg, c->eng, fn, c->own_kind, c->own_data);
++#endif
+     c->eng->tile->kind = c->own_kind;
+     c->eng->tile->data = c->own_data;
+     if (fn->name_id < c->cg->referred_cap)
+@@ -798,10 +800,12 @@ static bool wf_opt_codegen_try(WfOptCodegen* cg, WfEngine* eng, WfOptFnDesc* fn,
+     {
+         const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
+         const bool inlines = cg->mc.inl.fns != NULL;
++#if BUSTER_WF_FIRST_LOWERING
+         if (!inlines || cg->mc.inl.fns[fi].state == WF_INL_NEW)
+         {
+             wf_opt_codegen_check(cg, eng, fn, own_kind, own_data);
+         }
++#endif
+         // B1 writes parameters into the tile, which may still be a body in the store.
+         eng->tile->kind = own_kind;
+         eng->tile->data = own_data;
