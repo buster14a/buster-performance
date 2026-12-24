@@ -8,11 +8,11 @@ sum() { awk -v n="$1" '/names read/{a+=$2; b+=$5; c+=$7; u+=1; next} {print > "/
 one $C/corpus3/sqlite/sqlite3.c | sum sqlite
 ls $C/lua/src/*.c | xargs -P4 -I{} bash -c 'one {} -DLUA_USE_POSIX' | sum lua
 find $S/wf-inputs/c-testsuite -name '*.c' | xargs -P4 -I{} bash -c 'one {}' | sum c-testsuite
-ls $S/proto/tests/wavefront/values/*.c $S/proto/tests/wavefront/opt_exec/*.c | xargs -P4 -I{} bash -c 'one {}' | sum fixtures
+ls ${TREE:-$S/C}/tests/wavefront/values/*.c ${TREE:-$S/C}/tests/wavefront/opt_exec/*.c | xargs -P4 -I{} bash -c 'one {}' | sum fixtures
 python3 - <<'P'
 import os
 S=os.environ['S']; os.makedirs(S+'/nm',exist_ok=True)
-for l in open(S+'/proto/tests/wavefront/names/names.txt'):
+for l in open(os.environ.get("TREE",S+"/C")+"/tests/wavefront/names/names.txt"):
     if l.startswith('#') or not l.strip(): continue
     n,e,k,u=l.rstrip('\n').split('|',3); open(f'{S}/nm/{n}.c','w').write(u.replace('\\n','\n')+'\n')
 P

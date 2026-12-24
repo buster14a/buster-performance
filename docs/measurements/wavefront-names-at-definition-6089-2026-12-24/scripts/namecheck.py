@@ -10,7 +10,12 @@ static NkName* nk; static size_t nk_used, nk_cap; static size_t* nk_first; stati
 static uint8_t nk_struct_state(const WfEngine* eng, uint32_t ty)
 {
     const uint32_t sid = (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-    return (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT || sid == 0u || sid > eng->struct_count ? 2u : (eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy;
+    uint8_t r = 2u; // no struct
+    if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid != 0u && sid <= eng->struct_count)
+    {
+        r = ((eng->structs[sid].complete & 1u) != 0u || eng->structs[sid].has_lazy) && !wf_opt_struct_is_late(eng, sid);
+    }
+    return r;
 }
 static NkName nk_state(const WfEngine* eng, uint32_t id)
 {
@@ -44,6 +49,11 @@ static void nk_store(const WfEngine* eng)
 static void nk_read(const WfEngine* eng, const WfOptFnDesc* fn)
 {
     const uint32_t fi = (uint32_t)(fn - eng->opt->store.fns);
+    // Before the first reading: a body may declare a function that is new, which stays declared.
+    static uint8_t* nk_done; static uint32_t nk_done_cap;
+    if (fi >= nk_done_cap) { nk_done = (uint8_t*)realloc(nk_done, (fi + 1u) * 2u); memset(nk_done + nk_done_cap, 0, (fi + 1u) * 2u - nk_done_cap); nk_done_cap = (fi + 1u) * 2u; }
+    if (nk_done[fi] != 0u) { return; }
+    nk_done[fi] = 1u;
     for (size_t i = nk_first[fi]; i < nk_first[fi + 1u]; i += 1u)
     {
         const NkName a = nk[i]; const NkName b = nk_state(eng, a.id); nk_seen += 1u;
@@ -74,8 +84,8 @@ sub('''    s->fns[s->fn_count - 1u].name_mark = s->name_count;
 ''','''    s->fns[s->fn_count - 1u].name_mark = s->name_count;
     if (true) { nk_store(eng); }
 ''')
-sub('''    (void)wf_opt_names_at(eng, fn->name_mark);
-    const bool strict''','''    (void)wf_opt_names_at(eng, fn->name_mark);
+sub('''    (void)wf_opt_names_for(eng, fn->fn_index);
+    const bool strict''','''    (void)wf_opt_names_for(eng, fn->fn_index);
     if (true) { nk_read(eng, fn); }
     const bool strict''')
 sub('        // Finalize capture telemetry stats (Opt-1.2).\n','        if (true) { fprintf(stderr, "nk: %llu names read, %llu differ, %llu bindings with other bits\\n", (unsigned long long)nk_seen, (unsigned long long)nk_bad, (unsigned long long)nk_moved); nk_seen = nk_bad = nk_moved = 0u; }\n        // Finalize capture telemetry stats (Opt-1.2).\n')
