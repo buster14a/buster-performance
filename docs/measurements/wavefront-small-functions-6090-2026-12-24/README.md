@@ -1,6 +1,6 @@
 # Which small functions `buster-wf-opt` inlines (buster#6090, steps 3 and 4)
 
-2026-12-24, Ryzen 7 9700X. **RAD's linker takes 14% fewer cycles, `radbin` 19% to 20%, SQLite's speedtest1 8% to 9% and Lua's scripts 7% to 8%, for 5% to 13% more code.** `sqlite3.c` compiles in 249.4 to 251.0 M cycles, and the budget is 251.9 M.
+2026-12-24, Ryzen 7 9700X. **RAD's linker takes 13% fewer cycles, `radbin` 18%, SQLite's speedtest1 10% and Lua's scripts 7%, for 5% to 14% more code.** Compiling takes 8% to 15% longer at `-O2` and 1% to 4% at `-O1`. `sqlite3.c` compiles in 219.2 M cycles, and the budget is 251.9 M. These are buster#6350's final numbers, in the last two tables of [the final code](#the-final-code); the rounds before them have the numbers that the rule was chosen by.
 
 The rule that was chosen, in rows of the optimizer's IR. A call that is left in a body counts as 12 more:
 
@@ -111,9 +111,9 @@ calls may add - limit for those - limit for a `static` function's only call - ro
 | Sort, 8-byte integers | 395 | 272 | 268 | 0.983 | 231 |
 | Sort, 24-byte structures | 332 | 272 | 268 | 0.985 | 201 |
 
-## Compile time
+## Compile time before the final code
 
-M cycles of user and kernel, medians, `buster-wf-opt -O2` without and with small functions (`raw/5-final`):
+M cycles of user and kernel, medians, `buster-wf-opt -O2` without and with small functions (`raw/5-final`), before buster#6335 made `main` 14% faster:
 
 | | Without | With | |
 | --- | ---: | ---: | ---: |
@@ -127,10 +127,42 @@ M cycles of user and kernel, medians, `buster-wf-opt -O2` without and with small
 
 **Where `sqlite3.c`'s 29 M go** (`profile/`): 11.8 M are the inliner, of which 4.5 M copy bodies; 11.1 M are the back end, which has 16% more rows to select and allocate; 3.5 M are B1 and the SSA builder; and the rest is spread over the front end and the kernel.
 
+## The final code
+
+**Run time** (`raw/6-final/run`): the programs were built at buster#6350's `0270139dd`, and `ce300e63e` makes the same objects for them, byte for byte. `main` is at `b240baccc`. User cycles in M, mean of two placements:
+
+| | `main` | #6350 | | clang -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| `radlink`, 241 Windows objects | 2,727 | 2,380 | **-12.7%** | 1,322 |
+| `radbin --rdi` | 276 | 226 | **-18.0%** | 108 |
+| speedtest1 | 1,769 | 1,596 | **-9.8%** | 1,211 |
+| Lua's five scripts, together | 1,400 | 1,301 | **-7.1%** | 901 |
+
+`.text` grows by 6.2% for `lnk.c`, 7.1% for `radbin_main.c`, 13.5% for `raddbg_main.c`, 8.8% for `sqlite3.c` and 4.7% for Lua.
+
+**Compile time** (`raw/6-final/compile`, arm `f38`, which is `ce300e63e`, over `m37`, which is `main` at `717997137`). User and kernel cycles in M. At `-O2` it's the mean of two placements, and of four for `sqlite3.c`:
+
+| | `main`, `-O2` | #6350 | | `main`, `-O1` | #6350 | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | 190.4 | 219.2 | +15.1% | 183.6 | 191.5 | +4.3% |
+| `raddbg_main.c` | 560.3 | 639.9 | +14.2% | 534.4 | 552.9 | +3.5% |
+| Lua | 141.8 | 153.1 | +8.0% | 141.3 | 146.7 | +3.9% |
+| `radbin_main.c` | 154.2 | 166.0 | +7.7% | 151.9 | 154.6 | +1.8% |
+| `lnk.c` | 265.3 | 285.3 | +7.5% | 260.9 | 264.4 | +1.3% |
+
+**Where `lnk.c`'s 20 M go** (`profile/lnk`): 8.2 M are the inliner, 10.2 M the back end, which writes 6% more code, and 1.5 M the SSA builder.
+
+**A trap on the way:** buster#6335 has each function read once, and only a few checked by `-O0`'s reader as well. With small functions inlined, `lnk.c` lost most of that at first (+15.7%): what those few refer to looked as if only `-O0`'s code did, so 1,333 functions were
+checked too early. `ce300e63e` checks them last, and 10 are left. The objects are the same.
+
+**Random programs, none wrong:** 440 of Csmith's and 150 of YARPGen's at the limits that ship, 113 with every function `always_inline`, and 506 on ten builds with tiny limits (`scripts/stress.py`, `rnd-stress.sh`), which reach the refusals and the full tables. 28 more
+were refused with a message.
+
 ## Tried and left out
 
 - **Large functions with one call** (up to 4,000 rows): 1.5% faster in round 2 and 0.3% in round 3, for 25 and 15 M cycles more in `sqlite3.c`.
 - **Call frequencies estimated from the call graph:** the fifth of the calls that they rank highest has 18% of SQLite's calls at run time, 1% of Lua's and 32% of `radlink`'s. That's no better than chance.
+- **Two savings in the compiler that saved nothing** (`raw/6-final/left-out`, arms `g4` and `g5`): places of an aggregate's parts computed instead of looked up, and whole vectors of rows in `wf_b2_soa_dce_homes_fixpoint`. `sqlite3.c` stayed within 0.6%, which is the noise.
 - **Other weights** for loads, stores and branches, or fewer rows for arguments that are constants: no difference that a rule could use.
 - **Objects that wait until no value refers to them** before another body takes them: 12.8 KB more code in `raddbg`, for nothing. An aggregate is a value in the IR, so it can't change.
 
