@@ -4,8 +4,8 @@ A store to a bit-field took its declared type's whole unit, with other members i
 its run of bit-fields an access of fewer bytes. Timed as `d99868237` over `ce8d26ea8`, before `main` with buster#6395 came
 in; the change's own lines in `src/` are the same in the merged head `138eba594`.
 
-- **Compile time** on the 9700X (`wf_bench --sweep`): [`buster-wf-cc`](cc/table.md), with raw rows in `cc/raw`. `buster-wf-opt -O2`'s sweep was
-  still running when this was written, and follows here.
+- **Compile time** on the 9700X (`wf_bench --sweep`): [`buster-wf-cc`](cc/table.md), [`buster-wf-opt -O2`](opt/table.md). Both are within the 1%
+  gate: means of 1.0003 to 1.0018, slowest placement 1.0098. Raw rows are in `cc/raw` and `opt/raw`.
 - **Generated code:** SQLite's shell (`sqlite3.c` and `shell.c` of the frozen corpus, `-DSQLITE_THREADSAFE=0
   -DSQLITE_OMIT_LOAD_EXTENSION`), compiled by both builds, linked statically by clang and run on `generated/scripts/w.sql` with
   the database in memory. User cycles, CPU 2, base head head base. The outputs are the same.
