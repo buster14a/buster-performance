@@ -7,16 +7,22 @@ slower, and what had to be measured is what the new code costs functions without
 
 ## Compile time
 
-`buster-wf-opt -O2`, head `10e82f0f7` over its base `9c22dcb85` on the Ryzen 7 9700X (`wf_bench --sweep`, `sweep/manifest`). **Not complete yet:**
-six of the 32 cells are there, from 0.9966 to 1.0018, and the others wait for the machine. The table and the samples come with the next commit.
+`buster-wf-opt -O2`, head `10e82f0f7` over its base `9c22dcb85` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `3ad1dbda3130c593`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
 
-| | `sqlite3.c` | Lua, 33 files | `radbin_main.c` | `lnk.c` |
-| --- | --- | --- | --- | --- |
-| p0 | 1.0018 | 0.9972 | 0.9966 | 0.9987 |
-| p528 | 0.9989 | 0.9979 | | |
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0018 | 0.9989 | 0.9922 | 0.9964 | 0.9986 | 1.0003 | 0.9945 | 0.9998 | **0.9978** | 1.0018 | 0.9997 | 0.73% |
+| lua33 | 0.9972 | 0.9979 | 1.0036 | 0.9961 | 1.0032 | 1.0032 | 1.0049 | 1.0037 | **1.0012** | 1.0049 | 0.9996 | 0.87% |
+| radbin | 0.9966 | 1.0008 | 0.9956 | 0.9999 | 0.9991 | 0.9957 | 0.9977 | 1.0019 | **0.9984** | 1.0019 | 1.0001 | 0.65% |
+| lnk | 0.9987 | 1.0000 | 0.9930 | 0.9982 | 1.0010 | 0.9982 | 0.9983 | 0.9992 | **0.9983** | 1.0010 | 1.0008 | 0.38% |
 
-The pull request's changes to the compiler are line for line those of the timed head. `main` has had other fixes since, which both sides have
-then.
+Within the 1% gate: the slowest placement reads 1.0049.
+
+`ratios.txt` has the 32 ratios without rounding, from the samples by `ratios.py`. The highest is 1.004927, Lua at `p3168`.
+
+The pull request's changes to the compiler are line for line those of the timed head. What it has beyond them is in the tests, in the reader of
+the IR's text, which only tests have, and in the version of a dump. `buster-wf-opt` is the same file with and without that. `main` has had
+other fixes since, which both sides have then.
 
 ## Planted mistakes
 
@@ -41,3 +47,19 @@ Three finds were worth more than the rest:
 - A call's result that lands in its variable before a gather has read that was refused for the wrong reason: the planted mistake didn't mark the
   store as folded, as K-Match does. So nothing tested the list that the rule is about.
 - The same for a gather or a scatter without its move to `k7`: the checker missed the operation, not the mask.
+
+## The test's time in CI
+
+`wf_opt_b2_test --exec` ran out of its 120 s in CI with the new functions, while it takes 26 s in the container. In the second run that failed,
+every other part took 12 s at most, and the mistakes planted in native code didn't finish in 100. Some of these crash a function on purpose,
+more of them with gathers and scatters, and GitHub's runners hand all 800 MB of such a process to a program that saves core dumps. With dumps
+going to a file in the container:
+
+| `--exec` | no dumps | with dumps |
+| --- | --- | --- |
+| `main`, whose mistakes crash eight functions | 23.2 s | 23.7 s |
+| The pull request at first | 26.5 s | 34.1 s |
+| With `prctl(PR_SET_DUMPABLE, 0)` in the child, and on all four CPUs | 14.2 s | 14.9 s |
+
+The `opt` gate took 76 s in CI after that, and over 156 s right before. Four of the day's pull requests without the new functions needed 96 to
+110.
