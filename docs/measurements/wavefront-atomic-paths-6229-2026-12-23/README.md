@@ -9,6 +9,10 @@ placements, the order main, head, head, main, four fresh copies a build and 25 r
 is within the 1% gate. `table.md` has the ratios, `manifest` the revisions and hashes, `run.log` the holds, and `raw.tar.xz`
 (see `ARCHIVED.tsv`) every sample. The commits that followed on the pull request only change tests.
 
+**Again on a later `main`.** The inliner (buster#6251) and the initializers' walk (buster#6233) were merged after that, so
+`a4b4b48fd/` has a second sweep: head `83175b6ee` over `a4b4b48fd`, with the same placements, copies and rounds. The means are
+0.9998 (`sqlite3.c`), 1.0000 (`shell.c`) and 0.9999 (`lnk.c`), and the slowest placement reads 1.0041.
+
 **Locks and fences.** `matrix.py` compiles 2,964 functions: each kind of access to each kind of `_Atomic` object, through each
 kind of expression. It reads from the object which of the 1,812 that need a `lock` or a fence have none.
 
