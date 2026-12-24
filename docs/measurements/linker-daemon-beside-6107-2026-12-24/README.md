@@ -71,7 +71,7 @@ its four kinds. The head gives no wrong output, in the container and on the 9700
 (`scripts/coarse.sh`, `results/coarse.txt`, on the first commit).
 
 **File systems with whole seconds** (ext4 with 128-byte inodes, `results/whole-seconds.txt`): a separate rule, two seconds instead of one tick, and a
-separate run, by hand, since mounting ext4 needs root. CI doesn't run it. Wrong outputs of 1,000:
+separate run, by hand: CI mounts only a ramfs. Wrong outputs of 1,000:
 
 | Rewritten | main | `8f780641`, the tick's rule alone | head |
 | --- | ---: | ---: | ---: |
