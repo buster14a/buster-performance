@@ -78,10 +78,10 @@ A unit is lost if `buster-wf-cc` refuses it and the prototype doesn't.
   273 others aren't in bodies, 139 are limits, and 87 are left (`results/checks-not-reached.tsv`).
 - **That method paid off.** The suites of slice 1 passed long before the prototype was right. Asking which checks no
   unit reached found ten more kinds that it lost, the last of which `main` loses as well: a bad argument of a builtin, a
-  missing statement at a body's end, `if (a) }`, a missing comma in a vector's braces, a bad parameter of a function
-  that is only used as a value, `sizeof` of a variable array in a constant, `void ?: void`, `va_copy` with one argument,
-  an attribute for a type, a wide string in parentheses for a `char` array, and a scalar for the struct parameter of an
-  inlined function. The suite has them now.
+  missing statement at a body's end, as in `if (a) }`, a missing comma in a vector's braces, a bad parameter of a
+  function that is only used as a value, `sizeof` of a variable array in a constant, `void ?: void`, `va_copy` with one
+  argument, an attribute for a type, a wide string in parentheses for a `char` array, and a scalar for the struct
+  parameter of an inlined function. The suite has them now.
 - **One was no error but a limit:** `-O0` refuses a frame of 2 GiB. K-Emit didn't check that and made a negative `sub rsp`.
 - **A check that is too strict isn't free.** The function then gets `-O0`'s code, with its faults. A check for scalars passed
   to structures caught `bind` and `connect`, whose parameter is a transparent union, and `-O0` passes that wrong
