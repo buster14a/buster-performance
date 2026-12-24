@@ -26,15 +26,42 @@ What the linker's comparison ([buster#6322](https://github.com/buster14a/buster/
 
 One noisy input alone can still hide 1%. From 2% on it doesn't.
 
+## The estimate was unfair, and now isn't
+
+A review asked how often one slow row gets through among 19 equal ones. At exactly 1% it did so in up to half of the comparisons, in the
+noisiest rows, and that had a cause. The tool compared the head with the *mean* of main's two runs in a round, and then trimmed. Link times have
+a long tail, of which one run has more than the mean of two. So for two equal builds the trimmed mean isn't 0: it read 0.35% too fast in one row
+and 0.31% too slow in another. Buster's `3b016c3b1` compares the head with each of main's runs and takes the mean of both trimmed means. In a
+round the head's run and that one of main's could have traded places, so equal builds read 0. The intervals stay as wide.
+
+`scripts/power.py` draws equal builds from the samples by putting each round's three runs in random order, and judges them hold by hold as the tool
+does. 4,000 comparisons a line, `scripts/power-first.txt`:
+
+| Slower by | One row alone, before: the gate passes | One row alone, now | All 20 rows, now |
+| ---: | --- | --- | ---: |
+| 0 | 99.9% | 99.7% | 99.7% |
+| 0.5% | 37% to 99.9% by the row, on average 96% | 77% to 99.7%, on average 96% | 45% |
+| 0.75% | 3% to 99.9%, on average 76% | 35% to 99.7%, on average 75% | 0.1% |
+| 1% | 0.1% to 50%, on average 15% | 7% to 9%, on average 8% | 0 |
+| 1.25% | up to 15% | up to 1.2% | 0 |
+| 1.5% | up to 2.7% | up to 0.1% | 0 |
+| 2% | 0 | 0 | 0 |
+
+- **One interval, one look, one row:** that is what 95% means. When a row is decided, after up to seven looks, its interval has the truth in 94% to 96%
+  of the cases (before: in 80% to 96%). All 20 rows have it at once in 38%.
+- **These rates come from the samples that the estimate was made with.** They are no independent check. The second run is.
+
 ## Runs
 
 | | Tool | Builds | Holds | Machine time |
 | --- | --- | --- | ---: | ---: |
 | `first` | buster `45aa98eda` | `98cfd653d` and `c43eb09ba` | 29 | 35 min, the longest hold 83 s |
 
-`first/report-median.md` is what that tool printed. `first/report.md` is the present tool's report of the same samples.
+`first/report-median.md` is what that tool printed. `first/report.md` is the report of the same samples by buster `0cc9e5ac6`, and
+`first/report-each-run.md` that by `3b016c3b1`.
 
-- **`scripts/pass_rates.py`** computes the widths, the swing and the table above from raw samples; `scripts/pass-rates-first.txt` is its output.
+- **`scripts/pass_rates.py`** computes the widths, the swing and the first table from raw samples; `scripts/pass-rates-first.txt` is its output.
+  `scripts/power.py` has the rates for one slow row.
 - **Raw samples** are in `ARCHIVED.tsv` with the commit that holds them.
 - **Machine:** 15 of 16 CPUs online (CPU 10, the sibling of CPU 2, is off on purpose), clang 23.1.1 for the inputs.
 
