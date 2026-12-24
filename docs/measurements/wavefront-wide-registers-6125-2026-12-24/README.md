@@ -6,6 +6,24 @@ SQLite, Lua and RAD (38 units) are byte for byte `main`'s, and so is `buster-wf-
 
 ## Compile time
 
+The head that merges, `review/`:
+
+`buster-wf-opt -O2`, head `aec9a84d4` over its base `a4b4b48fd` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `bcf59166cc939e69`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0027 | 1.0025 | 0.9952 | 0.9997 | 0.9965 | 1.0033 | 1.0029 | 0.9975 | **1.0000** | 1.0033 | 1.0005 | 0.45% |
+| lua33 | 1.0035 | 1.0042 | 1.0014 | 0.9968 | 0.9970 | 0.9950 | 0.9987 | 0.9986 | **0.9994** | 1.0042 | 1.0009 | 1.33% |
+| radbin | 1.0012 | 1.0036 | 0.9962 | 0.9958 | 0.9996 | 1.0022 | 0.9954 | 0.9936 | **0.9985** | 1.0036 | 1.0007 | 0.46% |
+| lnk | 0.9997 | 1.0041 | 0.9953 | 0.9970 | 0.9988 | 1.0026 | 0.9970 | 0.9938 | **0.9985** | 1.0041 | 1.0004 | 0.45% |
+
+Within the 1% gate: the slowest placement reads 1.0042.
+
+`ratios.txt` has all three sweeps' ratios without rounding, from their samples by `ratios.py`. The highest here is 1.004181. `sqlite3.c` at `p0`
+reads 1.002651, and 1.001464 when that placement is timed again with twice the copies, as the sweep does with one over 1.01.
+
+The pull request's first head, `final/`:
+
 `buster-wf-opt -O2`, head `940d606e5` over its base `a4b4b48fd` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `63ba8a39c1b009ae`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
 
 | corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
@@ -17,19 +35,20 @@ SQLite, Lua and RAD (38 units) are byte for byte `main`'s, and so is `buster-wf-
 
 Within the 1% gate: the slowest placement reads 1.0100.
 
-`p0` reads 1.0100 on `sqlite3.c` because of one of the four copies of the head: 1.0194 of `main`, where the other three read 1.0067 to
-1.0085. The first sweep's highest is 1.0075, at the same placement, with a driver that ran 0.3% more instructions.
+Its 1.0100 is 1.009997, and one of the head's four copies there reads 1.0187 of `main`'s mean, the others 1.0060 to 1.0078. The review asked
+not to let the rounding decide. The commit after it changes one function that these units never run, which moved the code behind it, and
+`p0` lost the 0.7%. So that was where the code lay.
 
 ## Instructions
 
 User-space instructions of one process (`counters.sh`, `perf stat -r 10`, three times each; the counts repeat to within 250):
 
-| unit | `main`, `a4b4b48fd` | first version, `9b5136e8b` | final, `940d606e5` |
+| unit | `main`, `a4b4b48fd` | first version, `9b5136e8b` | the pull request's first head, `940d606e5` |
 | --- | ---: | ---: | ---: |
 | `sqlite3.c` | 412,731,833 | 414,221,386 (+0.36%) | 412,991,468 (+0.06%) |
 | `lnk.c` | 501,695,805 | 503,388,458 (+0.34%) | 500,879,049 (-0.16%) |
 
-`counters.txt` has the cycles and mispredicted branches too. The first version was within the gate as well, but its 0.35% were for nothing.
+The last commit changes nothing that these units run. `counters.txt` has the cycles and mispredicted branches too. The first version was within the gate as well, but its 0.35% were for nothing.
 They came from small things on every operation, call and function:
 
 - **A second loop for functions with wide values.** It called the same large function as the loop for all others, and with two
@@ -66,8 +85,8 @@ DRIVER=buster-wf-opt programs/one.sh SEED        # or one-gcc.sh
 
 ## Planted mistakes
 
-`mistakes/`: 161 mistakes in the new code, one at a time in three rounds, and the test that finds each (`results.tsv`, after the tests that
-the first two rounds led to). 150 are found. The other eleven change nothing that matters:
+`mistakes/`: 165 mistakes in the new code, one at a time in four rounds, and the test that finds each (`results.tsv`, after the tests that
+the rounds led to). 154 are found. The other eleven change nothing that matters:
 
 | Mistake | Why it does no harm |
 | --- | --- |
@@ -81,4 +100,4 @@ the first two rounds led to). 150 are found. The other eleven change nothing tha
 | `used-after`, `home-pos-late` | an operation's own operands are protected twice, there and by their reader |
 | `used-masks-too` | no operation borrows a mask register before masks are values |
 
-`ARCHIVED.tsv` says how to get both sweeps' samples.
+`ARCHIVED.tsv` says how to get the three sweeps' samples.
