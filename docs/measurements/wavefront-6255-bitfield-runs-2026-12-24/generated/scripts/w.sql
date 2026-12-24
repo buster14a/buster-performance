@@ -1,0 +1,11 @@
+PRAGMA journal_mode=OFF;
+CREATE TABLE t(a INTEGER PRIMARY KEY, b INT, c TEXT, d REAL);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<120000) INSERT INTO t SELECT i, (i*7919)%100003, printf('row%d',i*31%1009), i*0.5 FROM n;
+CREATE INDEX tb ON t(b); CREATE INDEX tc ON t(c,b);
+SELECT count(*), sum(b), max(c) FROM t WHERE b BETWEEN 100 AND 60000;
+SELECT c, count(*), avg(d) FROM t GROUP BY c ORDER BY 2 DESC, 1 LIMIT 5;
+SELECT count(*) FROM t x JOIN t y ON x.b=y.a WHERE x.c LIKE 'row1%';
+UPDATE t SET d=d+1 WHERE b%3=0; DELETE FROM t WHERE b%5=0;
+SELECT sum(length(c)), total(d), count(DISTINCT c) FROM t;
+SELECT x.c, (SELECT max(d) FROM t y WHERE y.b=x.b) FROM t x WHERE x.a%2003=0 ORDER BY x.d LIMIT 7;
+WITH RECURSIVE f(i,s) AS (SELECT 1,'' UNION ALL SELECT i+1, substr(s||hex(i),-40) FROM f WHERE i<60000) SELECT max(length(s)), count(*) FROM f;
