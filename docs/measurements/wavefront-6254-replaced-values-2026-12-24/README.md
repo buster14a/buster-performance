@@ -1,10 +1,30 @@
 # Replaced initializer values found by where they lie (buster#6254)
 
-`6254b*` are the final sweeps, `6254*` the first ones, whose relocation index cleared a 2 MiB page in `buster-wf-opt` on `shell.c`.
+`6254c*` are the final sweeps, with buster#6285 merged in, `6254b*` the same change before that merge, `6254*` the first ones, whose relocation index cleared a 2 MiB page in `buster-wf-opt` on `shell.c`.
 `gen.py` and `time.sh` time arrays whose elements are set again; `fuzz*.py` compares generated initializers with clang.
 The scripts name the session's scratch directory.
 
-## Final
+## Final (6254c)
+
+`buster-wf-cc`, head `a20ecbda1` over its base `a7d0d0296` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `d4ccca166db5e939`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 0.9990 | 1.0014 | 0.9946 | 1.0005 | 0.9952 | 1.0016 | 1.0003 | 0.9988 | **0.9989** | 1.0016 | 1.0001 | 1.43% |
+| shell | 0.9970 | 0.9977 | 0.9973 | 1.0025 | 0.9972 | 0.9994 | 1.0038 | 0.9985 | **0.9992** | 1.0038 | 1.0005 | 1.68% |
+
+Within the 1% gate: the slowest placement reads 1.0038.
+
+`buster-wf-opt -O2`, head `a20ecbda1` over its base `a7d0d0296` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `ca5172e6f1687e11`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0023 | 0.9993 | 0.9946 | 0.9958 | 0.9982 | 1.0004 | 0.9974 | 0.9980 | **0.9983** | 1.0023 | 1.0001 | 1.03% |
+| shell | 1.0037 | 0.9998 | 0.9982 | 0.9931 | 0.9996 | 0.9993 | 0.9944 | 0.9990 | **0.9984** | 1.0037 | 0.9998 | 0.71% |
+
+Within the 1% gate: the slowest placement reads 1.0037.
+
+## Before the merge (6254b)
 
 `buster-wf-cc`, head `9a7326b4a` over its base `5e70e5afd` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `26b9acfa6ce4f32b`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
 
