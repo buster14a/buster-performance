@@ -90,10 +90,32 @@ Every single one of the 7 corpora is faster with `-enable-ipra` in both wall-clo
   `musl`: 1,336) with identical exit status 0, messages, and byte-identical objects between `noipra`
   and `ipra`.
 
+## Current-base 8-pad shipping sweep (`000cd91` vs `93b02fb`)
+
+Following PR #6331 review feedback (`wf_bench --sweep` switched to strict per-revision
+`wf_driver_flags_resolve`), qualified the actual shipping pair on current `main` (`000cd91`,
+resolved via the `#5964..#5965` legacy fallback with `-mllvm -enable-ipra`) against PR head
+`93b02fb` (resolved via `tools/wavefront/drivers.flags` without `-mllvm -enable-ipra`) across all
+eight standard placements (`0..3696`, 25 rounds, balanced 4-arm, 4 fresh copies/build,
+`BUSTER_SWEEP_DRIVER=buster-wf-opt`, `BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33`;
+`sweep-000cd91-93b02fb/`):
+
+| corpus | `p0` | `p528` | `p1056` | `p1584` | `p2112` | `p2640` | `p3168` | `p3696` | mean (`head/main`) | mean (`ipra/noipra`) | max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sqlite3` | 0.9971 | 0.9986 | 0.9965 | 0.9954 | 0.9909 | 0.9966 | 0.9991 | 1.0041 | **0.9973** | **1.0028** | 1.0041 |
+| `shell` | 0.9980 | 0.9979 | 0.9967 | 0.9960 | 0.9928 | 0.9944 | 0.9986 | 1.0030 | **0.9972** | **1.0028** | 1.0030 |
+| `lua33` | 0.9976 | 1.0019 | 0.9976 | 0.9968 | 1.0000 | 1.0022 | 0.9992 | 1.0035 | **0.9998** | **1.0002** | 1.0035 |
+
+- **24-cell mean (`head/main` = `noipra/ipra`): `0.9981`** (`-0.19%` faster without `-enable-ipra`).
+- **Slowest placement: `1.0041`** (`sqlite3` at `p3696`) — cleanly within the 1% gate (`<= 1.0100`),
+  zero retests needed. Both `sqlite3` and `shell` are faster on 7/8 placements (`0.9973` and
+  `0.9972` mean; `ipra/noipra = 1.0028` > `1.002`).
+
 ## Files
 
-- `opt-summary.txt`, `cc-summary.txt`, `counters.txt`: parsed wall-clock tables and `perf stat` medians.
-- `raw-opt/`, `raw-cc/`: complete `wf_bench --pair --copies 2` raw sample logs for all 33 cells.
+- `opt-summary.txt`, `cc-summary.txt`, `counters.txt`: parsed wall-clock tables and `perf stat` medians (`c43eb09b`).
+- `raw-opt/`, `raw-cc/`: complete `wf_bench --pair --copies 2` raw sample logs for all 33 cells (`c43eb09b`).
 - `logs/`: `build-flags.txt`, `build.log`, `opt_extra_pads.log`, `stage_inputs.log`, `objid-*.log`,
   `optid.log`, and every per-hold log (with `/proc/loadavg` and top processes before/after each hold).
-- `queue2.log`, `scripts/`: exact measurement harness run on `benchpress`.
+- `queue2.log`, `scripts/`: exact measurement harness run on `benchpress` (`c43eb09b`).
+- `sweep-000cd91-93b02fb/`: current-base 8-pad `wf_bench --sweep` (`manifest`, `setup.log`, `run.log`, `sweep-table.md`, and all 24 verified `raw/p*-*.raw` files with receipts).
