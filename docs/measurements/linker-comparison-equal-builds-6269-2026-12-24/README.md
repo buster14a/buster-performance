@@ -35,20 +35,21 @@ and 0.31% too slow in another. Buster's `3b016c3b1` compares the head with each 
 round the head's run and that one of main's could have traded places, so equal builds read 0. The intervals stay as wide.
 
 `scripts/power.py` draws equal builds from the samples by putting each round's three runs in random order, and judges them hold by hold as the tool
-does. 4,000 comparisons a line, `scripts/power-first.txt`:
+does. A hold may also favour a build as a whole. These samples don't show that clearly (0.15% on the default lanes and 0 on one lane), but they can't
+exclude 0.47% and 0.10% (95%). So each rate is there twice. 2,000 comparisons a line, `scripts/power-first.txt`:
 
-| Slower by | One row alone, before: the gate passes | One row alone, now | All 20 rows, now |
-| ---: | --- | --- | ---: |
-| 0 | 99.9% | 99.7% | 99.7% |
-| 0.5% | 37% to 99.9% by the row, on average 96% | 77% to 99.7%, on average 96% | 45% |
-| 0.75% | 3% to 99.9%, on average 76% | 35% to 99.7%, on average 75% | 0.1% |
-| 1% | 0.1% to 50%, on average 15% | 7% to 9%, on average 8% | 0 |
-| 1.25% | up to 15% | up to 1.2% | 0 |
-| 1.5% | up to 2.7% | up to 0.1% | 0 |
-| 2% | 0 | 0 | 0 |
+| One row is slower by | The gate passes, before | Now, if a hold favours nobody | Now, with the largest effect that is possible |
+| ---: | --- | --- | --- |
+| 0 | 99.9% | 99.9% | 98.5% |
+| 0.5% | 38% to 99.9% by the row, on average 96% | 77% to 99.9%, on average 96% | 75% to 98.5%, on average 93% |
+| 0.75% | 4% to 99.9%, on average 76% | 36% to 99.9%, on average 75% | 44% to 98.5%, on average 75% |
+| 1% | 0.1% to 50%, on average 15% | 7% to 9%, on average 8% | 8% to 35%, on average 21% |
+| 1.25% | up to 15% | up to 1.3% | up to 8% |
+| 1.5% | up to 2.8% | up to 0.3% | up to 1.4% |
+| 2% | up to 0.2% | 0 | up to 0.1% |
 
 - **One interval, one look, one row:** that is what 95% means. When a row is decided, after up to seven looks, its interval has the truth in 94% to 96%
-  of the cases (before: in 80% to 96%). All 20 rows have it at once in 38%.
+  of the cases (before: in 79% to 96%), and with the largest effect of a hold in 68% to 95%. All 20 rows have it at once in 39%, or in 2%.
 - **These rates come from the samples that the estimate was made with.** They are no independent check. The second run is.
 
 ## Runs
