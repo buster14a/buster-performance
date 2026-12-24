@@ -1,7 +1,9 @@
 # The stack of a chain of deferred struct bodies (buster#5443)
 
 A deferred struct body that needs another one parses it inside itself, and the caps of 256 parentheses and braces start
-again in each. Measured on `main` at `b240bac49`; the fix is `ff38fce`, timed merged with `main` as `afabf60ea` over `717997137`.
+again in each. Measured on `main` at `b240bac49`; the fix is timed as `3e5e229b5` over
+`717997137`; `10a6270` after it changes comments and docs only, with the same binaries. The first version (`afabf60ea`) read
+1.0016 and 0.9990 with `buster-wf-cc`, 0.9982 and 0.9990 with `buster-wf-opt -O2`, on `sqlite3` and `shell`.
 
 - **Stack by construct** (`scripts/stack.py`, `combo.py`, `caps.py` DRIVER: they find the smallest `RLIMIT_STACK` that a compile
   gets by with; cloud container, `-march=native`, `-O3`):
