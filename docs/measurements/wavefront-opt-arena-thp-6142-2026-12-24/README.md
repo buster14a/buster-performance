@@ -72,3 +72,28 @@ Non-multiplexed 4-HW + 1-SW counters on CPU 2 (`cycles:u`, `cycles:k`, `instruct
 - `wf_gates`: `build`, `self`, `tile`, `skip`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `opt`, `objcheck`, `san` ALL PASS (`perf/gates.log`, `perf/gates2.log`).
 - Dedicated `buster-wf-opt` ASan+UBSan+LSan (`opt-asan`) across `lua33`, `lapi -> sqlite3 (arena grow) -> lvm (reuse) -> llex`, `radbin_main.c`, and 120 musl units: PASS with 0 errors and 0 leaks (`perf/gates2.log`).
 - Dedicated poisoned-arena MSan (`opt-msan`, poisoning `WfOptIrArena` on init/reset/alloc) across `lua33`, `lapi -> sqlite3 -> lvm -> llex`, `radbin_main.c`, and 120 musl units: 0 new reports (only the three pre-existing SIMD padding/masked-gather sites in `wf_opt_enc_relax`, `wf_opt_capture_fn_cold`, and `wf_inl_copy_plain`; `perf/gates3.log`).
+
+## 5. Peak and retained RSS on mixed batches, and non-THP reuse control (`perf/v2b-tests-and-rss.log`)
+
+Measured via `perf/rss_probe.c` (`PTRACE_O_TRACEEXIT` reading `/proc/<pid>/status` right before `_exit(0)`, plus `wait4` `ru_minflt`), comparing unmodified `main` (`c43eb09ba`) vs `head` (`683e85093`) on `benchpress`:
+
+| batch | THP | arm | peak `VmHWM` (kB) | exit `VmRSS` (kB) | exit `RssAnon` (kB) | `minflt` |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `lapi -> sqlite3 -> lvm -> lapi` | on | `main` | 68,960 | 32,896 | 30,320 | 1,631 |
+| `lapi -> sqlite3 -> lvm -> lapi` | on | **`head`** | **51,828** (-24.8%) | **43,464** (+10.3 MiB) | **40,888** | 2,411 |
+| `lua33` (33u) | on | `main` | 48,080 | 21,012 | 18,436 | 1,482 |
+| `lua33` (33u) | on | **`head`** | **27,220** (-43.4%) | **27,220** (+6.1 MiB) | **24,644** | 1,181 |
+| `raddbg_main.c` (1u) | on | `main` | 159,352 | 87,600 | 51,624 | 5,900 |
+| `raddbg_main.c` (1u) | on | **`head`** | **146,452** (-8.1%) | **146,452** | **110,476** | 4,410 |
+| `lapi -> raddbg_main -> lapi` | on | `main` | 185,440 | 115,056 | 112,416 | 15,149 |
+| `lapi -> raddbg_main -> lapi` | on | **`head`** | **173,984** (-6.2%) | **173,984** (+57.5 MiB) | **171,344** | 15,769 |
+| `lapi -> sqlite3 -> lvm -> lapi` | off | `main` | 34,696 | 20,496 | 17,920 | 8,857 |
+| `lapi -> sqlite3 -> lvm -> lapi` | off | **`head`** | **34,640** | **27,044** (+6.4 MiB) | **24,468** | 7,238 |
+| `lua33` (33u) | off | `main` | 15,288 | 11,188 | 8,612 | 5,727 |
+| `lua33` (33u) | off | **`head`** | **14,180** | **14,180** (+2.9 MiB) | **11,604** | 3,712 |
+| `lapi -> raddbg_main -> lapi` | off | `main` | 138,116 | 96,824 | 94,184 | 37,400 |
+| `lapi -> raddbg_main -> lapi` | off | **`head`** | **141,988** | **141,988** (+44.1 MiB) | **139,348** | 37,333 |
+
+Non-THP (`PR_SET_THP_DISABLE`) 1-unit vs 32-unit small-batch `minflt` reuse control:
+- `main` (per-unit mapping): `1u = 281`, `32u = 1,730`, `delta = 1,449` (`46.7` faults/unit) — fails `wf_opt_arena_reuse`'s `<= 930` gate.
+- `head` (reused arenas): `1u = 275`, `32u = 801`, `delta = 526` (`17.0` faults/unit, 2.75× lower) — passes `wf_opt_arena_reuse`.
