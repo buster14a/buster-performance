@@ -1,7 +1,7 @@
 # RAD's programs and a sort: `main`, the inliner, `always_inline` in full, and clang (buster#6090)
 
-2026-12-24, Ryzen 7 9700X. **RAD's own tools run 3.6 to 5.7 times as many cycles as clang's code, and `always_inline` has little to do with it any more:** the time goes into small ordinary functions that clang
-inlines and `buster-wf-opt` calls.
+2026-12-24, Ryzen 7 9700X. **RAD's own tools run 3.6 to 5.7 times as many cycles as clang's code, and `always_inline` has little to do with it any more.** Small ordinary functions, which clang inlines and
+`buster-wf-opt` calls, are worth 11% to 30%. The largest part of the rest is a stall in copies of small structures (buster#6086).
 
 ## Run time
 
@@ -30,6 +30,21 @@ M user cycles, mean of three placements (0, 16 and 32 bytes in front of the code
 | `cv_rec_next` | 178 | 31 | `dw2_read_tag` | 36 | 15 |
 | `rdim_bake` | 171 | 187 | `str8` | 35 | inlined |
 | `dim_1u64` | 171 | inlined | `temp_end` | 28 | inlined |
+
+## Small functions, an experiment
+
+`small-functions-experiment.patch`, on buster's `4ad14cd0d` (PR 2 on `main`), lets PR 2's inliner take any function of the unit with up to 24 or 64 rows. M user cycles, one placement, medians of 5 and 11 rounds
+(`tables-small-functions.txt`):
+
+| | PR 2 | Up to 24 rows | Up to 64 rows | clang -O2 |
+| --- | ---: | ---: | ---: | ---: |
+| `radlink` | 4,821 | 3,928 | 3,627 | 1,337 |
+| `radbin --rdi` | 614 | 544 | 430 | 108 |
+| `lnk.c`, bytes of code and constants | 1,544,728 | 1,607,258 | 1,853,494 | |
+| `radbin_main.c` | 716,244 | 745,316 | 818,796 | |
+
+All outputs are the same. **What is left:** with 64 rows, 185 of `radbin`'s 430 M cycles are one instruction in `str8_deserial_read_uleb128` (`profile/rad.y.txt`): a `String8` parameter is stored in two halves of 8 bytes and
+copied with one load of 16, which waits for both stores (buster#6086).
 
 ## Compile time, memory and code
 
