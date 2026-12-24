@@ -31,6 +31,19 @@ unsupported and batch-failed statuses, and the separately labeled matched-subset
 exact flags in `flags/`, manifests and hashes in `manifests/` and `manifest.tsv`, and the harness and
 analysis sources in `scripts/`.
 
+## What this record supports
+
+Corrected on 2026-12-24 after the
+[methodology review](https://github.com/buster14a/buster/issues/5707#issuecomment-7935819024); only this text
+changed, not the measurements.
+
+- **It supports the large ratios on the complete rows.** Clang's median time is 21.6 to 494.9 times Buster's: 21.6
+  for Lua with a fresh process per unit, and at least 36 on every other complete row.
+- **It cannot support a 1% claim,** nor a ranking of arms that are close to each other. It has 3 to 5 measured
+  rounds, one layout and one file of Buster, and a control that depends on what ran before it (below).
+- **The matched subsets rank nothing.** They keep 154 of 220 c-testsuite units, 16 of 1,336 musl units and 3 of 33
+  Lua units. Their tables stay as a record of what was measured.
+
 ## Results
 
 ### Headline result
@@ -42,19 +55,29 @@ On every complete non-unity project row, Buster Wavefront 0C has the lowest medi
 1,747.45 ms (53.7×) and batch 3.36 ms against 1,661.44 ms (494.9×); musl fresh 334.46 ms against
 12,173.28 ms (36.4×) and batch 28.40 ms against 11,838.90 ms (416.8×). (The three Buster musl-batch
 measured rounds read 28.04, 28.40 and 53.56 ms; the discarded warmup read 31.78 ms.) GCC is faster than Clang on musl
-fresh/batch (0.72×/0.71× wall) and on the matched c-testsuite subset (0.70×), but slower on SQLite, the
-shell and Lua; TCC is faster than Clang on every complete row (0.10× down to 0.02×).
+fresh/batch (0.72×/0.71× wall), but slower on SQLite, the shell and Lua; TCC is faster than
+Clang on every complete row (0.10× down to 0.02×).
 
 The RAD Debugger unity rows are separate and not comparable in GB/s to non-unity rows (their small
 manifest `.c` files include the rest of the source tree and headers): Buster is 35.10 ms on `raddbg`
 (77.9× faster than Clang's 2,734.01 ms), 10.50 ms on `radbin` (45.7×), 13.24 ms on `lnk` (60.9×),
 7.32 ms on `raddbg_server` (37.1×) and 6.27 ms on `metagen` (36.2×); GCC is 1.9–3.4× slower than Clang.
 
-The same-binary control (`clang-control` = `/usr/bin/clang`, separate output directory) reads 0.989–1.005
-of Clang's time on the complete headline rows (within 1.1%): differences smaller than that are noise, and
-timing differences quoted above are much larger. On the tiny matched subsets the control is 1.004
-(`ctest220`, 154 TUs), 0.965 (`musl1336`, 16 TUs) and 0.880 (`lua33`, 3 TUs, 1.7–33 ms cells); those rows
-show the noise floor there and are reported only as separately labeled subsets. The perf-counter columns
+The same-binary control (`clang-control` = `/usr/bin/clang`, separate output directory) is **confounded by what
+ran before it** and does not measure this run's noise. The rotation puts it directly after `clang`, the same
+executable, in every round except those where it goes first. Its median over Clang's is 0.989–1.005 on the
+complete headline rows, and 1.004 (`ctest220`, 154 TUs), 0.965 (`musl1336`, 16 TUs) and 0.880 (`lua33`, 3 TUs)
+on the matched subsets. On the two smallest subsets that is mostly the predecessor. Each round's control time over
+Clang's median, from `raw/timing-*.tsv`:
+
+| Matched row | After `clang` (4 rounds) | After `gcc` (1 round) |
+| --- | --- | --- |
+| `lua33`, 3 TUs | 0.860–0.882 | 0.996 |
+| `musl1336`, 16 TUs | 0.964–0.968 | 1.005 |
+
+The complete rows show no such large effect (single rounds read 0.987–1.008 after any predecessor), but one or two
+rounds after another arm are too few to separate it from noise there. The ratios quoted above are far larger than
+either. The perf-counter columns
 come from the separate one-round counter pass (user+kernel cycles/instructions over the process tree);
 for example Buster's `sqlite3` run is 55.2 M cycles / 110.2 M instructions against Clang's 2,947.8 M /
 6,326.3 M, matching its 53× wall advantage. Full per-cell values, both ratios and min–max spread, are in
@@ -153,7 +176,10 @@ for example Buster's `sqlite3` run is 55.2 M cycles / 110.2 M instructions again
 | musl1336 | 16 | 3163 | cuik | 12.123 (12.070–35.337) | 0.000261 | 0.10× | 10.5 / 1.3 | 82.0 / 148.2 | 58.8 MB | 16 / 10.2 KB | elf-valid |
 | musl1336 | 16 | 3163 | lance | 9.928 (9.635–10.164) | 0.000319 | 0.08× | 9.0 / 0.0 | 67.5 / 192.5 | 58.8 MB | 16 / 402.9 KB | elf-valid |
 
-### Same-binary control (`clang-control` / `clang` time ratios)
+### Same-binary control, confounded by its predecessor (`clang-control` / `clang` time ratios)
+
+These are not a noise estimate: the control mostly ran directly after `clang` (see "Headline result").
+
 sqlite3 single: clang-control/clang = 0.9960 (clang 536.268 ms, control 534.150 ms)
 shell single: clang-control/clang = 1.0007 (clang 163.242 ms, control 163.350 ms)
 lua33 fresh: clang-control/clang = 0.9944 (clang 579.282 ms, control 576.051 ms)
@@ -172,7 +198,7 @@ matched-musl1336 musl1336: clang-control/clang = 0.9650
 many-TU cells + 15 native batch cells, from 10 source rows × 7 compiler arms) plus the 21 matched-subset
 cells plus 6 explicit batch-unsupported limitation rows (112 rows in total). The same-binary control arm
 (`clang-control`) is the same `/usr/bin/clang` executable as `clang`, in its own output directories; its
-ratios to `clang` show the noise floor of this run.
+ratios to `clang` are confounded by what ran before it and are no noise estimate.
 
 | Project / row | What it is | Compilers with complete results |
 | --- | --- | --- |
@@ -295,8 +321,9 @@ explicit status in `cells.tsv`.
   as first release through last `wait4` (raw samples keep both; headline uses `wall_ns`). A single-TU or
   batch cell is one process. User and system CPU time come from `wait4` rusage summed per cell; peak RSS is
   the maximum of the processes' `ru_maxrss`. `stdout`/`stderr` go to `/dev/null`.
-- **Order and repetitions:** one untimed warmup round precedes measured rounds; arms rotate each round,
-  keeping every arm in every position over the measured rounds. The `clang-control` arm runs the byte-
+- **Order and repetitions:** one untimed warmup round precedes measured rounds; arms rotate each round.
+  The rotation is cyclic, so an arm keeps the same predecessor except in a round where it goes first, and with
+  3 or 5 measured rounds not every arm reaches every position. The `clang-control` arm runs the byte-
   identical `/usr/bin/clang` in a separate output directory, as a same-binary control. Blocks and rounds:
   `fast` (SQLite, Lua, RAD: 5 measured rounds), `ctest-fresh` (5), `ctest-batch-matched` (5),
   `musl-fresh` (3), `musl-batch` (3); all with one warmup. The raw TSVs preserve every sample, including
@@ -324,7 +351,8 @@ explicit status in `cells.tsv`.
 - **Uncertainty and ratios:** cells report median with min–max across measured rounds. `time_vs_clang` is
   the cell median wall divided by the matched Clang median wall (lower is faster); `speed_vs_clang` is its
   reciprocal. Ratios are printed for the same group/row/mode only; partial rows are compared only in the
-  matched-subset group. The same-binary control shows the noise floor (see Results).
+  matched-subset group. The same-binary control is confounded by its predecessor, so no noise floor was
+  measured (see Results).
 - **Qualification before timing:** `scripts/qualify.sh` compiled every cell's manifest with bounded waits
   for Cuik/Lance and recorded per-TU success; `scripts/validate.sh` then ran the correctness checks below
   outside the timed interval. `scripts/make-selection.sh` includes complete cells only when validation
