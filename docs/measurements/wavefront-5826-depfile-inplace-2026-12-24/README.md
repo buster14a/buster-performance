@@ -85,3 +85,63 @@ After-itself ratio (`head / main`, mean of copies' medians; 4 copies on `sqlite3
   padded truncation) PASS (`raw/hold_c2.log`).
 - Clang Static Analyzer (`clang --analyze` on `tools/wavefront/wf_cc.c`): PASS (`raw/hold_c2.log`).
 - `nm -u` glibc allowlist check on `wf_cc.o`: 53 undefined symbols, 0 unexpected.
+
+## Final head verification (`3cb6154` vs `000cd91`, both `buster-wf-cc` and `buster-wf-opt`)
+
+Re-verified on the exact final PR head commit (`3cb61542380a80f3cb9348ff2f88dc51e27be669`) against its merge base
+(`000cd917246fc963d3fd8b8e5fd77997a44cc87d`) after adding symlink/hard-link clang parity tests, interrupted non-mapped
+and direct-mapped `SIGKILL`/error fixtures across `buster-wf-cc`, `buster-wf`, and `buster-wf-opt`, and contract docs.
+
+- Binary SHA-256 digests (all 32 padded binaries): `final-3cb6154/SHA256SUMS-v2`
+- Placement check (`final-3cb6154/hold_v2a.log`): `wf_bench --check-placements` passed pairwise distinctness across all
+  8 standard pads (`0 528 1056 1584 2112 2640 3168 3696`) for both `buster-wf-cc` (7/7 symbols) and `buster-wf-opt`
+  (8/8 symbols including `wf_opt_ssa_finalize`).
+- Gates & sanitizers (`final-3cb6154/hold_v1a.log`): `wf_gates --only build,self,musl` ALL PASS (34.87 s, including
+  `wf_dr_depfile_inplace` across `buster-wf-cc`, `buster-wf`, and `buster-wf-opt`); ASan+UBSan+LSan (`buster-wf-asan`
+  `driver` fixture: 0 failures); Clang Static Analyzer (`wf_cc.c` and `wf_opt_cc.c`: 0 warnings in touched files).
+
+### `buster-wf-cc` 8-placement `wf_bench --pair --copies` (`final-3cb6154/sweep_cc/`)
+
+After-itself ratio (`head / base`, mean of copies' medians; 4 copies on `sqlite3`/`shell`/`one_hdr`, 2 copies on `musl`):
+
+| Corpus | Base med (ms) | Head med (ms) | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | Max | Max base spread |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `musl_md` (`-MD`, ovw) | 34.072 | **29.039** | **0.8586** | **0.8525** | **0.8497** | **0.8498** | **0.8508** | **0.8551** | **0.8627** | **0.8474** | **0.8627** | 0.80% |
+| `one_hdr_md` (`-MD`, ovw) | 0.101 | **0.093** | **0.9329** | **0.9252** | **0.9209** | **0.9252** | **0.9241** | **0.9182** | **0.9184** | **0.9179** | **0.9329** | 2.07% |
+| `musl_plain` (control) | 25.267 | 25.300 | 1.0005 | 1.0020 | 1.0046 | 1.0002 | 1.0034 | 0.9978 | 1.0043 | 1.0017 | 1.0046 | 0.64% |
+| `one_hdr_plain` (control) | 0.091 | 0.090 | 1.0048 | 1.0022 | 1.0038 | 0.9950 | 0.9936 | 0.9856 | 0.9928 | 0.9863 | 1.0048 | 1.85% |
+| `sqlite3_plain` (control) | 8.948 | 8.960 | 1.0026 | 1.0014 | 0.9984 | 0.9998 | 1.0007 | 1.0032 | 1.0060 | 1.0023 | 1.0060 | 1.00% |
+| `shell_plain` (control) | 3.296 | 3.297 | 0.9994 | 1.0028 | 1.0024 | 1.0032 | 0.9998 | 1.0007 | 1.0002 | 1.0024 | 1.0032 | 0.49% |
+
+### `buster-wf-opt -O2` 8-placement `wf_bench --pair --copies` (`final-3cb6154/sweep_opt/`)
+
+After-itself ratio (`head / base`, mean of copies' medians; 4 copies on `one_hdr`, 2 copies on `musl`/`sqlite3`/`shell`):
+
+| Corpus | Base med (ms) | Head med (ms) | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | Max | Max base spread |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `musl_md` (`-O2 -MD`, ovw) | 288.114 | **274.923** | **0.9578** | **0.9521** | **0.9564** | **0.9570** | **0.9532** | **0.9506** | **0.9552** | **0.9554** | **0.9578** | 0.70% |
+| `one_hdr_md` (`-O2 -MD`, ovw) | 0.244 | **0.235** | **0.9648** | **0.9618** | **0.9631** | **0.9638** | **0.9630** | **0.9617** | **0.9680** | **0.9655** | **0.9680** | 1.28% |
+| `musl_plain` (`-O2`, control) | 270.709 | 270.957 | 1.0047 | 0.9993 | 1.0011 | 1.0032 | 1.0018 | 1.0010 | 0.9991 | 0.9962 | 1.0047 | 0.47% |
+| `one_hdr_plain` (`-O2`, control) | 0.232 | 0.231 | 1.0009 | 0.9956 | 0.9976 | 1.0042 | 1.0013 | 0.9976 | 1.0011 | 1.0037 | 1.0042 | 1.65% |
+| `sqlite3_plain` (`-O2`, control) | 40.196 | 40.195 | 1.0017 | 1.0053 | 0.9988 | 0.9976 | 0.9972 | 1.0016 | 1.0012 | 0.9993 | 1.0053 | 0.30% |
+| `shell_plain` (`-O2`, control) | 12.581 | 12.562 | 1.0018 | 1.0022 | 0.9975 | 0.9953 | 0.9950 | 0.9999 | 1.0023 | 0.9981 | 1.0023 | 0.25% |
+
+### Whole-core `perf stat -a -C 2` (`final-3cb6154/whole_core_v2.tsv`, medians over 5 interleaved rounds)
+
+| Driver | Benchmark | Pad | Base (M cyc) | Head (M cyc) | Cycles Δ | Base (M insns) | Head (M insns) | Insns Δ | Branch-miss Δ |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `buster-wf-cc` | `musl_md_ovw` (1,336 TUs, `-MD`) | 0 | 196.943 | **167.430** | **−14.99%** | 390.423 | 349.390 | −10.51% | −9.59% |
+| `buster-wf-cc` | `musl_md_ovw` (1,336 TUs, `-MD`) | 528 | 194.604 | **167.037** | **−14.17%** | 386.601 | 349.768 | −9.53% | −8.71% |
+| `buster-wf-cc` | `musl_md_new` (1,336 TUs, `-MD`) | 0 | 191.621 | **181.449** | **−5.31%** | 390.229 | 373.102 | −4.39% | −4.32% |
+| `buster-wf-cc` | `musl_md_new` (1,336 TUs, `-MD`) | 528 | 191.792 | **181.278** | **−5.48%** | 389.926 | 373.264 | −4.27% | −3.92% |
+| `buster-wf-cc` | `musl_plain` (control) | 0 | 144.770 | 145.178 | +0.28% | 311.437 | 311.500 | +0.02% | +0.38% |
+| `buster-wf-cc` | `musl_plain` (control) | 528 | 145.369 | 145.168 | −0.14% | 311.440 | 311.378 | −0.02% | −0.10% |
+| `buster-wf-cc` | `one_hdr_md_100` (100×, `-MD`) | 0 | 57.955 | **53.328** | **−7.98%** | 108.514 | 104.631 | −3.58% | −15.95% |
+| `buster-wf-cc` | `one_hdr_md_100` (100×, `-MD`) | 528 | 58.476 | **53.278** | **−8.89%** | 110.106 | 104.541 | −5.05% | −16.63% |
+| `buster-wf-opt` | `musl_md_ovw` (1,336 TUs, `-O2 -MD`) | 0 | 1,624.349 | **1,534.928** | **−5.51%** | 1,908.189 | 1,857.996 | −2.63% | −12.72% |
+| `buster-wf-opt` | `musl_md_ovw` (1,336 TUs, `-O2 -MD`) | 528 | 1,613.461 | **1,528.513** | **−5.26%** | 1,902.355 | 1,858.435 | −2.31% | −15.23% |
+| `buster-wf-opt` | `musl_plain` (`-O2`, control) | 0 | 1,514.444 | 1,507.178 | −0.48% | 1,830.203 | 1,826.789 | −0.19% | +1.28% |
+| `buster-wf-opt` | `musl_plain` (`-O2`, control) | 528 | 1,504.109 | 1,502.170 | −0.13% | 1,827.099 | 1,826.977 | −0.01% | −1.82% |
+| `buster-wf-opt` | `one_hdr_md_100` (100×, `-O2 -MD`) | 0 | 141.166 | **134.632** | **−4.63%** | 199.187 | 194.073 | −2.57% | −8.88% |
+| `buster-wf-opt` | `one_hdr_md_100` (100×, `-O2 -MD`) | 528 | 141.613 | **135.071** | **−4.62%** | 199.320 | 194.983 | −2.18% | −12.77% |
+
