@@ -173,7 +173,44 @@ The next section has the timing against buster's `main`.
 
 ## The pull request against `main`
 
-Buster's `4bafae535` (step 2 on buster#6103 as it landed) over its base `626b6db2c`.
+**Every corpus compiles faster than on `main`, at every placement,** once the module gives a finished function's rows back. Buster's `20f2e6ae9` over its base `07992c42d`, `wf_bench --sweep` with
+`buster-wf-opt -O2`, eight placements, 25 rounds, identity `120104ef86bd6c22` ([`pr-final/sweep.md`](pr-final/sweep.md), [`pr-final/manifest`](pr-final/manifest), samples in `pr-final/raw/sweep/`, which
+`ARCHIVED.tsv` says how to get):
+
+| | Mean of the placements | Fastest | Slowest | `main` again | Peak memory, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `radbin_main.c` | 0.9675 | 0.9609 | 0.9738 | 0.9992 | 65.3 instead of 74.4 |
+| `sqlite3.c` | 0.9803 | 0.9774 | 0.9844 | 0.9986 | 58.1 instead of 67.7 |
+| `raddbg_main.c` | 0.9816 | 0.9787 | 0.9851 | 1.0010 | 153.5 instead of 180.7 |
+| `lnk.c` | 0.9817 | 0.9763 | 0.9877 | 1.0009 | 67.3 instead of 75.8 |
+| `shell.c` | 0.9818 | 0.9799 | 0.9842 | 1.0000 | |
+| Lua | 0.9943 | 0.9914 | 0.9966 | 1.0011 | |
+
+**Where it was lost before.** The first version, below, was 0.9% slower on `lnk.c`. A profile by function (`scripts/prof9.sh`, every 150,011 user cycles) had it at 0.998 of `main`'s user cycles, so the loss was
+in the kernel: 26.2 M cycles instead of 25.1 for the same tree without the inliner (`raw/no-limit-aligned/`). The module kept the IR rows of every function until the unit's end, in two arrays of 16 bytes a row, and with the inliner each array began one more huge page
+there. Clearing one takes about 0.55 M cycles.
+
+**What releasing the rows is worth,** M cycles at one placement, user and kernel apart, 15 to 25 rounds (`scripts/user-kernel.py pr-final/raw/arms/compile.*.t.p0.txt`). `f` is the first version, `r` releases rows with
+huge pages for as many as the unit has tokens for, `s` releases them with small pages only, `t` with huge pages for what the longest body needs. That ships, with B1's tables for
+the unit's identifiers counted as well:
+
+| | `main` | `f` | `r` | `s` | `t` | `t` to `main` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lnk.c` | 219.1 + 24.5 | 217.3 + 25.3 | 215.8 + 23.2 | 215.7 + 24.0 | 216.6 + 23.5 | 0.984 |
+| `raddbg_main.c` | 581.8 + 51.6 | 577.8 + 51.7 | 574.5 + 47.0 | 577.1 + 50.8 | 575.0 + 46.8 | 0.981 |
+| `radbin_main.c` | 140.2 + 23.7 | 138.4 + 23.4 | 137.8 + 21.7 | 137.5 + 22.3 | 137.5 + 22.0 | 0.972 |
+| `metagen_main.c` | 55.1 + 17.0 | 53.6 + 16.9 | 53.4 + 16.8 | 53.5 + 16.0 | 53.5 + 16.3 | 0.965 |
+| `sqlite3.c` | 210.3 + 16.0 | 209.6 + 15.8 | 208.0 + 15.9 | 208.9 + 13.8 | 208.5 + 14.0 | 0.984 |
+| Lua | 107.8 + 48.1 | 107.7 + 48.4 | 107.4 + 47.5 | 107.1 + 47.2 | 107.7 + 47.6 | 0.996 |
+
+The objects are the same with and without it, also when released rows are overwritten with garbage (120 objects of RAD, SQLite and Lua at `-O1` to `-O3`).
+
+**After the sweep** buster's `415a62edc` marks functions that return twice by their declaration. It is neutral: 0.993 to 1.002 of `20f2e6ae9`'s cycles, where a second copy of that one reads 0.995 to 0.998, and at most
+0.09% more instructions (`pr-final/raw/arms/compile.*.u.p0.txt`, arms `u`, `v` and the copy `w`).
+
+## The first version against `main`
+
+Buster's `4bafae535` (step 2 on buster#6103 as it landed) over its base `626b6db2c`. Code size and run time below hold for the final version too, whose objects are the same.
 
 **Compile time:** `wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, 25 rounds, identity `64e55a2ac4095183` ([`pr/sweep.md`](pr/sweep.md), [`pr/manifest`](pr/manifest), samples in `pr/raw/sweep/`, which `ARCHIVED.tsv` says how to get):
 
