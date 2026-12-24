@@ -65,6 +65,10 @@ Deciding by alignment fixed the first loop but not the second, whose vector is l
 | Parameter | 514 | 171 | 0 |
 | Fields stored one by one | 334 | 87 | 50 |
 
+## Compile time of the pull request (buster#6294)
+
+`wf_bench --sweep` at eight placements, head `0c8304142` over its base `98cfd653d` (`sweep/report.txt`): `sqlite3.c` 0.9983, `shell.c` 1.0006, Lua 0.9992, `raddbg_main.c` 0.9913, `radbin_main.c` 0.9919 and `lnk.c` 0.9911. The slowest placement reads 1.0048.
+
 ## Faults
 
 `scripts/faults86.py` takes one of 26 conditions out of the new code at a time. All are caught: by the program's output, by the compiler's own checker, by the generated functions, or by a look at the object.

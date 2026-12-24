@@ -65,6 +65,29 @@ copied with one load of 16, which waits for both stores (buster#6086).
 - **Half of what `lnk.c` gains is sorts.** RAD's `radsort` is one `always_inline` body, and each of the unit's 44 uses becomes a sort of its own, in clang as well. Ours are 2 to 2.5 times the size of clang's, because copies of
   small structures go through the frame (buster#6086).
 
+## The pull request's timings (buster#6267)
+
+**The code changed under it twice:** `main` got buster#6294 (structures go straight to where they are needed) and buster#6285 and #6324. The pull request's own lines are the same before and after each merge.
+
+`buster-wf-opt -O2`, head to base, user and kernel cycles:
+
+| Head over base | Placements | `lnk.c` | `radbin_main.c` | `raddbg_main.c` | `sqlite3.c` | Lua | `shell.c` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `4ad14cd0d` over `a4b4b48fd` (`sweeps/1-*`) | 8 | 1.2385 | 1.0667 | 1.0127 | 1.0000 | 1.0004 | 0.9988 |
+| `f3ed300e2` over `9a0f9ad5b` (`sweeps/2-*`) | 8 | 1.2442 | 1.0699 | 1.0169 | 1.0044 | 1.0002 | 1.0020 |
+| `7ea2ce4df` over `12ccc1079`, the final one (`raw/merged`, `tables-merged.txt`) | 2 | 1.2406 | 1.0641 | 1.0188 | 1.0014 | 1.0033 | |
+
+The sweeps are `wf_bench --sweep`. The last row is `scripts/hold.sh` at 0 and 2,112 bytes in front of the code, 11 to 21 rounds, where a second copy of `main` reads 0.998 to 1.007.
+
+**Run time of the final one** (medians at two placements, `../wavefront-small-functions-6090-2026-12-24/raw/5-final/merged`), M cycles:
+
+| | `main` | #6267 | clang -O2 |
+| --- | ---: | ---: | ---: |
+| `radlink` | 2,852 | 2,760 | 1,323 |
+| `radbin --rdi` | 299 | 286 | 108 |
+| Sort, 8-byte integers | 395 | 272 | 231 |
+| Sort, 24-byte structures | 332 | 272 | 201 |
+
 ## How it was run
 
 `scripts/hold.sh` under the host's lock, holds of 8 to 34 seconds, the arms in turn and every second round backwards, each from a fresh copy of its executable, on CPU 2 under `perf stat`. `plan-o`, `plan-s` and `plan-t` have
