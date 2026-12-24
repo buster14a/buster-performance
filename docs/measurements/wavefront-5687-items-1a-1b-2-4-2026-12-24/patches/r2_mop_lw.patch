@@ -1,0 +1,131 @@
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index d764edf..faa91e6 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -6690,7 +6690,7 @@ static const uint32_t wf_load_mop_lut[24] __attribute__((aligned(64))) = {
+ };
+ 
+ // Branch-free universal inline loader: 0 mops/bytes when already in dst_reg; 1 LUT + 1 8B store for ALL scalar/pointer/array REG/LVAL/STACK/IMM!
+-static inline __attribute__((always_inline)) void wf_emit_load_lval(WfEngine* eng, WfVal v, uint8_t dst_reg)
++static inline __attribute__((always_inline)) uint32_t wf_emit_load_lval_mc(WfEngine* eng, uint32_t mc, WfVal v, uint8_t dst_reg)
+ {
+     const uint32_t vlo = (uint32_t)v;
+     if (!BUSTER_LIKELY((vlo & 63u) == (uint32_t)dst_reg))
+@@ -6700,7 +6700,9 @@ static inline __attribute__((always_inline)) void wf_emit_load_lval(WfEngine* en
+         const bool is_ptr = (ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+         if (BUSTER_UNLIKELY(is_lval && !is_ptr && (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_BITFIELD))
+         {
++            eng->mop_count = mc;
+             wf_emit_load_lval_slow(eng, v, dst_reg);
++            mc = eng->mop_count;
+         }
+         else
+         {
+@@ -6708,11 +6710,20 @@ static inline __attribute__((always_inline)) void wf_emit_load_lval(WfEngine* en
+             const uint32_t disp = (uint32_t)(v >> 32);
+             const uint32_t tcls = is_ptr ? 3u : (ty & 7u);
+             const uint32_t base_op = is_arr ? (WF_MOP_LEA_DISP | (3u << 6)) : wf_load_mop_lut[(((vlo >> 4) & 3u) << 3) | tcls];
+-            const uint32_t mc = eng->mop_count;
+             wf_store_mop32(eng, mc, base_op | ((uint32_t)dst_reg << 8) | ((vlo & 15u) << 12), disp);
+-            eng->mop_count = mc + (uint32_t)(!is_arr || disp != 0u || (vlo & 15u) != (uint32_t)dst_reg);
++            mc += (uint32_t)(!is_arr || disp != 0u || (vlo & 15u) != (uint32_t)dst_reg);
+         }
+     }
++    return mc;
++}
++
++static inline __attribute__((always_inline)) void wf_emit_load_lval(WfEngine* eng, WfVal v, uint8_t dst_reg)
++{
++    const uint32_t vlo = (uint32_t)v;
++    if (!BUSTER_LIKELY((vlo & 63u) == (uint32_t)dst_reg))
++    {
++        eng->mop_count = wf_emit_load_lval_mc(eng, eng->mop_count, v, dst_reg);
++    }
+ }
+ 
+ // Shared inline compact mop helpers for .text.wf_warm_be (zero call overhead!)
+@@ -6765,18 +6776,22 @@ static uint32_t wf_ty_ptr_warm(uint32_t base)
+ BUSTER_WF_WARM_OZ
+ static void wf_load_widen_warm(WfEngine* eng, WfVal v, uint8_t reg, bool widen64)
+ {
+-    wf_emit_load_warm(eng, v, reg);
+-    if (widen64)
++    const uint32_t vlo = (uint32_t)v;
++    if ((vlo & 63u) != (uint32_t)reg || widen64)
+     {
+-        const uint32_t ty = wf_val_type(v);
+-        const uint32_t uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
+-        const uint32_t emit = (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u) &
+-                              (uint32_t)((ty & 3u) < 3u) &
+-                              ((1u - uns) | (uint32_t)(((uint32_t)v & 0x3fu) == (uint32_t)reg));
+-        const uint32_t op_sz = uns != 0u ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6));
+-        const uint32_t mc = eng->mop_count;
+-        wf_store_mop32(eng, mc, op_sz | ((uint32_t)reg << 8) | ((uint32_t)reg << 12), 0u);
+-        eng->mop_count = mc + emit;
++        uint32_t mc = wf_emit_load_lval_mc(eng, eng->mop_count, v, reg);
++        if (widen64)
++        {
++            const uint32_t ty = wf_val_type(v);
++            const uint32_t uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
++            const uint32_t emit = (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u) &
++                                  (uint32_t)((ty & 3u) < 3u) &
++                                  ((1u - uns) | (uint32_t)((vlo & 0x3fu) == (uint32_t)reg));
++            const uint32_t op_sz = uns != 0u ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6));
++            wf_store_mop32(eng, mc, op_sz | ((uint32_t)reg << 8) | ((uint32_t)reg << 12), 0u);
++            mc += emit;
++        }
++        eng->mop_count = mc;
+     }
+ }
+ 
+@@ -12196,13 +12211,14 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+                                     lbase);
+         break;
+     }
++    uint32_t mc;
+     if (BUSTER_LIKELY(!multi))
+     {
+         if (BUSTER_UNLIKELY(wf_bind_fn_has_plain_sig(bv) && na != wf_bind_fn_plain_nparams(bv)))
+         {
+             wf_call_count_check_cold(eng, bv, na);
+         }
+-        uint32_t mc = eng->mop_count;
++        mc = eng->mop_count;
+ #pragma clang loop vectorize(disable) unroll(disable)
+         for (uint32_t lm = leaf_mask; lm != 0u; lm &= lm - 1u)
+         {
+@@ -12248,26 +12264,29 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+             mc = eng->mop_count;
+         }
+         wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+-        eng->mop_count = mc;
+         BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+     }
++    else
++    {
++        mc = eng->mop_count;
++    }
+     eng->call_leaf_top = lbase;
+     const uint32_t rty = wf_val_type(bv);
+     if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+     {
++        eng->mop_count = mc;
+         ret_v = wf_call_ret_struct_warm(eng, rty);
+     }
+     else if (narrow && wf_ty_is_narrow_int(rty))
+     {
++        eng->mop_count = mc;
+         wf_emit_call_ret_narrow_cold(eng, rty, call_dst);
+         ret_v = wf_val_pack(call_dst, 0u, rty, 0);
+     }
+     else
+     {
+-        if (call_dst != WF_REG_RAX)
+-        {
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
+-        }
++        wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
++        eng->mop_count = mc + (uint32_t)(call_dst != WF_REG_RAX);
+         ret_v = wf_val_pack(call_dst, 0u, rty, 0);
+     }
+     if (BUSTER_UNLIKELY(save_mask != 0u))
