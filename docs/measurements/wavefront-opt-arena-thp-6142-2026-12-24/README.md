@@ -1,0 +1,74 @@
+# buster#6142: Wavefront Opt arena reuse and THP clearing (2026-12-24)
+
+Measurements on the AMD Ryzen 7 9700X (`benchpress`, Linux `6.18.50-2-lts`, `transparent_hugepage/enabled = [always]`, `defrag = [madvise]`, `thp_fault_fallback = 0` throughout) with CI's staged LLVM 23.1.4 toolchain (`BUSTER_HOST_ARCH=znver5`).
+
+- **Base:** `c43eb09ba` (`a1ce77f75` in the pre-rebase `perf stat` and census runs; `src/` is byte-identical between `a1ce77f75` and `c43eb09ba`)
+- **Head:** `683e85093` (`75d956682` pre-rebase; identical diff over `src/`)
+- **Non-optimizing drivers:** `same-code --file` confirms both `buster-wf-cc` (`-O0`) and `buster-wf-cxx` are byte-identical (`linked: the same file`).
+
+## 1. Per-arena baseline census (`perf/baseline-census.log`)
+
+With THP active on `main`, `wf_opt_codegen_begin`/`wf_opt_codegen_end` mapped and unmapped three optimizing arenas on every unit:
+
+| arena | mapping on `main` | `lapi.c` touched (`nothp`) | `lapi.c` THP RSS | `sqlite3.c` touched (`nothp`) | `raddbg` touched (`nothp`) | `raddbg` THP RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `cg->arena` (`WfOptEncWork`) | 128 MiB `MADV_HUGEPAGE` (1M-op stride) | 80 KiB | 18,432 KiB (9 THPs) | 332 KiB | 1,884 KiB | 20,480 KiB (10 THPs) |
+| `cg->b2.arena` | 2 GiB `MADV_HUGEPAGE` (2 MiB dead `gen_*` header) | 108 KiB | 2,048 KiB (1 THP) | 3,160 KiB | 26,028 KiB | 36,864 KiB (18 THPs) |
+| `cg->mod.arena` | `MADV_NOHUGEPAGE` + dense prefix | 204 KiB | 0 KiB (0 THPs) | 2,536 KiB | 14,872 KiB | 12,288 KiB (6 THPs) |
+
+The remaining 2 THPs on `lapi.c` belong to `-O0` `WfEngine` (`vfs_slab` + `work_slab`).
+
+## 2. 8-placement `wf_bench --sweep` (`opt/table.md`, `opt/manifest`, `opt/raw/`)
+
+`buster-wf-opt -O2`, head `683e85093` over base `c43eb09ba` (`wf_bench --sweep`, `b0f53bb5c22b49d3`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| raddbg | 0.9923 | 0.9920 | 0.9968 | 0.9955 | 0.9921 | 0.9965 | 0.9989 | 0.9999 | **0.9955** | 0.9999 | 0.9998 | 1.01% |
+| lnk | 0.9728 | 0.9737 | 0.9757 | 0.9754 | 0.9698 | 0.9788 | 0.9803 | 0.9803 | **0.9758** | 0.9803 | 1.0005 | 0.35% |
+| sqlite3 | 0.9794 | 0.9797 | 0.9795 | 0.9789 | 0.9773 | 0.9830 | 0.9852 | 0.9831 | **0.9808** | 0.9852 | 1.0021 | 0.95% |
+| radbin | 0.9638 | 0.9628 | 0.9714 | 0.9681 | 0.9618 | 0.9679 | 0.9703 | 0.9707 | **0.9671** | 0.9714 | 1.0014 | 0.75% |
+| lua33 | 0.7186 | 0.7152 | 0.7140 | 0.7174 | 0.7165 | 0.7180 | 0.7163 | 0.7190 | **0.7169** | 0.7190 | 1.0003 | 0.84% |
+| ctest220 | 0.1710 | 0.1716 | 0.1730 | 0.1713 | 0.1735 | 0.1713 | 0.1742 | 0.1724 | **0.1723** | 0.1742 | 1.0006 | 0.66% |
+| shell | 0.9248 | 0.9224 | 0.9232 | 0.9276 | 0.9267 | 0.9301 | 0.9291 | 0.9281 | **0.9265** | 0.9301 | 1.0030 | 0.84% |
+
+Within the 1% gate: slowest placement across all 56 cells reads **0.9999**.
+
+## 3. Interleaved `perf stat` and THP fault counts (`perf/ab1-perf-stat.log`, `perf/thp-counts.log`)
+
+Non-multiplexed 4-HW + 1-SW counters on CPU 2 (`cycles:u`, `cycles:k`, `instructions:u`, `dTLB-load-misses:u`, `page-faults`), comparing `main`, `nothp` (`PR_SET_THP_DISABLE` on `main`), and `head`, with `/proc/vmstat` `thp_fault_alloc` (`thp_fault_fallback = 0` on every run):
+
+| corpus | arm | `cycles:u` (M) | `cycles:k` (M) | total (M) | ratio vs `main` | `dTLB:u` | faults | THPs/run |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lapi.c` (1u) | `main` | 7.72 | 4.73 | 12.45 | 1.000 | 1,683 | 400 | 12.0 |
+| `lapi.c` (1u) | `nothp` | 7.93 | 3.22 | 11.15 | 0.895 | 3,838 | 1,123 | 0.0 |
+| `lapi.c` (1u) | **`head`** | **7.50** | **1.97** | **9.46** | **0.760** | **1,750** | **428** | **2.0** |
+| `lua33` (33u) | `main` | 106.08 | 45.40 | 151.48 | 1.000 | 18,278 | 1,466 | 321.0 |
+| `lua33` (33u) | `nothp` | 105.25 | 16.65 | 121.89 | 0.805 | 57,459 | 5,224 | 0.0 |
+| `lua33` (33u) | **`head`** | **100.90** | **7.94** | **108.83** | **0.718** | **7,024** | **1,164** | **10.0** |
+| `ctest220` (220u) | `main` → **`head`** | — | — | — | **0.1723** (sweep) | — | — | 1,773.0 → **9.0** |
+| `musl1336` (1,336u) | `main` | 445.77 | 1,055.10 | 1,500.87 | 1.000 | 353,128 | 22,867 | 10,587.0 |
+| `musl1336` (1,336u) | `nothp` | 445.02 | 202.96 | 647.98 | 0.432 | 941,618 | 46,336 | 0.0 |
+| `musl1336` (1,336u) | **`head`** | **382.44** | **30.23** | **412.67** | **0.275** | **14,071** | **1,256** | **8.5** |
+| `shell.c` | `main` | 60.59 | 9.04 | 69.63 | 1.000 | 4,010 | 485 | 19.2 |
+| `shell.c` | `nothp` | 61.32 | 8.53 | 69.85 | 1.003 | 15,938 | 3,290 | 0.0 |
+| `shell.c` | **`head`** | **59.87** | **4.86** | **64.73** | **0.930** | **3,622** | **478** | **10.2** |
+| `sqlite3.c` | `main` | 206.20 | 13.12 | 219.32 | 1.000 | 14,769 | 902 | 21.3 |
+| `sqlite3.c` | `nothp` | 206.40 | 12.89 | 219.29 | 1.000 | 36,736 | 4,926 | 0.0 |
+| `sqlite3.c` | **`head`** | **205.95** | **9.02** | **214.97** | **0.980** | **13,988** | **924** | **13.3** |
+| `radbin_main.c` | `main` | 139.55 | 21.29 | 160.85 | 1.000 | 8,642 | 1,651 | 27.0 |
+| `radbin_main.c` | `nothp` | 140.29 | 23.48 | 163.77 | 1.018 | 38,591 | 8,909 | 0.0 |
+| `radbin_main.c` | **`head`** | **138.40** | **16.71** | **155.11** | **0.964** | **8,208** | **1,646** | **19.0** |
+| `lnk.c` | `main` | 219.66 | 22.49 | 242.15 | 1.000 | 10,398 | 1,987 | 27.0 |
+| `lnk.c` | `nothp` | 219.17 | 25.74 | 244.92 | 1.011 | 46,560 | 9,454 | 0.0 |
+| `lnk.c` | **`head`** | **216.61** | **18.58** | **235.19** | **0.971** | **10,078** | **2,049** | **18.0** |
+| `raddbg_main.c` | `main` | 577.63 | 46.77 | 624.40 | 1.000 | 28,144 | 3,998 | 55.0 |
+| `raddbg_main.c` | `nothp` | 581.28 | 65.58 | 646.86 | 1.036 | 139,305 | 22,811 | 0.0 |
+| `raddbg_main.c` | **`head`** | **575.10** | **42.35** | **617.45** | **0.989** | **28,345** | **4,129** | **47.0** |
+
+## 4. Gates and sanitizers (`perf/gates*.log`)
+
+- All 1,374 objects across Lua (33), SQLite, shell, radbin, lnk, raddbg, and musl (1,336) are byte-identical (`perf/ab1-perf-stat.log`).
+- `wf_gates`: `build`, `self`, `tile`, `skip`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `opt`, `objcheck`, `san` ALL PASS (`perf/gates.log`, `perf/gates2.log`).
+- Dedicated `buster-wf-opt` ASan+UBSan+LSan (`opt-asan`) across `lua33`, `lapi -> sqlite3 (arena grow) -> lvm (reuse) -> llex`, `radbin_main.c`, and 120 musl units: PASS with 0 errors and 0 leaks (`perf/gates2.log`).
+- Dedicated poisoned-arena MSan (`opt-msan`, poisoning `WfOptIrArena` on init/reset/alloc) across `lua33`, `lapi -> sqlite3 -> lvm -> llex`, `radbin_main.c`, and 120 musl units: 0 new reports (only the three pre-existing SIMD padding/masked-gather sites in `wf_opt_enc_relax`, `wf_opt_capture_fn_cold`, and `wf_inl_copy_plain`; `perf/gates3.log`).
