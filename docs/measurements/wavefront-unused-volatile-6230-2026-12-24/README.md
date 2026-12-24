@@ -1,7 +1,7 @@
 # Reading volatile objects whose value nobody uses (buster#6230, PR buster#6393)
 
 `wf_bench --sweep` of three versions of the change on the AMD Ryzen 7 9700X. Each directory has the raw samples, the binaries' hashes, the
-machine's state and `table.md`. `ratios.py RAW_DIR` makes the tables of `first/` and `second/`, whose four sweeps were stopped early, both of
+machine's state and `table.md`; the samples of `first/` and `second/` are archived (`ARCHIVED.tsv` says how to get them). `ratios.py RAW_DIR` makes the tables of `first/` and `second/`, whose four sweeps were stopped early, both of
 `buster-wf-cc` while they timed slow cells again. On a finished sweep its cells and means are those of `wf_bench --sweep report`.
 
 ## `final/`: `32393ce2d` over `a66fc54d3`
