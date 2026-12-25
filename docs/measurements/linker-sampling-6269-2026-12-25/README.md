@@ -99,3 +99,8 @@ in a cell of 31 rounds. "Nothing" is a relink right after the one before, which 
 | `letter-synthcpp_g`, patched | from the equal builds' first hold | 1.5% of it | 2% of it |
 
 The two equal builds are `e91559581` and a commit on top of it with the same tree.
+
+**How the samples are judged,** also written before the results: `scripts/ask.c` lets the frozen tool's own functions read a comparison
+and gives each row's interval, both controls and the verdict after each hold. `scripts/pass_rate.py` draws comparisons from the samples of
+the two equal builds, judges them hold by hold as the tool does, and says how often a row passes that is slower by so much. Its estimate
+is compared with the tool's on the same samples (`--ask`).
