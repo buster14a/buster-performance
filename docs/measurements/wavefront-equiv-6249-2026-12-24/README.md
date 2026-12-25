@@ -158,6 +158,24 @@ has either.
 rounded address entered it a second time. The value was then left without bits. The self-test, half of whose runs had just been
 switched to the kernels' settings, and the layer showed it. None of the 8,220 kernels proved until then was wrong.
 
+### What a slot of clang's frame asks for
+
+clang's report of a frame has the size and place of each slot and not its name. Three false proofs came from how the tool took the alignment that a
+local needs, all found by reviews on 25 December:
+
+| Code | The tool's rule | Now |
+| --- | --- | --- |
+| `_Alignas(16) struct C16 a; struct C16 b;` with `a` at a multiple of 1 | a slot asks for the least that any local of its size asks for | buster#6461: the locals are where slots of their sizes follow each other in the IR's order. If that is so at several places, each slot has a least and a most, and where that matters the function is `undecided` |
+| `_Alignas(16) char a[16]` at a multiple of 8 | clang aligns every array of 16 bytes or more to 16, so the elements' alignment counted | buster#6466: clang's debug information says what the source asks for, of the variable or in its type |
+| the same through a typedef or a member | the same | buster#6466 |
+
+`checks/mutalign.py` plants 13 mistakes in the rules of buster#6466, all of which the self-test notices. For our compilers' code nothing was hidden: of 60,372
+verdicts, two of `values/types` that had been wrongly `differs` are right with buster#6461, one of raddbg that was `order` behind an open point is
+`undecided`, and buster#6466 changes none.
+
+**The floating-point status isn't compared.** A proof is about the bits of results and about memory. The 32 comparisons of `vcmpsd` ask 16 questions, and of each
+two one raises the invalid exception for a quiet NaN. Two kernels with one of each are `proved`. The self-test asks the processor all 32 (`eq_test_signals`).
+
 ### Which bytes are `_Bool`s
 
 An `_Atomic _Bool` is 0 or 1, and no sanitizer of clang's checks that. The tool first took each comparison of a byte for one of such a value
