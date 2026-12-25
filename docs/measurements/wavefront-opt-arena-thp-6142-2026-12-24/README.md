@@ -97,3 +97,34 @@ Measured via `perf/rss_probe.c` (`PTRACE_O_TRACEEXIT` reading `/proc/<pid>/statu
 Non-THP (`PR_SET_THP_DISABLE`) 1-unit vs 32-unit small-batch `minflt` reuse control:
 - `main` (per-unit mapping): `1u = 281`, `32u = 1,730`, `delta = 1,449` (`46.7` faults/unit) — fails `wf_opt_arena_reuse`'s `<= 930` gate.
 - `head` (reused arenas): `1u = 275`, `32u = 801`, `delta = 526` (`17.0` faults/unit, 2.75× lower) — passes `wf_opt_arena_reuse`.
+
+## 6. Combined-head 9700X verification (`5ffbd536e` / merge `ee323b5e9` over `681421d57`)
+
+After `#6267`/`#6090` (inlining), `#6289` (`wf_equiv`), `#6089`, `#6306`, and `#6331` landed on `main` (`681421d57`), PR `#6330` was rebased onto `681421d57` as `391eafef2` + `5ffbd536e` (merged as `ee323b5e9`), preserving `#6267`/`#6090`'s `wf_inl_begin` sizing/layout and keeping `#6289`'s `wf_equiv` at build slot 23 with `buster-wf-opt-san` at slot 24 (`BUSTER_WF_BUILD_COUNT = 25u`).
+
+### Combined-head 8-placement `wf_bench --sweep` (`opt-combined/table.md`, `opt-combined/manifest`, `opt-combined/raw/`)
+
+`buster-wf-opt -O2`, head `5ffbd536e` over its base `681421d57` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `16feb54f7c8883c8`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds (no `other processes busy` warnings; `settle` 0.61–1.49 s quiet).
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| raddbg | 1.0005 | 0.9940 | 0.9971 | 0.9995 | 0.9954 | 0.9915 | 0.9973 | 0.9949 | **0.9963** | 1.0005 | 0.9990 | 0.73% |
+| lnk | 0.9869 | 0.9768 | 0.9821 | 0.9838 | 0.9805 | 0.9777 | 0.9822 | 0.9820 | **0.9815** | 0.9869 | 1.0017 | 1.07% |
+| sqlite3 | 0.9806 | 0.9762 | 0.9786 | 0.9778 | 0.9751 | 0.9753 | 0.9744 | 0.9738 | **0.9765** | 0.9806 | 0.9992 | 0.85% |
+| radbin | 0.9790 | 0.9726 | 0.9734 | 0.9783 | 0.9732 | 0.9674 | 0.9778 | 0.9782 | **0.9750** | 0.9790 | 1.0018 | 0.98% |
+| lua33 | 0.6964 | 0.6935 | 0.6971 | 0.6970 | 0.6934 | 0.6959 | 0.6965 | 0.6971 | **0.6959** | 0.6971 | 0.9984 | 0.56% |
+| ctest220 | 0.1664 | 0.1669 | 0.1666 | 0.1667 | 0.1661 | 0.1645 | 0.1663 | 0.1673 | **0.1663** | 0.1673 | 1.0000 | 0.86% |
+| shell | 0.9186 | 0.9160 | 0.9185 | 0.9211 | 0.9174 | 0.9156 | 0.9190 | 0.9191 | **0.9182** | 0.9211 | 1.0079 | 1.24% |
+
+Within the 1% gate: the slowest placement reads **1.0005** (and `lua33` improved further from `0.7169` to `0.6959` and `ctest220` from `0.1723` to `0.1663` now that `#6090` invokes `wf_inl_begin` on ordinary `-O2` units and `inl_arena` reuse eliminates per-unit mappings).
+
+### Combined-head gates and `same-code` (`perf/gates-combined.log`)
+
+- `same-code --file` (`681421d57` vs `5ffbd536e`): `buster-wf-cc` (`linked: the same file, 2572 functions, 0 at another address`) and `buster-wf-cxx` (`linked: the same file, 1611 functions, 0 at another address`) are byte-identical.
+- 9700X `wf_gates` (`perf/gates-combined.log`):
+  - `self`: **PASS (33.49s)** — `arena reuse (#6142: small->no-inline->large(880798 body toks, grow)->small->no-inline, batch==standalone normal & --opt-verify, UBSan clang ref, non-THP minflt 1u=286 32u=812 delta=526) PASS`
+  - `opt`: **PASS (32.70s)** — including `wf_opt_test --ir` group 20/20 `test_arena_dirty_top_and_reuse`
+  - `san`: **PASS (47.81s)** — including slot-24 `buster-wf-opt-san` ASan+UBSan+LSan arena reuse & teardown
+  - `equiv`: **PASS (37.73s)** — including slot-23 `wf_equiv` self-test and `buster-wf-cc` (18,001 fns) / `buster-wf-opt -O2` (15,560 fns)
+- Hosted CI on `5ffbd536e`: 47/47 checks passed (`0 failed`).
+
