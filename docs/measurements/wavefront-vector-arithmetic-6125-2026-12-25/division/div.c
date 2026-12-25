@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#ifndef MODE
+#define MODE 0 // how the processor rounds: to nearest, down, up, towards 0. The others need -frounding-math
+#endif
 
 static inline __m512i join32(__m256i lo, __m256i hi) { return _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1); }
 
@@ -76,6 +79,7 @@ static uint64_t pick(void)
 }
 int main(int argc, char** argv)
 {
+    _mm_setcsr((_mm_getcsr() & ~0x6000u) | (unsigned)(MODE) << 13);
     uint64_t n = argc > 1 ? strtoull(argv[1], 0, 0) : 20000000u, bad = 0, tried = 0;
     // 8 bits widened to 32, and 16 bits: every pair
     #define ALL16(NAME, T, F) { uint64_t w = 0; T ia[32], ib[32], o[32]; \

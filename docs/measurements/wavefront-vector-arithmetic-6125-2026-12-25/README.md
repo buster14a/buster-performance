@@ -7,7 +7,21 @@ objects of SQLite, Lua and RAD (`radbin`, `raddbg`, `lnk`) are byte for byte `ma
 
 ## Compile time
 
-`wf_bench --sweep` is still running on the 9700X. Its table comes here.
+`buster-wf-opt -O2`, head `cf9445719` over its base `e91559581` on the AMD Ryzen 7 9700X 8-Core Processor (`wf_bench --sweep`, `c054aa6b330f4c41`): after-itself medians in the order main, head, head, main, 4 fresh copies a build, 25 rounds.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0000 | 1.0008 | 1.0051 | 0.9990 | 1.0043 | 1.0004 | 1.0011 | 0.9986 | **1.0012** | 1.0051 | 1.0003 | 0.51% |
+| lua33 | 1.0000 | 1.0004 | 1.0022 | 0.9992 | 1.0011 | 0.9977 | 1.0004 | 1.0014 | **1.0003** | 1.0022 | 1.0000 | 0.58% |
+| radbin | 0.9989 | 1.0003 | 1.0006 | 0.9991 | 1.0034 | 1.0000 | 0.9980 | 0.9985 | **0.9998** | 1.0034 | 0.9995 | 0.50% |
+| lnk | 1.0016 | 1.0009 | 1.0036 | 0.9989 | 1.0031 | 0.9991 | 1.0012 | 1.0009 | **1.0012** | 1.0036 | 0.9994 | 0.45% |
+
+Within the 1% gate: the slowest placement reads 1.0051.
+
+`ratios.txt` has the 32 ratios without rounding, from the samples by `ratios.py`. The highest is 1.005068, `sqlite3.c` at `p1056`.
+
+The pull request's changes to the compiler are line for line those of the timed head, but for three lines of the IR's interpreter, which only tests
+have. `main` has had other fixes since, which both sides have then.
 
 ## Integer division through floating point
 
@@ -32,6 +46,7 @@ repeats agree within 0.01 (`div-9700x.txt`). "All sizes" are numbers of every le
 | Program | What it tries | Result |
 | --- | --- | --- |
 | `div.c` | Every pair of 16 bits with and without a sign, and 1.44 billion pairs of 32 and 64 bits: numbers of every length, numbers next to powers of two, and dividends next to a multiple of the divisor | None wrong |
+| `div.c` with `-frounding-math -DMODE=1`, `2`, `3` | The same with the processor rounding down, up and towards 0: every pair of 16 bits, and 2.88 billion pairs of 32 and 64 bits in each mode and to nearest | None wrong |
 | `small.c` | The way for 64 bits at a small scale, where every pair can be tried: 12 and 14 bits with a significand of 11 | None wrong |
 | `small.c` with 1, 2 or 3 behind the bits | The same with one safeguard left out: no smaller quotients, one round, no last step | Some are wrong each time |
 | `zero.c` | Divisors of 0 and the least number by -1 | No trap |
