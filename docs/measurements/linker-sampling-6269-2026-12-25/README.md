@@ -145,3 +145,24 @@ cells of two equal builds, each with 68 rounds (`scripts/sets.py`, `dealt-files`
 
 The offsets went with the files: 7 of 16 are outside their error, up to 3.9%, and 2 of 16 for the daemons, by 0.1 and 0.2 points. No relink
 sample from before this change is used for anything else. The whole links had their files dealt by the order of the round from the start.
+
+## 4. When a planted delay counts as delivered
+
+**Written on December 25 at 12:40 UTC, before the first sample of this measurement was looked at.** Two holds with a delay at a link's
+start and at its end had been queued by then. The planted pairs of section 2 for whole links don't count any more: in `synth_g` 1.5% had
+read 0.98% (0.63 to 1.32) and 2% had read 1.24% (0.90 to 1.59).
+
+- **What is measured:** one executable whose delay another process switches between two links or relinks (`scripts/planted/delay.c`). A round
+  has one without a delay and one with it at each place, in random order. So neither the build, nor its place, nor its files differ.
+- **Estimate:** a round's difference to its own link without a delay. In each block of ten rounds its mean without the lowest and the
+  highest fifth, then the mean over the blocks, with Student's 95% interval.
+- **Delivered** is a delay if the estimate is within 10% of what is intended, and the whole interval within 20%. For 1.5% that is an
+  estimate from 1.35% to 1.65% and an interval from 1.2% to 1.8%. Too much counts as little as too little, since a larger slowdown is easier
+  to find.
+- **Inconclusive** is an interval that crosses a limit. Then the same delay gets more holds, up to six, and all of them count.
+- **Not delivered** is an estimate further away whose interval lets nothing else be true, or one that is still inconclusive after six holds.
+  Then the delay's length or place is changed, and it's measured from the start with new samples. That is done three times at most. After that
+  the input isn't used for a planted pair, and the record says so.
+- **The place is chosen by delivery too:** of the two, the one whose estimate is closer to what is intended.
+- **None of this looks at the tool.** The comparisons with the planted builds start only when their delays are delivered, and what they say
+  changes nothing here.
