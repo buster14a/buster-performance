@@ -182,9 +182,25 @@ two one raises the invalid exception for a quiet NaN. Two kernels with one of ea
 
 ### How long the gate takes in the merge queue
 
-`logs/queue-times.tsv` has the 15 successful queue runs of 25 December since 09:43 UTC. The item that runs `msan,equiv` took 196 to 277 s, `equiv` itself 95 to
-162 s, and the longest wavefront item of the same run 300 to 482 s. So the owner's rule held in each: that item ends before the longest one. The last two runs
-have step 4 and the vector layer, with 206 of 482 s, and 277 of 414 s on a slower processor (EPYC 9V74).
+`logs/queue-times.tsv` has the 16 successful queue runs of 25 December since 09:43 UTC. The item that runs `msan,equiv` took 196 to 277 s, `equiv` itself 95 to
+162 s, and the longest wavefront item of the same run 300 to 482 s. So the owner's rule held in each: that item ends before the longest one. Three runs
+have step 4 and the vector layer, with 206 of 482 s, 277 of 414 s on a slower processor (EPYC 9V74), and 236 of 422 s.
+
+### What has no model
+
+On buster's `4d91690c`, over 1,832 units with all of RAD's debugger, 2,354 of 30,516 functions are `undecided` with `buster-wf-cc`, and 2,484 of 29,885 with `-O2`. For 959 and
+918 of them, the checker has no model for something that they use:
+
+| | `buster-wf-cc` | `-O2` |
+| --- | ---: | ---: |
+| buster#6467: `long double`, the x87 | 593 | 571 |
+| buster#6468: `__float128` | 110 | 110 |
+| buster#6469: rotations and vector shifts by a variable | 89 | 96 |
+| buster#6470: arrays of variable length, `alloca` | 47 | 47 |
+| buster#6471: `cpuid`, `cmpxchg16b`, a few more instructions and result types | 120 | 94 |
+
+22 of the first row's functions need both of the first two. `gaps/functions.tsv` has each function with its unit and reason, and `gaps/x87-and-run-time.txt` counts the
+x87 instructions and the run-time functions in the code of clang, `buster-wf-cc` and `buster-wf-opt -O2`.
 
 ### Which bytes are `_Bool`s
 
@@ -208,6 +224,7 @@ no longer depends on places.
 - `pair/gen.py`, `camp.sh`, `many.sh`, `res.*.txt`: the random kernels and their counts.
 - `pair/clang-mask/`: clang's bug (`min3.c`), 64 combinations of lane widths (`wa.c`, `wb.c`, `wm.c`), and the search for such places
   in our own compilers (`scan.py`), which have none.
+- `gaps/`: the functions that use something without a model, and the two scripts that made the lists. The paths in them are the session's.
 - `bools/`: the count of comparisons, the 430 functions, what they do when they are run, and the mistakes planted in the new rule.
 
 ---
