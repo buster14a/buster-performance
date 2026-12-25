@@ -70,12 +70,74 @@ placed at a round number. The rule now goes by what was last written to `%eax`.
   runs wrong, and 12 snippets that can't run alone. Of 13 others, which the prototype had not flagged, it flags 9. The four
   left are buster#6028, #6181, #6183 and #6230, the last one a missing `volatile` read.
 
+## The second part (buster#6415) and step 4, vector kernels: 24 and 25 December
+
+buster#6415 lets C's rules decide which order of evaluation is open, and makes a proof say what it leaves out. Step 4 adds `wf_equiv
+pair` and `wf_equiv layer`: two versions of a vector kernel, both from clang, one for Zen 5 at `-O0` and one for x86-64-v3 at `-O2`.
+As before, this is no throughput claim.
+
+### The AVX2 vector layer of buster#6407
+
+`wf_equiv layer` proves all 242 operations of `host_isa.h` at `ab888db4` equal to the AVX-512 instructions of their names: 1,383 functions,
+one for each value of an immediate. 239 operations are proved for every input. For three (`_mm512_maskz_loadu_epi8`,
+`_mm512_mask_storeu_epi8`, `_mm512_mask_storeu_epi16`) the masks are any half beside an empty or a full other half, and all that repeat
+16 bits.
+
+**Mistakes planted in the layer** (`pair/mutlayer.py`, seed 7): of 60, 52 are noticed and one doesn't compile. Six more only swap the operands
+of a commutative operation. The last one made a loop endless. clang leaves such a function without any code, and `wf_equiv` had passed
+over a name without code; that is a difference now. Two more by hand showed that a mistake in the path for a mask of all lanes went
+unnoticed, which is why there are the masks beside a full half.
+
+### Is a proof of two kernels right?
+
+**Random kernels** (`pair/gen.py`, `camp.sh`, `many.sh`): functions of AVX-512 intrinsics over 8, 16, 32 and 64-bit lanes, masks,
+permutations, shifts, narrowing and masked loads, each beside a copy with one change. `wf_equiv pair` judges both, and then a program
+runs both on 60 random inputs.
+
+| Sets | Kernels | Proved | of these, behave differently | Differ | of these, behave the same | Undecided |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1000 to 1059 | 2,400 | 1,324 | 0 | 837 | 1 (a) | 239 |
+| 2000 to 2299 | 12,000 | 6,896 | 0 | 4,045 | 1 (b) | 1,059 |
+| 3000 to 3249 | 10,000 | 5,840 | 0 | 3,467 | 1 (b) | 693 |
+
+(a) A bug of clang 23 (buster#6419), which the run had in its reference as well: a load that is masked by bytes loses its mask when the same
+mask also chooses wider lanes. Since then the reference is compiled at `-O0`.
+(b) With 2,000,000 inputs instead of 60 they do behave differently.
+
+**Mistakes planted in the rules:** the self-test notices all 76 of `pair/mutpair.py`, which are about kernels, and 105 of the 106 of
+`order/mutorder.py`, about the order of evaluation and the timing of reads. The other one changes nothing that code can do. For speed,
+the scripts run 2 of the self-test's 40 batches of random cases. With those, one mistake in the first run went unnoticed that all
+40 show, and it has pairs of its own now.
+
+**Instructions:** 14,826 forms of vector instructions with random operands do in the tool what they do on the processor, on an Intel Xeon
+and on the 9700X (`logs/pair-9700x.txt`).
+
+**A mistake that this found in the tool itself:** the routine that works out a value's bits kept its list in static storage, and a load at a
+rounded address entered it a second time. The value was then left without bits. The self-test, half of whose runs had just been
+switched to the kernels' settings, and the layer showed it. None of the 8,220 kernels proved until then was wrong.
+
+### Which bytes are `_Bool`s
+
+An `_Atomic _Bool` is 0 or 1, and no sanitizer of clang's checks that. The tool first took each comparison of a byte for one of such a value
+if clang's IR tests a loaded `_Bool` at the same place in the text. A review doubted that, and `bools/count.py` shows why it was right:
+of 739 such places in the gate's units, 178 have other comparisons in the machine code than in the IR. In
+`values/atomic_rmw`, clang's back end has narrowed a comparison of 32 bits to one of a byte. The comparisons that I looked at were of
+values that are 0 or 1 anyway. Wrong code didn't get through either: of 430 functions (`bools/functions.c`) in which "our" code used only the
+lowest bit of an ordinary byte, 299 behave differently when they are run (`bools/truth.py`), and none of them was proved. Now
+the tool adds a call to clang's IR that is given the byte, and clang compiles that. The results for the 430 are the same, and the rule
+no longer depends on places.
+
 ## Files
 
-- `logs/`: the gate's output on both machines.
+- `logs/`: the gate's output on both machines; `pair-*.txt` are step 4's.
 - `fuzz/fz1` to `fz5`: the generators, their test programs and `run.sh SEED COUNT HOW`; `mixed.sh` runs one of them. The paths
   in them are the session's. `runs-1.txt.xz` and `runs-2.txt.xz` have one line a run.
 - `checks/`: the planted mistakes, the scripts for the known reports, and their results.
+- `order/`, `pair/mut*`: the mistakes planted later, and their results.
+- `pair/gen.py`, `camp.sh`, `many.sh`, `res.*.txt`: the random kernels and their counts.
+- `pair/clang-mask/`: clang's bug (`min3.c`), 64 combinations of lane widths (`wa.c`, `wb.c`, `wm.c`), and the search for such places
+  in our own compilers (`scan.py`), which have none.
+- `bools/`: the count of comparisons, the 430 functions, what they do when they are run, and the mistakes planted in the new rule.
 
 ---
 Agent session: [private session](https://claude.ai/code/session_01TiDLnscv2MBwV6kFktbX6i)
