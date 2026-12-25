@@ -13,10 +13,13 @@ both drivers ask it. The optimizer's side is a new file with convert, binary, st
 | mean | 1.0014 | 1.0018 | 1.0013 | 1.0010 |
 | slowest placement | 1.0076 | 1.0062 | 1.0059 | 1.0024 |
 
-The sweep of `buster-wf-opt -O2` is running. Its table follows here.
+| `buster-wf-opt -O2` | `sqlite3.c` | Lua, 33 files | `radbin_main.c` | `lnk.c` |
+| --- | ---: | ---: | ---: | ---: |
+| mean | 0.9981 | 0.9951 | 0.9991 | 0.9990 |
+| slowest placement | 0.9996 | 0.9988 | 1.0032 | 1.0037 |
 
-`buster-wf-cc`'s head was `7bbdc0b8a`. Its object file is byte for byte the one of `6878d612e`, which changes B1 only. `cc/` has the table, manifest and log. The samples were `raw.tar.xz`,
-see `ARCHIVED.tsv`.
+`buster-wf-cc`'s head was `7bbdc0b8a`. Its object file is byte for byte the one of `6878d612e`, which changes B1 only. `cc/` and `opt/` have the tables, manifests and logs. The samples were
+`raw.tar.xz`, see `ARCHIVED.tsv`. While the sweeps ran, `main` changed 185 functions of the wavefront compiler, and none of the 46 that #6442 changes (`scripts/fnsof.py`).
 
 An earlier version of the change, user cycles and instructions of `buster-wf-opt -O2`, medians of 14 rounds at each of eight placements in one hold (`scripts/cnt8.sh`, `scripts/sum8.py`,
 `counters.txt`, `counters-summary.txt`):
@@ -33,15 +36,15 @@ An earlier version of the change, user cycles and instructions of `buster-wf-opt
 `scripts/errmat.py` makes 53,449 units: 43 operands with each operator, in each place, and with each conversion. `scripts/drift.py` lets clang judge them and compares two drivers.
 `scripts/why.py` sorts what is still accepted by the check it needs. `verdicts.txt` has both tables.
 
-| | `main` | #6442 |
+| | `main` at `79a35d3d8` | #6442 at `ca3a989ec` |
 | --- | ---: | ---: |
-| accepted by `buster-wf-cc` though clang refuses them | 18,519 | 7,112 |
-| units on which the two drivers differ, in verdict or message | 4 | 0 |
+| accepted by `buster-wf-cc` though clang refuses them | 18,540 | 7,133 |
+| units on which the two drivers differ, in verdict or message | 4, before #6425 | 0 |
 
 No unit is refused that clang takes and `main` accepts. The 134 that clang takes and both refuse are the same as on `main`: GNU's `?:` with a scalar and a vector, `asm` operands, atomics
 wider than 64 bits, and forms that clang only warns about.
 
-Earlier bases read 18,717 and 7,422: `main` learned some of these errors in the meantime.
+Earlier bases read 18,717 and 7,422, and then 18,519 and 7,112: `main` learned some of these errors in the meantime, and lost 21 with #6425, `0 && s` with a struct or a vector `s`.
 
 ## Values and planted faults
 
@@ -62,6 +65,6 @@ musl, the RAD Debugger's five programs and 2,196 units through `buster-wf-cc` ar
 
 ## Size
 
-The compiler gets 261 lines shorter. B1's hot code shrinks from 24,360 to 22,568 bytes, under a limit of 24,576. In `wf_cc.o` only cold code grows, by 1,440 bytes.
+The compiler gets 261 lines shorter. B1's hot code shrinks from 25,176 to 23,368 bytes. Its limit is 24,576. In `wf_cc.o` only cold code grows, by 1,440 bytes.
 
 `function-step/` is the test for [#6169](https://github.com/buster14a/buster/issues/6169) that #6409 took.
