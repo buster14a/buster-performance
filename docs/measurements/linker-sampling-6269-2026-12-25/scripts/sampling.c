@@ -20,6 +20,15 @@
 enum { WAYS = 3, ROUNDS = 10, EVENTS = 3 };
 static const char* const ways[WAYS][4] = { { "base", "head", "base", NULL }, { "base", "head", "head", NULL }, { "base", "head", "base", "head" } };
 
+// Says what failed, once.
+static bool step(bool good, const char* what)
+{
+    static bool said;
+    if (!good && !said) fprintf(stderr, "sampling: %s: %s\n", what, strerror(errno));
+    said = said || !good;
+    return good;
+}
+
 // Runs a link on CPU 2 as linker_link does, with counters that begin with the program and take in all that it starts.
 static uint64_t counted_link(char* const* command, const cpu_set_t* all, uint64_t counts[EVENTS])
 {
@@ -30,7 +39,7 @@ static uint64_t counted_link(char* const* command, const cpu_set_t* all, uint64_
     CPU_CLR(BUSTER_LINKER_CPU, &others);
     CPU_CLR(BUSTER_LINKER_CPU + 8, &others);
     int gate[2] = { -1, -1 }, files[EVENTS] = { -1, -1, -1 }, status = -1;
-    bool good = pipe2(gate, O_CLOEXEC) == 0 && linker_pin(&others);
+    bool good = step(pipe2(gate, O_CLOEXEC) == 0 && linker_pin(&others), "pipe or CPUs");
     fflush(NULL);
     const pid_t child = good ? fork() : -1;
     if (child == 0)
@@ -42,19 +51,20 @@ static uint64_t counted_link(char* const* command, const cpu_set_t* all, uint64_
     }
     for (int e = 0; good && e < EVENTS; e++)
     {
-        struct perf_event_attr a = { .type = PERF_TYPE_HARDWARE, .size = sizeof a, .config = events[e].config, .disabled = 1, .enable_on_exec = 1, .inherit = 1, .exclude_kernel = !events[e].kernel, .exclude_hv = 1,
+        const bool none = getenv("SAMPLING_WITHOUT_COUNTERS") != NULL; // to try the rest elsewhere
+        struct perf_event_attr a = { .type = none ? PERF_TYPE_SOFTWARE : PERF_TYPE_HARDWARE, .size = sizeof a, .config = none ? PERF_COUNT_SW_TASK_CLOCK : events[e].config, .disabled = 1, .enable_on_exec = 1, .inherit = 1, .exclude_kernel = !events[e].kernel, .exclude_hv = 1,
                                      .read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING };
         files[e] = (int)syscall(SYS_perf_event_open, &a, child, -1, -1, PERF_FLAG_FD_CLOEXEC);
-        good = files[e] >= 0;
+        good = step(files[e] >= 0, "perf_event_open");
     }
     const uint64_t begin = wfb_now_ns();
-    good = write(gate[1], "x", 1) == 1 && good;
-    good = child > 0 && waitpid(child, &status, 0) == child && status == 0 && good;
+    good = step(write(gate[1], "x", 1) == 1, "write") && good;
+    good = step(child > 0 && waitpid(child, &status, 0) == child && status == 0, wfb_text("the link's status %x", (unsigned)status)) && good;
     const uint64_t end = wfb_now_ns();
     for (int e = 0; e < EVENTS; e++)
     {
         uint64_t v[3] = { 0, 1, 2 };
-        good = files[e] >= 0 && read(files[e], v, sizeof v) == sizeof v && v[1] == v[2] && good; // counted all the time
+        good = step(files[e] >= 0 && read(files[e], v, sizeof v) == sizeof v && v[1] == v[2], wfb_text("counter %d ran for %llu of %llu ns", e, (unsigned long long)v[2], (unsigned long long)v[1])) && good;
         counts[e] = v[0];
         if (files[e] >= 0) close(files[e]);
     }
@@ -88,7 +98,7 @@ int main(int argc, char** argv)
             {
                 const uint32_t run = order[i];
                 copies[run] = wfb_text("%s/buster-ld-%02u", room, run);
-                good = wfb_copy_file(wfb_text("%s/%s/p%u/buster-ld", builds, ways[way][run / 4u], run % 4u), copies[run]);
+                good = step(wfb_copy_file(wfb_text("%s/%s/p%u/buster-ld", builds, ways[way][run / 4u], run % 4u), copies[run]), "copy");
                 commands[run] = linker_command(copies[run], &line, "--lanes=1", &outputs[run]);
             }
             for (int round = -1; good && round < ROUNDS; round++)
@@ -107,6 +117,5 @@ int main(int argc, char** argv)
         }
     }
     (void)wfs_shell("rm -rf '%s'", room);
-    if (!good) fputs("sampling: failed\n", stderr);
-    return good ? 0 : 1;
+    return step(good, "failed") ? 0 : 1;
 }
