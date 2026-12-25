@@ -1,4 +1,4 @@
-# The fixes of buster#6387: seven sweeps, mispredicted branches and the place of the code
+# The fixes of buster#6387: eight sweeps, mispredicted branches and the place of the code
 
 buster#6387 changes the parser of declarations and the arguments of calls (transparent unions, buster#6261), the seq_cst stores of atomics
 (buster#6301), and the symbols that an object has (buster#6318). `wf_bench --sweep` on the 9700X timed four heads: medians of a build
@@ -10,6 +10,7 @@ after itself, in the order main, head, head, main, 4 fresh copies a build, 25 ro
 | `5198e051` over `ee9bb872` | 1.0123, over it | not timed |
 | `20e8baa1` over `ca6d9697` | 1.0088 | 1.0120, over it |
 | `04e5c57a` over `9f10350c` | 1.0075 | 1.0084 |
+| `bf4e2bed` over `e9155958`: what landed | 1.0056 | waits for the 9700X |
 
 ## `c52080c4`: both within the limit
 
@@ -153,6 +154,25 @@ Two cells were timed again:
 
 With the code in its place, `buster-wf-cc` shows 0.2% to 0.5% on the corpora of many small files. The search runs once for each file, which is probably what
 they pay for; I haven't timed it apart.
+
+## `bf4e2bed`: what landed
+
+buster#6387 was queued before a sweep of its merged revision. So this one ran after it had landed: the merge commit over `main` right before it,
+which has buster#6424 and #6383. The merge queue had passed all gates.
+
+`buster-wf-cc`:
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 0.9999 | 0.9995 | 0.9988 | 1.0027 | 0.9957 | 0.9994 | 0.9984 | 1.0002 | **0.9993** | 1.0027 | 1.0009 | 0.70% |
+| shell | 0.9976 | 0.9985 | 0.9976 | 1.0009 | 0.9958 | 0.9998 | 0.9995 | 0.9935 | **0.9979** | 1.0009 | 0.9992 | 2.55% |
+| lua33 | 0.9969 | 1.0002 | 0.9978 | 1.0018 | 0.9991 | 1.0043 | 1.0000 | 0.9994 | **0.9999** | 1.0043 | 1.0001 | 1.39% |
+| musl1336 | 1.0056 | 1.0003 | 1.0001 | 1.0007 | 1.0025 | 1.0046 | 1.0046 | 1.0040 | **1.0028** | 1.0056 | 1.0001 | 0.64% |
+| ctest220 | 0.9980 | 1.0014 | 1.0003 | 1.0011 | 1.0006 | 1.0027 | 1.0019 | 1.0013 | **1.0009** | 1.0027 | 1.0038 | 1.05% |
+
+`buster-wf-opt -O2`:
+
+Its sweep waits for the 9700X (25 December, 08:40 UTC).
 
 ## Files
 
