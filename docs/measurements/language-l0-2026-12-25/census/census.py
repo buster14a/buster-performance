@@ -126,6 +126,7 @@ def functions(file):
             f.name, f.statements, f.lines, f.calls, f.depths = text[opening - 1], [], [], [], []
             f.names, f.members, f.literals, f.called = set(), set(), set(), set()
             f.why, f.arguments, f.chains, f.long = set(), [], collections.Counter(), collections.Counter()
+            f.closers, f.tables, f.tables_fit = 0, 0, 0
             declared = collections.defaultdict(set)
             chain, inside = {}, []
             f.choices = f.gotos = 0
@@ -211,6 +212,16 @@ def functions(file):
                         if kind[start] == "name" and words and kind[q] == "name" and text[q] not in KEYWORDS and text[q + 1] in ("=", ";", "[", ","):
                             declared[text[q]].add(" ".join(w for w in words if w not in ("const", "static")))
                     f.statements.append(p + 1 - start)
+                    f.closers += p == start and v == "}"
+                    if p + 1 - start > 64:
+                        # `= {` outside brackets: the declaration of a table
+                        q = start
+                        while q < p and not (text[q] == "=" and text[q + 1] == "{"):
+                            q = partner[q] + 1 if text[q] in "([{" and kind[q] == "mark" and partner[q] > 0 else q + 1
+                        if q < p:
+                            size, inner = elements_fit(text, kind, partner, start, p + 1)
+                            f.tables += 1
+                            f.tables_fit += inner and size <= 64
                     start, deepest, calls = p + 1, 0, 0
                 p += 1
             f.tokens = sum(f.statements)
@@ -218,6 +229,26 @@ def functions(file):
             f.accessed = {text[p] for p in chain}
             yield f
         i = end + 1
+
+
+def elements_fit(text, kind, partner, begin, end, limit=64):
+    """Tokens from begin to end with each braced list counted as one, and whether every element in the lists fits."""
+    count, fits, i = 0, True, begin
+    while i < end:
+        if text[i] == "{" and kind[i] == "mark" and partner[i] > 0:
+            first, j, close = i + 1, i + 1, partner[i]
+            while j <= close:
+                if j == close or (text[j] == "," and kind[j] == "mark"):
+                    size, inner = elements_fit(text, kind, partner, first, j, limit)
+                    fits = fits and inner and size <= limit
+                    first = j + 1
+                elif text[j] in "([{" and kind[j] == "mark" and partner[j] > 0:
+                    j = partner[j]
+                j += 1
+            i = close
+        count += 1
+        i += 1
+    return count, fits
 
 
 def windows(statements, limit=64):
@@ -267,9 +298,13 @@ def report(name, files):
     row("tokens", "%d" % sum(len(file.text) for file in files))
     row("functions", "%d" % len(all_functions))
     row("body tokens", "%d" % tokens)
-    row("statements, end marks included", "%d" % len(statements))
+    closers = sum(f.closers for f in all_functions)
+    row("statements, without lone closing braces", "%d" % (len(statements) - closers))
     over = [s for s in statements if s > 64]
-    row("statements over 64 tokens", "%d = %.2f%%, with %.1f%% of the body tokens" % (len(over), percent(len(over), len(statements)), percent(sum(over), tokens)))
+    row("statements over 64 tokens", "%d = %.2f%%, with %.1f%% of the body tokens" % (len(over), percent(len(over), len(statements) - closers), percent(sum(over), tokens)))
+    tables, tables_fit = sum(f.tables for f in all_functions), sum(f.tables_fit for f in all_functions)
+    row("of those, tables of data; with every element within 64", "%d; %d" % (tables, tables_fit))
+    row("statements over 64 tokens, such tables exempt", "%d = %.2f%%" % (len(over) - tables_fit, percent(len(over) - tables_fit, len(statements) - closers)))
     ordered = sorted(statements)
     row("tokens a statement: median, 90%, 99%", " ".join(str(ordered[int(len(ordered) * p)]) for p in (0.5, 0.9, 0.99)))
     row("statements over several lines", "%.1f%%" % percent(sum(l > 1 for f in all_functions for l in f.lines), sum(len(f.lines) for f in all_functions)))
@@ -277,12 +312,16 @@ def report(name, files):
     row("statements with brackets deeper than 4", "%.2f%%" % percent(sum(d > 4 for f in all_functions for d in f.depths), sum(len(f.depths) for f in all_functions)))
     packed = [windows(f.statements) for f in all_functions]
     row("64-token windows of whole statements, function by function", "%.1f%% full" % percent(sum(u for _, u in packed), 64 * sum(c for c, _ in packed)))
-    for label, attribute in (("names", "names"), ("fields", "members"), ("literals", "literals")):
+    for f in all_functions:
+        f.bank = f.names | f.called
+    for label, attribute in (("names, called functions included,", "bank"), ("fields", "members"), ("literals", "literals")):
         parts = []
         for limit in (64, 128, 256):
             big = [f for f in all_functions if len(getattr(f, attribute)) > limit]
             parts.append("over %d: %d functions, %.1f%% of tokens" % (limit, len(big), percent(sum(f.tokens for f in big), tokens)))
         row("different %s in a function" % label, "; ".join(parts))
+    row("functions over 256 in any of the three", "%d" % sum(max(len(f.bank), len(f.members), len(f.literals)) > 256 for f in all_functions))
+    row("functions over 256 in all three together", "%d" % sum(len(f.bank) + len(f.members) + len(f.literals) > 256 for f in all_functions))
     row("names declared again with another type", "%d in %d functions" % (sum(f.other_type for f in all_functions), sum(f.other_type > 0 for f in all_functions)))
     lengths = sum((f.long for f in all_functions), collections.Counter())
     total = sum(lengths.values())
