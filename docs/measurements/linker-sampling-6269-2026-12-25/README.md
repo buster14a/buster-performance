@@ -258,8 +258,8 @@ others, whatever it is. No rule changes, and the pairs above stay as they are.
 
 **All 26 rows of equal builds that started over are level,** none failed (`raw/second-qualification.txt`). With the nine kept ones that's all 35.
 
-**But the rates miss a limit.** For the ten rows of links on the default lanes the calculation gives 19% to 22% for a head that is 1% slower, where 10% is
-allowed. The reason are whole holds that differ by more than their rounds explain. In `synth_o` one of the two equal builds read 1.60% and 1.32%
+**But the rates miss a limit.** For the ten rows of links on the default lanes the calculation gives 10.1% to 19.1% for a head that is 1% slower, where 10% is
+allowed (`raw/second-rates.txt`; this section first said 19% to 22%, see section 9). The reason are whole holds that differ by more than their rounds explain. In `synth_o` one of the two equal builds read 1.60% and 1.32%
 faster in the first two holds, with 0.60% and 0.48% explained. In `synthcpp_o` two holds read −1.26% and +1.51%. `raw/second-holds.txt` has all 88.
 
 | Holds of | Squared ratios over what the rounds explain | So much or more by chance |
@@ -278,7 +278,9 @@ effect. The proof on made-up samples only had holds of 400 rounds and couldn't s
 holds the ratio in the table above is 0.79 to 1.05 without an effect, and an effect of 0.3% is found as 0.304%. The proof has short holds too. The numbers in
 this section are from the corrected calculation.
 
-## 8. The third freeze
+## 8. The third freeze, which never ran
+
+A review found a flaw in this version before its first sample (section 9). What it changed is kept, and so are its rules.
 
 **Frozen is buster `4d01be606`.** This part was committed before the first of its runs. What changed since `0d63b9ecd`:
 
@@ -299,3 +301,31 @@ exact:
   What they read is reported as it is.
 
 **If a row misses a limit again, this record says so.** Then David decides what is good enough. The rule isn't changed a third time to fit.
+
+## 9. The fourth freeze
+
+**Frozen is buster `a46620aa8`.** This part was committed before the first of its runs. The runs of `4d01be606` were stopped while they waited for the
+machine. There is no sample of them.
+
+**What the review found:** the interval by holds got its width from the holds' own means, and stood around the mean of all rounds. Holds have different numbers
+of rounds, so the two needn't agree. In a control that is now in the self-test one hold of 1,900 rounds is level, and three of 40 rounds are 1.2% slower. The frozen
+version read "within". Now each of the three intervals stands around its own middle, and the row's goes from the lowest end to the highest. The same holds for
+the blocks. The report says that its 95% are those of a single look.
+
+**A mistake in the calculation,** which I found while I put that in. The builds trade places for each drawn hold, but the hold's own effect didn't trade
+with them. So holds that had favoured one build by chance made that build look faster in all of the drawn comparisons. With it, section 7's rates were too high.
+Without it, all ten rows still miss the limit, so that section's conclusion stands.
+
+**The calculation is now checked against simulated samples too,** 40 sets of each kind, with 20 holds in a set (`scripts/sets.c`, `raw/sets.txt`). For a head that is
+1% slower:
+
+| Made-up samples | In truth | Calculated, on average | The bound holds |
+| --- | ---: | ---: | ---: |
+| 30 rounds a hold, no effect of a hold | 2.10% | 2.26% | in 40 of 40 sets |
+| 30 rounds, an effect of 0.3% | 4.97% | 3.98% | in 40 of 40 |
+| 68 rounds in blocks of four, 0.6% | 4.20% | 3.57% | in 40 of 40 |
+| 100 rounds in blocks of ten, 0.6% | 3.77% | 2.96% | in 40 of 40 |
+
+So the calculated rate itself can be a little low, and the bound is what counts, as section 5 says.
+
+**Nothing else changes:** the 35 rows, the twelve planted pairs, the kinds of holds, what each run has to show, the limits, and what happens if a row misses one.

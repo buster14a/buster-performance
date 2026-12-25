@@ -18,7 +18,7 @@
 // - The builds trade places once for the whole hold, and so may a build's two runs. A head that is slower by X has X added.
 // - A cell ends early once its interval is within 0.25%, asked every 20 rounds from the 40th on, of a relink at a block's end.
 // - A row is judged after four holds and after eight, in the tool's order: open while a control isn't level or it has fewer than
-//   eight blocks, else within or over by the head's interval, the widest of the ones by rounds, by blocks and by holds.
+//   eight blocks, else within or over by the head's interval, which spans those by rounds, by blocks and by holds.
 //
 // Fixed before the runs: 100000 draws a row, seed 6269, and the exact one-sided 95% bound of Clopper and Pearson. And 200 times the holds
 // and their blocks are drawn anew, with 5000 comparisons each, whose bounds' 95th percentile counts. Both have to be below the limits:
@@ -219,14 +219,18 @@ static uint32_t rate_blocks(RateWork* work, RateSeries* series, uint32_t first, 
     return count;
 }
 
-static double rate_answer(RateWork* work, const RateSeries* series, uint32_t rounds, uint32_t blocks, uint32_t holds, double* reach)
+// The middle of all rounds, and where the interval ends that spans the rounds', the blocks' and the holds' own. ENDS are its logarithms.
+static double rate_answer(RateWork* work, const RateSeries* series, uint32_t rounds, uint32_t blocks, uint32_t holds, double ends[2])
 {
-    const double middle = rate_interval(series->rounds, rounds, work->scratch, reach);
+    double reach = 0.0;
+    const double middle = rate_interval(series->rounds, rounds, work->scratch, &reach);
+    ends[0] = middle - reach;
+    ends[1] = middle + reach;
     if (!rate_rounds_alone && work->row->block > 1u)
     {
-        double other = 0.0;
-        (void)rate_interval(series->blocks, blocks, work->scratch, &other);
-        *reach = *reach > other ? *reach : other;
+        const double other = rate_interval(series->blocks, blocks, work->scratch, &reach);
+        ends[0] = fmin(ends[0], other - reach);
+        ends[1] = fmax(ends[1], other + reach);
     }
     if (!rate_rounds_alone)
     {
@@ -241,8 +245,9 @@ static double rate_answer(RateWork* work, const RateSeries* series, uint32_t rou
         {
             squares += (series->holds[i] - sum / holds) * (series->holds[i] - sum / holds);
         }
-        const double other = holds > 1u ? student[holds - 2u] * sqrt(squares / (holds - 1u) / holds) : INFINITY;
-        *reach = *reach > other ? *reach : other;
+        reach = holds > 1u ? student[holds - 2u] * sqrt(squares / (holds - 1u) / holds) : INFINITY;
+        ends[0] = fmin(ends[0], sum / holds - reach);
+        ends[1] = fmax(ends[1], sum / holds + reach);
     }
     return middle;
 }
@@ -302,7 +307,7 @@ static uint32_t rate_draw(RateWork* work, uint32_t rounds)
         for (uint32_t i = 0u; i < length; i += 1u)
         {
             const double* const values = has[from + i];
-            work->series[0].rounds[rounds + drawn + i] = builds ? effect - values[0] : effect + values[0];
+            work->series[0].rounds[rounds + drawn + i] = builds ? -(effect + values[0]) : effect + values[0];
             work->series[1].rounds[rounds + drawn + i] = (trade & 2u) != 0u ? -values[builds ? 2 : 1] : values[builds ? 2 : 1];
             work->series[2].rounds[rounds + drawn + i] = (trade & 4u) != 0u ? -values[builds ? 1 : 2] : values[builds ? 1 : 2];
         }
@@ -324,6 +329,8 @@ static uint32_t rate_draw(RateWork* work, uint32_t rounds)
         }
         RateSeries* const spare = &work->series[0];
         const double middle = rate_interval(spare->rounds + rounds, at, work->scratch, &reach);
+        double low = middle - reach;
+        double high = middle + reach;
         if (!rate_rounds_alone && row->block > 1u && reach <= 1.2 * BUSTER_LINKER_NARROW)
         {
             double means[BUSTER_LINKER_ROUNDS];
@@ -335,18 +342,19 @@ static uint32_t rate_draw(RateWork* work, uint32_t rounds)
                 means[count] = rate_interval(spare->rounds + rounds + start, length, work->scratch, &unused);
                 start += length;
             }
-            double other = 0.0;
-            (void)rate_interval(means, count, work->scratch, &other);
-            reach = reach > other ? reach : other;
+            double wide = 0.0;
+            const double other = rate_interval(means, count, work->scratch, &wide);
+            low = fmin(low, other - wide);
+            high = fmax(high, other + wide);
         }
-        end = exp(middle) * sinh(reach) <= BUSTER_LINKER_NARROW ? at : end;
+        end = 0.5 * (exp(high) - exp(low)) <= BUSTER_LINKER_NARROW ? at : end;
     }
     return end;
 }
 
-static bool rate_level(double middle, double reach)
+static bool rate_level(const double ends[2])
 {
-    return exp(middle - reach) <= 1.0 + BUSTER_LINKER_CONTROL && exp(middle + reach) >= 1.0 - BUSTER_LINKER_CONTROL;
+    return exp(ends[0]) <= 1.0 + BUSTER_LINKER_CONTROL && exp(ends[1]) >= 1.0 - BUSTER_LINKER_CONTROL;
 }
 
 // One comparison, for each size of the head at once.
@@ -379,18 +387,19 @@ static void rate_compare(RateWork* work, LinkerRow* own)
         }
         if (hold % BUSTER_LINKER_HOLDS == 0u)
         {
-            double reach = 0.0;
-            const double middle = rate_answer(work, &work->series[0], rounds, blocks, hold, &reach);
-            double reaches[2] = { 0.0, 0.0 };
-            const double again[2] = { rate_answer(work, &work->series[1], rounds, blocks, hold, &reaches[0]), rate_answer(work, &work->series[2], rounds, blocks, hold, &reaches[1]) };
-            const bool level = rate_level(again[0], reaches[0]) && rate_level(again[1], reaches[1]) && (rate_rounds_alone || blocks >= BUSTER_LINKER_BLOCKS);
-            const bool covers = fabs(middle) <= reach;
+            double ends[3][2];
+            for (uint32_t k = 0u; k < 3u; k += 1u)
+            {
+                (void)rate_answer(work, &work->series[k], rounds, blocks, hold, ends[k]);
+            }
+            const bool level = rate_level(ends[1]) && rate_level(ends[2]) && (rate_rounds_alone || blocks >= BUSTER_LINKER_BLOCKS);
+            const bool covers = ends[0][0] <= 0.0 && ends[0][1] >= 0.0;
             work->counts.at_two += hold == BUSTER_LINKER_HOLDS && covers ? 1u : 0u;
             for (uint32_t s = 0u; s < RATE_SIZES; s += 1u)
             {
-                const double moved = middle + log1p(rate_slower[s]);
-                const bool within = level && exp(moved + reach) <= BUSTER_LINKER_LIMIT;
-                const bool over = level && !within && exp(moved - reach) > BUSTER_LINKER_LIMIT;
+                const double slower = log1p(rate_slower[s]);
+                const bool within = level && exp(slower + ends[0][1]) <= BUSTER_LINKER_LIMIT;
+                const bool over = level && !within && exp(slower + ends[0][0]) > BUSTER_LINKER_LIMIT;
                 if (own != NULL && !rate_rounds_alone)
                 {
                     // The same comparison as the tool would have it on its disk.
