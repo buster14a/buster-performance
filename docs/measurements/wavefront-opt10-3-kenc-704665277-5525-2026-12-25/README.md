@@ -57,3 +57,23 @@ Verified using the exact `p0` `buster-wf-opt` binaries from sweep `3abad63f9a9e6
 - **Hold 2 (`h2_san.log`):** `san` (ASan+UBSan+LSan + `#6142` arena reuse + `#6396`/`#6441` forced-small-table sanitizer build + `wf_opt_enc_test_san` + SQLite14/Lua/RAD/musl/c-testsuite) — **PASS (66.60s)**.
 - **Hold 3 (`h3_msan_equiv.log`):** `build` (B1 hot code `23524 / 24576 B`, 0 `vzeroupper`), `msan` (MSan with origins), `equiv` (`wf_equiv` self-test + 20,576 `-O0` + 16,649 `-O2` functions) — **PASS (57.05s)**.
 - **Hold 4 (`h4_rest.log`):** `tsan`, `calls`, `cxx`, `ctest`, `sqlite`, `lua`, `objcheck` — **PASS (81.57s)**.
+
+## 5. Final Combined-Head Verification after Merging `#6461` (`7a9710f90` over `586e92546`, receipt `b88672133e0d955b`)
+
+- **Base (`origin/main` with `#6461`):** `586e92546b18ac2051cd9f9f75eb6a481da5bb50`
+- **Head (`antigravity/5525-b4-encoder`):** `7a9710f90d5dcd6c428a23916ec95ae74e318e36` (same tree as pushed head; `docs/commands/wavefront{,-optimizer}.md` updated to split K-Enc alignment capability from deferred `-O2` loop-alignment policy `#6228`).
+- **Official `wf_bench --sweep` (`b88672133e0d955b`, `sweep_586e92546_report.txt`, `sweep_586e92546_manifest.txt`):**
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 0.9993 | 0.9968 | 0.9923 | 1.0011 | 1.0017 | 0.9978 | 0.9983 | 0.9951 | **0.9978** | 1.0017 | 1.0010 | 0.96% |
+| shell | 1.0002 | 0.9988 | 0.9955 | 0.9975 | 1.0009 | 0.9937 | 0.9962 | 0.9965 | **0.9974** | 1.0009 | 1.0003 | 0.66% |
+
+- **Verdict:** **Within the 1% gate: the slowest placement reads `1.0017`**.
+- **Exact `-O2` & `-O0` object identity over `586e92546` (`o2_sha_586e92546.txt`, `o0_sha_586e92546.txt`):**
+  - `sqlite3.o` (`-O2`): `a1b7b780fa31119e49862b25d689c9fab3aa7f676d08a46b0fed3afe5b6fcf63` (**byte-identical**, `+0 B`)
+  - `shell.o` (`-O2`): `100240f1b20418b832f0c283f8f3f55fe0184e67f7f58e44bcf77a452546667d` (**byte-identical**, `+0 B`)
+  - `lua/*.o` (all 33 units, `-O2`, incl. `lvm.o` `393543184bc692d632b39492a8593626a4d2da967e1d93fbefbb4c00091c623b`): **all 33 units byte-identical** (`+0 B`, **0.00% Lua regression**)
+  - `loop6228.o` (`-O2`): `e7b9911920d01ade2af54dc63ab4b02b555b456ce10f4006b29b69799a3b6bd2` (**byte-identical**, `+0 B`)
+  - `wf_cc.o` (`-O0`): `091059be02d07b44fe5a97a41221e8a97e1d63e33f940f0342e2b52e9b6fa8e8` (**byte-identical**, `+0 B`)
+- **`wf_gates --only build,opt,equiv` (`m1_build_opt_equiv.log`):** **PASS (55.83s)** (`B1` hot code `23524 / 24576 B`, `equiv` 1,834 units / 20,979 `-O0` & 17,052 `-O2` functions with `#6461`'s new `slots` check).
