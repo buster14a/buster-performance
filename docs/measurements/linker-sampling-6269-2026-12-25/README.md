@@ -227,3 +227,27 @@ tool's rules, with a check against the tool's own verdict.
 
 **The runs:** two equal builds for the ten rows of slow links, `raddbg` on one lane and all 15 relinks. And twelve planted pairs, one for each delay
 of the table above. No rule here is changed to fit a result. If the tool fails one, this record says so.
+
+## 6. The planted delays
+
+All twelve comparisons are finished. **11 are found, none is missed,** and one ended undecided after eight holds: 1.5% in `letter-synthcpp_g`.
+So the tool doesn't reliably detect a slowdown of that size there. Head / main, with the 95% interval of the last look:
+
+| Row | 1.5% planted | Holds | 2% planted | Holds |
+| --- | ---: | ---: | ---: | ---: |
+| `hello_pie`, one lane | +1.88% (1.40 to 2.36) | 2 | +2.06% (1.54 to 2.58) | 2 |
+| `raddbg`, default lanes | +1.41% (1.06 to 1.77) | 3 | +2.10% (1.71 to 2.50) | 2 |
+| `synth_g`, default lanes | +1.58% (1.11 to 2.04) | 4 | +2.60% (1.83 to 3.37) | 2 |
+| `letter-synth_o` | +1.46% (1.01 to 1.90) | 6 | +2.07% (1.33 to 2.82) | 2 |
+| `letter-synthcpp_g` | +1.33% (0.86 to 1.80), **not found** | 8 | +1.48% (1.02 to 1.94) | 8 |
+| `shared-synth_o` | **+2.30% (1.67 to 2.94)** | 2 | **+2.90% (2.20 to 3.61)** | 2 |
+
+**`shared-synth_o` got more than was planted.** The times there are as assumed (21.1 ms, so 324 µs are 1.54% and 432 µs are 2.04%), but the head
+takes 476 and 624 µs longer. Two equal builds are level in the same row, at −0.2% (−0.9 to +0.5), so it isn't the tool that favours a side. A daemon that
+always waits in front of its answer also gets slower elsewhere, by 150 to 190 µs. Why, I don't know.
+
+The rule of section 4 couldn't see that. It compares only what follows the delay, and says that what came before can't depend on it. For one answer
+that's right, but a daemon has answered others before. So for this row the two pairs show that 2.3% and 2.9% are found, and nothing about 1.5%.
+
+**One more pair, declared before it runs:** the same row with 220 µs, which should come to about 1.5% in all. What it reads is reported together with the
+others, whatever it is. No rule changes, and the pairs above stay as they are.
