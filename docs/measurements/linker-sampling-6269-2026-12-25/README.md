@@ -96,7 +96,7 @@ in a cell of 31 rounds. "Nothing" is a relink right after the one before, which 
 | `synth_g`, default lanes | 27.0 ms | 405 µs | 540 µs |
 | `letter-synth_o`, patched | 0.308 ms | 4.6 µs | 6.2 µs |
 | `shared-synth_o`, linked in full | 21.6 ms | 324 µs | 432 µs |
-| `letter-synthcpp_g`, patched | from the equal builds' first hold | 1.5% of it | 2% of it |
+| `letter-synthcpp_g`, patched | 0.330 ms, from the equal builds' first hold | 4.9 µs | 6.6 µs |
 
 The two equal builds are `e91559581` and a commit on top of it with the same tree.
 
