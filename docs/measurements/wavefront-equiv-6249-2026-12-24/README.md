@@ -131,10 +131,11 @@ runs both on 60 random inputs.
 mask also chooses wider lanes. Since then the reference is compiled at `-O0`.
 (b) With 2,000,000 inputs instead of 60 they do behave differently.
 
-**Mistakes planted in the rules:** the self-test notices all 76 of `pair/mutpair.py`, which are about kernels, and 105 of the 106 of
-`order/mutorder.py`, about the order of evaluation and the timing of reads. The other one changes nothing that code can do. For speed,
-the scripts run 2 of the self-test's 40 batches of random cases. With those, one mistake in the first run went unnoticed that all
-40 show, and it has pairs of its own now.
+**Mistakes planted in the rules:** the self-test notices 232 of 234. All 76 of `pair/mutpair.py`, which are about kernels, all 42 of `pair/mutlist.py`,
+about the lists, the layer and the forms that aren't tested, and 114 of the 116 of `order/mutorder.py` and `bools/mutbool.py`, as above. At first
+eight of `mutlist.py`'s went unnoticed. Seven have cases of their own now. The eighth, a self-test that tests no vector form, fails since then. For
+speed, the scripts run 2 of the self-test's 40 batches of random cases. With those, one mistake in the first run went unnoticed that all 40 show,
+and it has pairs of its own, too.
 
 **Instructions:** 14,898 of 14,954 forms of vector instructions do in the tool what they do on the processor with random operands, on an Intel
 Xeon and on the 9700X (`logs/pair-*.txt`). The tool leaves the other 56 undecided. clang doesn't make these for the engine: 36 expansions from
