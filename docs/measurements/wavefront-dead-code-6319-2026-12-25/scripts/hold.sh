@@ -1,0 +1,4 @@
+# hold.sh DIR SCRIPT TITLE NEXIT: runs SCRIPT in DIR on benchpress under the lock and waits until its log has NEXIT "exit" lines
+timeout 40 tailscale ssh david@benchpress "cd ~/buster-fast-bench/$1 && chmod +x $2 && rm -f *.raw pl.log && D=\$(ls -d ~/buster-fast-bench/claude-6319-opt-sweep-* | tail -1) && (EXCLUSIVE_OWNER=claude-6319-pl EXCLUSIVE_TITLE='Wavefront: if (0) leaves no code (#6319), $3' EXCLUSIVE_LINK=https://claude.ai/code/session_01TiDLnsQPxUKHVtnQyZQ2Jo nohup setsid ~/buster-fast-bench/exclusive.sh timeout 118 ./$2 \$D > pl.log 2>&1 < /dev/null &) ; sleep 1; head -1 pl.log | cut -c1-120"
+for i in $(seq 1 10); do sleep 48; timeout 30 tailscale ssh david@benchpress "grep -c 'exit [0-9]' ~/buster-fast-bench/$1/pl.log" 2>/dev/null | grep -q $4 && break; done
+timeout 60 tailscale ssh david@benchpress "cd ~/buster-fast-bench/$1 && tar cz *.raw" > r.tgz && rm -f *.raw && tar xzf r.tgz
