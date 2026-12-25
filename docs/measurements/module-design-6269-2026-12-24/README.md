@@ -25,7 +25,7 @@ time here is a measurement of buster.
 
 | File | Has |
 | --- | --- |
-| `results/check.txt`, `results/time.txt` | The check: 0 problems, in 2.8 s |
+| `results/check.txt`, `results/time.txt` | The check: 0 problems, in 4.2 s |
 | `results/self-test.txt` | 289 cases on the small program in `tests/ci/modules` |
 | `results/planted-faults.txt` | 166 faults, planted in the tool one at a time by `planted-faults.py`. The self-test finds all but `equal is later`, which changes nothing: a module's own names never get to that comparison |
 | `results/plant.txt` | 1,807 forbidden and 2,208 permitted uses, planted in memory into the real files of ten programs, two of each kind for each module. Every forbidden one is found, and nothing else. 16 uses swapped for others, all found |
