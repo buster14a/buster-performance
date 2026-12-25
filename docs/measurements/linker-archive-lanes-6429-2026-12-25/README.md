@@ -43,10 +43,14 @@ A small C program linked with a part of the Clang link's archives, of which it n
   | Many small archives, 151 to 172 | 0.962, 0.982 | 0.883, 0.879 | 0.839, 0.868 | 0.871, 0.869 | 0.818, 0.819 | 0.733, 0.742 |
   | Few large ones, 4 to 10 | 1.061, 1.055 | 1.020, 1.012 | 0.978, 1.028 | 0.919, 0.975 | 0.838, 0.875 | 0.709, 0.713 |
 
-- **`raw/step3.txt`:** a step at 4.5 MiB, 470 rounds a hold. Few large archives read 0.935 and 0.930 at 4.72 and 4.79 MB in its first hold. The cases that are named
+- **`raw/step3.txt`:** a step at 4.5 MiB, 470 rounds a hold. Few large archives read 0.935 and 0.955 at 4.72 MB, and 0.930 and 0.952 at 4.79. The cases that are named
   "below" lie above: the link line of `hello` brings `libgcc.a` twice, with 15 KB of index each. The step stays at 5 MiB, as a hold before read 1.028 at 4.5 MB.
-- **`raw/step4.txt`:** the final build at its step. With 5.14 MB of indexes it takes one lane, and with 5.32 eight. The times were still being taken when this was
-  committed; they follow here.
+- **`raw/step4.txt`:** the final build at its step. 470 rounds in each of two holds:
+
+  | Indexes, MB | Lanes | Many small archives | Few large ones |
+  | --- | ---: | ---: | ---: |
+  | 5.14, just below | 1 | 0.996, 1.000 | 0.991, 0.999 |
+  | 5.32, just above | 8 | 0.865, 0.860 | 0.930, 0.921 |
 
 ## Files
 
