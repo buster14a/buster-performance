@@ -1,7 +1,7 @@
-# The fixes of buster#6387: eight sweeps, mispredicted branches and the place of the code
+# The fixes of buster#6387: nine sweeps, mispredicted branches and the place of the code
 
 buster#6387 changes the parser of declarations and the arguments of calls (transparent unions, buster#6261), the seq_cst stores of atomics
-(buster#6301), and the symbols that an object has (buster#6318). `wf_bench --sweep` on the 9700X timed four heads: medians of a build
+(buster#6301), and the symbols that an object has (buster#6318). `wf_bench --sweep` on the 9700X timed five heads: medians of a build
 after itself, in the order main, head, head, main, 4 fresh copies a build, 25 rounds. The limit is 1.01 at the slowest placement.
 
 | Head | `buster-wf-cc`, slowest | `buster-wf-opt -O2`, slowest |
@@ -10,7 +10,7 @@ after itself, in the order main, head, head, main, 4 fresh copies a build, 25 ro
 | `5198e051` over `ee9bb872` | 1.0123, over it | not timed |
 | `20e8baa1` over `ca6d9697` | 1.0088 | 1.0120, over it |
 | `04e5c57a` over `9f10350c` | 1.0075 | 1.0084 |
-| `bf4e2bed` over `e9155958`: what landed | 1.0056 | waits for the 9700X |
+| `bf4e2bed` over `e9155958`: what landed | 1.0056 | 1.0088 |
 
 ## `c52080c4`: both within the limit
 
@@ -172,7 +172,21 @@ which has buster#6424 and #6383. The merge queue had passed all gates.
 
 `buster-wf-opt -O2`:
 
-Its sweep waits for the 9700X (25 December, 08:40 UTC).
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0021 | 1.0076 | 1.0021 | 1.0012 | 1.0052 | 1.0031 | 1.0007 | 1.0027 | **1.0031** | 1.0076 | 1.0004 | 0.73% |
+| shell | 1.0035 | 1.0055 | 1.0034 | 1.0019 | 0.9999 | 1.0016 | 1.0011 | 1.0013 | **1.0023** | 1.0055 | 0.9993 | 0.96% |
+| lua33 | 1.0061 | 1.0058 | 0.9994 | 1.0026 | 1.0040 | 1.0011 | 0.9977 | 1.0030 | **1.0025** | 1.0061 | 1.0012 | 0.81% |
+| musl1336 | 1.0088 | 1.0088 (first 1.0147) | 1.0055 | 1.0045 | 1.0037 | 1.0018 | 0.9976 | 1.0020 | **1.0041** | 1.0088 | 0.9977 | 1.47% |
+| ctest220 | 0.9990 | 1.0075 | 0.9995 | 1.0011 | 1.0056 | 1.0071 | 1.0032 | 1.0025 | **1.0032** | 1.0075 | 1.0006 | 0.74% |
+
+One cell was over the limit at first, and was timed again with twice the copies:
+
+| cell | ratio | main again | main copies' spread |
+| --- | --- | --- | --- |
+| musl1336 at p528 | 1.0088 | 1.0039 | 1.08% |
+
+So what landed is within the limit in both drivers. The means are 0.2% to 0.4% above 1 for `-O2`, on all five corpora.
 
 ## Files
 
