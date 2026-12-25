@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # errmat.py CC OPT [MAIN] [-O LEVEL] [-only TEXT]: each operand kind with each operator and in each place. Compares the verdicts of buster-wf-cc and buster-wf-opt.
 import sys,subprocess,re,os,multiprocessing as mp,collections
-S='/tmp/typed'; a=sys.argv[1:]; level='-O2'; only=None
+S=os.environ['S']; a=sys.argv[1:]; level='-O2'; only=None
 if '-O' in a: i=a.index('-O'); level=a[i+1]; del a[i:i+2]
 if '-only' in a: i=a.index('-only'); only=a[i+1]; del a[i:i+2]
 cc,opt=a[0],a[1]; main=a[2] if len(a)>2 else None

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # drift.py CC [CC2]: (each unit's function g has a name of its own in clang's file) every unit of errmat.py, judged by clang: how many does buster-wf-cc accept though clang refuses them, by place?
 import sys,os,re,subprocess,multiprocessing as mp,collections,importlib.util
-S='/tmp/typed'; argv=sys.argv[:]; sys.argv=['errmat',argv[1],argv[1]]
-sp=importlib.util.spec_from_file_location('em',S+'/errmat.py'); em=importlib.util.module_from_spec(sp); sp.loader.exec_module(em)
+S=os.environ['S']; argv=sys.argv[:]; sys.argv=['errmat',argv[1],argv[1]]
+sp=importlib.util.spec_from_file_location('em',S+'/tools/errmat.py'); em=importlib.util.module_from_spec(sp); sp.loader.exec_module(em)
 D=S+'/dr'; os.makedirs(D,exist_ok=True); drv=argv[1:]; N=em.PRE.count('\n')
 def fn(name,body,ret,t):
     m=re.match(r'(.*\(\*)(\).*)',ret); hd=(m.group(1)+t+'(void)'+m.group(2)) if m else ret+' '+t+'(void)'
@@ -40,3 +40,7 @@ if __name__=='__main__':
         T=[x+y for x,y in zip(T,c)]
         if any(c): ex=[u[1] for u in v if u[-1] and not u[2]][:2]; rf=[u[1] for u in v if u[2] and not u[-1]][:1]; print(f'{n:24}{len(v):6} units  wrongly accepted '+' -> '.join(str(x) for x in c[::2])+'   wrongly refused '+' -> '.join(str(x) for x in c[1::2]),'  ',' '.join(ex)[:90],'| ref:',*rf)
     print('sum',T)
+    if len(drv)>1:
+        n=[u for u in res if u[2] and u[3] and not u[-1]]; print('NEWLY refused though clang takes them:',len(n),[u[0] for u in n[:8]])
+        n=[u for u in res if u[2] and not u[3] and u[-1]]; print('now accepted, and clang takes them:',len(n),[u[0] for u in n[:8]])
+        n=[u for u in res if not u[2] and not u[3] and u[-1]]; print('NEWLY accepted though clang refuses them:',len(n),[u[0] for u in n[:8]])

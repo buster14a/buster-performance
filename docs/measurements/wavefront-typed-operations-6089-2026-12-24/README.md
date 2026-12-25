@@ -1,13 +1,24 @@
 # Typed operations, the first group: binary operators and conversions
 
-For [buster#6089](https://github.com/buster14a/buster/issues/6089), part of [#5520](https://github.com/buster14a/buster/issues/5520). One rule in the shared text says what an operator means
-for two C types, and both drivers ask it. The optimizer's side is a new file with convert, binary, step and distance, which take no type of C. `change.patch.xz` is the change, on top of
-`main` at `ee9bb872c` with [#6361](https://github.com/buster14a/buster/pull/6361), [#6376](https://github.com/buster14a/buster/pull/6376) and
-[#6379](https://github.com/buster14a/buster/pull/6379).
+For [buster#6089](https://github.com/buster14a/buster/issues/6089), part of [#5520](https://github.com/buster14a/buster/issues/5520):
+[#6442](https://github.com/buster14a/buster/pull/6442) at `6878d612e` over `main` at `6699acfa1`. One rule in the shared text, `wf_arith`, says what an operator means for two C types, and
+both drivers ask it. The optimizer's side is a new file with convert, binary, step and distance, which take no type of C.
 
 ## Compile time
 
-User cycles and instructions of `buster-wf-opt -O2` on the Ryzen 7 9700X, medians of 14 rounds at each of eight placements, in one hold of the machine (`scripts/cnt8.sh`, `scripts/sum8.py`,
+`wf_bench --sweep` on the Ryzen 7 9700X, eight placements:
+
+| `buster-wf-cc` | `sqlite3.c` | `shell.c` | Lua, 33 files | `raddbg_main.c` |
+| --- | ---: | ---: | ---: | ---: |
+| mean | 1.0014 | 1.0018 | 1.0013 | 1.0010 |
+| slowest placement | 1.0076 | 1.0062 | 1.0059 | 1.0024 |
+
+The sweep of `buster-wf-opt -O2` is running. Its table follows here.
+
+`buster-wf-cc`'s head was `7bbdc0b8a`. Its object file is byte for byte the one of `6878d612e`, which changes B1 only. `cc/` has the table, manifest and log. The samples were `raw.tar.xz`,
+see `ARCHIVED.tsv`.
+
+An earlier version of the change, user cycles and instructions of `buster-wf-opt -O2`, medians of 14 rounds at each of eight placements in one hold (`scripts/cnt8.sh`, `scripts/sum8.py`,
 `counters.txt`, `counters-summary.txt`):
 
 | | cycles | slowest placement | instructions | mispredicts |
@@ -17,30 +28,40 @@ User cycles and instructions of `buster-wf-opt -O2` on the Ryzen 7 9700X, median
 | `radbin_main.c` | 0.9986 | 1.0067 | 1.0001 | 0.9967 |
 | `lnk.c` | 0.9986 | 1.0028 | 1.0000 | 0.9969 |
 
-The counted version is the one before the last polish, which touches the cold path of the rule and compound assignments at `-O0`.
-
-`buster-wf-cc`, `wf_bench --sweep` at eight placements, an earlier version together with #6376 over `main` at `6b009f654`: 1.0039 on `sqlite3.c` and 1.0033 on `shell.c`, where #6376 alone reads
-1.0033 and 1.0031.
-
 ## Wrong programs
 
-`scripts/errmat.py` makes 53,449 units: 43 operands with each operator, in each place, and with each conversion. `scripts/drift.py` lets clang judge them and compares. `verdicts.txt` has the
-table by place, for `buster-wf-cc` before, after, and `buster-wf-opt` after.
+`scripts/errmat.py` makes 53,449 units: 43 operands with each operator, in each place, and with each conversion. `scripts/drift.py` lets clang judge them and compares two drivers.
+`scripts/why.py` sorts what is still accepted by the check it needs. `verdicts.txt` has both tables.
 
-| | before | after |
+| | `main` | #6442 |
 | --- | ---: | ---: |
-| accepted by `buster-wf-cc` though clang refuses them | 18,717 | 7,422 |
-| units on which the two drivers differ, in verdict or message | 212 | 0 |
+| accepted by `buster-wf-cc` though clang refuses them | 18,519 | 7,112 |
+| units on which the two drivers differ, in verdict or message | 4 | 0 |
 
-No unit is refused that wasn't before. The 133 that clang takes and both drivers refuse are the same as before: GNU's `?:` with a scalar and a vector, `asm` operands, atomics wider than 64 bits,
-and forms that clang only warns about.
+No unit is refused that clang takes and `main` accepts. The 134 that clang takes and both refuse are the same as on `main`: GNU's `?:` with a scalar and a vector, `asm` operands, atomics
+wider than 64 bits, and forms that clang only warns about.
 
-## Lines
+Earlier bases read 18,717 and 7,422: `main` learned some of these errors in the meantime.
 
-| | lines of code |
-| --- | ---: |
-| B1, the optimizer's front end | -628 |
-| the operations for the IR, `c_wavefront_opt_ops.c` | +208 |
-| the rule and its callers in `-O0`'s lowering | +125 |
+## Values and planted faults
 
-B1's hot code shrinks from 23,832 to 22,008 bytes.
+`wf_sema`'s matrices `into` and `convert` got 252 cells more, 23,080 in all. No cell is wrong that is right on `main`, and no wrong one has another answer, but for `x.a++` with
+`unsigned a : 3`, which #6442 corrects in `buster-wf-opt`.
+
+`scripts/plant.py` builds a driver for each of 14 planted faults, and `scripts/faults.sh` runs the 268 cells of the new places through them (`scripts/semacells.py`). `planted-faults.txt` has how
+many catch each. All but one are caught there. The one that is left, a function's address in 32 bits, only shows above 4 GB. `function_name_sum.c` catches it, linked with `-pie`.
+
+`scripts/verfuzz3.py` changes tokens in valid files: 4 runs of 40 to 60 seconds, 188,823 units. All that differs from `main` are new errors that clang has too, the words of errors, and one function
+of `bool_conversion.c`, whose object #6442 lists.
+
+## Together with T1
+
+A trial merge with [#6409](https://github.com/buster14a/buster/pull/6409) at `08d775f3c` has three conflicts. After it, `wf_sema` has no new failure, and the objects of SQLite, Lua, 1,309 files of
+musl, the RAD Debugger's five programs and 2,196 units through `buster-wf-cc` are T1's. One line has to change that git doesn't show: a pointer's step of 0 is an empty struct's in T1, and
+`wf_b1_emit_step` makes it 1.
+
+## Size
+
+The compiler gets 261 lines shorter. B1's hot code shrinks from 24,360 to 22,568 bytes, under a limit of 24,576. In `wf_cc.o` only cold code grows, by 1,440 bytes.
+
+`function-step/` is the test for [#6169](https://github.com/buster14a/buster/issues/6169) that #6409 took.
