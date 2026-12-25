@@ -98,6 +98,22 @@ in a cell of 31 rounds. "Nothing" is a relink right after the one before, which 
 | `shared-synth_o`, linked in full | 21.6 ms | 324 µs | 432 µs |
 | `letter-synthcpp_g`, patched | 0.330 ms, from the equal builds' first hold | 4.9 µs | 6.6 µs |
 
+**The first attempt for patched relinks was wrong, and is planted again.** Both planted pairs of `letter-synth_o` were judged "within"
+after two holds (0.997 with an interval from 0.990 to 1.004, and 1.001 from 0.993 to 1.008). So the delay itself was measured, with one
+daemon that changes it between its relinks (`scripts/planted/absorb.c`, 28,392 relinks by 104 daemons in one hold of 70 s,
+`raw/absorb.txt.xz`):
+
+| The delay | arrives behind `accept` as | and in front of the answer as |
+| ---: | ---: | ---: |
+| 4.6 µs | 1.3 µs (0.4 to 2.2) | 4.7 µs (3.8 to 5.6) |
+| 10 µs | 6.0 µs (5.0 to 7.0) | 9.5 µs (8.6 to 10.4) |
+| 50 µs | 47.0 µs (46.1 to 47.9) | 50.3 µs (49.4 to 51.1) |
+
+Behind `accept` 3 to 4 µs vanish, since the client is still sending its request then and the daemon would wait for it anyway. So the two
+builds were about 0.4% and 0.9% slower, not 1.5% and 2%, and "within" was right. In front of the answer the client can only wait. The four
+planted pairs of patched relinks start anew there, with the same delays, and the rule stays: none may pass. This was written before the
+first of their holds. For `shared-synth_o` the lost 3 µs are 1% of the delay, so those two count. The samples of the first attempt are kept.
+
 The two equal builds are `e91559581` and a commit on top of it with the same tree.
 
 **How the samples are judged,** also written before the results: `scripts/ask.c` lets the frozen tool's own functions read a comparison
