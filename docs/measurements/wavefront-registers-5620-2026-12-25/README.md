@@ -2,16 +2,17 @@
 
 2026-12-25. Timings are from the Ryzen 7 9700X, under its lock.
 
-**Step 1, finding loops without dominators, makes `sqlite3.c -O2` compile in 1.7% fewer cycles: 212.4 M to 208.8 M, user and kernel together.** The objects stay the same.
+**Step 1, finding loops without dominators, makes `sqlite3.c -O2` and `shell.c -O2` compile in 2.0% less time.** In cycles, user and kernel together, `sqlite3.c` goes from 212.4 M to 208.8 M (-1.7%). The objects stay the same.
 
 **Step 0, prototypes of steps 2 to 5, says that three of them would save 2.9% of Lua's cycles and 4.0% of speedtest1's.** It also found that on Zen 5 the time of a small program moves by up to 8% with the number of stores in its loop, so versions of generated code have to be compared over many builds.
 
 ## Step 1: loop depth in one sweep
 
-- **Cycles of the final code,** `2c9addc06` over `main` at `3b28b8d3`: [step1/cycles-final.md](step1/cycles-final.md), from [step1/cycles-final.txt](step1/cycles-final.txt). `scripts/stat.sh` runs `perf stat` on `sqlite3.c -O2` in the order main, head, head, main, 10 rounds at each of eight placements. `scripts/step1-cycles.py` prints the table.
+- **The head that lands,** `ea9f513c5` with `main` at `597acf929` merged in, over that `main`: [step1/table-final.md](step1/table-final.md), from `wf_bench --sweep` with the default corpora, 0.9795 and 0.9800. The binaries' hashes are in `step1/manifest-final`, its gates in [step1/gates-final.txt](step1/gates-final.txt).
+- **Cycles of the head before that merge,** `2c9addc06` over `main` at `3b28b8d3`: [step1/cycles-final.md](step1/cycles-final.md), from [step1/cycles-final.txt](step1/cycles-final.txt). `scripts/stat.sh` runs `perf stat` on `sqlite3.c -O2` in the order main, head, head, main, 10 rounds at each of eight placements. `scripts/step1-cycles.py` prints the table.
 - **The first commit over its base,** `5fc270f3a` over `bf4e2bed8`, read -2.3% in the same way ([step1/cycles.md](step1/cycles.md), from [step1/cycles.txt](step1/cycles.txt)). The instructions saved are the same, 4.5 M, so the rest is code placement. The commits in between merge `main`, change a comment and clear one more table before the sweep.
 - **The sweep over six corpora,** for that first pair: [step1/table.md](step1/table.md), from `wf_bench --sweep`. The means go from 0.979 (`sqlite3`) to 0.996 (`lua33`), and the slowest placement reads 1.0018. The binaries' hashes are in `step1/manifest`, the raw samples in `ARCHIVED.tsv`.
-- **`wf_gates`** on the branch's last commit `2c9addc06`: [step1/gates.txt](step1/gates.txt).
+- **`wf_gates`** on `2c9addc06`: [step1/gates.txt](step1/gates.txt).
 - **Same objects:** `scripts/same-objects.py` compares 1,622 units from both drivers at `-O1`, `-O2`, `-O3`, `-Os` and `-Oz`. None differs.
 - **Every graph of five blocks:** `scripts/step1-all5.c` runs the self-test's comparison on all 28,629,151 of them. The self-test itself has all graphs of up to four blocks and 60,000 random ones.
 - **Planted faults:** `scripts/mutants.py` changes the sweep in nine ways. The self-test catches eight. The ninth, leaving out B1's flag, changes nothing, since the sweep then refuses those functions itself.
