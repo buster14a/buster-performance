@@ -59,3 +59,43 @@ were deleted without an evaluation. The harness now names the step that fails, a
 
 The harness includes the tool of buster `80791139d` and takes its functions for the copies, the order, the pause and the CPUs. Raw samples:
 `raw/holds.tgz`, in the commit that `ARCHIVED.tsv` names.
+
+## 2. The frozen tool, and what is asked of it
+
+**Frozen is buster `a584b4e37`** (the branch's `8a42991c7` adds only its guide). Since part 1 only the relinks changed, but for one rule:
+a hold never times a row twice.
+
+- **Before a relink it keeps asking the daemon whether it's there,** for 2 ms, where it slept for 2 ms before.
+- **Each timed relink says itself** whether the output was patched, for the edit there and for the one back. Before, that was asked of
+  other relinks. Two builds that patch equally often, but in opposite directions, are a fault now.
+
+**The wait before a relink** decides how far daemons of one build scatter. One patched relink (`letter-synth_o`), cells of 40 s in three
+holds, two equal builds (`scripts/daemons.py`, `raw/wait`):
+
+| Before a relink | Relink | Scatter of a round |
+| --- | ---: | ---: |
+| 2 ms of sleep | 0.410 ms | 13.9% |
+| nothing | 0.252 ms | 8.2% |
+| one question | 0.252 ms | 8.1% |
+| questions for 0.5 ms | 0.257 ms | 9.1% |
+| for 1 ms | 0.275 ms | 7.9% |
+| **for 2 ms** | 0.308 ms | 6.4%, 8.6% and 7.1% |
+| for 4 ms | 0.345 ms | 6.0% and 6.8% |
+| for 8 ms | 0.378 ms | 6.7% |
+
+Longer questions give fewer rounds in the same time, and no better answer. The scatter of a round's ratio has an error of about 0.9% itself
+in a cell of 31 rounds. "Nothing" is a relink right after the one before, which is no picture of someone who edits a file.
+
+**The delays that are planted,** written down before the first of these holds. Both builds have the code of the delay, and the base waits
+0 ns (`scripts/planted`). The delay stands at each link's start, or for a relink in the daemon behind its `accept`:
+
+| Row | Its time | 1.5% | 2% |
+| --- | ---: | ---: | ---: |
+| `hello_pie`, one lane | 0.507 ms | 7.6 µs | 10.1 µs |
+| `raddbg`, default lanes | 2.616 ms | 39.2 µs | 52.3 µs |
+| `synth_g`, default lanes | 27.0 ms | 405 µs | 540 µs |
+| `letter-synth_o`, patched | 0.308 ms | 4.6 µs | 6.2 µs |
+| `shared-synth_o`, linked in full | 21.6 ms | 324 µs | 432 µs |
+| `letter-synthcpp_g`, patched | from the equal builds' first hold | 1.5% of it | 2% of it |
+
+The two equal builds are `e91559581` and a commit on top of it with the same tree.
