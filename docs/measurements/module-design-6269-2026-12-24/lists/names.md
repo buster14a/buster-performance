@@ -6,7 +6,7 @@ programs in which some module does.
 
 Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is buster-ld, ldc is buster-ldc, wf is buster-wf, dco is dco, b1-test is wf_opt_b1_test, b2-test is wf_opt_b2_test, enc-test is wf_opt_enc_test.
 
-7009 names.
+7106 names.
 
 ## base
 
@@ -80,10 +80,10 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 - c_wavefront_sys.h, used by entry in cc: `wf_sys_execve`, `wf_sys_exit`
 - c_wavefront_sys.h, used by lex cxx_text in cc opt cxx wf b1-test: `wf_sys_mprotect`
-- c_wavefront_sys.h, used by numeral pp cxx_text cli opt_cli entry in cc opt cxx wf b1-test: `wf_str_put`
+- c_wavefront_sys.h, used by numeral pp cli opt_cli entry in cc opt cxx wf b1-test: `wf_str_put`
 - c_wavefront_sys.h, used by object unit cli in cc opt cxx wf b1-test: `wf_sys_openat_raw`
 - c_wavefront_sys.h, used by opt_cli entry in cc opt: `wf_sys_readlinkat`
-- c_wavefront_sys.h, used by pp cxx_text in cc opt cxx wf b1-test: `wf_str_u32`
+- c_wavefront_sys.h, used by pp in cc opt cxx wf b1-test: `wf_str_u32`
 - c_wavefront_sys.h, used by pp unit preamble cli entry in cc opt cxx wf b1-test: `wf_sys_read_raw`
 - c_wavefront_sys.h, used by unit in cc opt cxx wf b1-test: `wf_sys_writev_raw`
 - c_wavefront_sys.h, used by unit cxx_print cli in cc opt cxx wf b1-test: `wf_sys_write_raw`
@@ -1147,22 +1147,38 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 - foreign_driver.c, used by daemon in ld: `BUSTER_FOREIGN_DRIVER_LANES`
 
+## wire
+
+3 types, 10 fields, 7 enumerators, 2 macros.
+
+### wire: types
+
+- buster_ld_wire.h, used by daemon entry in ld ldc: `DaemonWireRequest`, `DaemonWireResponse`
+- buster_ld_wire.h, used by daemon entry in ld: `DaemonRequestKind`
+
+### wire: fields
+
+- buster_ld_wire.h, used by daemon entry in ld ldc: `DaemonWireRequest.argc`, `DaemonWireRequest.device`, `DaemonWireRequest.inode`,
+  `DaemonWireRequest.kind`, `DaemonWireRequest.magic`, `DaemonWireRequest.mask`, `DaemonWireRequest.payload_bytes`, `DaemonWireResponse.exit_code`,
+  `DaemonWireResponse.magic`, `DaemonWireResponse.stderr_bytes`
+
+### wire: enumerators
+
+- buster_ld_wire.h, used by daemon entry in ld ldc: `DAEMON_CLIENT_DIRECTORY`, `DAEMON_CLIENT_LIBRARY_PATH`, `DAEMON_CLIENT_RUN_PATH`,
+  `DAEMON_CLIENT_STRINGS`, `DAEMON_REQ_LINK`, `DAEMON_REQ_PING`, `DAEMON_REQ_STOP`
+
+### wire: macros
+
+- buster_ld_wire.h, used by daemon entry in ld ldc: `BUSTER_LD_MAGIC`, `BUSTER_LD_MAX_PAYLOAD`
+
 ## daemon
 
-3 functions, 1 type, 3 enumerators, 1 macro.
+3 functions, 1 macro.
 
 ### daemon: functions
 
 - buster_ld_daemon.c, used by entry in ld: `buster_ld_client_request`, `buster_ld_daemon_run`
 - buster_ld_daemon.c, used by resolve in ld: `daemon_cache_map`
-
-### daemon: types
-
-- buster_ld_daemon.c, used by entry in ld: `DaemonRequestKind`
-
-### daemon: enumerators
-
-- buster_ld_daemon.c, used by entry in ld: `DAEMON_REQ_LINK`, `DAEMON_REQ_PING`, `DAEMON_REQ_STOP`
 
 ### daemon: macros
 
@@ -1465,7 +1481,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ## engine
 
-3 functions, 14 inline functions, 47 types, 579 fields, 272 enumerators, 161 macros.
+3 functions, 15 inline functions, 50 types, 627 fields, 281 enumerators, 173 macros.
 
 ### engine: functions
 
@@ -1485,12 +1501,14 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by lower in wf: `wf_census_skip`
 - c_wavefront_base.h, used by lower b1 in cc opt cxx wf b1-test: `wf_bitfield_part_log2`
 - c_wavefront_base.h, used by pp unit in cc opt cxx wf b1-test: `wf_census_mac_stop`
+- c_wavefront_base.h, used by unit preamble in cc opt cxx wf b1-test: `wf_reset_dead_code`
 
 ### engine: types
 
 - c_wavefront_always_inline.c, used by lower in cc opt cxx wf b1-test: `WfAlwaysInlineFn`
 - c_wavefront_always_inline.c, used by lower unit in cc opt cxx wf b1-test: `WfAlwaysInline`
-- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfCleanup`, `WfGotoLabel`, `WfInitRep`, `WfLateObject`, `WfPhraseMemo`, `WfSwitchFrame`
+- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfCleanup`, `WfDeadMark`, `WfGotoLabel`, `WfInitRep`, `WfLateObject`, `WfPhraseMemo`,
+  `WfSwitchFrame`, `WfSwitchKnown`
 - c_wavefront_base.h, used by pp in cc opt cxx wf b1-test: `WfHdrCont`, `WfMacroSaved`, `WfPpStreamArgs`, `WfPreUndoUndef`
 - c_wavefront_base.h, used by intern in cc opt cxx wf b1-test: `WfPreUndoBind`, `WfPreUndoU16`, `WfPreUndoU32`
 - c_wavefront_base.h, used by lower b1 in cc opt cxx wf b1-test: `WfCtrlFrame`, `WfInitFrame`, `WfUndo`
@@ -1502,6 +1520,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by encode in cc opt cxx wf b1-test: `WfRawReloc`
 - c_wavefront_base.h, used by encode lower in cc opt cxx wf b1-test: `WfFnSymFixup`
 - c_wavefront_base.h, used by intern pp unit preamble in cc opt cxx wf b1-test: `WfMacFast`
+- c_wavefront_base.h, used by lower codegen in cc opt cxx wf b1-test: `WfObjMark`
 - c_wavefront_base.h, used by lower unit in cc opt cxx wf b1-test: `WfInitSection`
 - c_wavefront_base.h, used by object encode lower in cc opt cxx wf b1-test: `WfLabelDataFixup`
 - c_wavefront_base.h, used by object lower in cc opt cxx wf b1-test: `WfSymAlias`
@@ -1581,6 +1600,17 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `WfPredefSnap.str_pool_used`, `WfPredefSnap.struct1`, `WfPredefSnap.time_ident_id`, `WfPredefSnap.va_args_ident_id`, `WfPredefSnap.va_list_type`,
   `WfSlab.base`, `WfSlab.persistent_end`, `WfSlab.size`, `WfSlab.used`, `WfTimings.elf_write_ns`, `WfTimings.intern_ns`, `WfTimings.lex_ns`,
   `WfTimings.lower_ns`, `WfTimings.pp_ns`, `WfTimings.struct_ns`
+- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfDeadMark.flush_gen`, `WfDeadMark.fn_local_align`, `WfDeadMark.fn_next_slot`,
+  `WfDeadMark.fn_peak_callee`, `WfDeadMark.label`, `WfDeadMark.label_data_fixup_count`, `WfDeadMark.last_mop`, `WfDeadMark.mop_count`,
+  `WfDeadMark.obj`, `WfEngine.const_stack`, `WfEngine.const_waiting`, `WfEngine.dead`, `WfEngine.dead_mark`, `WfEngine.dead_name_cap`,
+  `WfEngine.dead_name_count`, `WfEngine.dead_names`, `WfEngine.dead_names_first`, `WfEngine.fail_untyped`, `WfEngine.fn_dead_mops`,
+  `WfEngine.late_objects`, `WfEngine.no_return_p`, `WfEngine.stmt_p`, `WfLateObject.align`, `WfLateObject.has_no_size`, `WfLateObject.name_id`,
+  `WfObjMark.bss_align`, `WfObjMark.bss_used`, `WfObjMark.data_align`, `WfObjMark.data_reloc_count`, `WfObjMark.data_reloc_max_off`,
+  `WfObjMark.data_used`, `WfObjMark.local_sym_count`, `WfObjMark.other_reloc_count`, `WfObjMark.other_reloc_max_off`, `WfObjMark.other_used`,
+  `WfObjMark.raw_reloc_count`, `WfObjMark.realign_fn_count`, `WfObjMark.reloc_count`, `WfObjMark.rodata_align`, `WfObjMark.rodata_used`,
+  `WfObjMark.sec_obj_count`, `WfObjMark.sym_count`, `WfObjMark.tbss_align`, `WfObjMark.tbss_used`, `WfObjMark.tdata_align`, `WfObjMark.tdata_used`,
+  `WfObjMark.text_align`, `WfObjMark.text_used`, `WfObjMark.tls_reloc_count`, `WfSwitchKnown.body`, `WfSwitchKnown.known`, `WfSwitchKnown.placed`,
+  `WfSwitchKnown.value`, `WfTile.body_pragmas`, `WfTimings.total_funcs`
 - c_wavefront_base.h, used by unit preamble in cc opt cxx wf b1-test: `WfEngine.eof_unconsumed`, `WfEngine.pre_skip`, `WfEngine.snap_arenas_ptr`,
   `WfPrePool.map_raw`, `WfPrePool.map_sz`, `WfPrePool.scratch`, `WfPreSticky.sticky_bloom_adds`, `WfPredefSnap.binds`, `WfPredefSnap.defined_bloom`,
   `WfPredefSnap.f64_count`, `WfPredefSnap.i64_count`, `WfPredefSnap.ident_count`, `WfPredefSnap.is_defined_bits`, `WfPredefSnap.is_macro_bits`,
@@ -1608,10 +1638,9 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `WfTile.intern_m_key`, `WfTile.intern_xlong_idxs`
 - c_wavefront_base.h, used by lower in wf: `WfCensus.fs_fn_decl`, `WfCensus.fs_fn_def`, `WfCensus.fs_typedef_decl`, `WfCensus.fs_var_decl`,
   `WfCensus.fs_var_def`, `WfCensus.idiom_bf_assign`, `WfCensus.memb_bf_load`, `WfCensus.memb_bf_store`, `WfCensus.seed_skip`, `WfCensus.seeded_kind`
-- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfEngine.const_stack`, `WfEngine.const_waiting`, `WfEngine.fail_untyped`,
-  `WfEngine.late_objects`, `WfLateObject.align`, `WfLateObject.has_no_size`, `WfLateObject.name_id`, `WfTile.body_pragmas`, `WfTimings.total_funcs`
 - c_wavefront_base.h, used by lower unit in cc opt cxx wf b1-test: `WfEngine.lazy_tile`, `WfEngine.stack_base`, `WfEngine.stack_room`,
-  `WfEngine.unit_text_len`, `WfEngine.unit_text_start`, `WfTile.comma_mask`, `WfTile.has_amp`, `WfTile.rparen_p0_mask`, `WfTile.top_end_mask`
+  `WfEngine.unit_text_len`, `WfEngine.unit_text_start`, `WfEngine.walk_base`, `WfTile.comma_mask`, `WfTile.has_amp`, `WfTile.rparen_p0_mask`,
+  `WfTile.top_end_mask`
 - c_wavefront_base.h, used by intern unit preamble in cc opt cxx wf b1-test: `WfEngine.pre_hwm_lazy_proto`, `WfEngine.predef_snap`,
   `WfPreSticky.undo_asm_cnt`, `WfPreSticky.undo_bind_cnt`, `WfPreSticky.undo_proto_cnt`, `WfPreSticky.undo_sym_cnt`, `WfPreSticky.undo_tag_cnt`,
   `WfPreSticky.undo_ty_extra_cnt`
@@ -1639,6 +1668,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `WfPrePool.sticky`
 - c_wavefront_base.h, used by type unit preamble in cc opt cxx wf b1-test: `WfPreSticky.post_memb_cnt`, `WfPreSticky.undo_fn_sig_cnt`,
   `WfPreSticky.undo_struct_cnt`
+- c_wavefront_base.h, used by encode lower in cc opt cxx wf b1-test: `WfEngine.last_mop`, `WfTimings.total_mops`
 - c_wavefront_base.h, used by encode lower trace in wf: `WfCensus.cfg_in_func`, `WfCensus.cfg_mop_cursor`
 - c_wavefront_base.h, used by intern pp unit capture in cc opt cxx wf b1-test: `WfTile.dyn_line_idx`, `WfTile.dyn_line_off`
 - c_wavefront_base.h, used by lex in wf: `WfCensus.skip_group_bytes`, `WfCensus.skip_group_lines`
@@ -1651,7 +1681,6 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by scan intern pp lex lower unit preamble trace capture b1 codegen opt cxx_tape in cc opt cxx wf b1-test: `WfTile.data`,
   `WfTile.kind`
 - c_wavefront_base.h, used by encode lower in wf: `WfCensus.mop_sink`
-- c_wavefront_base.h, used by encode lower in cc opt cxx wf b1-test: `WfTimings.total_mops`
 - c_wavefront_base.h, used by intern encode unit in cc opt cxx wf b1-test: `WfEngine.slab`
 - c_wavefront_base.h, used by intern lex in cc opt cxx wf b1-test: `WfTile.saw_char`
 - c_wavefront_base.h, used by intern lower unit in cc opt cxx wf b1-test: `WfEngine.pipe_active`
@@ -1743,13 +1772,14 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by intern lower trace capture b1 in cc opt cxx wf b1-test: `WF_TOK_KW_ASM`, `WF_TOK_KW_AUTO`, `WF_TOK_KW_BOOL`,
   `WF_TOK_KW_DOUBLE`, `WF_TOK_KW_ENUM`, `WF_TOK_KW_FLOAT`, `WF_TOK_KW_FLOAT128`, `WF_TOK_KW_INT128`, `WF_TOK_KW_REGISTER`, `WF_TOK_KW_RESTRICT`,
   `WF_TOK_KW_STATIC`, `WF_TOK_KW_STRUCT`, `WF_TOK_KW_THREAD_LOCAL`, `WF_TOK_KW_TYPEDEF`, `WF_TOK_KW_UNION`, `WF_TOK_KW_VOID`
+- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WF_CTRL_DO`, `WF_CTRL_ELSE`, `WF_CTRL_ENDLESS`, `WF_CTRL_FOR`, `WF_CTRL_IF`,
+  `WF_CTRL_KNOWN_IF`, `WF_CTRL_LAST_ELSE`, `WF_CTRL_SWITCH`, `WF_CTRL_WHILE`, `WF_PHRASE_FUNCTION`, `WF_PHRASE_OBJECT`, `WF_PHRASE_TYPEDEF`,
+  `WF_REV_UNARY`, `WF_STG_FILE_SCOPE`, `WF_STG_FUNC_BODY`, `WF_TOK_KW_BASE`
 - c_wavefront_base.h, used by intern lower trace b1 in cc opt cxx wf b1-test: `WF_TOK_KW_ATOMIC_FETCH_XOR`, `WF_TOK_KW_ATOMIC_LOAD_N`,
   `WF_TOK_KW_BREAK`, `WF_TOK_KW_BUILTIN_VA_ARG`, `WF_TOK_KW_CASE`, `WF_TOK_KW_CONTINUE`, `WF_TOK_KW_DEFAULT`, `WF_TOK_KW_DO`, `WF_TOK_KW_ELSE`,
   `WF_TOK_KW_FOR`, `WF_TOK_KW_GOTO`, `WF_TOK_KW_IF`, `WF_TOK_KW_SWITCH`, `WF_TOK_KW_WHILE`
 - c_wavefront_base.h, used by lex in wf: `WF_CDIR_DEFINE`, `WF_CDIR_ENDIF`, `WF_CDIR_IF`, `WF_CDIR_IFDEF`, `WF_CDIR_IFNDEF`, `WF_CDIR_INCLUDE`,
   `WF_CDIR_INCLUDE_NEXT`, `WF_CDIR_OTHER`, `WF_CDIR_PRAGMA`, `WF_CDIR_UNDEF`
-- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WF_PHRASE_FUNCTION`, `WF_PHRASE_OBJECT`, `WF_PHRASE_TYPEDEF`, `WF_REV_UNARY`,
-  `WF_STG_FILE_SCOPE`, `WF_STG_FUNC_BODY`, `WF_TOK_KW_BASE`
 - c_wavefront_base.h, used by scan pp lex lower b1 in cc opt cxx wf b1-test: `WF_TOK_AND_ASSIGN`, `WF_TOK_DIV_ASSIGN`, `WF_TOK_MOD_ASSIGN`,
   `WF_TOK_MUL_ASSIGN`, `WF_TOK_OR_ASSIGN`, `WF_TOK_SHL_ASSIGN`, `WF_TOK_XOR_ASSIGN`
 - c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `WF_CMAC_HDR_REPLAY`, `WF_STG_INTERN`, `WF_STG_LEX`, `WF_STG_PP`, `WF_STG_STRUCT`
@@ -1812,6 +1842,15 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_always_inline.c, used by lower in cc opt cxx wf b1-test: `BUSTER_WF_AI_MAX_CALL_TOKENS`, `BUSTER_WF_AI_MAX_DEFS`,
   `BUSTER_WF_AI_MAX_DEPTH`, `BUSTER_WF_AI_MAX_FNS`, `BUSTER_WF_AI_MAX_FN_TOKENS`, `BUSTER_WF_AI_MAX_NEEDED_TOKENS`, `BUSTER_WF_AI_MAX_PARAMS`,
   `BUSTER_WF_AI_MAX_TAG_EXPANSIONS`, `BUSTER_WF_AI_MAX_TOKENS`
+- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `BUSTER_WF_ATTR_MEMOS`, `BUSTER_WF_CAST_STACK_CAP`, `BUSTER_WF_CENSUS_NOTE_CALL`,
+  `BUSTER_WF_CENSUS_NOTE_IND_JMP`, `BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE`, `BUSTER_WF_COND_HOLDS`, `BUSTER_WF_COND_KNOWN`, `BUSTER_WF_COND_OUTERMOST`,
+  `BUSTER_WF_CONST_POOL`, `BUSTER_WF_CTRL_STEP_BITS`, `BUSTER_WF_DEAD_NAMES_FIRST`, `BUSTER_WF_HOT_BE`, `BUSTER_WF_HOT_BE_HEAD`,
+  `BUSTER_WF_HOT_BE_PM`, `BUSTER_WF_HOT_BE_PM_CC`, `BUSTER_WF_INIT_NOTES`, `BUSTER_WF_INIT_NOTE_HEADS`, `BUSTER_WF_INIT_RANGES`,
+  `BUSTER_WF_INIT_REPS`, `BUSTER_WF_LEAVES_END`, `BUSTER_WF_LEAVES_ROUND`, `BUSTER_WF_MAX_CLEANUPS`, `BUSTER_WF_MAX_FN_FIXUPS`,
+  `BUSTER_WF_MAX_GOTO_LABELS`, `BUSTER_WF_MAX_INIT_FNS`, `BUSTER_WF_MAX_LATE_OBJECTS`, `BUSTER_WF_MAX_PRAGMA_WEAK`, `BUSTER_WF_MAX_SYM_ALIASES`,
+  `BUSTER_WF_MOP_NO_RETURN`, `BUSTER_WF_PHRASE_MEMOS`, `BUSTER_WF_PRESERVE_UNLIKELY`, `BUSTER_WF_PRESERVE_WARM_PM`, `BUSTER_WF_SC_BRANCHES`,
+  `BUSTER_WF_SC_DECIDED`, `BUSTER_WF_SC_LABEL_MASK`, `BUSTER_WF_SC_OUTERMOST`, `BUSTER_WF_SIG_PLAN_MAX_PARAMS`, `BUSTER_WF_TAIL_MEMOS`,
+  `BUSTER_WF_UNLIKELY_OZ`, `BUSTER_WF_WARM`
 - c_wavefront_base.h, used by pp in cc opt cxx wf b1-test: `BUSTER_WF_CH_COND`, `BUSTER_WF_CH_CONDS_MAX`, `BUSTER_WF_CH_DU_MAX`,
   `BUSTER_WF_CH_ITEMS_MAX`, `BUSTER_WF_CH_MAX`, `BUSTER_WF_CH_SPAN`, `BUSTER_WF_DEP_SEEN_SLOTS`, `BUSTER_WF_FLAT_MAX`, `BUSTER_WF_MAC_ALWAYS_PLAIN`,
   `BUSTER_WF_MAC_GNU_VA`, `BUSTER_WF_MAC_HAS_INT`, `BUSTER_WF_MAC_HAS_PASTE`, `BUSTER_WF_MAC_USES_PARAMS`, `BUSTER_WF_MAC_VARIADIC`,
@@ -1819,12 +1858,6 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `BUSTER_WF_PP_ARITY_NONE`, `BUSTER_WF_PP_EXP_FRAMES_LOCAL`, `BUSTER_WF_PP_FAST_ARITY_SHIFT`, `BUSTER_WF_PP_FAST_PLACE_MASK`,
   `BUSTER_WF_PP_MAX_PARAMS`, `BUSTER_WF_PP_NO_EXPAND`, `BUSTER_WF_PP_PARAM_RAW`, `BUSTER_WF_PP_PARAM_STR`, `BUSTER_WF_PP_PARAM_STR_EXP`,
   `BUSTER_WF_PP_SPACE`, `BUSTER_WF_PRAGMA_VIS_POP`, `BUSTER_WF_PRESERVE_END`, `BUSTER_WF_PRE_UNDO_UNDEFS`
-- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `BUSTER_WF_ATTR_MEMOS`, `BUSTER_WF_CAST_STACK_CAP`, `BUSTER_WF_CENSUS_NOTE_CALL`,
-  `BUSTER_WF_CENSUS_NOTE_IND_JMP`, `BUSTER_WF_CENSUS_NOTE_SWITCH_TABLE`, `BUSTER_WF_CONST_POOL`, `BUSTER_WF_CTRL_STEP_BITS`, `BUSTER_WF_HOT_BE`,
-  `BUSTER_WF_HOT_BE_HEAD`, `BUSTER_WF_HOT_BE_PM`, `BUSTER_WF_HOT_BE_PM_CC`, `BUSTER_WF_INIT_NOTES`, `BUSTER_WF_INIT_NOTE_HEADS`,
-  `BUSTER_WF_INIT_RANGES`, `BUSTER_WF_INIT_REPS`, `BUSTER_WF_MAX_CLEANUPS`, `BUSTER_WF_MAX_FN_FIXUPS`, `BUSTER_WF_MAX_GOTO_LABELS`,
-  `BUSTER_WF_MAX_INIT_FNS`, `BUSTER_WF_MAX_LATE_OBJECTS`, `BUSTER_WF_MAX_PRAGMA_WEAK`, `BUSTER_WF_MAX_SYM_ALIASES`, `BUSTER_WF_PHRASE_MEMOS`,
-  `BUSTER_WF_PRESERVE_UNLIKELY`, `BUSTER_WF_SIG_PLAN_MAX_PARAMS`, `BUSTER_WF_TAIL_MEMOS`, `BUSTER_WF_UNLIKELY_OZ`, `BUSTER_WF_WARM`
 - c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `BUSTER_WF_MAX_ARRAYS`, `BUSTER_WF_PP_HS_CAP`, `BUSTER_WF_PP_WORK_CAP`,
   `BUSTER_WF_PSNAP_MAX_IDENTS`, `BUSTER_WF_PSNAP_MAX_LITS`, `BUSTER_WF_PSNAP_MAX_MACROS`, `BUSTER_WF_PSNAP_MAX_PARAMS`, `BUSTER_WF_PSNAP_MAX_STR`,
   `BUSTER_WF_PSNAP_MAX_TOKS`, `BUSTER_WF_SRC_ARENA_BYTES`
@@ -2194,10 +2227,9 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `wf_tag_enum_type_value`, `wf_tag_pack_enum`, `wf_tag_pack_struct`, `wf_update_bind_quiet`
 - c_wavefront_base.h, used by lower capture in cc opt cxx wf b1-test: `wf_set_fn_proto_idx`, `wf_tag_struct_sid_value`
 - c_wavefront_base.h, used by lower preamble in cc opt cxx wf b1-test: `wf_set_asm_off`, `wf_set_ty_extra_full`
+- c_wavefront_base.h, used by object lower in cc opt cxx wf b1-test: `wf_ident_vis_get`, `wf_set_ident_sym_idx`
 - c_wavefront_base.h, used by capture b1 in opt b1-test: `wf_tag_struct_sid`
 - c_wavefront_base.h, used by lower b1 in cc opt cxx wf b1-test: `wf_set_ty_extra`
-- c_wavefront_base.h, used by object lower in cc opt cxx wf b1-test: `wf_ident_vis_get`
-- c_wavefront_base.h, used by object lower codegen in cc opt cxx wf b1-test: `wf_set_ident_sym_idx`
 - c_wavefront_base.h, used by object pp lower unit preamble trace capture b1 codegen opt cxx_tape cxx_print in cc opt cxx wf b1-test: `wf_ident_ptr`
 - c_wavefront_base.h, used by pp in cc opt cxx wf b1-test: `wf_pp_mac_fast_id_clear_slot`
 - c_wavefront_base.h, used by pp lower unit b1 in cc opt cxx wf b1-test: `wf_bind_sym`
@@ -2267,7 +2299,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `BUSTER_WF_ATOMIC_KW_ID`, `BUSTER_WF_IDENT_VIS_SHIFT`, `BUSTER_WF_TAG_ENUM_BIT`
 - c_wavefront_base.h, used by pp in cc opt cxx wf b1-test: `BUSTER_WF_ASM_KW_ID`, `BUSTER_WF_L2_MASK`
 - c_wavefront_base.h, used by object lower b1 in cc opt cxx wf b1-test: `BUSTER_WF_IDENT_WEAK_BIT`
-- c_wavefront_base.h, used by object pp lower b1 codegen in cc opt cxx wf b1-test: `BUSTER_WF_IDENT_SRC_BIT`
+- c_wavefront_base.h, used by object pp lower b1 in cc opt cxx wf b1-test: `BUSTER_WF_IDENT_SRC_BIT`
 - c_wavefront_base.h, used by pp lower b1 in cc opt cxx wf b1-test: `BUSTER_WF_AUTO_TYPE_KW_ID`
 - c_wavefront_base.h, used by pp unit in cc opt wf b1-test: `BUSTER_WF_KW_COUNT`
 
@@ -2303,7 +2335,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `wf_elf_tdata_offset`
 - c_wavefront_encode.c, used by lower in cc opt cxx wf b1-test: `wf_data_reloc_in_word`, `wf_data_reloc_index_drop`, `wf_label_data_ahead`
 - c_wavefront_encode.c, used by lower codegen in cc opt cxx wf b1-test: `wf_add_sym_id`
-- c_wavefront_encode.c, used by lower unit preamble b1 codegen in cc opt cxx wf b1-test: `wf_data_reloc_index_cut`
+- c_wavefront_encode.c, used by lower unit preamble b1 in cc opt cxx wf b1-test: `wf_data_reloc_index_cut`
 
 ### object: types
 
@@ -2312,58 +2344,57 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 ### object: fields
 
 - c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfInitFn.is_fini`, `WfInitFn.name_id`, `WfInitFn.prio`, `WfInitSection.reloc_cap`,
-  `WfObjSym.type`, `WfSecObj.align`, `WfSecObj.by_sym`, `WfSecObj.id`, `WfSecObj.sec_id`, `WfSymAlias.alias_id`, `WfSymAlias.bind`,
-  `WfSymAlias.is_ifunc`, `WfSymAlias.kind`, `WfSymAlias.vis`
+  `WfInitSection.used`, `WfObjSym.type`, `WfSecObj.align`, `WfSecObj.by_sym`, `WfSecObj.id`, `WfSecObj.sec_id`, `WfSymAlias.alias_id`,
+  `WfSymAlias.bind`, `WfSymAlias.is_ifunc`, `WfSymAlias.kind`, `WfSymAlias.vis`
 - c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `WfEngine.data_reloc_index`, `WfEngine.elf_data_off`, `WfEngine.elf_map_built`,
   `WfEngine.elf_map_cap`, `WfEngine.elf_map_file_size`, `WfEngine.elf_map_keep_alive`, `WfEngine.elf_map_mapped_end`, `WfEngine.elf_map_oversized`,
   `WfEngine.elf_map_path`, `WfEngine.elf_map_pop_end`, `WfEngine.elf_out`, `WfEngine.elf_out_cap`, `WfEngine.elf_slab_out`, `WfEngine.sym_remap`
-- c_wavefront_base.h, used by encode lower in cc opt cxx wf b1-test: `WfEngine.label_data_fixups`, `WfLabelDataFixup.add`,
+- c_wavefront_base.h, used by encode lower in cc opt cxx wf b1-test: `WfEngine.label_data_fixups`, `WfEngine.tls_relocs`, `WfLabelDataFixup.add`,
   `WfLabelDataFixup.data_off`, `WfLabelDataFixup.data_reloc_idx`, `WfLabelDataFixup.is_tls`, `WfLabelDataFixup.is_unsigned`,
   `WfLabelDataFixup.label_a`, `WfLabelDataFixup.label_b`, `WfLabelDataFixup.width`
+- c_wavefront_base.h, used by lower unit preamble in cc opt cxx wf b1-test: `WfEngine.attr_weak_count`, `WfEngine.data_reloc_from`,
+  `WfEngine.data_reloc_looks`, `WfEngine.init_fn_count`, `WfEngine.local_sym_count`, `WfEngine.realign_fn_count`, `WfEngine.sec_obj_count`,
+  `WfEngine.text_align`, `WfInitSection.reloc_max_off`
 - c_wavefront_base.h, used by lower unit preamble b1 codegen in cc opt cxx wf b1-test: `WfEngine.bss_used`, `WfEngine.data_align`,
-  `WfEngine.data_reloc_max_off`, `WfEngine.data_used`, `WfEngine.rodata`, `WfEngine.rodata_used`, `WfEngine.sym_count`, `WfEngine.tdata_used`
-- c_wavefront_base.h, used by lower unit preamble codegen in cc opt cxx wf b1-test: `WfEngine.bss_align`, `WfEngine.local_sym_count`,
-  `WfEngine.realign_fn_count`, `WfEngine.sec_obj_count`, `WfEngine.tbss_align`, `WfEngine.tbss_used`, `WfEngine.tdata_align`,
-  `WfInitSection.reloc_max_off`
+  `WfEngine.data_used`, `WfEngine.rodata`, `WfEngine.rodata_align`, `WfEngine.rodata_used`, `WfEngine.sym_count`, `WfEngine.tdata_used`
 - c_wavefront_base.h, used by encode lower b1 codegen in cc opt cxx wf b1-test: `WfObjReloc.addend`, `WfObjReloc.offset`, `WfObjSym.size`,
   `WfObjSym.value`
 - c_wavefront_base.h, used by lower preamble in cc opt cxx wf b1-test: `WfEngine.fn_align_ids`, `WfEngine.fn_align_vals`, `WfEngine.init_fns`,
   `WfEngine.sec_objs`
 - c_wavefront_base.h, used by lower unit in cc opt cxx wf b1-test: `WfEngine.data_reloc_cap`, `WfEngine.sym_cap`, `WfInitSection.cap`,
   `WfInitSection.sec`
-- c_wavefront_base.h, used by lower unit preamble in cc opt cxx wf b1-test: `WfEngine.attr_weak_count`, `WfEngine.data_reloc_from`,
-  `WfEngine.data_reloc_looks`, `WfEngine.init_fn_count`
-- c_wavefront_base.h, used by encode in cc opt cxx wf b1-test: `WfEngine.tls_reloc_cap`, `WfEngine.tls_relocs`
-- c_wavefront_base.h, used by encode lower unit preamble b1 codegen in cc opt cxx wf b1-test: `WfEngine.tdata`, `WfEngine.tls_reloc_count`
-- c_wavefront_base.h, used by encode lower unit preamble b1 codegen opt in cc opt cxx wf b1-test: `WfEngine.init_other`, `WfEngine.syms`
+- c_wavefront_base.h, used by lower unit preamble codegen in cc opt cxx wf b1-test: `WfEngine.bss_align`, `WfEngine.tbss_align`, `WfEngine.tbss_used`,
+  `WfEngine.tdata_align`
+- c_wavefront_base.h, used by lower b1 in cc opt cxx wf b1-test: `WfEngine.pragma_weak_ids`, `WfObjSym.bind`, `WfObjSym.name_off`
 - c_wavefront_base.h, used by encode unit codegen in cc opt cxx wf b1-test: `WfEngine.reloc_cap`, `WfEngine.text_cap`
-- c_wavefront_base.h, used by lower b1 in cc opt cxx wf b1-test: `WfEngine.pragma_weak_ids`, `WfObjSym.bind`
 - c_wavefront_base.h, used by lower opt in cc opt cxx wf b1-test: `WfEngine.sym_aliases`, `WfSymAlias.target_id`
-- c_wavefront_base.h, used by lower unit preamble b1 codegen opt in cc opt cxx wf b1-test: `WfEngine.data_reloc_count`, `WfInitSection.reloc_count`
+- c_wavefront_base.h, used by lower unit preamble b1 opt in cc opt cxx wf b1-test: `WfEngine.data_reloc_count`, `WfInitSection.reloc_count`
 - c_wavefront_base.h, used by unit preamble in cc opt cxx wf b1-test: `WfEngine.elf_map_fd`, `WfEngine.elf_out_size`
+- c_wavefront_base.h, used by encode in cc opt cxx wf b1-test: `WfEngine.tls_reloc_cap`
 - c_wavefront_base.h, used by encode lex lower unit preamble b1 codegen in cc opt cxx wf b1-test: `WfEngine.data_sec`
 - c_wavefront_base.h, used by encode lower b1 codegen opt in cc opt cxx wf b1-test: `WfObjReloc.sym_idx`
 - c_wavefront_base.h, used by encode lower b1 opt in cc opt cxx wf b1-test: `WfInitSection.relocs`
 - c_wavefront_base.h, used by encode lower codegen in cc opt cxx wf b1-test: `WfObjReloc.type`
 - c_wavefront_base.h, used by encode lower unit b1 opt in cc opt cxx wf b1-test: `WfEngine.data_relocs`
 - c_wavefront_base.h, used by encode lower unit codegen in cc opt cxx wf b1-test: `WfEngine.text`
+- c_wavefront_base.h, used by encode lower unit codegen opt in cc opt cxx wf b1-test: `WfEngine.relocs`
 - c_wavefront_base.h, used by encode lower unit preamble in cc opt cxx wf b1-test: `WfEngine.label_data_fixup_count`
+- c_wavefront_base.h, used by encode lower unit preamble b1 in cc opt cxx wf b1-test: `WfEngine.tls_reloc_count`
+- c_wavefront_base.h, used by encode lower unit preamble b1 codegen in cc opt cxx wf b1-test: `WfEngine.tdata`
+- c_wavefront_base.h, used by encode lower unit preamble b1 codegen opt in cc opt cxx wf b1-test: `WfEngine.syms`
+- c_wavefront_base.h, used by encode lower unit preamble b1 opt in cc opt cxx wf b1-test: `WfEngine.init_other`
 - c_wavefront_base.h, used by encode lower unit preamble codegen in cc opt cxx wf b1-test: `WfEngine.text_used`
 - c_wavefront_base.h, used by encode lower unit preamble codegen opt in cc opt cxx wf b1-test: `WfEngine.reloc_count`
-- c_wavefront_base.h, used by encode unit codegen opt in cc opt cxx wf b1-test: `WfEngine.relocs`
 - c_wavefront_base.h, used by entry in cc opt: `WfEngine.elf_direct_data`
 - c_wavefront_base.h, used by lex lower unit b1 codegen in cc opt cxx wf b1-test: `WfEngine.data_cap`
-- c_wavefront_base.h, used by lower b1 codegen in cc opt cxx wf b1-test: `WfObjSym.name_off`
-- c_wavefront_base.h, used by lower b1 codegen opt in cc opt cxx wf b1-test: `WfObjSym.shndx`
-- c_wavefront_base.h, used by lower codegen in cc opt cxx wf b1-test: `WfInitSection.used`
+- c_wavefront_base.h, used by lower b1 opt in cc opt cxx wf b1-test: `WfObjSym.shndx`
 - c_wavefront_base.h, used by lower unit b1 in cc opt cxx wf b1-test: `WfEngine.pragma_weak_count`
 - c_wavefront_base.h, used by lower unit b1 codegen in cc opt cxx wf b1-test: `WfEngine.rodata_cap`
 - c_wavefront_base.h, used by lower unit codegen in cc opt cxx wf b1-test: `WfEngine.tdata_cap`
+- c_wavefront_base.h, used by lower unit preamble b1 in cc opt cxx wf b1-test: `WfEngine.data_reloc_max_off`
 - c_wavefront_base.h, used by lower unit preamble capture b1 codegen in cc opt cxx wf b1-test: `WfEngine.fn_align_count`
 - c_wavefront_base.h, used by lower unit preamble opt in cc opt cxx wf b1-test: `WfEngine.sym_alias_count`
-- c_wavefront_base.h, used by unit preamble b1 codegen in cc opt cxx wf b1-test: `WfEngine.rodata_align`
 - c_wavefront_base.h, used by unit preamble cli entry in cc opt cxx wf b1-test: `WfEngine.elf_map`
-- c_wavefront_base.h, used by unit preamble codegen in cc opt cxx wf b1-test: `WfEngine.text_align`
 
 ### object: macros
 
@@ -2379,7 +2410,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ## encode
 
-7 functions, 7 inline functions, 1 type, 14 fields, 89 enumerators, 10 macros.
+7 functions, 7 inline functions, 1 type, 15 fields, 89 enumerators, 10 macros.
 
 ### encode: functions
 
@@ -2401,15 +2432,14 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ### encode: fields
 
-- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfFnSymFixup.end_lbl`, `WfFnSymFixup.start_lbl`
+- c_wavefront_base.h, used by lower in cc opt cxx wf b1-test: `WfBranchPatch.text_off`, `WfFnSymFixup.end_lbl`, `WfFnSymFixup.start_lbl`
+- c_wavefront_base.h, used by lower unit preamble in cc opt cxx wf b1-test: `WfEngine.flush_gen`, `WfEngine.label_count`, `WfEngine.raw_reloc_count`
 - c_wavefront_base.h, used by lower codegen in cc opt cxx wf b1-test: `WfEngine.fn_fixups`, `WfFnSymFixup.sym_idx`
-- c_wavefront_base.h, used by lower unit preamble in cc opt cxx wf b1-test: `WfEngine.flush_gen`, `WfEngine.label_count`
+- c_wavefront_base.h, used by lower unit in cc opt cxx wf b1-test: `WfEngine.label_off`, `WfEngine.patches`
 - c_wavefront_base.h, used by lower unit preamble capture codegen in cc opt cxx wf b1-test: `WfEngine.fn_fixup_count`, `WfEngine.patch_count`
-- c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `WfEngine.patch_cap`, `WfEngine.patches`
 - c_wavefront_base.h, used by lower trace in cc opt cxx wf b1-test: `WfEngine.mops`
-- c_wavefront_base.h, used by lower unit in cc opt cxx wf b1-test: `WfEngine.label_off`
 - c_wavefront_base.h, used by lower unit preamble trace capture codegen in cc opt cxx wf b1-test: `WfEngine.mop_count`
-- c_wavefront_base.h, used by unit preamble codegen in cc opt cxx wf b1-test: `WfEngine.raw_reloc_count`
+- c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `WfEngine.patch_cap`
 
 ### encode: enumerators
 
@@ -2604,7 +2634,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ## lower
 
-96 functions, 69 inline functions, 12 types, 150 fields, 67 enumerators, 29 macros, 1 table.
+98 functions, 70 inline functions, 12 types, 150 fields, 67 enumerators, 29 macros, 1 table.
 
 ### lower: functions
 
@@ -2613,6 +2643,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
   `wf_empty_asm_constraint_cold`, `wf_generic_pick_cold`, `wf_infer_generic_type_cold`, `wf_make_array_type_cold`,
   `wf_parse_abstract_declarator_cold`, `wf_parse_typeof_cold`, `wf_skip_attr_cold`, `wf_transparent_member_cold`, `wf_try_const_expr_cold`,
   `wf_ty_fnptr_fn_bind_cold`, `wf_ty_fnptr_sig_cold`
+- c_wavefront_dead_code.c, used by codegen in opt: `wf_obj_mark`, `wf_obj_rewind`
 - c_wavefront_lower.c, used by b1 in opt b1-test: `wf_adj_str_len_cold`, `wf_bind_block_proto_cold`, `wf_bind_typedef_cold`,
   `wf_binop_operands_invalid_cold`, `wf_braced_str_elems_cold`, `wf_builtin_check_count_cold`, `wf_builtin_is_vector_cold`, `wf_builtin_type_cold`,
   `wf_call_count_check_cold`, `wf_cast_operand_end_cold`, `wf_check_complete_cold`, `wf_check_jumps_into_cold`, `wf_comma_left_cold`,
@@ -2644,8 +2675,8 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_base.h, used by capture b1 in opt b1-test: `wf_bind_enum_index`, `wf_bind_fast_imm_i64`, `wf_bind_fn_sig`, `wf_bind_is_enum_const`,
   `wf_tok_is_atomic_kw`
 - c_wavefront_base.h, used by trace in wf: `wf_bind_is_local_reg`, `wf_bind_is_local_stack`, `wf_val_is_lval`, `wf_val_is_stack`, `wf_val_reg`
-- c_wavefront_base.h, used by trace b1 in opt wf b1-test: `wf_ident_ex`, `wf_val_disp`
-- c_wavefront_base.h, used by trace capture b1 in opt wf b1-test: `wf_val_is_imm`, `wf_val_type`
+- c_wavefront_base.h, used by trace b1 in opt wf b1-test: `wf_ident_ex`, `wf_val_disp`, `wf_val_is_imm`
+- c_wavefront_base.h, used by trace capture b1 in opt wf b1-test: `wf_bind_is_imm`, `wf_val_type`
 - c_wavefront_base.h, used by b1 opt in opt b1-test: `wf_bind_fn_needs_extdef`
 - c_wavefront_base.h, used by capture in opt b1-test: `wf_bind_func`
 - c_wavefront_base.h, used by trace capture in opt wf b1-test: `wf_bind_fn_call_sig`
@@ -2737,13 +2768,12 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ### lower: macros
 
+- c_wavefront_base.h, used by b1 in opt b1-test: `BUSTER_WF_FUNC_EXTDEF_BIT`, `BUSTER_WF_FUNC_NORETURN_BIT`, `BUSTER_WF_FUNC_STATIC_BIT`,
+  `BUSTER_WF_OFFSETOF_INDEXES`, `BUSTER_WF_VAL_LVAL`
 - c_wavefront_base.h, used by unit in cc opt cxx wf b1-test: `BUSTER_WF_GINIT_MAX_LEVELS`, `BUSTER_WF_MAX_ENUM_POOL`, `BUSTER_WF_MAX_QFN`,
   `BUSTER_WF_MAX_QFN_PARAMS`, `BUSTER_WF_STACK_ROOM`
-- c_wavefront_base.h, used by b1 in opt b1-test: `BUSTER_WF_FUNC_EXTDEF_BIT`, `BUSTER_WF_FUNC_STATIC_BIT`, `BUSTER_WF_OFFSETOF_INDEXES`,
-  `BUSTER_WF_VAL_LVAL`
 - c_wavefront_base.h, used by capture in opt b1-test: `BUSTER_WF_FUNC_LINKAGE_MASK`
 - c_wavefront_base.h, used by capture b1 codegen opt in opt b1-test: `BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`
-- c_wavefront_base.h, used by trace in wf: `BUSTER_WF_VAL_IMM`
 - c_wavefront_c17_cold.c, used by b1 in opt b1-test: `BUSTER_WF_ASM_F32`, `BUSTER_WF_ASM_F64`, `BUSTER_WF_ASM_NO_TIE`, `BUSTER_WF_ASM_SET_IMM`,
   `BUSTER_WF_ASM_SET_MEM`, `BUSTER_WF_TARGET_HAS`
 - c_wavefront_lower.c, used by b1 in opt b1-test: `BUSTER_WF_DISCARD_VOLATILE`, `BUSTER_WF_EXPR_OSP_LIMIT`, `BUSTER_WF_INCOMPLETE_ARGUMENT`,
@@ -3458,7 +3488,7 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ## b1
 
-33 functions, 2 inline functions, 5 types, 42 fields, 5 enumerators, 3 macros.
+34 functions, 2 inline functions, 5 types, 42 fields, 5 enumerators, 3 macros.
 
 ### b1: functions
 
@@ -3466,11 +3496,11 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 - c_wavefront_opt_b1_common.c, used by codegen in opt: `wf_b1_import_unit_globals`, `wf_b1_mod_ctx_destroy`, `wf_b1_mod_ctx_init`,
   `wf_opt_mod_reuse_for_engine`
 - c_wavefront_opt_b1_common.c, used by lower in opt b1-test: `wf_b1_emit_member`, `wf_b1_store_to_lval`
-- c_wavefront_opt_b1_sink.c, used by lower in opt b1-test: `wf_sink_close_brace`, `wf_sink_close_single`, `wf_sink_ensure_open_bb`,
-  `wf_sink_eval_binop_or_assign`, `wf_sink_eval_direct_call`, `wf_sink_eval_ident`, `wf_sink_eval_lparen_type`, `wf_sink_eval_postfix_slow`,
-  `wf_sink_eval_rare_atom`, `wf_sink_eval_unary_or_cast`, `wf_sink_handle_label`, `wf_sink_handle_return`, `wf_sink_is_decl_ident`,
-  `wf_sink_local_decl`, `wf_sink_push_block_ctrl`, `wf_sink_refuse_cap`, `wf_sink_sc_push`, `wf_sink_sc_reduce`, `wf_sink_start_if_while`,
-  `wf_sink_stmt_other`, `wf_sink_try_fast_assign`
+- c_wavefront_opt_b1_sink.c, used by lower in opt b1-test: `wf_sink_close_brace`, `wf_sink_close_single`, `wf_sink_end_no_return`,
+  `wf_sink_ensure_open_bb`, `wf_sink_eval_binop_or_assign`, `wf_sink_eval_direct_call`, `wf_sink_eval_ident`, `wf_sink_eval_lparen_type`,
+  `wf_sink_eval_postfix_slow`, `wf_sink_eval_rare_atom`, `wf_sink_eval_unary_or_cast`, `wf_sink_handle_label`, `wf_sink_handle_return`,
+  `wf_sink_is_decl_ident`, `wf_sink_local_decl`, `wf_sink_push_block_ctrl`, `wf_sink_refuse_cap`, `wf_sink_sc_push`, `wf_sink_sc_reduce`,
+  `wf_sink_start_if_while`, `wf_sink_stmt_other`, `wf_sink_try_fast_assign`
 - c_wavefront_opt_b1_sink.c, used by codegen in opt: `wf_b1_sink_lower_fn`
 - c_wavefront_opt_inline.c, used by codegen in opt: `wf_inl_begin`, `wf_inl_lower`, `wf_inl_prepare`, `wf_inl_returns_twice`
 
@@ -3599,13 +3629,14 @@ Programs: cc is buster-wf-cc, opt is buster-wf-opt, cxx is buster-wf-cxx, ld is 
 
 ## codegen
 
-7 functions, 1 field, 1 macro, 1 table.
+8 functions, 1 field, 1 macro, 1 table.
 
 ### codegen: functions
 
 - c_wavefront_opt_codegen.c, used by opt in opt: `wf_opt_codegen_check_left`, `wf_opt_codegen_destroy`, `wf_opt_codegen_end`,
   `wf_opt_codegen_is_left`, `wf_opt_codegen_try`, `wf_opt_codegen_waits`
 - c_wavefront_opt_codegen.c, used by capture in opt: `wf_opt_forget_function_cold`
+- c_wavefront_opt_codegen.c, used by lower in opt: `wf_opt_note_reference_cold`
 
 ### codegen: fields
 
