@@ -120,3 +120,28 @@ The two equal builds are `e91559581` and a commit on top of it with the same tre
 and gives each row's interval, both controls and the verdict after each hold. `scripts/pass_rate.py` draws comparisons from the samples of
 the two equal builds, judges them hold by hold as the tool does, and says how often a row passes that is slower by so much. Its estimate
 is compared with the tool's on the same samples (`--ask`).
+
+## 3. A daemon's files, and why the relinks start over
+
+**Two equal builds were not equal.** The first cells of the frozen tool (buster `a584b4e37`) read `letter-synthcpp_g` as 0.962 with an
+interval from 0.949 to 0.975, and `text-synthcpp_g` as 0.980 from 0.967 to 0.992. Each of a round's four daemons had an object, an output
+and a name of its own for the whole hold, though the daemons themselves were fresh in each round. By daemon, against the round's mean
+(`scripts/arms.py`, `raw/files.txz`, `kept-files`; in brackets twice the standard error):
+
+| Row | Rounds | main | head | main again | head again |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `letter-synthcpp_g` | 66 | +0.4% (1.2) | +1.2% (1.5) | +3.1% (1.1) | -4.7% (1.2) |
+| `text-synthcpp_g` | 67 | -3.4% (1.1) | -1.9% (1.2) | +5.8% (1.2) | -0.5% (1.1) |
+
+**Now each round deals the four sets of files anew,** and in four rounds each daemon has each set once (buster `e684b129f`). Four trial
+cells of two equal builds, each with 68 rounds (`scripts/sets.py`, `dealt-files`):
+
+| Row, hold | By daemon | By set of files |
+| --- | --- | --- |
+| `letter-synthcpp_g`, 1 | -0.3 (1.0), +0.6 (1.0), +0.7 (1.1), -1.1 (1.0) | -0.5 (1.1), -0.6 (0.9), -0.7 (0.9), +1.8 (1.0) |
+| `letter-synthcpp_g`, 2 | +0.7 (1.3), +0.0 (1.3), -0.4 (1.2), -0.4 (1.2) | -1.0 (1.2), +1.9 (1.2), -0.3 (1.2), -0.6 (1.2) |
+| `text-synthcpp_g`, 1 | -0.6 (1.3), +0.4 (1.4), -0.2 (1.4), +0.5 (1.3) | +0.4 (1.2), -0.8 (1.4), -1.7 (1.1), +2.1 (1.5) |
+| `text-synthcpp_g`, 2 | +0.1 (1.1), +1.4 (1.4), -1.5 (1.3), -0.1 (1.3) | -1.7 (1.2), -0.2 (1.3), -2.0 (1.0), +3.9 (1.1) |
+
+The offsets went with the files: 7 of 16 are outside their error, up to 3.9%, and 2 of 16 for the daemons, by 0.1 and 0.2 points. No relink
+sample from before this change is used for anything else. The whole links had their files dealt by the order of the round from the start.
