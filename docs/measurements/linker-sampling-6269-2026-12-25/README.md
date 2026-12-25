@@ -251,3 +251,51 @@ that's right, but a daemon has answered others before. So for this row the two p
 
 **One more pair, declared before it runs:** the same row with 220 µs, which should come to about 1.5% in all. What it reads is reported together with the
 others, whatever it is. No rule changes, and the pairs above stay as they are.
+
+**The pair with 220 µs** reads +1.89% (1.23 to 2.54) and is found after two holds.
+
+## 7. The second qualification: every run passes, and the pass rates don't
+
+**All 26 rows of equal builds that started over are level,** none failed (`raw/second-qualification.txt`). With the nine kept ones that's all 35.
+
+**But the rates miss a limit.** For the ten rows of links on the default lanes the calculation gives 19% to 22% for a head that is 1% slower, where 10% is
+allowed. The reason are whole holds that differ by more than their rounds explain. In `synth_o` one of the two equal builds read 1.60% and 1.32%
+faster in the first two holds, with 0.60% and 0.48% explained. In `synthcpp_o` two holds read −1.26% and +1.51%. `raw/second-holds.txt` has all 88.
+
+| Holds of | Squared ratios over what the rounds explain | So much or more by chance |
+| --- | ---: | ---: |
+| Links on the default lanes | 38.8 on 28 | 8.5% of cases |
+| Links on one lane | 17.0 on 20 | 65% |
+| Relinks that are patched | 19.3 on 26 | 82% |
+| Relinks in full | 7.8 on 14 | 90% |
+
+It may be bad luck. Inside these holds nothing stands out: no drift, no place of the code, no dependence between rounds. But section 5 counts what
+the samples say, and they can't exclude it. So the tool gets a stricter rule, as that section wants. No limit changes.
+
+**A flaw of the calculation itself,** found on the way. For rows with few rounds it was too pessimistic: 12% to 15% where simulated rows without any effect of
+a hold pass in 7.8% of the cases. It weighted each hold by an estimate of its scatter, which is noisy in a short hold, so chance looked like an
+effect. The proof on made-up samples only had holds of 400 rounds and couldn't show it. Now the weights are corrected for that. Over 400 simulated sets of 40
+holds the ratio in the table above is 0.79 to 1.05 without an effect, and an effect of 0.3% is found as 0.304%. The proof has short holds too. The numbers in
+this section are from the corrected calculation.
+
+## 8. The third freeze
+
+**Frozen is buster `4d01be606`.** This part was committed before the first of its runs. What changed since `0d63b9ecd`:
+
+- **Whole holds are samples.** A row's interval is the widest of three: by rounds, by blocks, and by holds with Student's t. So whatever makes a hold different
+  widens it, whether its cause is known or not.
+- **A row is looked at twice at most,** after four holds and after eight. Before it was after each one from the second on, and every look is another chance for
+  a slower head to pass.
+- **A cell takes 20 s,** not 40. So four holds cost as much of the machine as two did.
+
+**All 35 rows and all planted pairs start over.** No sample from before counts for a verdict or a rate, since a cell is timed for another length of time.
+
+The verdicts, what each run has to show, the limits, and the draws are those of section 5, and so is the rule for delivered delays. Two things are more
+exact:
+
+- **Kinds of holds:** quick links share the copies of the executables for ten rounds, slow links have fresh ones in each round, and relinks deal their files in
+  four rounds. So quick and slow links are kinds of their own, each on the default lanes and on one lane, beside patched relinks and full ones.
+- **`shared-synth_o` gets 140 and 240 µs,** since a delay costs that daemon more than its length (section 6). These should come to about 1.5% and 2%.
+  What they read is reported as it is.
+
+**If a row misses a limit again, this record says so.** Then David decides what is good enough. The rule isn't changed a third time to fit.

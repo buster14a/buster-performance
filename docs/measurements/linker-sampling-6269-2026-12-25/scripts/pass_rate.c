@@ -13,11 +13,12 @@
 // - What a whole hold does to a build is kept too, and counted once. The builds are equal, so a hold's ratio that isn't 1 is chance, which
 //   its rounds explain, or the hold's own effect. Over all holds of a kind of row, as they are more than one row has, the squared ratios
 //   say how large the effect is beyond chance. A drawn hold loses its own ratio and gets the effect of any hold of its kind instead: that
-//   one's ratio, as much smaller as chance made it larger, and for either build.
+//   one's ratio, as much smaller as chance made it larger, and for either build. Quick links, slow links and relinks are kinds of their own:
+//   they share their files for ten rounds, for none and for four. So are the default lanes and one lane, and patched relinks and full ones.
 // - The builds trade places once for the whole hold, and so may a build's two runs. A head that is slower by X has X added.
 // - A cell ends early once its interval is within 0.25%, asked every 20 rounds from the 40th on, of a relink at a block's end.
-// - A row is judged after two holds and then after each, up to eight, in the tool's order: open while a control isn't level or it has
-//   fewer than eight blocks, else within or over by the head's interval, the wider of the one by rounds and the one by blocks.
+// - A row is judged after four holds and after eight, in the tool's order: open while a control isn't level or it has fewer than
+//   eight blocks, else within or over by the head's interval, the widest of the ones by rounds, by blocks and by holds.
 //
 // Fixed before the runs: 100000 draws a row, seed 6269, and the exact one-sided 95% bound of Clopper and Pearson. And 200 times the holds
 // and their blocks are drawn anew, with 5000 comparisons each, whose bounds' 95th percentile counts. Both have to be below the limits:
@@ -27,8 +28,8 @@
 // It judges a hundred of a row's comparisons by the tool's own linker_verdict too, and stops if one is judged otherwise.
 // --rounds-alone judges as the tool did before December 25, and --as-before draws as its calibration did: round by round, with the builds
 // swapped for each, and nothing of a hold. --made-up takes samples in place of directories whose truth is simulated by itself, with new
-// rounds for each comparison: rounds that don't depend on each other, blocks that share a third or all of what they say, and holds that
-// favour a build. It fails if a bound is below the truth.
+// rounds for each comparison: rounds that don't depend on each other, blocks that share a third or all of what they say, holds that
+// favour a build, and all that with as few rounds in a hold as slow links and relinks have. It fails if a bound is below the truth.
 #define main wf_bench_main
 #include "wf_bench.c"
 #undef main
@@ -45,6 +46,7 @@ static bool rate_most;
 
 // Holds of one kind of row: how far each one's ratio is from 1, how much of that its rounds explain, and what is the hold's own.
 #define RATE_HOLDS 512u
+#define RATE_MADE 9u
 typedef struct RateKind RateKind;
 struct RateKind
 {
@@ -52,6 +54,7 @@ struct RateKind
     uint32_t holds;
     double ratios[RATE_HOLDS]; // logarithms
     double errors[RATE_HOLDS]; // variances
+    double freedoms[RATE_HOLDS]; // degrees of freedom of those
     double effects[RATE_HOLDS];
     double variance; // of the holds' own effects
 };
@@ -91,6 +94,7 @@ struct RateSeries
 {
     double rounds[BUSTER_LINKER_SAMPLES];
     double blocks[BUSTER_LINKER_SAMPLES];
+    double holds[BUSTER_LINKER_TRIES];
 };
 
 typedef struct RateWork RateWork;
@@ -215,13 +219,29 @@ static uint32_t rate_blocks(RateWork* work, RateSeries* series, uint32_t first, 
     return count;
 }
 
-static double rate_answer(RateWork* work, const RateSeries* series, uint32_t rounds, uint32_t blocks, double* reach)
+static double rate_answer(RateWork* work, const RateSeries* series, uint32_t rounds, uint32_t blocks, uint32_t holds, double* reach)
 {
     const double middle = rate_interval(series->rounds, rounds, work->scratch, reach);
     if (!rate_rounds_alone && work->row->block > 1u)
     {
         double other = 0.0;
         (void)rate_interval(series->blocks, blocks, work->scratch, &other);
+        *reach = *reach > other ? *reach : other;
+    }
+    if (!rate_rounds_alone)
+    {
+        static const double student[BUSTER_LINKER_TRIES - 1u] = { 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365 };
+        double sum = 0.0;
+        double squares = 0.0;
+        for (uint32_t i = 0u; i < holds; i += 1u)
+        {
+            sum += series->holds[i];
+        }
+        for (uint32_t i = 0u; i < holds; i += 1u)
+        {
+            squares += (series->holds[i] - sum / holds) * (series->holds[i] - sum / holds);
+        }
+        const double other = holds > 1u ? student[holds - 2u] * sqrt(squares / (holds - 1u) / holds) : INFINITY;
         *reach = *reach > other ? *reach : other;
     }
     return middle;
@@ -348,6 +368,8 @@ static void rate_compare(RateWork* work, LinkerRow* own)
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
             count = rate_blocks(work, &work->series[k], rounds, drawn, blocks);
+            double unused = 0.0;
+            work->series[k].holds[hold - 1u] = rate_interval(work->series[k].rounds + rounds, drawn, work->scratch, &unused);
         }
         rounds += drawn;
         blocks = count;
@@ -355,12 +377,12 @@ static void rate_compare(RateWork* work, LinkerRow* own)
         {
             own->ends[later] = rounds;
         }
-        if (hold >= BUSTER_LINKER_HOLDS)
+        if (hold % BUSTER_LINKER_HOLDS == 0u)
         {
             double reach = 0.0;
-            const double middle = rate_answer(work, &work->series[0], rounds, blocks, &reach);
+            const double middle = rate_answer(work, &work->series[0], rounds, blocks, hold, &reach);
             double reaches[2] = { 0.0, 0.0 };
-            const double again[2] = { rate_answer(work, &work->series[1], rounds, blocks, &reaches[0]), rate_answer(work, &work->series[2], rounds, blocks, &reaches[1]) };
+            const double again[2] = { rate_answer(work, &work->series[1], rounds, blocks, hold, &reaches[0]), rate_answer(work, &work->series[2], rounds, blocks, hold, &reaches[1]) };
             const bool level = rate_level(again[0], reaches[0]) && rate_level(again[1], reaches[1]) && (rate_rounds_alone || blocks >= BUSTER_LINKER_BLOCKS);
             const bool covers = fabs(middle) <= reach;
             work->counts.at_two += hold == BUSTER_LINKER_HOLDS && covers ? 1u : 0u;
@@ -477,16 +499,22 @@ static double rate_bound(uint64_t k, uint64_t n)
     return k < n ? high : 1.0;
 }
 
-// What the holds of a kind do beyond chance.
+// How much more a variance's inverse is on average than the inverse of what it estimates, which is little for a long hold and a
+// third for one of 13 rounds. Without it holds that look quieter than they are speak too loudly, and chance looks like an effect.
+static double rate_inverse(double freedom)
+{
+    return freedom > 3.0 ? (freedom - 2.0) / freedom : 0.25;
+}
+
+// What the holds of a kind do beyond chance: the squared ratios by what the rounds explain are one each on average without it.
 static void rate_effects(RateKind* kind)
 {
     double excess = 0.0;
     double weights = 0.0;
     for (uint32_t i = 0u; i < kind->holds; i += 1u)
     {
-        // Holds whose rounds explain little say more about it.
-        const double weight = 1.0 / (kind->errors[i] * kind->errors[i]);
-        excess += weight * (kind->ratios[i] * kind->ratios[i] - kind->errors[i]);
+        const double weight = rate_inverse(kind->freedoms[i]) / kind->errors[i];
+        excess += weight * kind->ratios[i] * kind->ratios[i] - 1.0;
         weights += weight;
     }
     kind->variance = kind->holds != 0u ? fmax(excess / weights, 0.0) : 0.0;
@@ -538,6 +566,7 @@ static RateRow rate_anew(const RateRow* row, uint64_t* random, double (*rounds)[
         const uint32_t like = linker_below(random, kind->holds);
         kind->ratios[i] = row->kind->ratios[like];
         kind->errors[i] = row->kind->errors[like];
+        kind->freedoms[i] = row->kind->freedoms[like];
     }
     rate_effects(kind);
     return anew;
@@ -604,6 +633,7 @@ static void rate_settle(RateRow* row)
                 const double error = reach / (1.96 + 2.4 / freedom + 3.0 / (freedom * freedom));
                 row->kind->ratios[row->kind->holds] = middle;
                 row->kind->errors[row->kind->holds] = error * error;
+                row->kind->freedoms[row->kind->holds] = freedom - (count >= 4u ? 0.0 : 2.0 * (double)(size / 5u));
                 row->kind->holds += 1u;
             }
         }
@@ -627,7 +657,7 @@ static void rate_print_kinds(RateKind* kinds, uint32_t count)
             double sum = 0.0;
             for (uint32_t i = 0u; i < kind->holds; i += 1u)
             {
-                sum += kind->ratios[i] * kind->ratios[i] / (kind->errors[i] + effect * effect);
+                sum += kind->ratios[i] * kind->ratios[i] / (kind->errors[i] / rate_inverse(kind->freedoms[i]) + effect * effect);
             }
             const bool likely = rate_chi_square(sum, kind->holds) >= 0.05;
             low = likely ? effect : low;
@@ -638,7 +668,7 @@ static void rate_print_kinds(RateKind* kinds, uint32_t count)
         for (uint32_t i = 0u; i < kind->holds; i += 1u)
         {
             error += kind->errors[i] / kind->holds;
-            ratio += kind->ratios[i] * kind->ratios[i] / kind->errors[i] / kind->holds;
+            ratio += rate_inverse(kind->freedoms[i]) * kind->ratios[i] * kind->ratios[i] / kind->errors[i] / kind->holds;
         }
         if (kind->holds != 0u)
         {
@@ -707,26 +737,26 @@ static bool rate_print(const RateRow* row, const RateCounts* truth, uint64_t dra
     return good;
 }
 
-// A made-up row: HOLDS holds of 400 rounds in blocks of ten, and a kind of its own, which has ALL holds, as if of other rows too.
-static RateRow rate_made_up(const char* name, uint32_t holds, uint32_t all, double noise, double shared, double favour, RateKind* kind)
+// A made-up row: HOLDS holds of SIZE rounds in blocks of BLOCK, and a kind of its own, which has ALL holds, as if of other rows too.
+static RateRow rate_made_up(const char* name, uint32_t holds, uint32_t all, uint32_t size, uint32_t block, double noise, double shared, double favour, RateKind* kind)
 {
-    RateRow row = { .block = 10u, .holds = holds, .noise = noise, .shared = shared, .favour = favour, .kind = kind };
+    RateRow row = { .block = block, .holds = holds, .noise = noise, .shared = shared, .favour = favour, .kind = kind };
     snprintf(row.name, sizeof(row.name), "%s", name);
-    row.rounds = malloc(400u * holds * sizeof(double[3]));
+    row.rounds = malloc(size * holds * sizeof(double[3]));
     uint64_t random = 6269u;
     for (uint32_t hold = 0u; hold < holds; hold += 1u)
     {
-        rate_make(&row, row.rounds + 400u * hold, 400u, &random);
-        row.ends[hold] = 400u * (hold + 1u);
+        rate_make(&row, row.rounds + size * hold, size, &random);
+        row.ends[hold] = size * (hold + 1u);
     }
     rate_settle(&row);
     RateRow other = row;
-    other.rounds = malloc(400u * holds * sizeof(double[3]));
+    other.rounds = malloc(size * holds * sizeof(double[3]));
     while (kind->holds + holds <= all)
     {
         for (uint32_t hold = 0u; hold < holds; hold += 1u)
         {
-            rate_make(&row, other.rounds + 400u * hold, 400u, &random);
+            rate_make(&row, other.rounds + size * hold, size, &random);
         }
         rate_settle(&other);
     }
@@ -782,7 +812,7 @@ int main(int argc, char** argv)
             rate_die("an option that it doesn't know");
         }
     }
-    static RateKind kinds[5] = { { .name = "links, default lanes" }, { .name = "links, one lane" }, { .name = "relinks that are patched" }, { .name = "relinks in full" } };
+    static RateKind kinds[RATE_MADE] = { { .name = "quick links, default lanes" }, { .name = "quick links, one lane" }, { .name = "slow links, default lanes" }, { .name = "slow links, one lane" }, { .name = "relinks that are patched" }, { .name = "relinks in full" } };
     static RateRow rows[5u * BUSTER_LINKER_ROWS];
     uint32_t count = 0u;
     static const struct
@@ -792,12 +822,24 @@ int main(int argc, char** argv)
         double noise;
         double shared;
         double favour;
-    } made[5] = { { "rounds alone", 8u, 0.03, 0.0, 0.0 }, { "blocks share a third", 8u, 0.03, 1.0 / 3.0, 0.0 }, { "blocks share all", 8u, 0.03, 1.0, 0.0 }, { "holds favour a build by 0.6%", 8u, 0.003, 0.0, 0.006 },
-                  { "the same, and blocks share a third", 8u, 0.03, 1.0 / 3.0, 0.006 } };
-    for (uint32_t i = 0u; made_up && i < 5u; i += 1u)
+        uint32_t size;
+        uint32_t block;
+    } made[RATE_MADE] = {
+        { "rounds alone", 8u, 0.03, 0.0, 0.0, 400u, 10u },
+        { "blocks share a third", 8u, 0.03, 1.0 / 3.0, 0.0, 400u, 10u },
+        { "blocks share all", 8u, 0.03, 1.0, 0.0, 400u, 10u },
+        { "holds favour a build by 0.6%", 8u, 0.003, 0.0, 0.006, 400u, 10u },
+        { "the same, and blocks share a third", 8u, 0.03, 1.0 / 3.0, 0.006, 400u, 10u },
+        // As a slow link has them, and a relink: few rounds, and an interval that is as wide as theirs.
+        { "13 rounds a hold", 2u, 0.008, 0.0, 0.0, 13u, 1u },
+        { "30 rounds a hold", 2u, 0.012, 0.0, 0.0, 30u, 1u },
+        { "68 rounds a hold, blocks of four", 2u, 0.03, 1.0 / 3.0, 0.0, 68u, 4u },
+        { "30 rounds, and holds favour a build by 0.3%", 2u, 0.012, 0.0, 0.003, 30u, 1u },
+    };
+    for (uint32_t i = 0u; made_up && i < RATE_MADE; i += 1u)
     {
         kinds[i].name = made[i].name;
-        rows[count] = rate_made_up(made[i].name, made[i].holds, 40u, made[i].noise, made[i].shared, made[i].favour, &kinds[i]);
+        rows[count] = rate_made_up(made[i].name, made[i].holds, 40u, made[i].size, made[i].block, made[i].noise, made[i].shared, made[i].favour, &kinds[i]);
         count += strstr(made[i].name, only) != NULL ? 1u : 0u;
     }
     for (int d = first; d < argc && !made_up; d += 1)
@@ -809,7 +851,7 @@ int main(int argc, char** argv)
             if (samples != NULL && samples->rounds != 0u && count < sizeof(rows) / sizeof(rows[0]))
             {
                 RateRow* const row = &rows[count];
-                *row = (RateRow){ .block = linker_block(which), .kind = &kinds[linker_is_relink(which) ? (linker_row_edit(which)->patched ? 2u : 3u) : which % 2u] };
+                *row = (RateRow){ .block = linker_block(which), .kind = &kinds[linker_is_relink(which) ? (linker_row_edit(which)->patched ? 4u : 5u) : which % 2u + (linker_block(which) == 1u ? 2u : 0u)] };
                 snprintf(row->name, sizeof(row->name), "%s", linker_row_name(which));
                 row->rounds = malloc(samples->rounds * sizeof(double[3]));
                 for (uint32_t round = 0u; round < samples->rounds; round += 1u)
@@ -833,7 +875,7 @@ int main(int argc, char** argv)
             free(samples);
         }
     }
-    rate_print_kinds(kinds, 5u);
+    rate_print_kinds(kinds, RATE_MADE);
     printf("%llu comparisons a row, and %u times %llu from samples that are drawn anew. In brackets both bounds.\n\n", (unsigned long long)draws, outer, (unsigned long long)inner);
     puts("| Row | Holds | Rounds | Passes, 0% slower | 1% | 1.5% | 2% | Found, 1.5% | 2% | Interval has the truth: at two holds | at the end, 0% | at the end, 1% | Holds, 0% | |");
     puts("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |");
