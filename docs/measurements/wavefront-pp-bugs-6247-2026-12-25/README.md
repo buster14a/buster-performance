@@ -14,6 +14,10 @@ from a cloud container (4 CPUs, AVX-512), with clang 23.1.4.
   | 0796d9e4d | 1.0168, sqlite3 | a macro call's end and its commas come from one prefix sum |
   | b681329c6 | 1.0218, sqlite3 | a call of a variadic macro ends in the fast path |
 
+  A sweep of 8fd946118, between the first two, was stopped halfway when a review changed the code. It was over the gate at p0 (lua33
+  1.0180, ctest220 1.0128, musl1336 1.0114) and p1584 (sqlite3 1.0135). Its raw samples weren't kept. The new functions then moved
+  behind the hot sections.
+
 - **`why/`:** what sqlite3.c paid for at b681329c6.
   - `counters.csv`: 572,000 more instructions at both placements, and 1.3% more cycles at p2640 alone, with 4.8% more `bp_l2_btb_correct`
     and 4.1% more op-cache misses there.
