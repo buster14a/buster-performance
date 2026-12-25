@@ -104,6 +104,7 @@ for l in open(T+'raw.txt'):
         a,b=map(int,w[2].split('-')); defs[w[1]].append((a,b,w[3],w[4]))
 at={}
 KIND={}
+ASSERTED={} # an assertion that goes with a macro before it: that macro's name
 for f in seen:
     lines={}
     for c in pieces(f):
@@ -117,6 +118,7 @@ for f in seen:
             # a macro in a definition's middle goes with it
             if k!='macro' and n not in c.names: c.names.append(n)
             if k!='macro': KIND.setdefault(id(c),k)
+            elif 'Static_assert' in c.lines[c.lead]: ASSERTED[id(c)]=n
     for c in pieces(f):
         if c.kind=='code' and not c.names:
             s=' '.join(chunks.strip(c.lines[c.lead:])); s=re.sub(r'__attribute__\s*\(\(.*?\)\)|BUSTER_\w+\([^()]*\)','',s)
@@ -151,11 +153,13 @@ WHERE={}
 prev=None
 for f in used:
     if f in VERBATIM: continue
-    prev=None
+    prev=None; macros={}
     for c in pieces(f):
-        if KIND.get(id(c))=='assert' and prev is not None: WHERE[id(c)]=WHERE[id(prev)]
+        if id(c) in ASSERTED: WHERE[id(c)]=WHERE[macros[ASSERTED[id(c)]]]
+        elif KIND.get(id(c))=='assert' and prev is not None: WHERE[id(c)]=WHERE[id(prev)]
         else: WHERE[id(c)]=place(f,c)
         if c.kind=='code' : prev=c if KIND.get(id(c))!='assert' else prev
+        if c.kind=='define': macros[c.names[0]]=id(c)
 # declarations of functions, tables and types follow the definition
 define={}; protos=collections.defaultdict(list)
 for f in used:

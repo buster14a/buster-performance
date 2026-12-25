@@ -17,7 +17,7 @@ H="-march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 -mavx512vpopc
   echo "objects, buster-wf-opt -O2:"; $T/objects.sh $T/opt/buster-wf-opt-today $T/opt/buster-wf-opt-modules -O2
   echo "objects, buster-wf-opt -O0:"; $T/objects.sh $T/opt/buster-wf-opt-today $T/opt/buster-wf-opt-modules -O0
   X=$T/cxx/buster-wf-cxx-modules; for a in "--fixtures $X $CLANG tests/wavefront/cxx" "--places $X $CLANG" "--facts $X $CLANG" "--generate $X $CLANG 1 200"; do $T/bin/wf_cxx_check $a 2>&1 | tail -1; done
-  Z=$S/ldtest; cp $T/ld/buster-ld-modules $Z/buster-ld; (cd $Z; ./test-client ./buster-ld ./ldc ./ldc-libc 2>&1 | tail -1; ./test-daemon ./buster-ld 2>&1 | tail -1); } > $O/trial.txt 2>&1
+  Z=$S/ldtest; cp $T/ld/buster-ld-modules $Z/buster-ld; (cd $Z; ./test-client ./buster-ld ./ldc ./ldc-libc 2>&1 | tail -1; ./test-daemon --client client/buster-ldc ./buster-ld 2>&1 | tail -1); } > $O/trial.txt 2>&1
 { $M plant 2 31; echo "exit $?"; } > $O/plant.txt 2>&1
 { $M oracle 15 32; echo "exit $?"; } > $O/oracle.txt 2>&1
 echo done > $O/done.txt

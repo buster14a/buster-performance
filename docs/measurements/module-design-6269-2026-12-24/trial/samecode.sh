@@ -9,4 +9,4 @@ X='-fno-verbose-asm -S -Wno-builtin-macro-redefined -D__LINE__=1 -D__FILE__=\"fi
 python3 -I $T/unity.py $D $P
 (cd /work/buster && eval clang $F -Isrc -Itools/wavefront $X $M -o $D/today_$P.s) &
 eval clang $F $SW -I. $X unity_$P.c -o unity_$P.s 2>&1 | head -${4:-20}; wait
-/work/buster/build/check/same-code text --strict $P today_$P.s unity_$P.s | head -40 | cut -c1-200
+/work/wt-docs/build/check/same-code text --strict $P today_$P.s unity_$P.s | head -40 | cut -c1-200
