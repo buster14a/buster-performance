@@ -1,14 +1,39 @@
-# The fixes of buster#6387: five sweeps, mispredicted branches and the place of the code
+# The fixes of buster#6387: seven sweeps, mispredicted branches and the place of the code
 
 buster#6387 changes the parser of declarations and the arguments of calls (transparent unions, buster#6261), the seq_cst stores of atomics
-(buster#6301), and the symbols that an object has (buster#6318). `wf_bench --sweep` on the 9700X timed three heads: medians of a build
+(buster#6301), and the symbols that an object has (buster#6318). `wf_bench --sweep` on the 9700X timed four heads: medians of a build
 after itself, in the order main, head, head, main, 4 fresh copies a build, 25 rounds. The limit is 1.01 at the slowest placement.
 
 | Head | `buster-wf-cc`, slowest | `buster-wf-opt -O2`, slowest |
 | --- | ---: | ---: |
+| `c52080c4` over `681421d5` | 1.0086 | 1.0079 |
 | `5198e051` over `ee9bb872` | 1.0123, over it | not timed |
 | `20e8baa1` over `ca6d9697` | 1.0088 | 1.0120, over it |
 | `04e5c57a` over `9f10350c` | 1.0075 | 1.0084 |
+
+## `c52080c4`: both within the limit
+
+The first form, before the reviews' tests and before ordinary unions were refused again.
+
+`buster-wf-cc`:
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0018 | 1.0032 | 1.0003 | 1.0017 | 0.9973 | 0.9999 | 1.0037 | 1.0057 | **1.0017** | 1.0057 | 0.9995 | 1.18% |
+| shell | 1.0007 | 1.0048 | 1.0032 | 1.0037 | 1.0033 | 1.0003 | 1.0077 | 1.0077 | **1.0039** | 1.0077 | 0.9997 | 3.03% |
+| lua33 | 1.0046 | 1.0066 | 1.0034 | 1.0028 | 1.0023 | 1.0085 | 1.0086 | 1.0079 | **1.0056** | 1.0086 | 1.0018 | 1.27% |
+| musl1336 | 1.0005 | 1.0007 | 1.0052 | 1.0009 | 1.0008 | 1.0065 | 1.0075 | 1.0037 | **1.0032** | 1.0075 | 0.9999 | 0.72% |
+| ctest220 | 1.0016 | 1.0042 | 1.0034 | 1.0011 | 1.0017 | 1.0044 | 1.0073 | 1.0030 | **1.0033** | 1.0073 | 1.0071 | 1.10% |
+
+`buster-wf-opt -O2`:
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0010 | 0.9994 | 1.0020 | 1.0050 | 0.9983 | 1.0003 | 0.9998 | 0.9991 | **1.0006** | 1.0050 | 1.0008 | 0.55% |
+| shell | 1.0046 | 1.0006 | 1.0027 | 1.0000 | 0.9983 | 0.9984 | 0.9966 | 1.0001 | **1.0002** | 1.0046 | 1.0004 | 0.60% |
+| lua33 | 1.0050 | 1.0022 | 1.0008 | 1.0052 | 0.9958 | 0.9999 | 1.0022 | 1.0057 | **1.0021** | 1.0057 | 1.0002 | 0.72% |
+| musl1336 | 1.0047 | 1.0079 | 0.9984 | 1.0057 | 0.9998 | 0.9997 | 1.0028 | 1.0014 | **1.0026** | 1.0079 | 0.9995 | 0.56% |
+| ctest220 | 0.9998 | 1.0022 | 1.0010 | 1.0029 | 1.0008 | 1.0000 | 1.0051 | 1.0031 | **1.0019** | 1.0051 | 1.0006 | 0.47% |
 
 ## `5198e051`: `buster-wf-cc` over the limit at one placement
 
