@@ -1,0 +1,3044 @@
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_common.c b/src/buster/compiler/c_wavefront_opt_b1_common.c
+index 0b5f505b..bbb6dd70 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_common.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_common.c
+@@ -2632,6 +2632,11 @@ static inline void wf_b1_emit_br(WfB1FnCtx* fc, uint32_t target_bb)
+     (void)wf_b1_emit_br_id(fc, target_bb);
+ }
+ 
++// COUNT: the last __builtin_expect: its value, the condition that a branch makes of it, and whether that is expected to hold.
++static uint32_t wf_proto_expect_id = UINT32_MAX;
++static uint32_t wf_proto_expect_cond = UINT32_MAX;
++static bool wf_proto_expect_true;
++
+ BUSTER_WF_OPT_B1_HOT
+ static uint32_t wf_b1_emit_cond_br_id(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t true_bb, uint32_t false_bb)
+ {
+@@ -2643,6 +2648,7 @@ static uint32_t wf_b1_emit_cond_br_id(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t
+         {
+             wf_opt_ssa_ensure_late_stack(ssa);
+         }
++        const uint16_t rare = cond_i1 == wf_proto_expect_cond && cond_i1 != BUSTER_WF_IR_VAL_NONE ? (wf_proto_expect_true ? WF_PROTO_F_RARE_NO : WF_PROTO_F_RARE_YES) : 0u;
+         if (BUSTER_UNLIKELY((cond_i1 & UINT32_C(0xC0000000)) == BUSTER_WF_IR_SSA_READ_TAG))
+         {
+             cond_i1 = wf_opt_ssa_freeze_clobbered_read(ssa, cond_i1);
+@@ -2652,12 +2658,12 @@ static uint32_t wf_b1_emit_cond_br_id(WfB1FnCtx* fc, uint32_t cond_i1, uint32_t
+         {
+             id = dc;
+             ssa->draft_count = dc + 1u;
+-            ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cond_i1, true_bb, false_bb };
++            ssa->draft_inst[dc] = (WfOptInst){ WF_IR_OP_COND_BR, WF_IR_TY_VOID, rare, cond_i1, true_bb, false_bb };
+             ssa->draft_aux[dc] = (WfOptInstAux){ 0u, 0u, 0u };
+         }
+         else
+         {
+-            id = wf_b1_emit_slow_cold(fc, WF_IR_OP_COND_BR, WF_IR_TY_VOID, 0u, cond_i1, true_bb, false_bb, 0u, 0u, 0u);
++            id = wf_b1_emit_slow_cold(fc, WF_IR_OP_COND_BR, WF_IR_TY_VOID, rare, cond_i1, true_bb, false_bb, 0u, 0u, 0u);
+         }
+         fc->cur_terminated = true;
+     }
+@@ -3845,6 +3851,10 @@ static uint32_t wf_b1_to_cond_i1(WfB1FnCtx* fc, WfB1Val v)
+                 }
+             }
+         }
++        if (wf_proto_expect_id != BUSTER_WF_IR_VAL_NONE && vk != WF_B1_V_IMM_I && vk != WF_B1_V_VAR && wf_b1_v_id(v) == wf_proto_expect_id)
++        {
++            wf_proto_expect_cond = out;
++        }
+     }
+     return out;
+ }
+@@ -5790,6 +5800,12 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
+                                          is_direct ? BUSTER_WF_IR_VAL_NONE : fn_ptr_id, BUSTER_WF_IR_VAL_NONE,
+                                          BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(arg_off, nargs),
+                                          is_direct ? callee_sym : 0u, call_meta);
++                const uint32_t called = is_direct ? wf_b1_v_fn_ident(callee) : 0u;
++                const uint32_t attrs = called != 0u && fc->opt != NULL && called < fc->opt->ident_meta_cap ? fc->opt->ident_meta[called].attr_flags : 0u;
++                if (cid != BUSTER_WF_IR_VAL_NONE && (wf_proto_steps() & WF_PROTO_RARE) != 0u && (attrs & (BUSTER_WF_OPT_ATTR_COLD | BUSTER_WF_OPT_ATTR_NORETURN)) != 0u)
++                {
++                    ssa->draft_inst[cid].flags |= WF_PROTO_F_MARK;
++                }
+                 if (BUSTER_UNLIKELY(cid == BUSTER_WF_IR_VAL_NONE))
+                 {
+                     wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA draft instruction capacity exceeded");
+@@ -5797,6 +5813,12 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
+                 else if (ret_irty == WF_IR_TY_VOID)
+                 {
+                     res = wf_b1_make_imm_i(0, wf_ty_void());
++                    if ((wf_proto_steps() & WF_PROTO_NORETURN) != 0u && (attrs & BUSTER_WF_OPT_ATTR_NORETURN) != 0u)
++                    {
++                        // Like __builtin_trap: nothing comes behind it.
++                        (void)wf_b1_emit_imm(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u);
++                        fc->cur_terminated = true;
++                    }
+                 }
+                 else
+                 {
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_sink.c b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+index b0998c97..5d900312 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_sink.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+@@ -1714,6 +1714,12 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
+                 {
+                     out = wf_b1_make_rval(wf_b1_materialize_as(fc, out, long_ty), long_ty, 0u);
+                 }
++                if ((wf_proto_steps() & WF_PROTO_RARE) != 0u && wf_b1_v_kind(args[1]) == WF_B1_V_IMM_I && wf_b1_v_kind(out) != WF_B1_V_IMM_I && wf_b1_v_kind(out) != WF_B1_V_VAR)
++                {
++                    wf_proto_expect_id = wf_b1_v_id(out);
++                    wf_proto_expect_cond = BUSTER_WF_IR_VAL_NONE;
++                    wf_proto_expect_true = wf_b1_v_imm(args[1]) != 0;
++                }
+                 (void)wf_b1_materialize_as(fc, args[1], long_ty);
+             }
+             else if (k == WF_TOK_KW_BUILTIN_VA_START || k == WF_TOK_KW_BUILTIN_VA_END || k == WF_TOK_KW_BUILTIN_VA_COPY)
+@@ -5891,6 +5897,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+         sink_ctx.ssa = ssa;
+         sink_ctx.refused_ptr = &fc.refused;
+         sink_ctx.cur_term_ptr = &fc.cur_terminated;
++        wf_proto_expect_id = BUSTER_WF_IR_VAL_NONE;
++        wf_proto_expect_cond = BUSTER_WF_IR_VAL_NONE;
+         sink_ctx.loc_fast = mc->loc_fast;
+         sink_ctx.ident_cap = mc->ident_cap;
+         sink_ctx.body_limit = fn->tok_count >= 1u ? fn->tok_count - 1u : 0u;
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_edge.c b/src/buster/compiler/c_wavefront_opt_b2_edge.c
+index bdc94a33..bf96235b 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_edge.c
++++ b/src/buster/compiler/c_wavefront_opt_b2_edge.c
+@@ -40,19 +40,35 @@ struct WfB2MopBuf
+ // The certificate of a move K-RA inserted: it came from no selected operation (#5834).
+ static inline WfOptPhysCert wf_b2_cert_move(uint16_t slot)
+ {
+-    const WfOptPhysCert pc = { BUSTER_WF_B2_VMOP_NONE, BUSTER_WF_IR_VAL_NONE, slot, 0u };
++    const WfOptPhysCert pc = { BUSTER_WF_B2_VMOP_NONE, BUSTER_WF_IR_VAL_NONE, slot, 0u, UINT32_MAX, 0u };
+     return pc;
+ }
+ 
+ // The certificate of the operation allocated for vmops[vmop]; SLOT is the folded or defined spill slot, if any.
+ static inline WfOptPhysCert wf_b2_cert_selected(uint32_t vmop, uint16_t slot)
+ {
+-    const WfOptPhysCert pc = { vmop, BUSTER_WF_IR_VAL_NONE, slot, 0u };
++    const WfOptPhysCert pc = { vmop, BUSTER_WF_IR_VAL_NONE, slot, 0u, UINT32_MAX, 0u };
+     return pc;
+ }
+ 
++// COUNT: the cause of the next operation, and of all of a batch.
++static uint32_t wf_cnt_cause;
++static uint32_t wf_cnt_val = UINT32_MAX;
++static uint32_t wf_cnt_batch;
++static uint32_t wf_cnt_ordinal; // of the next function that gets a dump
++
++static inline void wf_cnt_next(uint32_t cause, uint32_t val)
++{
++    wf_cnt_cause = cause;
++    wf_cnt_val = val;
++}
++
+ static inline void wf_b2_emit_pmop(WfB2MopBuf* buf, WfOptPhysMop pm, WfOptPhysCert pc)
+ {
++    pc.cause = wf_cnt_cause != 0u ? wf_cnt_cause : wf_cnt_batch;
++    pc.cval = wf_cnt_val;
++    wf_cnt_cause = 0u;
++    wf_cnt_val = UINT32_MAX;
+     if (!buf->oom)
+     {
+         if (buf->count < buf->cap)
+@@ -127,7 +143,7 @@ static __attribute__((noinline)) void wf_b2_emit_remat_to_reg(WfB2MopBuf* buf, c
+     const WfOptInst* const ins = &fn->insts[val];
+     const WfOptInstAux* const aux = &fn->aux[val];
+     const uint8_t eflag = is_edge ? BUSTER_WF_PMOP_F_EDGE_MOVE : 0u;
+-    const WfOptPhysCert pc = { BUSTER_WF_B2_VMOP_NONE, val, BUSTER_WF_B2_SLOT_NONE, 0u };
++    const WfOptPhysCert pc = { BUSTER_WF_B2_VMOP_NONE, val, BUSTER_WF_B2_SLOT_NONE, 0u, UINT32_MAX, 0u };
+     WfOptPhysMop pm;
+     memset(&pm, 0, sizeof(pm));
+     pm.width = wf_b2_type_width(ins->ty);
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_layout.h b/src/buster/compiler/c_wavefront_opt_b2_layout.h
+index 20fb07a6..bec0ce02 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_layout.h
++++ b/src/buster/compiler/c_wavefront_opt_b2_layout.h
+@@ -460,8 +460,29 @@ struct WfOptPhysCert
+     uint32_t val;  // the constant or address an inserted operation rematerializes, else BUSTER_WF_IR_VAL_NONE
+     uint16_t slot; // the spill slot the operation reads or writes, or SLOT_NONE
+     uint16_t pad0;
++    uint32_t cval;  // COUNT: the value that the cause is about
++    uint32_t cause; // COUNT: enum WfCountCause
++};
++
++// COUNT: why K-RA put an operation in, or what a selected one costs because of K-RA.
++enum WfCountCause
++{
++    WF_CAUSE_NONE,
++    WF_CAUSE_RELOAD,     // a spilled value for an operand
++    WF_CAUSE_STORE,      // a spilled value where it is made
++    WF_CAUSE_REMAT,      // a constant or address made again
++    WF_CAUSE_TWO_ADDR,   // the copy in front of an operation that writes over its first operand
++    WF_CAUSE_RESULT,     // a call's result to its register
++    WF_CAUSE_FIXED,      // a division's or compare-exchange's fixed registers
++    WF_CAUSE_BORROW,     // a register saved and given back around an operation
++    WF_CAUSE_HOME,       // a write of a variable at a block's end
++    WF_CAUSE_EDGE,       // a phi's move
++    WF_CAUSE_KEEP_STORE, // step 4: a kept value to its slot
++    WF_CAUSE_KEEP_LOAD,  // step 4: a kept value back to its register
++    WF_CAUSE_PART_LOAD,  // step 5: a value into its register on the way into a loop
++    WF_CAUSE_PLANTED,    // the control's load
++    WF_CAUSE_COUNT,
+ };
+-_Static_assert(sizeof(WfOptPhysCert) == 12u, "WfOptPhysCert must be 12 bytes");
+ 
+ // ---------------------------------------------------------------------------
+ // 3. Per-Function B2 Output State (Shared Verification & Quality Interface)
+@@ -537,6 +558,15 @@ struct WfOptB2FuncOut
+     uint16_t callee_saved_mask;
+     uint16_t scratch_slot; // dedicated emergency swap slot when needed
+ 
++    // COUNT: for each value the hazards it was allocated with (bit 0: alive over a call), its register or REG_NONE, and its weight.
++    uint8_t* cnt_hz;
++    uint8_t* cnt_reg;
++    uint16_t* cnt_slot;
++    uint32_t cnt_nval; // the values that K-RA worked on, which a prototype may have split
++    const uint8_t* cnt_ty;
++    const uint8_t* cnt_op;
++    uint32_t* cnt_weight;
++
+     // Spill slots have 16 bytes and lie in the frame, below rbp, so an access to one has a negative displacement. A function
+     // with wide values (32 or 64 bytes) has a second group, for these alone: slot wide_slot_first + J is wide_bytes bytes at
+     // displacement J * wide_bytes, which is zero or more, from a place that K-Emit chooses. Only an access to a spill slot
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_proto.c b/src/buster/compiler/c_wavefront_opt_b2_proto.c
+new file mode 100644
+index 00000000..ef819de8
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_opt_b2_proto.c
+@@ -0,0 +1,1472 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// COUNT: the prototypes of #5620's steps 3 to 5: exact ends, prices, the scan and the emission. See c_wavefront_opt_b2_proto_state.c.
++#pragma once
++
++// WF_PROTO_OPEN: what a push and its load at the return cost, 1 for an instruction each.
++// WF_PROTO_LEAVE leaves out one of step 4's rules: a: stores only where a value is written; n: only in blocks that need them; m: a value that
++// loses its register goes to its slot; x: vectors stay in slots over calls; h: opening a register that is pushed costs nothing; f: any free
++// register that is pushed goes to the first who asks (as today).
++static bool wf_proto_leave(char what)
++{
++    const char* const s = getenv("WF_PROTO_LEAVE");
++    return s != NULL && strchr(s, what) != NULL;
++}
++
++static double wf_proto_number(const char* name, double otherwise)
++{
++    const char* const s = getenv(name);
++    return s != NULL ? atof(s) : otherwise;
++}
++
++static void* wf_proto_zalloc(WfOptIrArena* arena, size_t n)
++{
++    return wf_opt_ir_arena_zalloc(arena, n + 64u, 64u);
++}
++
++static bool wf_proto_live_in(const WfProto* p, uint32_t b, uint32_t v)
++{
++    const uint32_t x = p->out->live_in_bits != NULL && p->out->live_in_stride_u64 != 0u ? p->ctx->xbb_id[v] : UINT32_MAX;
++    return x != UINT32_MAX && ((p->out->live_in_bits[(size_t)b * p->out->live_in_stride_u64 + (x >> 6)] >> (x & 63u)) & 1u) != 0u && p->out->live_in_xbb_val[x] == v;
++}
++
++// Goes through the values alive into block B: the K-th word's bits in *WORD, from *K on. Returns the next value or NONE.
++static uint32_t wf_proto_next_in(const WfProto* p, uint32_t b, uint32_t* k, uint64_t* word)
++{
++    const uint32_t st = p->out->live_in_bits != NULL ? p->out->live_in_stride_u64 : 0u;
++    uint32_t v = WF_PROTO_NONE;
++    while (v == WF_PROTO_NONE && (*word != 0u || *k < st))
++    {
++        if (*word == 0u)
++        {
++            *word = p->out->live_in_bits[(size_t)b * st + *k];
++            *k += 1u;
++        }
++        if (*word != 0u)
++        {
++            const uint32_t x = ((*k - 1u) << 6) + (uint32_t)__builtin_ctzll(*word);
++            *word &= *word - 1u;
++            v = x < p->out->live_in_xbb_count ? p->out->live_in_xbb_val[x] : WF_PROTO_NONE;
++            v = v != WF_PROTO_NONE && (b != 0u || v >= p->ni) ? v : WF_PROTO_NONE;
++        }
++    }
++    return v;
++}
++
++// Marks block B's reads, definitions and what is alive behind it.
++static void wf_proto_scan_block(WfProto* p, uint32_t b)
++{
++    const WfOptBlock* const blk = &p->fn->blocks[b];
++    const uint32_t nval = p->nval;
++    p->mark += 1u;
++    p->b = b;
++    p->moff = p->out->bb_vmop_off[b];
++    p->mcnt = p->out->bb_vmop_cnt[b];
++    const WfOptMop* const m = p->out->vmops + p->moff;
++    for (uint32_t j = 0u; j < p->mcnt;)
++    {
++        uint32_t end = j + 1u;
++        while (m[j].op == WF_MOP2_HOME_MOV && end < p->mcnt && m[end].op == WF_MOP2_HOME_MOV)
++        {
++            end += 1u;
++        }
++        for (uint32_t k = j; k < end; k += 1u)
++        {
++            const uint32_t src[3] = { m[k].v_src0, m[k].v_src1, m[k].v_src2 };
++            for (uint32_t o = 0u; o < 3u; o += 1u)
++            {
++                if (src[o] < nval)
++                {
++                    p->read_mark[src[o]] = p->mark;
++                    p->last_read[src[o]] = j;
++                }
++            }
++        }
++        for (uint32_t k = j; k < end; k += 1u)
++        {
++            const uint32_t v = m[k].v_dst;
++            if (v < nval)
++            {
++                if (p->read_mark[v] == p->mark)
++                {
++                    p->old_mark[v] = p->mark;
++                    p->old_read[v] = p->last_read[v];
++                    p->read_mark[v] = 0u;
++                }
++                p->def_mark[v] = p->mark;
++                p->def_at[v] = j;
++            }
++        }
++        j = end;
++    }
++    for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
++    {
++        const uint32_t to = p->fn->succs[blk->succ_off + s];
++        uint32_t k = 0u;
++        uint64_t word = 0u;
++        for (uint32_t v = wf_proto_next_in(p, to, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, to, &k, &word))
++        {
++            p->out_mark[v] = p->mark;
++        }
++        uint32_t ord = UINT32_MAX;
++        (void)wf_opt_term_succ_at(p->fn, b, s, &ord);
++        const WfOptBlock* const tb = &p->fn->blocks[to];
++        for (uint32_t i = tb->inst_off; i < tb->inst_off + tb->phi_count; i += 1u)
++        {
++            const uint32_t a = wf_b2_bit_get(p->out->live_bits, i) ? wf_b2_soa_phi_arg(p->sf, p->fn, i, ord) : nval;
++            if (a < nval)
++            {
++                p->out_mark[a] = p->mark;
++            }
++        }
++    }
++}
++
++// Step 3: a value ends at its last use, or at the end of a block that it is alive behind.
++static void wf_proto_exact_ends(WfProto* p, WfB2SoaRaState* rs)
++{
++    const WfOptB2FuncOut* const out = p->out;
++    for (uint32_t v = 0u; v < p->nval; v += 1u)
++    {
++        rs->val_end[v] = 0u;
++    }
++    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++    {
++        const uint32_t b = out->rpo_order[ri];
++        wf_proto_scan_block(p, b);
++        const WfOptMop* const m = out->vmops + p->moff;
++        const uint32_t first = (p->moff << 1) + 1u;
++        const uint32_t last = (p->moff + p->mcnt) << 1;
++        const WfOptBlock* const blk = &p->fn->blocks[b];
++        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
++        {
++            rs->val_end[i] = first;
++            p->ends_live[i] = 0u;
++        }
++        uint32_t k = 0u;
++        uint64_t word = 0u;
++        for (uint32_t v = wf_proto_next_in(p, b, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, b, &k, &word))
++        {
++            rs->val_end[v] = first;
++            p->ends_live[v] = 0u;
++            if (p->out_mark[v] == p->mark)
++            {
++                rs->val_end[v] = last;
++                p->ends_live[v] = 1u;
++            }
++        }
++        for (uint32_t j = 0u; j < p->mcnt; j += 1u)
++        {
++            const uint32_t pos = ((p->moff + j) << 1) + 2u;
++            const uint32_t at[4] = { m[j].v_src0, m[j].v_src1, m[j].v_src2, m[j].v_dst };
++            for (uint32_t o = 0u; o < 4u; o += 1u)
++            {
++                const uint32_t v = at[o];
++                if (v < p->nval)
++                {
++                    const bool on = p->out_mark[v] == p->mark;
++                    rs->val_end[v] = on ? last : pos;
++                    p->ends_live[v] = on ? 1u : 0u;
++                }
++            }
++        }
++        // a phi's operand that is not made or read here
++        for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
++        {
++            uint32_t ord = UINT32_MAX;
++            const uint32_t to = wf_opt_term_succ_at(p->fn, b, s, &ord);
++            const WfOptBlock* const tb = &p->fn->blocks[to];
++            for (uint32_t i = tb->inst_off; i < tb->inst_off + tb->phi_count; i += 1u)
++            {
++                const uint32_t a = wf_b2_bit_get(out->live_bits, i) ? wf_b2_soa_phi_arg(p->sf, p->fn, i, ord) : p->nval;
++                if (a < p->nval)
++                {
++                    rs->val_end[a] = last;
++                    p->ends_live[a] = 1u;
++                }
++            }
++        }
++    }
++    for (uint32_t k = 0u; k < rs->nv; k += 1u)
++    {
++        rs->sorted_e[k] = rs->val_end[rs->sorted_v[k]];
++        BUSTER_CHECK_PROTO(rs->sorted_e[k] >= rs->sorted_s[k]);
++        rs->sorted_e[k] = rs->sorted_e[k] >= rs->sorted_s[k] ? rs->sorted_e[k] : rs->sorted_s[k];
++        rs->val_end[rs->sorted_v[k]] = rs->sorted_e[k];
++    }
++}
++
++// What each value alive over a call costs, in instructions times weights: in a slot, or in a register that calls destroy.
++typedef struct WfProtoPrice WfProtoPrice;
++struct WfProtoPrice
++{
++    double* slot;   // loads of a value that is in a slot, and its stores
++    double* loads;  // loads behind calls
++    double* writes; // stores where it is written
++    double* needs;  // stores in the blocks that need it
++};
++
++static double wf_proto_kept_cost(const WfProtoPrice* c, uint32_t v)
++{
++    const double writes = wf_proto_leave('n') || wf_proto_leave('k') ? 1e30 : c->writes[v]; // k: none is kept in a register that calls destroy
++    const double needs = wf_proto_leave('a') || wf_proto_leave('k') ? 1e30 : c->needs[v];
++    return c->loads[v] + (writes < needs ? writes : needs);
++}
++
++static double wf_proto_gain(const WfProtoPrice* c, uint32_t v)
++{
++    const double kept = wf_proto_kept_cost(c, v);
++    return kept < c->slot[v] ? kept : c->slot[v];
++}
++
++static void wf_proto_prices(WfProto* p, WfOptIrArena* arena, WfProtoPrice* c)
++{
++    const WfOptB2FuncOut* const out = p->out;
++    const size_t n = (size_t)p->nval + 1u;
++    c->slot = (double*)wf_proto_zalloc(arena, n * sizeof(double));
++    c->loads = (double*)wf_proto_zalloc(arena, n * sizeof(double));
++    c->writes = (double*)wf_proto_zalloc(arena, n * sizeof(double));
++    c->needs = (double*)wf_proto_zalloc(arena, n * sizeof(double));
++    // The part of the block in which the value was last in a register: as a copy of its slot, or in a register that calls destroy.
++    uint32_t* const seen_slot = (uint32_t*)wf_proto_zalloc(arena, n * sizeof(uint32_t));
++    uint32_t* const seen_kept = (uint32_t*)wf_proto_zalloc(arena, n * sizeof(uint32_t));
++    uint32_t* const needed = (uint32_t*)wf_proto_zalloc(arena, n * sizeof(uint32_t));
++    uint32_t part = 0u;
++    const bool reuse = (p->on & WF_PROTO_REUSE) != 0u;
++    for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++    {
++        const uint32_t b = out->rpo_order[ri];
++        const double w = p->weight[b];
++        wf_proto_scan_block(p, b);
++        const WfOptMop* const m = out->vmops + p->moff;
++        part += 1u;
++        const uint32_t first_part = part;
++        const WfOptBlock* const blk = &p->fn->blocks[b];
++        uint32_t k = 0u;
++        uint64_t word = 0u;
++        for (uint32_t v = wf_proto_next_in(p, b, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, b, &k, &word))
++        {
++            seen_kept[v] = part;
++        }
++        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
++        {
++            seen_kept[i] = part;
++            c->slot[i] += w; // each edge writes it: about one store a run
++            c->writes[i] += w;
++        }
++        for (uint32_t j = 0u; j < p->mcnt; j += 1u)
++        {
++            const uint32_t src[3] = { m[j].v_src0, m[j].v_src1, m[j].v_src2 };
++            const bool plain = m[j].op != WF_MOP2_ARG_MOV && m[j].op != WF_MOP2_HOME_MOV && m[j].op != WF_MOP2_CALL_IND;
++            for (uint32_t o = 0u; o < 3u; o += 1u)
++            {
++                const uint32_t v = src[o];
++                const bool again = (o > 0u && src[0] == v) || (o > 1u && src[1] == v);
++                if (v < p->nval && !again)
++                {
++                    const bool folds = o == 1u && (m[j].flags & (BUSTER_WF_VMOP_F_SPILL_FOLD | BUSTER_WF_VMOP_F_HAS_MEM)) == BUSTER_WF_VMOP_F_SPILL_FOLD;
++                    if (plain && seen_slot[v] != part)
++                    {
++                        c->slot[v] += folds ? 0.0 : w;
++                        seen_slot[v] = folds || !reuse ? seen_slot[v] : part;
++                    }
++                    if (seen_kept[v] != part)
++                    {
++                        needed[v] = b + 1u;
++                        const bool on = p->out_mark[v] == p->mark && wf_proto_last_part(p, j) && !(p->def_mark[v] == p->mark && p->def_at[v] >= j);
++                        const bool more = wf_proto_next(p, v, j) != WF_PROTO_NONE || on;
++                        if (plain && (more || !folds))
++                        {
++                            c->loads[v] += w;
++                            seen_kept[v] = more ? part : seen_kept[v];
++                        }
++                    }
++                }
++            }
++            if (wf_proto_clobbers(m[j].op))
++            {
++                part += 1u;
++            }
++            const uint32_t v = m[j].v_dst;
++            if (v < p->nval)
++            {
++                c->slot[v] += w;
++                c->writes[v] += w;
++                seen_slot[v] = reuse ? part : 0u;
++                seen_kept[v] = part;
++            }
++        }
++        // At the block's end every value that is alive behind it is in its register.
++        for (uint32_t s = 0u; s < blk->succ_count && part != first_part; s += 1u)
++        {
++            uint32_t ord = UINT32_MAX;
++            const uint32_t to = wf_opt_term_succ_at(p->fn, b, s, &ord);
++            const WfOptBlock* const tb = &p->fn->blocks[to];
++            k = 0u;
++            word = 0u;
++            uint32_t i = tb->inst_off;
++            uint32_t v = wf_proto_next_in(p, to, &k, &word);
++            while (v != WF_PROTO_NONE || i < tb->inst_off + tb->phi_count)
++            {
++                uint32_t a = v;
++                if (v == WF_PROTO_NONE)
++                {
++                    a = wf_b2_bit_get(out->live_bits, i) ? wf_b2_soa_phi_arg(p->sf, p->fn, i, ord) : p->nval;
++                    i += 1u;
++                }
++                if (a < p->nval && seen_kept[a] != part)
++                {
++                    c->loads[a] += w;
++                    seen_kept[a] = part;
++                    needed[a] = b + 1u;
++                }
++                v = v != WF_PROTO_NONE ? wf_proto_next_in(p, to, &k, &word) : v;
++            }
++        }
++        // The blocks that need its slot store it once: at their start, or behind its definition.
++        for (uint32_t j = 0u; j < p->mcnt; j += 1u)
++        {
++            const uint32_t at[4] = { m[j].v_src0, m[j].v_src1, m[j].v_src2, m[j].v_dst };
++            for (uint32_t o = 0u; o < 4u; o += 1u)
++            {
++                if (at[o] < p->nval && needed[at[o]] == b + 1u)
++                {
++                    c->needs[at[o]] += w;
++                    needed[at[o]] = 0u;
++                }
++            }
++        }
++        k = 0u;
++        word = 0u;
++        for (uint32_t v = wf_proto_next_in(p, b, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, b, &k, &word))
++        {
++            if (needed[v] == b + 1u)
++            {
++                c->needs[v] += w;
++                needed[v] = 0u;
++            }
++        }
++        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
++        {
++            if (needed[i] == b + 1u)
++            {
++                c->needs[i] += w;
++                needed[i] = 0u;
++            }
++        }
++    }
++}
++
++static uint32_t wf_proto_pushes(uint32_t mask)
++{
++    static const uint8_t saved[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14, BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
++    uint32_t n = 0u;
++    for (uint32_t k = 0u; k < 5u; k += 1u)
++    {
++        n = ((mask >> saved[k]) & 1u) != 0u ? k + 1u : n;
++    }
++    return n;
++}
++
++// The scan of wf_b2_soa_ra_alloc, with the rules of steps 3 and 4.
++static bool wf_proto_alloc(WfOptIrArena* arena, WfProto* p, WfB2SoaRaState* rs, uint32_t* out_spilled_cnt, WfB2Slots* slots, uint16_t* out_callee_mask,
++                           uint64_t* out_ever_rmask)
++{
++    const WfOptSoAFunc* const sf = p->sf;
++    const WfB2SoaCtx* const ctx = p->ctx;
++    WfOptB2FuncOut* const out = p->out;
++    const uint32_t nv = rs->nv;
++    const bool price = (p->on & WF_PROTO_PRICE) != 0u;
++    memset(rs->haz_flags, 0, nv);
++    if (rs->haz_acc != 0u)
++    {
++        wf_b2_soa_ra_scan_hazards(rs->sorted_s, rs->sorted_e, rs->haz_psum, rs->haz_flags, nv);
++        if (rs->haz_overflow)
++        {
++            memset(rs->haz_flags, 1, nv);
++        }
++        else
++        {
++            wf_b2_soa_ra_exact_hazards(arena, sf, ctx, out, rs, rs->haz_flags);
++        }
++    }
++    WfProtoPrice cost = { 0 };
++    if (price)
++    {
++        wf_proto_prices(p, arena, &cost);
++    }
++    if (getenv("WF_PROTO_WORK") != NULL)
++    {
++        // What a price pass has to look at: blocks with a call, their operations, operands and calls, the values alive into them, and the values over calls.
++        uint64_t w[10] = { 0 };
++        uint32_t over_n = 0u;
++        uint32_t over_gpr = 0u;
++        for (uint32_t idx = 0u; idx < nv; idx += 1u)
++        {
++            const bool o = (rs->haz_flags[idx] & 1u) != 0u;
++            over_n += o ? 1u : 0u;
++            over_gpr += o && wf_b2_type_rclass(sf->ty[rs->sorted_v[idx]]) == WF_B2_RC_GPR ? 1u : 0u;
++        }
++        for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++        {
++            const uint32_t b = out->rpo_order[ri];
++            uint32_t calls = 0u;
++            for (uint32_t j = 0u; j < out->bb_vmop_cnt[b]; j += 1u)
++            {
++                calls += wf_proto_clobbers(out->vmops[out->bb_vmop_off[b] + j].op) ? 1u : 0u;
++            }
++            w[0] += 1u;
++            w[1] += out->bb_vmop_cnt[b];
++            if (calls != 0u)
++            {
++                uint32_t k = 0u;
++                uint64_t word = 0u;
++                w[2] += 1u;
++                w[3] += out->bb_vmop_cnt[b];
++                w[4] += calls;
++                for (uint32_t v = wf_proto_next_in(p, b, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, b, &k, &word))
++                {
++                    w[5] += 1u;
++                }
++                w[6] += out->live_in_bits != NULL ? out->live_in_stride_u64 : 0u;
++            }
++        }
++        fprintf(stderr, "WORK blocks %lu ops %lu callblocks %lu ops_there %lu calls %lu livein %lu words %lu values %u over %u over_gpr %u\n", (unsigned long)w[0], (unsigned long)w[1],
++                (unsigned long)w[2], (unsigned long)w[3], (unsigned long)w[4], (unsigned long)w[5], (unsigned long)w[6], nv, over_n, over_gpr);
++    }
++    uint32_t* const spilled_v = (uint32_t*)wf_proto_zalloc(arena, (size_t)(2u * nv + 16u) * sizeof(uint32_t));
++    uint32_t* const start_of = (uint32_t*)wf_proto_zalloc(arena, (size_t)(p->nval + 1u) * sizeof(uint32_t));
++    uint32_t end[16] = { 0 };
++    uint32_t val[16];
++    uint32_t busy = 0u;
++    uint32_t ever = 0u;
++    uint32_t spilled_cnt = 0u;
++    WfB2SoaNonGprState non_gpr;
++    non_gpr.banks[0].inited = false;
++    non_gpr.banks[1].inited = false;
++    uint8_t* const val_reg = rs->val_reg;
++    const WfOptMop* const vmops = out->vmops;
++    const uint32_t callee = BUSTER_WF_B2_GPR_CALLEE_MASK;
++    const double entry_w = p->weight[out->rpo_order[0]];
++    for (uint32_t idx = 0u; idx < nv; idx += 1u)
++    {
++        const uint32_t v = rs->sorted_v[idx];
++        const uint32_t s = rs->sorted_s[idx];
++        const uint32_t e = rs->sorted_e[idx];
++        const uint8_t hz = rs->haz_flags[idx];
++        out->cnt_hz[v] = hz;
++        start_of[v] = s;
++        const uint8_t rtag = wf_b2_soa_op_remat_lut[sf->op[v]];
++        const uint32_t is_rm = rtag < 2u ? (uint32_t)rtag : (uint32_t)(sf->op0[v] == BUSTER_WF_IR_VAL_NONE);
++        if ((is_rm & (uint32_t)hz) != 0u)
++        {
++            continue;
++        }
++        const uint8_t rc = wf_b2_type_rclass(sf->ty[v]);
++        uint8_t pref = rs->val_pref[v];
++        uint32_t tie_m = 0u;
++        uint8_t tied = BUSTER_WF_B2_REG_NONE;
++        const uint32_t k = (s >> 1) - 1u;
++        const bool any_def = (p->on & WF_PROTO_ENDS) != 0u;
++        if ((v < p->ni || any_def) && (s & 1u) == 0u && (vmops[k].flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u)
++        {
++            const uint32_t tv = vmops[k].v_src0;
++            if (vmops[k].v_dst == v && tv < p->nval && rs->val_end[tv] == s)
++            {
++                const uint32_t b = v < p->ni ? ctx->inst_bb[v] : 0u;
++                const bool inside = any_def ? p->ends_live[tv] == 0u : k >= out->bb_vmop_off[b] && k + 1u < out->bb_vmop_off[b] + out->bb_vmop_cnt[b];
++                const uint8_t tl = val_reg[tv];
++                tie_m = (inside && tl < 16u) ? (UINT32_C(1) << tl) : 0u;
++                tied = inside && tl >= BUSTER_WF_B2_XMM_BASE ? tl : tied;
++            }
++        }
++        if (v < p->ni && ctx->total_phi_count > 0u && ((ctx->phi_bits[v >> 6] >> (v & 63u)) & 1u) != 0u && pref == BUSTER_WF_B2_REG_NONE)
++        {
++            const uint32_t a0 = sf->op[v] == WF_IR_OP_PHI2 ? sf->op0[v] : p->fn->phi_args[wf_ir_aux_lo(sf->imm_u64[v])];
++            pref = a0 < p->nval && val_reg[a0] != BUSTER_WF_B2_REG_NONE ? val_reg[a0] : pref;
++        }
++        if (rc != WF_B2_RC_GPR)
++        {
++            const bool narrow = rc == WF_B2_RC_XMM && !wf_ir_type_is_wide_vec(sf->ty[v]);
++            const bool pays = price && narrow && !wf_proto_leave('x') && (hz & 1u) != 0u && wf_proto_kept_cost(&cost, v) < cost.slot[v];
++            wf_b2_soa_alloc_non_gpr(sf, ctx, out, rs, &non_gpr, rc, v, s, e, pays ? (uint8_t)(hz & ~1u) : hz, pref, tied, is_rm != 0u, val_reg, spilled_v,
++                                    &spilled_cnt);
++            continue;
++        }
++        for (uint32_t l = 0u; l < 16u; l += 1u)
++        {
++            busy &= end[l] < s ? ~(UINT32_C(1) << l) : ~UINT32_C(0);
++        }
++        const uint32_t allowed = (uint32_t)wf_b2_soa_gpr_allowed_lut[hz & 7u];
++        const uint32_t free_m = allowed & ~busy;
++        const bool over = price && (hz & 1u) != 0u;
++        uint8_t lane = 0xFFu;
++        bool in_slot = false;
++        const double mine = over ? wf_proto_gain(&cost, v) : 0.0;
++        if ((tie_m & allowed) != 0u)
++        {
++            lane = (uint8_t)__builtin_ctz(tie_m);
++        }
++        else if (free_m != 0u)
++        {
++            const uint32_t pbit = pref < 16u ? (UINT32_C(1) << (pref & 15u)) : 0u;
++            const uint32_t pok = free_m & pbit;
++            const uint32_t cm = free_m & BUSTER_WF_B2_GPR_CALLER_MASK;
++            const uint32_t early = free_m & ~(UINT32_C(1) << BUSTER_WF_B2_GPR_R12);
++            const uint32_t open = free_m & ever;
++            uint32_t pick = pok != 0u ? pok : cm != 0u ? cm : over && open != 0u ? open : early != 0u ? early : free_m;
++            lane = (uint8_t)__builtin_ctz(pick);
++            if (over)
++            {
++                // Opening a register costs its push, and a load at the return.
++                const double pushes = 2.0 * wf_proto_number("WF_PROTO_OPEN", 1.0) * entry_w * (double)(wf_proto_pushes((ever | (UINT32_C(1) << lane)) & callee) - wf_proto_pushes(ever & callee));
++                lane = mine > (wf_proto_leave('h') ? 0.0 : pushes) || wf_proto_leave('f') ? lane : 0xFFu;
++            }
++        }
++        if (lane == 0xFFu && !over)
++        {
++            if (!rs->weights_ready)
++            {
++                wf_b2_soa_ra_ensure_weights(sf, ctx, out, rs);
++            }
++            // The one with the least weight goes, and of those the one that ends last.
++            const uint32_t wv = is_rm != 0u ? 0u : rs->val_weight[v] + 1u;
++            uint32_t min_w = UINT32_MAX;
++            uint32_t victim = 16u;
++            for (uint32_t l = 0u; l < 16u; l += 1u)
++            {
++                if (((allowed >> l) & 1u) != 0u)
++                {
++                    const uint32_t ov = val[l];
++                    const uint32_t ow = wf_b2_soa_is_remat(sf, ov) ? 0u : rs->val_weight[ov] + 1u;
++                    if (ow < min_w || (ow == min_w && end[l] > end[victim]))
++                    {
++                        min_w = ow;
++                        victim = l;
++                    }
++                }
++            }
++            if (victim < 16u && (wv > min_w || (wv == min_w && e < end[victim])))
++            {
++                const uint32_t ov = val[victim];
++                val_reg[ov] = BUSTER_WF_B2_REG_NONE;
++                if (!wf_b2_soa_is_remat(sf, ov))
++                {
++                    spilled_v[spilled_cnt] = ov;
++                    spilled_cnt += 1u;
++                }
++                lane = (uint8_t)victim;
++            }
++            in_slot = lane == 0xFFu && is_rm == 0u;
++        }
++        else if (lane == 0xFFu)
++        {
++            // Of the values in registers that calls keep, the one that would lose least without one.
++            uint32_t victim = 16u;
++            double least = mine;
++            for (uint32_t l = 0u; l < 16u; l += 1u)
++            {
++                const uint32_t bit = UINT32_C(1) << l;
++                if ((callee & bit & busy) != 0u)
++                {
++                    const uint32_t ov = val[l];
++                    const uint32_t oi = out->cnt_hz[ov] & 1u;
++                    const double theirs = oi != 0u ? wf_proto_gain(&cost, ov) : wf_b2_soa_is_remat(sf, ov) ? 0.0 : cost.slot[ov];
++                    if (theirs < least)
++                    {
++                        least = theirs;
++                        victim = l;
++                    }
++                }
++            }
++            uint32_t loser = v;
++            uint32_t loser_e = e;
++            uint8_t loser_hz = hz;
++            if (victim < 16u)
++            {
++                loser = val[victim];
++                loser_e = end[victim];
++                loser_hz = out->cnt_hz[loser];
++                val_reg[loser] = BUSTER_WF_B2_REG_NONE;
++                lane = (uint8_t)victim;
++            }
++            // The loser may have one that calls destroy and that has been free since it began.
++            uint32_t room = (uint32_t)wf_b2_soa_gpr_allowed_lut[loser_hz & 6u] & BUSTER_WF_B2_GPR_CALLER_MASK;
++            room = wf_proto_leave('m') && loser != v ? 0u : room;
++            for (uint32_t l = 0u; l < 16u; l += 1u)
++            {
++                room &= end[l] < start_of[loser] ? ~UINT32_C(0) : ~(UINT32_C(1) << l);
++            }
++            const bool remat = wf_b2_soa_is_remat(sf, loser);
++            if (room != 0u && !remat && wf_proto_kept_cost(&cost, loser) < cost.slot[loser])
++            {
++                const uint8_t lp = rs->val_pref[loser];
++                const uint8_t to = lp < 16u && ((room >> lp) & 1u) != 0u ? lp : (uint8_t)(31u - (uint32_t)__builtin_clz(room));
++                busy |= UINT32_C(1) << to;
++                ever |= UINT32_C(1) << to;
++                end[to] = loser_e;
++                val[to] = loser;
++                val_reg[loser] = to;
++            }
++            else if (!remat)
++            {
++                spilled_v[spilled_cnt] = loser;
++                spilled_cnt += 1u;
++            }
++        }
++        if (lane < 16u)
++        {
++            busy |= UINT32_C(1) << lane;
++            ever |= UINT32_C(1) << lane;
++            end[lane] = e;
++            val[lane] = v;
++            val_reg[v] = lane;
++        }
++        else if (in_slot)
++        {
++            spilled_v[spilled_cnt] = v;
++            spilled_cnt += 1u;
++        }
++    }
++    // A value over a call in a register that calls destroy has a slot, too.
++    for (uint32_t idx = 0u; idx < nv && price; idx += 1u)
++    {
++        const uint32_t v = rs->sorted_v[idx];
++        const uint8_t r = val_reg[v];
++        if ((rs->haz_flags[idx] & 1u) != 0u && r != BUSTER_WF_B2_REG_NONE && (r >= 16u || ((callee >> r) & 1u) == 0u))
++        {
++            p->kept[v] = (cost.writes[v] <= cost.needs[v] && !wf_proto_leave('n')) || wf_proto_leave('a') ? 1u : 2u;
++            spilled_v[spilled_cnt] = v;
++            spilled_cnt += 1u;
++        }
++    }
++    for (uint32_t idx = 0u; idx < nv && getenv("WF_PROTO_DEBUG") != NULL; idx += 1u)
++    {
++        const uint32_t v = rs->sorted_v[idx];
++        fprintf(stderr, "value %u from %u to %u hz %u reg %u kept %u%s\n", v, rs->sorted_s[idx], rs->sorted_e[idx], rs->haz_flags[idx], val_reg[v], p->kept[v],
++                p->ends_live[v] != 0u ? " live on" : "");
++    }
++    bool ok = true;
++    if (spilled_cnt > 0u)
++    {
++        ok = wf_b2_soa_ra_finish_spills(arena, sf, ctx, out, rs, spilled_v, spilled_cnt, slots);
++    }
++    *out_spilled_cnt = spilled_cnt;
++    // Registers that lost their value may be unused after all.
++    uint32_t used = 0u;
++    for (uint32_t idx = 0u; idx < nv; idx += 1u)
++    {
++        const uint8_t r = val_reg[rs->sorted_v[idx]];
++        used |= r < 16u ? UINT32_C(1) << r : 0u;
++    }
++    *out_callee_mask = (uint16_t)((price ? used : ever) & callee);
++    *out_ever_rmask = ever;
++    return ok;
++}
++
++// A kept value's register from its slot, or the other way.
++static void wf_proto_move(WfB2SoaEmitCtx* ec, uint32_t v, bool load)
++{
++    WfProto* const p = ec->proto;
++    const uint8_t reg = (uint8_t)p->home_loc[v];
++    const uint8_t width = wf_b2_type_width(p->sf->ty[v]);
++    WfOptPhysMop pm = { load ? WF_MOP2_RELOAD_LOAD : WF_MOP2_SPILL_STORE,
++                        width,
++                        0u,
++                        (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME | (load ? BUSTER_WF_PMOP_F_RELOAD_LOAD : BUSTER_WF_PMOP_F_SPILL_STORE)),
++                        load ? reg : BUSTER_WF_B2_REG_NONE,
++                        load ? BUSTER_WF_B2_REG_NONE : reg,
++                        BUSTER_WF_B2_REG_NONE,
++                        BUSTER_WF_B2_REG_NONE,
++                        wf_b2_slot_disp(ec->slots, p->slot[v]),
++                        0 };
++    wf_cnt_next(load ? WF_CAUSE_KEEP_LOAD : WF_CAUSE_KEEP_STORE, v);
++    wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_move(p->slot[v]));
++    if (load)
++    {
++        wf_proto_drop(p, reg);
++        p->empty[reg] = false;
++        p->loc[v] = reg;
++    }
++}
++
++static void wf_proto_own(WfProto* p, uint32_t v)
++{
++    const uint32_t r = p->home_loc[v];
++    if (r < WF_PROTO_REGS)
++    {
++        wf_proto_drop(p, r);
++        p->occ[r] = v;
++        p->empty[r] = false;
++        p->loc[v] = r;
++    }
++}
++
++static void wf_proto_enter(WfB2SoaEmitCtx* ec, uint32_t b)
++{
++    WfProto* const p = ec->proto;
++    for (uint32_t r = 0u; r < WF_PROTO_REGS; r += 1u)
++    {
++        wf_proto_drop(p, r);
++        if (p->occ[r] != WF_PROTO_NONE)
++        {
++            p->loc[p->occ[r]] = p->home_loc[p->occ[r]];
++        }
++        p->occ[r] = WF_PROTO_NONE;
++        p->empty[r] = false;
++    }
++    wf_proto_scan_block(p, b);
++    const WfOptBlock* const blk = &p->fn->blocks[b];
++    for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->phi_count; i += 1u)
++    {
++        if (wf_b2_bit_get(p->out->live_bits, i))
++        {
++            wf_proto_own(p, i);
++        }
++    }
++    uint32_t k = 0u;
++    uint64_t word = 0u;
++    for (uint32_t v = wf_proto_next_in(p, b, &k, &word); v != WF_PROTO_NONE; v = wf_proto_next_in(p, b, &k, &word))
++    {
++        wf_proto_own(p, v);
++    }
++}
++
++// Whether a call in this block at operation J or behind it destroys V's register while V is still needed.
++static bool wf_proto_crosses(const WfProto* p, uint32_t v, uint32_t j)
++{
++    bool crosses = false;
++    const uint32_t stop = p->def_mark[v] == p->mark && p->def_at[v] >= j ? p->def_at[v] : p->mcnt;
++    for (uint32_t k = j; k < stop && !crosses; k += 1u)
++    {
++        crosses = wf_proto_clobbers(p->out->vmops[p->moff + k].op) && k + 1u <= p->mcnt && wf_proto_alive(p, v, k + 1u);
++    }
++    return crosses;
++}
++
++// Follows the operations written from START on: each one that writes a register ends the copy there.
++static void wf_proto_follow(WfB2SoaEmitCtx* ec, uint32_t start)
++{
++    WfProto* const p = ec->proto;
++    const uint64_t callee = BUSTER_WF_B2_GPR_CALLEE_MASK;
++    for (uint32_t k = start; k < ec->mbuf->count; k += 1u)
++    {
++        const WfOptPhysMop* const pm = &ec->mbuf->mops[k];
++        const WfOptPhysCert* const pc = &ec->mbuf->certs[k];
++        if (pc->vmop != BUSTER_WF_B2_VMOP_NONE)
++        {
++            const uint8_t op = p->out->vmops[pc->vmop].op;
++            const uint32_t haz = wf_b2_soa_mop_info[op].haz;
++            for (uint32_t r = 0u; r < WF_PROTO_REGS && (haz & 0xFFFFu) != 0u; r += 1u)
++            {
++                if (r >= 16u || ((callee >> r) & 1u) == 0u)
++                {
++                    wf_proto_drop(p, r);
++                    const uint32_t v = p->occ[r];
++                    if (v != WF_PROTO_NONE && !p->empty[r])
++                    {
++                        p->empty[r] = true;
++                        p->loc[v] = p->kept[v] != 0u ? wf_proto_slot_loc(p, v) : p->loc[v];
++                    }
++                }
++            }
++            if (haz >= UINT32_C(1) << 16)
++            {
++                wf_proto_drop(p, BUSTER_WF_B2_GPR_RAX);
++                wf_proto_drop(p, BUSTER_WF_B2_GPR_RDX);
++            }
++            if (op == WF_MOP2_JMP_TABLE && pm->src1_reg < WF_PROTO_REGS)
++            {
++                wf_proto_drop(p, pm->src1_reg);
++            }
++        }
++        if (pm->op != WF_MOP2_SPILL_STORE && pm->dst_reg < WF_PROTO_REGS)
++        {
++            wf_proto_drop(p, pm->dst_reg);
++        }
++        if (pm->op == WF_MOP2_XCHG_RR && pc->vmop == BUSTER_WF_B2_VMOP_NONE && pm->src0_reg < WF_PROTO_REGS)
++        {
++            wf_proto_drop(p, pm->src0_reg);
++        }
++        const uint32_t v = pc->cval;
++        const bool loaded = pc->cause == WF_CAUSE_RELOAD || pc->cause == WF_CAUSE_REMAT;
++        const bool stored = pc->cause == WF_CAUSE_STORE && pc->vmop == BUSTER_WF_B2_VMOP_NONE;
++        if ((p->on & WF_PROTO_REUSE) != 0u && v < p->nval && (loaded || stored))
++        {
++            const uint32_t r = loaded ? pm->dst_reg : pm->src0_reg;
++            for (uint32_t o = 0u; o < WF_PROTO_REGS && stored; o += 1u)
++            {
++                p->copy[o] = p->copy[o] == v ? WF_PROTO_NONE : p->copy[o];
++            }
++            wf_proto_drop(p, r);
++            if (r != BUSTER_WF_B2_KMASK_BASE)
++            {
++                p->copy[r] = v;
++                p->loc[v] = r;
++            }
++        }
++    }
++}
++
++// Operation J defined V.
++static void wf_proto_define(WfProto* p, uint32_t v)
++{
++    const uint32_t l = p->home_loc[v];
++    if (l < WF_PROTO_REGS)
++    {
++        for (uint32_t o = 0u; o < WF_PROTO_REGS; o += 1u)
++        {
++            p->copy[o] = p->copy[o] == v ? WF_PROTO_NONE : p->copy[o];
++        }
++        wf_proto_own(p, v);
++    }
++}
++
++static bool wf_proto_emit(WfOptIrArena* arena, WfProto* p, const WfB2SoaRaState* rs, uint32_t* val_loc_u32, const WfB2Slots* slots, uint32_t pmop_cap,
++                          uint64_t ever_used_rmask)
++{
++    const WfOptSoAFunc* const sf = p->sf;
++    WfOptB2FuncOut* const out = p->out;
++    const uint32_t nval = p->nval;
++    const WfOptMop* const vmops = out->vmops;
++    WfB2MopBuf mbuf;
++    mbuf.mops = out->pmops;
++    mbuf.certs = out->pcerts;
++    mbuf.count = 0u;
++    mbuf.cap = pmop_cap;
++    mbuf.oom = false;
++    mbuf.scratch_rmask = 0u;
++    mbuf.borrowed = 0u;
++    mbuf.wide_borrowed = 0u;
++    uint32_t reg_end_pos[BUSTER_WF_B2_PHYS_REG_COUNT] __attribute__((aligned(64)));
++    memset(reg_end_pos, 0, sizeof(reg_end_pos));
++    WfB2SoaEmitCtx ec;
++    memset(&ec, 0, sizeof(ec));
++    ec.arena = arena;
++    ec.sf = sf;
++    ec.fn = sf->base_fn;
++    ec.ctx = p->ctx;
++    ec.out = out;
++    ec.val_reg = rs->val_reg;
++    ec.val_end = rs->val_end;
++    ec.val_loc_u32 = val_loc_u32;
++    ec.mbuf = &mbuf;
++    ec.reg_end_pos = reg_end_pos;
++    ec.ever_used_rmask = ever_used_rmask;
++    ec.slots = slots;
++    ec.proto = p;
++    p->loc = val_loc_u32;
++    memcpy(p->loc, p->home_loc, (size_t)(nval + 1u) * sizeof(uint32_t));
++    memset(p->occ, 0xFF, sizeof(p->occ));
++    memset(p->copy, 0xFF, sizeof(p->copy));
++    memset(p->empty, 0, sizeof(p->empty));
++    for (uint32_t ri = 0u; ri < out->rpo_count && !mbuf.oom; ri += 1u)
++    {
++        const uint32_t b = out->rpo_order[ri];
++        const uint32_t moff = out->bb_vmop_off[b];
++        const uint32_t mcnt = out->bb_vmop_cnt[b];
++        const WfOptBlock* const blk = &p->fn->blocks[b];
++        out->bb_pmop_off[b] = mbuf.count;
++        ec.cur_bb = b;
++        ec.cur_moff = moff;
++        ec.synced_j = UINT32_MAX;
++        wf_proto_enter(&ec, b);
++        bool at_start = true;
++        for (uint32_t j = 0u; j < mcnt && !mbuf.oom; j += 1u)
++        {
++            const WfOptMop* const m = &vmops[moff + j];
++            const uint8_t mop = m->op;
++            const bool param = mop == WF_MOP2_PARAM_IN || (mop == WF_MOP2_LEA_FRAME && j > 0u && m[-1].op == WF_MOP2_PARAM_IN && m[-1].ir_id == m->ir_id);
++            if (at_start && !(ri == 0u && param))
++            {
++                // What this block's calls destroy and nobody stored goes to its slot. A phi's edges only wrote its register.
++                at_start = false;
++                for (uint32_t r = 0u; r < WF_PROTO_REGS; r += 1u)
++                {
++                    const uint32_t v = p->occ[r];
++                    if (v != WF_PROTO_NONE && p->kept[v] != 0u)
++                    {
++                        const bool here = (v >= blk->inst_off && v < blk->inst_off + blk->phi_count) || (p->def_mark[v] == p->mark && p->def_at[v] < j);
++                        if (p->kept[v] == 1u ? here : wf_proto_crosses(p, v, j))
++                        {
++                            wf_proto_move(&ec, v, false);
++                        }
++                    }
++                }
++            }
++            if (j + 1u == mcnt && mop >= WF_MOP2_JMP && mop <= WF_MOP2_UD2)
++            {
++                // At the block's end every value alive behind it is in its register.
++                for (uint32_t r = 0u; r < WF_PROTO_REGS; r += 1u)
++                {
++                    const uint32_t v = p->occ[r];
++                    if (v != WF_PROTO_NONE && p->empty[r] && p->kept[v] != 0u && p->out_mark[v] == p->mark)
++                    {
++                        wf_proto_move(&ec, v, true);
++                    }
++                }
++            }
++            const uint32_t vd = m->v_dst;
++            const bool plain = mop != WF_MOP2_ARG_MOV && mop != WF_MOP2_HOME_MOV && mop != WF_MOP2_CALL_IND && mop != WF_MOP2_CALL_REL && !param;
++            const uint32_t src[3] = { m->v_src0, m->v_src1, m->v_src2 };
++            for (uint32_t o = 0u; o < 3u && plain; o += 1u)
++            {
++                const uint32_t v = src[o];
++                const uint32_t own = v < nval ? p->home_loc[v] : WF_PROTO_NONE;
++                if (own < WF_PROTO_REGS && p->occ[own] == v && p->empty[own] && p->kept[v] != 0u && p->loc[v] >= WF_PROTO_REGS)
++                {
++                    const bool on = p->out_mark[v] == p->mark && wf_proto_last_part(p, j) && !(p->def_mark[v] == p->mark && p->def_at[v] >= j);
++                    if (wf_proto_next(p, v, j) != WF_PROTO_NONE || on)
++                    {
++                        wf_proto_move(&ec, v, true);
++                    }
++                }
++            }
++            if (vd < nval && p->home_loc[vd] < WF_PROTO_REGS && p->copy[p->home_loc[vd]] != WF_PROTO_NONE)
++            {
++                const uint32_t c = p->copy[p->home_loc[vd]];
++                if (!((m->flags & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && c == src[0] && c != src[1] && c != src[2]))
++                {
++                    wf_proto_drop(p, p->home_loc[vd]);
++                }
++            }
++            const uint32_t start = mbuf.count;
++            const uint8_t sp = (uint8_t)(wf_b2_soa_mop_info[mop].sp & 3u);
++            const uint32_t rd_loc = p->home_loc[vd < nval ? vd : nval];
++            const uint32_t r0_loc = p->loc[m->v_src0];
++            const uint32_t r1_loc = p->loc[m->v_src1];
++            const uint32_t r2_loc = p->loc[m->v_src2];
++            const uint8_t mfl = m->flags;
++            const uint8_t ld = (uint8_t)(rd_loc & 0xFFu);
++            uint8_t lr0 = (uint8_t)(r0_loc & 0xFFu);
++            const uint8_t lr1 = (uint8_t)(r1_loc & 0xFFu);
++            const uint8_t lr2 = (uint8_t)(r2_loc & 0xFFu);
++            uint32_t next = j;
++            if (sp == 0u && (((rd_loc | r0_loc | r1_loc | r2_loc) & UINT32_C(0x80000000)) == 0u) &&
++                ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) == 0u || vd >= nval || ld == lr0 || (ld != lr1 && ld != lr2)))
++            {
++                if ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && vd < nval && m->v_src0 < nval && ld != lr0)
++                {
++                    WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, lr0, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
++                    wf_cnt_next(WF_CAUSE_TWO_ADDR, m->v_src0);
++                    wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
++                    lr0 = ld;
++                }
++                WfOptPhysMop pm = { mop, m->width, m->cc_scale, (uint8_t)(mfl & BUSTER_WF_PMOP_F_COPY_MASK), ld, lr0, lr1, lr2, m->disp, (int32_t)m->aux };
++                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
++            }
++            else if (mop == WF_MOP2_HOME_MOV)
++            {
++                uint32_t j1 = j + 1u;
++                while (j1 < mcnt && vmops[moff + j1].op == WF_MOP2_HOME_MOV)
++                {
++                    j1 += 1u;
++                }
++                wf_cnt_batch = WF_CAUSE_HOME;
++                wf_b2_soa_emit_home_movs(&ec, j, j1);
++                wf_cnt_batch = 0u;
++                next = j1 - 1u;
++            }
++            else if (sp == 2u || (sp == 0u && (rd_loc & UINT32_C(0x40000000)) != 0u))
++            {
++                continue;
++            }
++            else if (mop == WF_MOP2_CALL_REL && (vd >= nval || ld < BUSTER_WF_B2_PHYS_REG_COUNT))
++            {
++                uint8_t ret_r = BUSTER_WF_B2_REG_NONE;
++                if (vd < nval)
++                {
++                    ret_r = wf_b2_type_rclass(sf->ty[vd]) == WF_B2_RC_XMM ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
++                }
++                WfOptPhysMop pm = { WF_MOP2_CALL_REL, m->width, m->cc_scale, 0u, ret_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE,
++                                    0, (int32_t)m->aux };
++                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, BUSTER_WF_B2_SLOT_NONE));
++                if (vd < nval && ld != ret_r)
++                {
++                    WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
++                    wf_cnt_next(WF_CAUSE_RESULT, vd);
++                    wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
++                }
++            }
++            else if (sp == 3u)
++            {
++                const uint16_t sd_slot = (uint16_t)((rd_loc >> 8) & 0xFFFFu);
++                const bool copied = (m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u; // an aggregate, to its copy
++                const bool spilled = !copied && ld == BUSTER_WF_B2_REG_NONE;
++                WfOptPhysMop pm = { WF_MOP2_PARAM_IN, m->width, 0u,
++                                    copied    ? BUSTER_WF_PMOP_F_MEM_FRAME
++                                    : spilled ? (uint8_t)(BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_FRAME)
++                                              : 0u,
++                                    ld, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE,
++                                    spilled ? wf_b2_slot_disp(slots, sd_slot) : m->disp, (int32_t)m->aux };
++                wf_cnt_val = vd;
++                wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, spilled ? sd_slot : BUSTER_WF_B2_SLOT_NONE));
++            }
++            else
++            {
++                wf_b2_soa_emit_slow(&ec, j, ((moff + j) << 1) + 2u, m, rd_loc, r0_loc, r1_loc, r2_loc);
++            }
++            wf_proto_follow(&ec, start);
++            for (uint32_t k = j; k <= next; k += 1u)
++            {
++                const uint32_t v = vmops[moff + k].v_dst;
++                if (v < nval && mop == WF_MOP2_HOME_MOV)
++                {
++                    for (uint32_t o = 0u; o < WF_PROTO_REGS; o += 1u)
++                    {
++                        p->copy[o] = p->copy[o] == v ? WF_PROTO_NONE : p->copy[o];
++                    }
++                    p->loc[v] = p->home_loc[v];
++                }
++                if (v < nval)
++                {
++                    wf_proto_define(p, v);
++                }
++            }
++            for (uint32_t k = j; k <= next && !(ri == 0u && param); k += 1u)
++            {
++                const uint32_t v = vmops[moff + k].v_dst;
++                if (v < nval && p->kept[v] != 0u && (p->kept[v] == 1u || wf_proto_crosses(p, v, next + 1u)))
++                {
++                    wf_proto_move(&ec, v, false);
++                }
++            }
++            j = next;
++        }
++        out->bb_pmop_cnt[b] = mbuf.count - out->bb_pmop_off[b];
++    }
++    out->pmop_count = mbuf.count;
++    out->callee_saved_mask |= (uint16_t)(mbuf.scratch_rmask & BUSTER_WF_B2_GPR_CALLEE_MASK);
++    out->frame_bytes += !mbuf.oom && mbuf.borrowed > 2u ? (mbuf.borrowed - 2u) * 16u : 0u;
++    wf_b2_soa_count_wide_slots(out, slots, &mbuf);
++    return !mbuf.oom;
++}
++
++// The blocks that the source says rarely run: step 2's rules.
++static uint32_t wf_proto_rare(const WfProto* p, uint8_t* rare)
++{
++    const WfOptFunc* const fn = p->fn;
++    const uint32_t* const num = p->out->rpo_num;
++    const uint32_t* const order = p->out->rpo_order;
++    const uint32_t count = p->out->rpo_count;
++    const bool reducible = (fn->flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) == 0u;
++    for (uint32_t ri = 0u; ri < count; ri += 1u)
++    {
++        const WfOptBlock* const blk = &fn->blocks[order[ri]];
++        for (uint32_t i = blk->inst_off; i < blk->inst_off + blk->inst_count; i += 1u)
++        {
++            const uint8_t op = fn->insts[i].op;
++            const bool cold = (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND) && (fn->insts[i].flags & WF_PROTO_F_MARK) != 0u;
++            rare[order[ri]] |= cold || op == WF_IR_OP_UNREACHABLE ? 1u : 0u;
++        }
++    }
++    bool changed = true;
++    while (changed)
++    {
++        changed = false;
++        for (uint32_t ri = 1u; ri < count; ri += 1u)
++        {
++            const uint32_t b = order[ri];
++            const WfOptBlock* const blk = &fn->blocks[b];
++            bool any = false;
++            bool all = true;
++            for (uint32_t k = 0u; k < blk->pred_count && all; k += 1u)
++            {
++                const uint32_t q = fn->preds[blk->pred_off + k];
++                if (num[q] != UINT32_MAX && num[q] >= ri)
++                {
++                    all = reducible;
++                }
++                else if (num[q] != UINT32_MAX)
++                {
++                    const WfOptBlock* const from = &fn->blocks[q];
++                    const WfOptInst* const t = &fn->insts[from->inst_off + from->inst_count - 1u];
++                    for (uint32_t s = 0u; s < from->succ_count; s += 1u)
++                    {
++                        const bool here = fn->succs[from->succ_off + s] == b;
++                        const bool marked = t->op == WF_IR_OP_COND_BR && (t->flags & (s == 0u ? WF_PROTO_F_RARE_YES : WF_PROTO_F_RARE_NO)) != 0u;
++                        any = any || here;
++                        all = all && (!here || marked || rare[q] != 0u);
++                    }
++                }
++            }
++            bool onward = blk->succ_count != 0u;
++            for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
++            {
++                onward = onward && rare[fn->succs[blk->succ_off + s]] != 0u;
++            }
++            if (rare[b] == 0u && ((any && all) || onward))
++            {
++                rare[b] = 1u;
++                changed = true;
++            }
++        }
++    }
++    uint32_t n = 0u;
++    for (uint32_t ri = 0u; ri < count; ri += 1u)
++    {
++        n += rare[order[ri]];
++    }
++    if (n == count)
++    {
++        memset(rare, 0, fn->block_count);
++        n = 0u;
++    }
++    return n;
++}
++
++// The blocks' weights: by loop depth, times a factor for a block that calls, or counted ones (WF_PROTO_WEIGHTS: "F ordinal blocks", then a line a block).
++static void wf_proto_weights(WfProto* p, uint32_t ordinal)
++{
++    static FILE* in;
++    static bool opened;
++    static uint32_t at = UINT32_MAX;
++    static uint32_t count;
++    const char* const path = getenv("WF_PROTO_WEIGHTS");
++    const double calls = wf_proto_number("WF_PROTO_CALLS", 1.0);
++    const uint32_t nb = p->fn->block_count;
++    for (uint32_t b = 0u; b < nb; b += 1u)
++    {
++        const uint32_t d = p->out->loop_depth[b];
++        bool call = false;
++        for (uint32_t j = 0u; j < p->out->bb_vmop_cnt[b] && p->out->rpo_num[b] != UINT32_MAX; j += 1u)
++        {
++            call = call || wf_proto_clobbers(p->out->vmops[p->out->bb_vmop_off[b] + j].op);
++        }
++        p->weight[b] = (double)wf_b2_loop_weight(d) * (call ? calls : 1.0);
++    }
++    if ((p->on & WF_PROTO_RARE) != 0u)
++    {
++        uint8_t* const rare = (uint8_t*)calloc(nb + 1u, 1u);
++        const uint32_t n = wf_proto_rare(p, rare);
++        for (uint32_t b = 0u; b < nb && n != 0u; b += 1u)
++        {
++            p->weight[b] *= rare[b] != 0u ? 0.001 : 1.0;
++        }
++        free(rare);
++    }
++    if (path != NULL && !opened)
++    {
++        in = fopen(path, "r");
++        opened = true;
++    }
++    if (in != NULL)
++    {
++        if (at == UINT32_MAX || at < ordinal)
++        {
++            while ((at == UINT32_MAX || at < ordinal) && fscanf(in, " F %u %u", &at, &count) == 2)
++            {
++                for (uint32_t b = 0u; b < count; b += 1u)
++                {
++                    double w = 0.0;
++                    if (fscanf(in, "%lf", &w) == 1 && at == ordinal && b < nb)
++                    {
++                        p->weight[b] = w;
++                    }
++                }
++            }
++        }
++    }
++}
++
++// Step 5, first half: a variable whose life falls apart into parts that no edge connects becomes a value for each part, in copies of what K-RA
++// reads. HOME_OF gets each part's variable.
++typedef struct WfProtoSplit WfProtoSplit;
++struct WfProtoSplit
++{
++    WfOptFunc fn;
++    WfOptSoAFunc sf;
++    WfOptB2FuncOut out;
++    WfB2SoaCtx ctx;
++    uint32_t* home_of;
++    uint32_t parts;
++};
++
++static uint32_t wf_proto_root(uint32_t* up, uint32_t x)
++{
++    while (up[x] != x)
++    {
++        up[x] = up[up[x]];
++        x = up[x];
++    }
++    return x;
++}
++
++static bool wf_proto_split_homes(WfOptIrArena* arena, const WfOptSoAFunc* sf, const WfOptB2FuncOut* out, const WfB2SoaCtx* ctx, WfProtoSplit* sp)
++{
++    const WfOptFunc* const fn = sf->base_fn;
++    const uint32_t ni = sf->inst_count;
++    const uint32_t nh = sf->home_count;
++    const uint32_t nb = fn->block_count;
++    const uint32_t st = out->live_in_bits != NULL ? out->live_in_stride_u64 : 0u;
++    bool ok = nh != 0u && st != 0u && nb > 1u && !wf_b2_soa_phis_take_homes(sf, fn, ctx);
++    if (ok)
++    {
++        const size_t cells = (size_t)nh * nb;
++        uint32_t* const at_in = (uint32_t*)calloc(cells * 2u + 1u, sizeof(uint32_t)); // a part's number + 1, of block B's beginning and end
++        uint32_t* const at_out = at_in + cells;
++        uint32_t* const up = (uint32_t*)malloc(((size_t)nb * 2u + 1u) * sizeof(uint32_t));
++        uint8_t* const live = (uint8_t*)calloc(cells + 1u, 1u);
++        uint8_t* const defined = (uint8_t*)calloc(cells + 1u, 1u);
++        for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++        {
++            const uint32_t b = out->rpo_order[ri];
++            for (uint32_t q = 0u; q < st; q += 1u)
++            {
++                for (uint64_t w = out->live_in_bits[(size_t)b * st + q]; w != 0u; w &= w - 1u)
++                {
++                    const uint32_t x = (q << 6) + (uint32_t)__builtin_ctzll(w);
++                    const uint32_t v = x < out->live_in_xbb_count ? out->live_in_xbb_val[x] : 0u;
++                    if (v >= ni && v < ni + nh)
++                    {
++                        live[(size_t)(v - ni) * nb + b] = 1u;
++                    }
++                }
++            }
++            for (uint32_t j = 0u; j < out->bb_vmop_cnt[b]; j += 1u)
++            {
++                const uint32_t v = out->vmops[out->bb_vmop_off[b] + j].v_dst;
++                if (v >= ni && v < ni + nh)
++                {
++                    defined[(size_t)(v - ni) * nb + b] = 1u;
++                }
++            }
++        }
++        uint32_t parts = 0u;
++        for (uint32_t h = 0u; h < nh; h += 1u)
++        {
++            const uint8_t* const in = live + (size_t)h * nb;
++            const uint8_t* const def = defined + (size_t)h * nb;
++            uint32_t* const pin = at_in + (size_t)h * nb;
++            uint32_t* const pout = at_out + (size_t)h * nb;
++            for (uint32_t x = 0u; x < 2u * nb; x += 1u)
++            {
++                up[x] = x;
++            }
++            for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++            {
++                const uint32_t b = out->rpo_order[ri];
++                const WfOptBlock* const blk = &fn->blocks[b];
++                if (in[b] != 0u && def[b] == 0u)
++                {
++                    up[wf_proto_root(up, b)] = wf_proto_root(up, nb + b);
++                }
++                for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
++                {
++                    const uint32_t to = fn->succs[blk->succ_off + s];
++                    if (in[to] != 0u)
++                    {
++                        up[wf_proto_root(up, nb + b)] = wf_proto_root(up, to);
++                    }
++                }
++            }
++            uint32_t* const number = (uint32_t*)calloc((size_t)nb * 2u + 1u, sizeof(uint32_t));
++            const uint32_t before = parts;
++            for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++            {
++                const uint32_t b = out->rpo_order[ri];
++                for (uint32_t side = 0u; side < 2u; side += 1u)
++                {
++                    if (side == 0u ? in[b] != 0u : in[b] != 0u || def[b] != 0u)
++                    {
++                        const uint32_t r = wf_proto_root(up, side * nb + b);
++                        if (number[r] == 0u)
++                        {
++                            parts += 1u;
++                            number[r] = parts;
++                        }
++                        (side == 0u ? pin : pout)[b] = number[r];
++                    }
++                }
++            }
++            parts += parts == before ? 1u : 0u; // one that nothing reads or writes any more
++            free(number);
++        }
++        const uint32_t temps = sf->val_count - ni - nh;
++        const uint32_t nval = ni + parts + temps;
++        const uint32_t vp = (nval + 63u) & ~63u;
++        sp->parts = parts;
++        sp->fn = *fn;
++        sp->sf = *sf;
++        sp->out = *out;
++        sp->ctx = *ctx;
++        sp->home_of = (uint32_t*)wf_proto_zalloc(arena, ((size_t)parts + 1u) * sizeof(uint32_t));
++        uint8_t* const op = (uint8_t*)wf_proto_zalloc(arena, (size_t)vp + 128u);
++        uint8_t* const ty = (uint8_t*)wf_proto_zalloc(arena, (size_t)vp + 128u);
++        uint32_t* const op0 = (uint32_t*)wf_proto_zalloc(arena, ((size_t)vp + 128u) * sizeof(uint32_t));
++        uint32_t* const uses = (uint32_t*)wf_proto_zalloc(arena, ((size_t)vp + 128u) * sizeof(uint32_t));
++        uint8_t* const tys = (uint8_t*)wf_proto_zalloc(arena, (size_t)parts + 1u);
++        memcpy(op, sf->op, ni);
++        memcpy(ty, sf->ty, ni);
++        memcpy(op0, sf->op0, (size_t)ni * sizeof(uint32_t));
++        memcpy(uses, ctx->use_cnt, (size_t)ni * sizeof(uint32_t));
++        // Parts were numbered variable by variable.
++        uint32_t next = 0u;
++        for (uint32_t h = 0u; h < nh; h += 1u)
++        {
++            uint32_t most = 0u;
++            for (uint32_t b = 0u; b < nb; b += 1u)
++            {
++                const uint32_t a = at_in[(size_t)h * nb + b];
++                const uint32_t z = at_out[(size_t)h * nb + b];
++                most = a > most ? a : most;
++                most = z > most ? z : most;
++            }
++            most = most > next ? most : next + 1u;
++            for (; next < most; next += 1u)
++            {
++                sp->home_of[next] = h;
++                op[ni + next] = sf->op[ni + h];
++                ty[ni + next] = sf->ty[ni + h];
++                op0[ni + next] = sf->op0[ni + h];
++                tys[next] = fn->home_tys[h];
++            }
++        }
++        for (uint32_t t = 0u; t < temps; t += 1u)
++        {
++            op[ni + parts + t] = sf->op[ni + nh + t];
++            ty[ni + parts + t] = sf->ty[ni + nh + t];
++            op0[ni + parts + t] = sf->op0[ni + nh + t];
++        }
++        WfOptMop* const vmops = (WfOptMop*)wf_proto_zalloc(arena, ((size_t)out->vmop_count + 8u) * sizeof(WfOptMop));
++        memcpy(vmops, out->vmops, (size_t)out->vmop_count * sizeof(WfOptMop));
++        for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++        {
++            const uint32_t b = out->rpo_order[ri];
++            WfOptMop* const m = vmops + out->bb_vmop_off[b];
++            const uint32_t cnt = out->bb_vmop_cnt[b];
++            // Behind the operation that writes a variable, or the batch of moves with it, its reads are of the new part.
++            uint8_t* const past = (uint8_t*)calloc((size_t)nh + 1u, 1u);
++            for (uint32_t j = 0u; j < cnt;)
++            {
++                uint32_t end = j + 1u;
++                while (m[j].op == WF_MOP2_HOME_MOV && end < cnt && m[end].op == WF_MOP2_HOME_MOV)
++                {
++                    end += 1u;
++                }
++                for (uint32_t k = j; k < end; k += 1u)
++                {
++                    uint32_t* const src[3] = { &m[k].v_src0, &m[k].v_src1, &m[k].v_src2 };
++                    for (uint32_t o = 0u; o < 3u; o += 1u)
++                    {
++                        const uint32_t v = *src[o];
++                        if (v >= ni && v < ni + nh)
++                        {
++                            const uint32_t h = v - ni;
++                            const uint32_t n = (past[h] != 0u ? at_out : at_in)[(size_t)h * nb + b];
++                            ok = ok && n != 0u;
++                            *src[o] = ni + n - 1u;
++                            uses[ni + n - 1u] += 1u;
++                        }
++                        else if (v < sf->val_count)
++                        {
++                            *src[o] = v >= ni + nh ? v - nh + parts : v;
++                            uses[*src[o]] += v >= ni ? 1u : 0u;
++                        }
++                        else if (v == sf->val_count)
++                        {
++                            *src[o] = nval;
++                        }
++                    }
++                }
++                for (uint32_t k = j; k < end; k += 1u)
++                {
++                    const uint32_t v = m[k].v_dst;
++                    if (v >= ni && v < ni + nh)
++                    {
++                        const uint32_t n = at_out[(size_t)(v - ni) * nb + b];
++                        ok = ok && n != 0u;
++                        m[k].v_dst = ni + n - 1u;
++                        past[v - ni] = 1u;
++                    }
++                    else if (v < sf->val_count)
++                    {
++                        m[k].v_dst = v >= ni + nh ? v - nh + parts : v;
++                    }
++                    else if (v == sf->val_count)
++                    {
++                        m[k].v_dst = nval;
++                    }
++                }
++                j = end;
++            }
++            free(past);
++        }
++        // Rows of live values: the old bits for rows, then one for each part that is alive into some block.
++        uint32_t* const xbb_id = (uint32_t*)wf_proto_zalloc(arena, ((size_t)vp + 128u) * sizeof(uint32_t));
++        uint32_t* const xbb_val = (uint32_t*)wf_proto_zalloc(arena, ((size_t)out->live_in_xbb_count + parts + 64u) * sizeof(uint32_t));
++        memset(xbb_id, 0xFF, ((size_t)vp + 128u) * sizeof(uint32_t));
++        uint32_t nx = 0u;
++        for (uint32_t x = 0u; x < out->live_in_xbb_count; x += 1u)
++        {
++            const uint32_t v = out->live_in_xbb_val[x];
++            if (v < ni)
++            {
++                xbb_id[v] = nx;
++                xbb_val[nx] = v;
++                nx += 1u;
++            }
++        }
++        for (uint32_t n = 0u; n < parts; n += 1u)
++        {
++            xbb_id[ni + n] = nx;
++            xbb_val[nx] = ni + n;
++            nx += 1u;
++        }
++        const uint32_t stride = (nx + 63u) >> 6;
++        uint64_t* const rows = (uint64_t*)wf_proto_zalloc(arena, (size_t)nb * stride * sizeof(uint64_t));
++        for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++        {
++            const uint32_t b = out->rpo_order[ri];
++            for (uint32_t q = 0u; q < st; q += 1u)
++            {
++                for (uint64_t w = out->live_in_bits[(size_t)b * st + q]; w != 0u; w &= w - 1u)
++                {
++                    const uint32_t x = (q << 6) + (uint32_t)__builtin_ctzll(w);
++                    const uint32_t v = x < out->live_in_xbb_count ? out->live_in_xbb_val[x] : UINT32_MAX;
++                    if (v < ni + nh)
++                    {
++                        const uint32_t nv = v < ni ? v : ni + at_in[(size_t)(v - ni) * nb + b] - 1u;
++                        rows[(size_t)b * stride + (xbb_id[nv] >> 6)] |= UINT64_C(1) << (xbb_id[nv] & 63u);
++                    }
++                }
++            }
++        }
++        WfOptHomeWrite* const writes = (WfOptHomeWrite*)wf_proto_zalloc(arena, ((size_t)fn->home_write_count + 1u) * sizeof(WfOptHomeWrite));
++        for (uint32_t ri = 0u; ri < out->rpo_count; ri += 1u)
++        {
++            const uint32_t b = out->rpo_order[ri];
++            const WfOptBlock* const blk = &fn->blocks[b];
++            for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
++            {
++                writes[k] = fn->home_writes[k];
++                const uint32_t n = at_out[(size_t)writes[k].home * nb + b];
++                ok = ok && (ctx->hw_live[k] == 0u || n != 0u);
++                writes[k].home = n != 0u ? n - 1u : 0u;
++            }
++        }
++        sp->fn.home_count = parts;
++        sp->fn.home_tys = tys;
++        sp->fn.home_writes = writes;
++        sp->sf.base_fn = &sp->fn;
++        sp->sf.home_count = parts;
++        sp->sf.val_count = nval;
++        sp->sf.val_pad = vp;
++        sp->sf.op = op;
++        sp->sf.ty = ty;
++        sp->sf.op0 = op0;
++        sp->out.vmops = vmops;
++        sp->out.val_count = nval;
++        sp->out.live_in_bits = rows;
++        sp->out.live_in_stride_u64 = stride;
++        sp->out.live_in_xbb_count = nx;
++        sp->out.live_in_xbb_val = xbb_val;
++        sp->ctx.xbb_id = xbb_id;
++        sp->ctx.use_cnt = uses;
++        free(at_in);
++        free(up);
++        free(live);
++        free(defined);
++    }
++    return ok;
++}
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_proto_state.c b/src/buster/compiler/c_wavefront_opt_b2_proto_state.c
+new file mode 100644
+index 00000000..c486d6f1
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_opt_b2_proto_state.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// COUNT: the prototypes of #5620's steps 3 to 5: what every register holds, and which one an operation may borrow. Slow and scalar: only
++// the code that they write is measured. WF_PROTO selects the steps by number, such as WF_PROTO=34.
++#pragma once
++
++#include <buster/compiler/c_wavefront_opt_proto_steps.h>
++
++#define WF_PROTO_REGS BUSTER_WF_B2_PHYS_REG_COUNT
++#define WF_PROTO_NONE UINT32_MAX
++
++typedef struct WfProto WfProto;
++struct WfProto
++{
++    uint32_t on;
++    uint32_t ni;
++    uint32_t nval;
++    const WfOptFunc* fn;
++    const WfOptSoAFunc* sf;
++    const WfB2SoaCtx* ctx;
++    WfOptB2FuncOut* out;
++    uint32_t* home_loc;  // where each value was put
++    uint32_t* loc;       // where it is read now
++    uint8_t* kept;       // in a register that calls destroy, and in a slot: 1 stored where it is written, 2 only in blocks that need it
++    uint8_t* ends_live;  // its interval ends at a block's end because it is alive behind it
++    const uint16_t* slot;
++    double* weight;      // of each block
++    // the block at hand
++    uint32_t mark;
++    uint32_t b;
++    uint32_t moff;
++    uint32_t mcnt;
++    uint32_t* read_mark;
++    uint32_t* last_read; // operation that reads the value last, after its definition in the block if it has one there
++    uint32_t* def_mark;
++    uint32_t* def_at;
++    uint32_t* old_mark;
++    uint32_t* old_read;  // a variable's last read in front of its definition
++    uint32_t* out_mark;  // alive behind the block
++    uint32_t occ[WF_PROTO_REGS];  // whose register it is
++    uint32_t copy[WF_PROTO_REGS]; // whose copy it has
++    bool empty[WF_PROTO_REGS];    // destroyed by a call
++    uint32_t loads; // kept values' loads, stores: what the price pass has to equal
++    uint32_t stores;
++};
++
++static bool wf_proto_clobbers(uint8_t op)
++{
++    return (wf_b2_soa_mop_info[op].haz & 0xFFFFu) != 0u;
++}
++
++static uint32_t wf_proto_slot_loc(const WfProto* p, uint32_t v)
++{
++    return UINT32_C(0x800000FF) | ((uint32_t)p->slot[v] << 8);
++}
++
++// Where V is when no copy of it is.
++static uint32_t wf_proto_place(const WfProto* p, uint32_t v)
++{
++    const uint32_t l = p->home_loc[v];
++    return l < WF_PROTO_REGS && p->occ[l] == v && p->empty[l] ? wf_proto_slot_loc(p, v) : l;
++}
++
++static void wf_proto_drop(WfProto* p, uint32_t r)
++{
++    const uint32_t v = p->copy[r];
++    if (v != WF_PROTO_NONE)
++    {
++        p->copy[r] = WF_PROTO_NONE;
++        if (p->loc[v] == r)
++        {
++            p->loc[v] = wf_proto_place(p, v);
++            for (uint32_t o = 0u; o < WF_PROTO_REGS; o += 1u)
++            {
++                p->loc[v] = p->copy[o] == v ? o : p->loc[v];
++            }
++        }
++    }
++}
++
++// Whether what V is in front of operation J is read there or behind it.
++static bool wf_proto_alive(const WfProto* p, uint32_t v, uint32_t j)
++{
++    const bool changes = p->def_mark[v] == p->mark && p->def_at[v] >= j;
++    return changes ? p->old_mark[v] == p->mark && p->old_read[v] >= j : (p->read_mark[v] == p->mark && p->last_read[v] >= j) || p->out_mark[v] == p->mark;
++}
++
++static bool wf_proto_reads(const WfOptMop* m, uint32_t v)
++{
++    return m->v_src0 == v || m->v_src1 == v || m->v_src2 == v;
++}
++
++// The next operation behind J that reads V in a register before the next call destroys it, or NONE. An argument's or a variable's move can read
++// the slot.
++static uint32_t wf_proto_next(const WfProto* p, uint32_t v, uint32_t j)
++{
++    const WfOptMop* const m = p->out->vmops + p->moff;
++    uint32_t at = WF_PROTO_NONE;
++    bool done = wf_proto_clobbers(m[j].op) || (p->def_mark[v] == p->mark && p->def_at[v] == j);
++    for (uint32_t k = j + 1u; k < p->mcnt && !done; k += 1u)
++    {
++        const bool plain = m[k].op != WF_MOP2_ARG_MOV && m[k].op != WF_MOP2_HOME_MOV;
++        at = plain && wf_proto_reads(&m[k], v) ? k : at;
++        done = at != WF_PROTO_NONE || wf_proto_clobbers(m[k].op) || (p->def_mark[v] == p->mark && p->def_at[v] == k);
++    }
++    return at;
++}
++
++// Whether no call stands behind J, so that a register keeps what it has to the block's end.
++static bool wf_proto_last_part(const WfProto* p, uint32_t j)
++{
++    bool last = true;
++    for (uint32_t k = j; k < p->mcnt && last; k += 1u)
++    {
++        last = !wf_proto_clobbers(p->out->vmops[p->moff + k].op);
++    }
++    return last;
++}
++
++// The registers with something that operation J or one behind it reads.
++static uint64_t wf_proto_busy(const WfProto* p, uint32_t j)
++{
++    uint64_t busy = 0u;
++    for (uint32_t r = 0u; r < WF_PROTO_REGS; r += 1u)
++    {
++        const uint32_t v = p->occ[r];
++        busy |= v != WF_PROTO_NONE && !p->empty[r] && wf_proto_alive(p, v, j) ? UINT64_C(1) << r : 0u;
++    }
++    return busy;
++}
++
++// A register of CAN for operation J to use, or NONE: one that holds nothing, first of those that calls destroy, then of those that are pushed
++// anyway, then one with a copy that is needed last, then one that has to be pushed.
++static uint8_t wf_proto_free(WfProto* p, uint32_t j, uint64_t can, uint64_t pinned, uint64_t pushed)
++{
++    const uint64_t callee = BUSTER_WF_B2_GPR_CALLEE_MASK;
++    const uint64_t free_m = can & ~(wf_proto_busy(p, j) | pinned);
++    uint64_t copies = 0u;
++    uint64_t reserved = 0u;
++    for (uint32_t r = 0u; r < WF_PROTO_REGS; r += 1u)
++    {
++        copies |= p->copy[r] != WF_PROTO_NONE ? UINT64_C(1) << r : 0u;
++        reserved |= p->occ[r] != WF_PROTO_NONE && p->empty[r] ? UINT64_C(1) << r : 0u;
++    }
++    const uint64_t order[3] = { free_m & ~callee & ~copies & ~reserved, free_m & ~callee & ~copies, free_m & callee & pushed & ~copies };
++    uint8_t reg = BUSTER_WF_B2_REG_NONE;
++    for (uint32_t k = 0u; k < 3u && reg == BUSTER_WF_B2_REG_NONE; k += 1u)
++    {
++        reg = order[k] != 0u ? (uint8_t)__builtin_ctzll(order[k]) : reg;
++    }
++    if (reg == BUSTER_WF_B2_REG_NONE)
++    {
++        uint32_t best = 0u;
++        for (uint64_t todo = free_m & copies & (~callee | pushed); todo != 0u; todo &= todo - 1u)
++        {
++            const uint32_t r = (uint32_t)__builtin_ctzll(todo);
++            const uint32_t next = wf_proto_next(p, p->copy[r], j);
++            if (reg == BUSTER_WF_B2_REG_NONE || next > best)
++            {
++                best = next;
++                reg = (uint8_t)r;
++            }
++        }
++    }
++    if (reg == BUSTER_WF_B2_REG_NONE && free_m != 0u)
++    {
++        reg = (uint8_t)__builtin_ctzll(free_m);
++    }
++    if (reg != BUSTER_WF_B2_REG_NONE)
++    {
++        wf_proto_drop(p, reg);
++    }
++    return reg;
++}
++
++// Whether register R, which has V for operation J, is of no more use for V afterwards.
++static bool wf_proto_spent(const WfProto* p, uint32_t v, uint32_t r, uint32_t j)
++{
++    const bool changes = p->def_mark[v] == p->mark && p->def_at[v] == j;
++    const bool own = p->occ[r] == v && !p->empty[r];
++    return changes || (own ? !wf_proto_alive(p, v, j + 1u) : (p->on & WF_PROTO_REUSE) != 0u && wf_proto_next(p, v, j) == WF_PROTO_NONE);
++}
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_soa.c b/src/buster/compiler/c_wavefront_opt_b2_soa.c
+index 10170e09..2d8fd88c 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_soa.c
++++ b/src/buster/compiler/c_wavefront_opt_b2_soa.c
+@@ -4686,9 +4686,13 @@ static BUSTER_B2_COLD uint16_t wf_b2_soa_color_spills(WfOptIrArena* arena, uint3
+     return spill_slots;
+ }
+ 
++static uint32_t wf_b2_soa_phi_arg(const WfOptSoAFunc* sf, const WfOptFunc* fn, uint32_t phi_id, uint32_t edge_ord);
++#include <buster/compiler/c_wavefront_opt_b2_proto_state.c>
++
+ typedef struct WfB2SoaEmitCtx WfB2SoaEmitCtx;
+ struct WfB2SoaEmitCtx
+ {
++    WfProto* proto; // COUNT: NULL for today's code
+     WfOptIrArena* arena;
+     const WfOptSoAFunc* sf;
+     const WfOptFunc* fn;
+@@ -4763,6 +4767,9 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_sync_rmask(WfB2SoaEmitCtx* ec, uint
+     ec->synced_j = j;
+ }
+ 
++// COUNT: what the operation at hand defines.
++static uint32_t wf_cnt_def = UINT32_MAX;
++
+ // Cold shared SPILL_STORE helper (removes 3 duplicated SPILL_STORE blocks from emit_slow/emit_div/emit_call_slow!).
+ static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_t mw, uint8_t src_r, uint16_t slot)
+ {
+@@ -4777,6 +4784,10 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_spill_store(WfB2SoaEmitCtx* ec, uint8_
+                         BUSTER_WF_B2_REG_NONE,
+                         wf_b2_slot_disp(ec->slots, slot),
+                         0 };
++    if (wf_cnt_cause == 0u)
++    {
++        wf_cnt_next(WF_CAUSE_STORE, wf_cnt_def);
++    }
+     wf_b2_emit_pmop(ec->mbuf, sp, wf_b2_cert_move(slot));
+ }
+ 
+@@ -4811,6 +4822,7 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_save_scratch(WfB2SoaEmitCtx* ec, ui
+         const uint16_t slot = wf_b2_soa_save_slot(ec, tr, ss->saved_cnt);
+         ss->saved_reg[ss->saved_cnt] = tr;
+         ss->saved_cnt += 1u;
++        wf_cnt_next(WF_CAUSE_BORROW, UINT32_MAX);
+         wf_b2_soa_emit_spill_store(ec, wf_b2_borrowed_width(ec->slots, wf_b2_reg_rclass(tr)), tr, slot);
+     }
+     else
+@@ -4839,6 +4851,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_restore_scratch(WfB2SoaEmitCtx* ec, co
+                             BUSTER_WF_B2_REG_NONE,
+                             wf_b2_slot_disp(ec->slots, slot),
+                             0 };
++        wf_cnt_next(WF_CAUSE_BORROW, UINT32_MAX);
+         wf_b2_emit_pmop(ec->mbuf, rp, wf_b2_cert_move(slot));
+     }
+ }
+@@ -4900,7 +4913,13 @@ static inline uint8_t wf_b2_soa_emit_pick_scratch(WfB2SoaEmitCtx* ec, uint32_t j
+     const uint64_t unsaved = rc == WF_B2_RC_GPR ? (uint64_t)BUSTER_WF_B2_GPR_CALLER_MASK : can;
+     const uint64_t free_ever = unsaved & ~(ec->ever_used_rmask | pinned);
+     uint8_t tr = BUSTER_WF_B2_REG_NONE;
+-    if (BUSTER_LIKELY(free_ever != 0u))
++    if (ec->proto != NULL)
++    {
++        tr = wf_proto_free(ec->proto, j, can, pinned, ec->out->callee_saved_mask | ec->mbuf->scratch_rmask);
++        tr = tr != BUSTER_WF_B2_REG_NONE ? tr : wf_b2_soa_emit_save_scratch(ec, can, pinned, ss);
++        ec->mbuf->scratch_rmask |= UINT64_C(1) << tr;
++    }
++    else if (BUSTER_LIKELY(free_ever != 0u))
+     {
+         tr = wf_b2_first_reg(free_ever);
+     }
+@@ -4920,6 +4939,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
+     {
+         const uint8_t nr = wf_b2_soa_emit_pick_scratch(ec, j, pos, WF_IR_TY_I64, pinned, ss);
+         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, nr, lr1, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
++        wf_cnt_next(WF_CAUSE_FIXED, wf_cnt_def);
+         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+         lr1 = nr;
+     }
+@@ -4927,6 +4947,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
+     {
+         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, BUSTER_WF_B2_GPR_RAX, lr0, BUSTER_WF_B2_REG_NONE,
+                             BUSTER_WF_B2_REG_NONE, 0, 0 };
++        wf_cnt_next(WF_CAUSE_FIXED, wf_cnt_def);
+         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+     }
+     const uint8_t res_r =
+@@ -4936,6 +4957,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_div(WfB2SoaEmitCtx* ec, uint32_t j, ui
+     if (ld != BUSTER_WF_B2_REG_NONE && ld != res_r)
+     {
+         WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, ld, res_r, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
++        wf_cnt_next(WF_CAUSE_FIXED, wf_cnt_def);
+         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+     }
+     else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
+@@ -4956,6 +4978,7 @@ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_cas_out_of_rax(WfB2SoaEmitCtx* ec,
+         *pinned |= UINT64_C(1) << out;
+         const uint8_t w = wf_b2_type_width(ec->sf->ty[val]);
+         WfOptPhysMop cp = { WF_MOP2_MOV_RR, w, 0u, 0u, out, reg, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, 0, 0 };
++        wf_cnt_next(WF_CAUSE_FIXED, wf_cnt_def);
+         wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+     }
+     return out;
+@@ -4979,6 +5002,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint32_t
+         if (wf_b2_soa_is_remat(sf, c_s0))
+         {
+             lr0 = BUSTER_WF_B2_GPR_R11;
++            wf_cnt_next(WF_CAUSE_REMAT, c_s0);
+             wf_b2_emit_remat_to_reg(ec->mbuf, ec->fn, ec->ctx->alloca_off, c_s0, lr0, false);
+         }
+         else
+@@ -5001,6 +5025,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_call_slow(WfB2SoaEmitCtx* ec, uint32_t
+         {
+             WfOptPhysMop cp = { WF_MOP2_MOV_RR,        mw, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE,
+                                 BUSTER_WF_B2_REG_NONE, 0,  0 };
++            wf_cnt_next(WF_CAUSE_RESULT, c_vd);
+             wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+         }
+         else if (ld == BUSTER_WF_B2_REG_NONE && sd_slot != BUSTER_WF_B2_SLOT_NONE)
+@@ -5064,6 +5089,12 @@ static BUSTER_B2_COLD bool wf_b2_soa_emit_try_spill_fold(const WfOptSoAFunc* sf,
+ // after it to restore one.
+ static BUSTER_B2_COLD uint8_t wf_b2_soa_emit_free_gpr(WfB2SoaEmitCtx* ec, uint32_t j, uint32_t pos, uint64_t pinned)
+ {
++    if (ec->proto != NULL)
++    {
++        const uint8_t tr = wf_proto_free(ec->proto, j, BUSTER_WF_B2_GPR_ALLOC_MASK, pinned, ec->out->callee_saved_mask | ec->mbuf->scratch_rmask);
++        ec->mbuf->scratch_rmask |= tr != BUSTER_WF_B2_REG_NONE ? UINT64_C(1) << tr : 0u;
++        return tr;
++    }
+     wf_b2_soa_emit_sync_rmask(ec, j);
+     const uint32_t ends = _mm512_cmpge_epu32_mask(_mm512_loadu_si512((const void*)ec->reg_end_pos), _mm512_set1_epi32((int)pos));
+     const uint32_t busy = ((uint32_t)ec->live_rmask & ends) | (uint32_t)pinned;
+@@ -5124,6 +5155,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_reload(WfB2SoaEmitCtx* ec, uint32_t v,
+ {
+     if (wf_b2_soa_is_remat(ec->sf, v))
+     {
++        wf_cnt_next(WF_CAUSE_REMAT, v);
+         wf_b2_emit_remat_to_reg(ec->mbuf, ec->fn, ec->ctx->alloca_off, v, reg, false);
+     }
+     else
+@@ -5138,6 +5170,7 @@ static BUSTER_B2_COLD void wf_b2_soa_emit_reload(WfB2SoaEmitCtx* ec, uint32_t v,
+                             BUSTER_WF_B2_REG_NONE,
+                             wf_b2_slot_disp(ec->slots, slot),
+                             0 };
++        wf_cnt_next(WF_CAUSE_RELOAD, v);
+         wf_b2_emit_pmop(ec->mbuf, rp, wf_b2_cert_move(slot));
+     }
+ }
+@@ -5148,8 +5181,10 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t
+     const WfOptSoAFunc* const sf = ec->sf;
+     const uint32_t ni = sf->val_count;
+ 
++    wf_cnt_def = m->v_dst;
+     if (m->op == WF_MOP2_ARG_MOV)
+     {
++        wf_cnt_val = m->v_src0;
+         wf_b2_soa_emit_arg(ec, j, m, r0_loc);
+     }
+     // Evicted or call-crossing remat def: skip dead def immediately (ZERO sync, ZERO rmask)!
+@@ -5260,6 +5295,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t
+                     const uint8_t borrowed = wf_b2_soa_emit_save_scratch(ec, BUSTER_WF_B2_GPR_ALLOC_MASK, pinned, &ss);
+                     s0_slot = (uint16_t)(ec->slots->scratch + 1u);
+                     wf_b2_soa_emit_reload(ec, c_s0, borrowed, s0_slot);
++                    wf_cnt_next(WF_CAUSE_BORROW, UINT32_MAX);
+                     wf_b2_soa_emit_spill_store(ec, 8u, borrowed, s0_slot);
+                     wf_b2_soa_emit_restore_scratch(ec, &ss);
+                     ss.saved_cnt = 0u;
+@@ -5334,7 +5370,9 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t
+             if (c_vd < ni && ld == BUSTER_WF_B2_REG_NONE)
+             {
+                 need_dst_spill = true;
+-                out_r = wf_b2_soa_emit_pick_scratch(ec, j, pos, sf->ty[c_vd], pinned, &ss);
++                const bool over = ec->proto != NULL && (mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && c_s0 < ni && lr0 < BUSTER_WF_B2_PHYS_REG_COUNT &&
++                                  lr0 != lr1 && lr0 != lr2 && (ec->proto->on & WF_PROTO_REUSE) != 0u && wf_proto_spent(ec->proto, c_s0, lr0, j);
++                out_r = over ? lr0 : wf_b2_soa_emit_pick_scratch(ec, j, pos, sf->ty[c_vd], pinned, &ss);
+             }
+             if ((mfl & BUSTER_WF_VMOP_F_TWO_ADDR) != 0u && c_vd < ni && c_s0 < ni)
+             {
+@@ -5342,11 +5380,13 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t
+                 {
+                     WfOptPhysMop cp = { WF_MOP2_MOV_RR, mw, 0u, 0u, out_r, lr0, BUSTER_WF_B2_REG_NONE,
+                                         BUSTER_WF_B2_REG_NONE, 0, 0 };
++                    wf_cnt_next(WF_CAUSE_TWO_ADDR, c_s0);
+                     wf_b2_emit_pmop(ec->mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+                     lr0 = out_r;
+                 }
+             }
+             WfOptPhysMop pm = { mop, mw, mcs, pflags, out_r, lr0, lr1, lr2, pdisp, (int32_t)m->aux };
++            wf_cnt_val = folded_slot != BUSTER_WF_B2_SLOT_NONE ? (s1_folded_spill ? c_s1 : m->v_src0) : UINT32_MAX;
+             wf_b2_emit_pmop(ec->mbuf, pm, wf_b2_cert_selected(ec->cur_moff + j, folded_slot));
+ 
+             if (BUSTER_UNLIKELY(need_dst_spill && sd_slot != BUSTER_WF_B2_SLOT_NONE))
+@@ -5364,7 +5404,7 @@ static BUSTER_B2_NOINLINE void wf_b2_soa_emit_slow(WfB2SoaEmitCtx* ec, uint32_t
+ 
+ // Outlined certificate entry table builder (ONLY invoked when record_certs == true during --verify!).
+ static BUSTER_B2_COLD bool wf_b2_soa_record_bb_entries(WfOptIrArena* arena, const WfOptFunc* fn, WfOptB2FuncOut* out,
+-                                                       const uint8_t* val_reg, const uint16_t* val_slot)
++                                                       const uint8_t* val_reg, const uint16_t* val_slot, const uint8_t* kept)
+ {
+     bool ok = false;
+     const uint32_t nb = fn->block_count;
+@@ -5434,7 +5474,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_record_bb_entries(WfOptIrArena* arena, cons
+                             el.val = v;
+                             el.reg = val_reg[v];
+                             el.pad0 = 0u;
+-                            el.slot = val_reg[v] == BUSTER_WF_B2_REG_NONE ? val_slot[v] : BUSTER_WF_B2_SLOT_NONE;
++                            el.slot = val_reg[v] == BUSTER_WF_B2_REG_NONE || (kept != NULL && kept[v] == 1u) ? val_slot[v] : BUSTER_WF_B2_SLOT_NONE;
+                             out->bb_entries[cur] = el;
+                             cur += 1u;
+                         }
+@@ -6970,6 +7010,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_alloc(WfOptIrArena* arena, const WfO
+             const uint32_t s = sorted_s[idx];
+             const uint32_t e = sorted_e[idx];
+             const uint8_t hz = haz_flags[idx];
++            out->cnt_hz[v] = hz;
+             const uint8_t rtag = wf_b2_soa_op_remat_lut[sf_op[v]];
+             const uint32_t is_rm =
+                 __builtin_expect(rtag < 2u, 1) ? (uint32_t)rtag : (uint32_t)(sf_op0[v] == BUSTER_WF_IR_VAL_NONE);
+@@ -7123,13 +7164,13 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
+                 continue;
+             }
+             // K-Match moves only what is alive, so both have a place, or the value is a constant.
+-            if (BUSTER_UNLIKELY(hv >= nval || sv >= nval || (val_loc_u32[hv] & UINT32_C(0x40000000)) != 0u ||
++            if (BUSTER_UNLIKELY(hv >= nval || sv >= nval || ((ec->proto != NULL ? ec->proto->home_loc : val_loc_u32)[hv] & UINT32_C(0x40000000)) != 0u ||
+                                 ((val_loc_u32[sv] & UINT32_C(0x40000000)) != 0u && !wf_b2_soa_is_remat(sf, sv))))
+             {
+                 ec->mbuf->oom = true;
+                 break;
+             }
+-            const uint32_t dloc = val_loc_u32[hv];
++            const uint32_t dloc = ec->proto != NULL ? ec->proto->home_loc[hv] : val_loc_u32[hv];
+             const uint32_t dst_loc = (dloc & UINT32_C(0x80000000)) == 0u
+                                          ? (dloc & 0xFFu)
+                                          : ((uint32_t)BUSTER_WF_B2_PHYS_REG_COUNT + ((dloc >> 8) & 0xFFFFu));
+@@ -7176,9 +7217,19 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_emit_home_movs(WfB2SoaEmitCtx* ec, uint3
+         }
+         else if (nc > 0u || nr > 0u)
+         {
+-            wf_b2_soa_emit_sync_rmask(ec, j);
+             const uint32_t pos = ((ec->cur_moff + j) << 1) + 2u;
+-            const uint64_t lmask = ec->live_rmask & wf_b2_soa_used_from(ec, pos);
++            uint64_t lmask = ec->proto != NULL ? wf_proto_busy(ec->proto, j) : 0u;
++            for (uint32_t k = j; k < j_end && ec->proto != NULL; k += 1u)
++            {
++                // A variable whose new value is in its register already has no move that would say so.
++                const uint32_t l = vmops[k].v_dst < nval ? ec->proto->home_loc[vmops[k].v_dst] : UINT32_MAX;
++                lmask |= l < BUSTER_WF_B2_PHYS_REG_COUNT ? UINT64_C(1) << l : 0u;
++            }
++            if (ec->proto == NULL)
++            {
++                wf_b2_soa_emit_sync_rmask(ec, j);
++                lmask = ec->live_rmask & wf_b2_soa_used_from(ec, pos);
++            }
+             wf_b2_resolve_parallel_edge(ec->arena, ec->mbuf, ec->fn, ec->ctx->alloca_off, copies, nc, remats, nr, ec->slots, lmask);
+         }
+     }
+@@ -7293,6 +7344,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_emit_fast(WfOptIrArena* arena, const
+     ec.live_rmask = 0u;
+     ec.ever_used_rmask = ever_used_rmask;
+     ec.slots = slots;
++    ec.proto = NULL;
+ 
+     WfOptPhysMop* pm_p = pm_arr;
+     for (uint32_t ri = 0u; ri < rpo_cnt && !mbuf.oom; ri += 1u)
+@@ -7438,6 +7490,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
+     ec.live_rmask = 0u;
+     ec.ever_used_rmask = ever_used_rmask;
+     ec.slots = slots;
++    ec.proto = NULL;
+ 
+     for (uint32_t ri = 0u; ri < out->rpo_count && !mbuf.oom; ri += 1u)
+     {
+@@ -7474,6 +7527,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
+                     {
+                         WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, lr0, BUSTER_WF_B2_REG_NONE,
+                                             BUSTER_WF_B2_REG_NONE, 0, 0 };
++                        wf_cnt_next(WF_CAUSE_TWO_ADDR, m->v_src0);
+                         wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+                         lr0 = ld;
+                     }
+@@ -7489,7 +7543,9 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
+                 {
+                     j1 += 1u;
+                 }
++                wf_cnt_batch = WF_CAUSE_HOME;
+                 wf_b2_soa_emit_home_movs(&ec, j, j1);
++                wf_cnt_batch = 0u;
+                 j = j1 - 1u;
+             }
+             else if (sp == 2u || (sp == 0u && (rd_loc & UINT32_C(0x40000000)) != 0u))
+@@ -7511,6 +7567,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
+                 {
+                     WfOptPhysMop cp = { WF_MOP2_MOV_RR, m->width, 0u, 0u, ld, ret_r, BUSTER_WF_B2_REG_NONE,
+                                         BUSTER_WF_B2_REG_NONE, 0, 0 };
++                    wf_cnt_next(WF_CAUSE_RESULT, vd);
+                     wf_b2_emit_pmop(&mbuf, cp, wf_b2_cert_move(BUSTER_WF_B2_SLOT_NONE));
+                 }
+             }
+@@ -7526,6 +7583,7 @@ static BUSTER_B2_COLD bool wf_b2_soa_ra_emit_certs(WfOptIrArena* arena, const Wf
+                                     ld, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE, BUSTER_WF_B2_REG_NONE,
+                                     spilled ? wf_b2_slot_disp(slots, sd_slot) : m->disp, (int32_t)m->aux };
+                 const uint16_t p_slot = spilled ? sd_slot : BUSTER_WF_B2_SLOT_NONE;
++                wf_cnt_val = vd;
+                 wf_b2_emit_pmop(&mbuf, pm, wf_b2_cert_selected(moff + j, p_slot));
+             }
+             else
+@@ -7564,7 +7622,10 @@ static BUSTER_B2_OUTLINE void wf_b2_soa_ra_pack_spilled_locs(const uint8_t* rest
+     }
+ }
+ 
+-static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
++#define BUSTER_CHECK_PROTO(x) ((x) ? (void)0 : (void)fprintf(stderr, "proto: %s\n", #x))
++#include <buster/compiler/c_wavefront_opt_b2_proto.c>
++
++static BUSTER_B2_NOINLINE bool wf_b2_soa_ra_values(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out,
+                                             const WfB2SoaCtx* ctx, bool record_certs)
+ {
+     bool ok = false;
+@@ -7688,6 +7749,9 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+         uint32_t spilled_cnt = 0u;
+         uint16_t callee_mask = 0u;
+         uint64_t ever_rmask = 0u;
++        out->cnt_hz = (uint8_t*)wf_opt_ir_arena_zalloc(&work->arena, (size_t)vp + 64u, 64u);
++        out->cnt_reg = rs.val_reg;
++        out->cnt_slot = rs.val_slot;
+         const uint16_t wide_first = ctx->wide_bytes != 0u ? (uint16_t)BUSTER_WF_B2_BORROWED : UINT16_MAX; // behind no spill slot, but the emergency ones
+         WfB2Slots slots = {
+             .static_alloca_bytes = ctx->static_alloca_bytes,
+@@ -7696,13 +7760,64 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+             .wide_bytes = ctx->wide_bytes,
+             .upper = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u,
+         };
+-        if (wf_b2_soa_ra_build_intervals(&work->arena, sf, ctx, out, &rs) &&
+-            wf_b2_soa_ra_alloc(&work->arena, sf, ctx, out, &rs, &spilled_cnt, &slots, &callee_mask, &ever_rmask))
+-        {
++        bool allocated = wf_b2_soa_ra_build_intervals(&work->arena, sf, ctx, out, &rs);
++        // WF_PROTO_ONLY: step 4 only in the functions with these ordinals, or with ~ in front in all the others; the rest has the steps in front of it.
++        const char* const only = getenv("WF_PROTO_ONLY");
++        bool named = only == NULL;
++        for (const char* c = only; c != NULL && *c != '\0'; c += 1)
++        {
++            named = named || ((*c >= '0' && *c <= '9') && (c == only || c[-1] < '0' || c[-1] > '9') && (uint32_t)strtoul(c, NULL, 10) == wf_cnt_ordinal);
++        }
++        named = only != NULL && only[0] == '~' ? !named : named;
++        const bool counts = record_certs && wf_proto_steps() != 0u;
++        WfProto proto;
++        memset(&proto, 0, sizeof(proto));
++        if (counts && allocated)
++        {
++            WfOptIrArena* const a = &work->arena;
++            proto.on = named ? wf_proto_steps() : wf_proto_steps() & ~(WF_PROTO_PRICE | WF_PROTO_WEBS);
++            proto.on &= ctx->unshared_slots || ctx->wide_bytes != 0u || ctx->has_masks ? ~(WF_PROTO_PRICE | WF_PROTO_WEBS | WF_PROTO_LOOPS) : ~UINT32_C(0);
++            proto.ni = ni;
++            proto.nval = nval;
++            proto.fn = fn;
++            proto.sf = sf;
++            proto.ctx = ctx;
++            proto.out = out;
++            proto.slot = rs.val_slot;
++            const size_t n4 = ((size_t)nval + 1u) * sizeof(uint32_t);
++            proto.home_loc = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.read_mark = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.last_read = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.def_mark = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.def_at = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.old_mark = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.old_read = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.out_mark = (uint32_t*)wf_proto_zalloc(a, n4);
++            proto.kept = (uint8_t*)wf_proto_zalloc(a, (size_t)nval + 1u);
++            proto.ends_live = (uint8_t*)wf_proto_zalloc(a, (size_t)nval + 1u);
++            proto.weight = (double*)wf_proto_zalloc(a, (size_t)nb_nz * sizeof(double));
++            wf_proto_weights(&proto, wf_cnt_ordinal);
++            if ((proto.on & WF_PROTO_ENDS) != 0u)
++            {
++                wf_proto_exact_ends(&proto, &rs);
++            }
++            allocated = wf_proto_alloc(a, &proto, &rs, &spilled_cnt, &slots, &callee_mask, &ever_rmask);
++        }
++        else if (allocated)
++        {
++            allocated = wf_b2_soa_ra_alloc(&work->arena, sf, ctx, out, &rs, &spilled_cnt, &slots, &callee_mask, &ever_rmask);
++        }
++        if (allocated)
++        {
++            out->cnt_weight = rs.weights_ready ? rs.val_weight : NULL;
+             out->spill_slot_count = slots.scratch;
+             out->scratch_slot = slots.scratch;
++            // WF_PROTO_PUSH: registers that the named functions push for nothing; WF_PROTO_FRAME: bytes that they add to their frame.
++            const char* const push = getenv("WF_PROTO_PUSH");
++            const char* const frame = getenv("WF_PROTO_FRAME");
++            callee_mask |= counts && named && push != NULL ? (uint16_t)strtoul(push, NULL, 0) : 0u;
+             out->callee_saved_mask = callee_mask;
+-            out->frame_bytes = ((ctx->static_alloca_bytes + 15u) & ~15u) + ((uint32_t)slots.scratch + 2u) * 16u;
++            out->frame_bytes = ((ctx->static_alloca_bytes + 15u) & ~15u) + ((uint32_t)slots.scratch + 2u) * 16u + (counts && named && frame != NULL ? (uint32_t)atoi(frame) : 0u);
+             out->wide_bytes = slots.wide_bytes;
+             out->has_masks = ctx->has_masks;
+             out->wide_slot_first = slots.wide_bytes != 0u ? slots.wide_first : 0u;
+@@ -7711,7 +7826,7 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+             bool entries_ok = true;
+             if (__builtin_expect(record_certs, 0))
+             {
+-                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot);
++                entries_ok = wf_b2_soa_record_bb_entries(&work->arena, fn, out, rs.val_reg, rs.val_slot, proto.kept);
+             }
+ 
+             if (entries_ok)
+@@ -7736,14 +7851,21 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+                 }
+                 val_loc_u32[nval] = 0x000000FFu;
+ 
+-                bool emit_ok =
++                const uint32_t proto_cap = M * 24u + nb * 40u + 1024u;
++                if (counts)
++                {
++                    memcpy(proto.home_loc, val_loc_u32, ((size_t)nval + 1u) * sizeof(uint32_t));
++                    out->pmops = (WfOptPhysMop*)wf_proto_zalloc(&work->arena, (size_t)proto_cap * sizeof(WfOptPhysMop));
++                    out->pcerts = (WfOptPhysCert*)wf_proto_zalloc(&work->arena, (size_t)proto_cap * sizeof(WfOptPhysCert));
++                }
++                bool emit_ok = counts ? wf_proto_emit(&work->arena, &proto, &rs, val_loc_u32, &slots, proto_cap, ever_rmask) :
+                     __builtin_expect(!record_certs, 1)
+                         ? wf_b2_soa_ra_emit_fast(&work->arena, sf, ctx, out, &rs, val_loc_u32, &slots, pmop_cap,
+                                                  ever_rmask)
+                         : wf_b2_soa_ra_emit_certs(&work->arena, sf, ctx, out, &rs, val_loc_u32, &slots, pmop_cap,
+                                                   ever_rmask);
+ 
+-                if (BUSTER_UNLIKELY(!emit_ok))
++                if (BUSTER_UNLIKELY(!emit_ok) && !counts)
+                 {
+                     // Operations that borrow registers take more than the four places the buffer has for one: once more,
+                     // with room for the most that any can take.
+@@ -7759,8 +7881,10 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+                 bool edges_ok = true;
+                 if (emit_ok && total_phi_in > 0u)
+                 {
++                    wf_cnt_batch = WF_CAUSE_EDGE;
+                     edges_ok = wf_b2_soa_resolve_all_edges(&work->arena, sf, ctx, out, rs.val_reg, rs.val_slot,
+                                                            &slots, edge_cap);
++                    wf_cnt_batch = 0u;
+                 }
+                 else
+                 {
+@@ -7773,6 +7897,42 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFun
+     return ok;
+ }
+ 
++static bool wf_b2_soa_ra(WfOptB2Work* work, const WfOptSoAFunc* sf, WfOptB2FuncOut* out, const WfB2SoaCtx* ctx, bool record_certs)
++{
++    static WfProtoSplit sp;
++    out->cnt_nval = sf->val_count;
++    out->cnt_ty = sf->ty;
++    out->cnt_op = sf->op;
++    const bool plain = ctx->unshared_slots || ctx->wide_bytes != 0u || ctx->has_masks;
++    const bool split = record_certs && !plain && (wf_proto_steps() & WF_PROTO_WEBS) != 0u && wf_proto_split_homes(&work->arena, sf, out, ctx, &sp);
++    bool ok = false;
++    if (split)
++    {
++        ok = wf_b2_soa_ra_values(work, &sp.sf, &sp.out, &sp.ctx, record_certs);
++        const WfOptB2FuncOut before = *out;
++        *out = sp.out;
++        out->vmops = before.vmops;
++        out->val_count = before.val_count;
++        out->live_in_bits = before.live_in_bits;
++        out->live_in_stride_u64 = before.live_in_stride_u64;
++        out->live_in_xbb_count = before.live_in_xbb_count;
++        out->live_in_xbb_val = before.live_in_xbb_val;
++        out->cnt_nval = sp.sf.val_count;
++        out->cnt_ty = sp.sf.ty;
++        out->cnt_op = sp.sf.op;
++        for (uint32_t k = 0u; k < out->bb_entry_total && ok; k += 1u)
++        {
++            const uint32_t v = out->bb_entries[k].val;
++            out->bb_entries[k].val = v >= sf->inst_count ? sf->inst_count + sp.home_of[v - sf->inst_count] : v;
++        }
++    }
++    else
++    {
++        ok = wf_b2_soa_ra_values(work, sf, out, ctx, record_certs);
++    }
++    return ok;
++}
++
+ static bool wf_b2_soa_run_func(WfOptB2Work* work, const WfOptSoAFunc* sf, uint32_t fi, uint32_t kernel_mask,
+                                bool record_certs, WfOptB2FuncOut* out)
+ {
+diff --git a/src/buster/compiler/c_wavefront_opt_b2_verify.c b/src/buster/compiler/c_wavefront_opt_b2_verify.c
+index 19b75dc8..d01888f9 100644
+--- a/src/buster/compiler/c_wavefront_opt_b2_verify.c
++++ b/src/buster/compiler/c_wavefront_opt_b2_verify.c
+@@ -3003,7 +3003,7 @@ static void wf_b2v_check_entry(const WfB2vCtx* c, uint32_t b)
+         const bool in_slot = el->slot != BUSTER_WF_B2_SLOT_NONE;
+         const bool wide = el->val < nvals && wf_b2_type_width(wf_b2v_val_ty(c, el->val)) > BUSTER_WF_B2V_SLOT_BYTES;
+         const bool has_slot = wide ? el->slot >= out->wide_slot_first && el->slot - out->wide_slot_first < out->wide_slot_count : el->slot < out->spill_slot_count;
+-        if (el->val >= nvals || (b == 0u && el->val < ni) || in_reg == in_slot ||
++        if (el->val >= nvals || (b == 0u && el->val < ni) || (!in_reg && !in_slot) ||
+             (in_reg && !wf_b2v_fits_reg(c, el->reg, el->val)) || (in_slot && !has_slot))
+         {
+             wf_b2v_error(c, b, el->val, "entry state places a value nowhere, twice or where it does not fit");
+@@ -3021,12 +3021,19 @@ static void wf_b2v_enter_block(const WfB2vCtx* c, uint32_t b, WfB2vState* st)
+     for (uint32_t k = 0u; k < out->bb_entry_cnt[b] && c->err->ok; k += 1u)
+     {
+         const WfOptB2EntryLoc* const el = &out->bb_entries[out->bb_entry_off[b] + k];
+-        uint32_t* const at = el->reg != BUSTER_WF_B2_REG_NONE ? &st->reg[el->reg] : wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val)));
+-        if (*at != BUSTER_WF_IR_VAL_NONE && *at != el->val)
++        uint32_t* const at[2] = { el->reg != BUSTER_WF_B2_REG_NONE ? &st->reg[el->reg] : NULL,
++                                  el->slot != BUSTER_WF_B2_SLOT_NONE ? wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val))) : NULL };
++        for (uint32_t o = 0u; o < 2u; o += 1u)
+         {
+-            wf_b2v_error(c, b, el->val, "two live-in values interfere in one register or slot");
++            if (at[o] != NULL && *at[o] != BUSTER_WF_IR_VAL_NONE && *at[o] != el->val)
++            {
++                wf_b2v_error(c, b, el->val, "two live-in values interfere in one register or slot");
++            }
++            if (at[o] != NULL)
++            {
++                *at[o] = el->val;
++            }
+         }
+-        *at = el->val;
+     }
+ }
+ 
+@@ -3066,7 +3073,8 @@ static void wf_b2v_run_edge(const WfB2vCtx* c, uint32_t b, uint32_t succ, uint32
+         {
+             expected = home_mov_src[expected - ni];
+         }
+-        const uint32_t held = el->reg != BUSTER_WF_B2_REG_NONE ? st->reg[el->reg] : *wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val)));
++        const uint32_t in_slot = el->slot != BUSTER_WF_B2_SLOT_NONE ? *wf_b2v_slot(c, st, el->slot, wf_b2_type_width(wf_b2v_val_ty(c, el->val))) : expected;
++        const uint32_t held = el->reg != BUSTER_WF_B2_REG_NONE && in_slot == expected ? st->reg[el->reg] : in_slot;
+         const bool any = expected < ni && fn->insts[expected].op == WF_IR_OP_UNDEF;
+         if (!any && (expected >= nvals || held != expected))
+         {
+diff --git a/src/buster/compiler/c_wavefront_opt_codegen.c b/src/buster/compiler/c_wavefront_opt_codegen.c
+index 70e50de2..f2e6e8a9 100644
+--- a/src/buster/compiler/c_wavefront_opt_codegen.c
++++ b/src/buster/compiler/c_wavefront_opt_codegen.c
+@@ -818,6 +818,81 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
+     }
+ }
+ 
++static uint32_t wf_cnt_number(const char* name)
++{
++    free(malloc(1u)); // starts glibc, which has the environment
++    const char* const s = getenv(name);
++    return s != NULL ? (uint32_t)strtoul(s, NULL, 10) : 0u;
++}
++
++// COUNT: writes to the file WF_COUNT_OUT what each operation of FN is, where it runs and why it is there.
++static void wf_cnt_dump(WfEngine* eng, const WfOptFnDesc* fn, const WfOptFunc* ir, const WfOptB2FuncOut* b2, const WfOptEmitOut* emit,
++                        const WfOptEncWork* enc, const uint32_t* label_off, uint32_t start, uint32_t bytes)
++{
++    static FILE* out;
++    free(malloc(1u)); // glibc starts with the first call of the allocator (wf_cc_start.c), and has no environment before
++    const char* const path = getenv("WF_COUNT_OUT");
++    if (out == NULL && path != NULL)
++    {
++        out = fopen(path, "w");
++        setvbuf(out, NULL, _IOFBF, 1u << 20);
++    }
++    if (out != NULL)
++    {
++        fprintf(out, "F %.*s %u %u %u %u %u %u %u %u %u\n", (int)eng->ident_str_len[fn->name_id], (const char*)wf_ident_ptr(eng, fn->name_id), wf_cnt_ordinal, start, bytes,
++                ir->block_count, ir->succ_count, ir->flags, b2->rpo_order[0], b2->spill_slot_count, b2->callee_saved_mask);
++        wf_cnt_ordinal += 1u;
++        for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
++        {
++            const uint32_t b = b2->layout[ri];
++            const WfOptBlock* const blk = &ir->blocks[b];
++            const uint32_t term = blk->inst_off + blk->inst_count - 1u;
++            fprintf(out, "B %u %u %u %u %u %u", b, label_off[b], b2->loop_depth[b], ir->insts[term].op, blk->succ_off, blk->succ_count);
++            for (uint32_t s = 0u; s < blk->succ_count; s += 1u)
++            {
++                fprintf(out, " %u", ir->succs[blk->succ_off + s]);
++            }
++            fprintf(out, "\n");
++        }
++        for (uint32_t s = 0u; s < emit->cnt_stubs; s += 1u)
++        {
++            fprintf(out, "S %u %u %u\n", emit->cnt_stub_label[s], emit->cnt_stub_edge[s], label_off[emit->cnt_stub_label[s]]);
++        }
++        for (uint32_t t = 0u; t < emit->table_count; t += 1u)
++        {
++            const WfOptEmitTable* const table = &emit->tables[t];
++            fprintf(out, "T %u %u\n", label_off[table->label], table->entry_count);
++        }
++        for (uint32_t v = 0u; v < b2->cnt_nval; v += 1u)
++        {
++            if (b2->cnt_reg[v] == BUSTER_WF_B2_REG_NONE && b2->cnt_slot[v] != BUSTER_WF_B2_SLOT_NONE)
++            {
++                const uint8_t ty = b2->cnt_ty[v];
++                if (ty != WF_IR_TY_VOID)
++                {
++                    fprintf(out, "V %u %u %u %u\n", v, b2->cnt_hz[v], ty, v < ir->inst_count ? ir->insts[v].op : 255u);
++                }
++            }
++        }
++        for (uint32_t i = 0u; i < emit->op_count; i += 1u)
++        {
++            const WfOptPhysMop* const m = &emit->ops[i];
++            const uint32_t src = emit->cnt_src[i];
++            const bool own = (src & WF_CNT_OWN) != 0u;
++            const bool edge = !own && (src & WF_CNT_EDGE) != 0u;
++            const uint32_t at = src & ~(WF_CNT_OWN | WF_CNT_EDGE);
++            const WfOptPhysCert none = { UINT32_MAX, UINT32_MAX, UINT16_MAX, 0u, UINT32_MAX, 0u };
++            const WfOptPhysCert c = own ? none : edge ? b2->edge_certs[at] : b2->pcerts[at];
++            const WfOptPhysMop from = own ? *m : edge ? b2->edge_mops[at] : b2->pmops[at];
++            const bool jumps = m->op == WF_MOP2_JMP || m->op == WF_MOP2_JCC;
++            fprintf(out, "O %u %d %c%u %d %u %d %d %u %u %u %u %d %d\n", wf_opt_enc_offset(enc, i), (int)emit->cnt_where[i], own ? 'x' : edge ? 'e' : 'p', at,
++                    (int)c.vmop, c.cause, (int)c.cval, c.vmop != UINT32_MAX ? (int)b2->vmops[c.vmop].op : -1, from.op, from.flags, m->op, m->width,
++                    jumps ? m->disp : -1, (int)emit->cnt_edge[i]);
++        }
++        fflush(out);
++    }
++}
++
+ // Compiles function FI of the capture store into the object. False when the scalar path can't: cg->why says why, and the
+ // object is as if it had not been tried.
+ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+@@ -851,6 +926,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+     WfOptB2FuncOut b2;
+     WfOptEmitOut emit;
+     WfOptSoAFunc soa;
++    const WfOptFunc* const ir_counted = built != UINT32_MAX ? &cg->mod.funcs[built] : NULL;
+     memset(&b2, 0, sizeof(b2));
+     memset(&emit, 0, sizeof(emit));
+     if (cg->why == NULL && !eng->failed)
+@@ -882,7 +958,12 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+         {
+             wf_place_aligned_fn_cold(eng, fn->name_id);
+         }
+-        const uint32_t start = (eng->text_used + 15u) & ~15u;
++        // COUNT: WF_PROTO_GAPS: a seed for gaps of 0 to 48 bytes in front of the functions, to time a version at many placements.
++        static uint32_t cnt_gap_of = 0u;
++        cnt_gap_of += 1u;
++        const uint32_t cnt_seed = wf_cnt_number("WF_PROTO_GAPS");
++        const uint32_t cnt_gap = cnt_seed != 0u ? (uint32_t)(((uint64_t)(cnt_gap_of * 2u + 1u) * (cnt_seed * 2u + 1u) * UINT64_C(0x9E3779B97F4A7C15)) >> 62) : 0u;
++        const uint32_t start = ((eng->text_used + 15u) & ~15u) + cnt_gap * 16u;
+         const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
+         WfOptEncReloc* const relocs =
+             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
+@@ -924,6 +1005,25 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+             {
+                 wf_opt_emit_tables(&emit, label_off, eng->text + start);
+                 wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
++                if (cg->why == NULL && verify)
++                {
++                    wf_cnt_dump(eng, fn, ir_counted, &b2, &emit, &enc, label_off, start, r.bytes);
++                    if (getenv("WF_PROTO_MARKS") != NULL)
++                    {
++                        uint32_t marks = 0u;
++                        uint32_t looped = 0u;
++                        for (uint32_t b = 0u; b < ir_counted->block_count; b += 1u)
++                        {
++                            for (uint32_t i = ir_counted->blocks[b].inst_off; i < ir_counted->blocks[b].inst_off + ir_counted->blocks[b].inst_count; i += 1u)
++                            {
++                                const bool m = ir_counted->insts[i].op == WF_IR_OP_UNDEF && (ir_counted->insts[i].flags & WF_PROTO_F_MARK) != 0u;
++                                marks += m ? 1u : 0u;
++                                looped += m && b2.loop_depth[b] != 0u ? 1u : 0u;
++                            }
++                        }
++                        fprintf(stderr, "MARKS %u in loops %u rows %u\n", marks, looped, ir_counted->inst_count);
++                    }
++                }
+             }
+         }
+     }
+diff --git a/src/buster/compiler/c_wavefront_opt_emit.c b/src/buster/compiler/c_wavefront_opt_emit.c
+index ac7a4e5f..0f7ffeb8 100644
+--- a/src/buster/compiler/c_wavefront_opt_emit.c
++++ b/src/buster/compiler/c_wavefront_opt_emit.c
+@@ -70,6 +70,8 @@ struct WfEmit
+     uint32_t stack_align;   // what rsp is a multiple of: 16, or more for a stack argument or a wide spill slot
+     uint32_t callee_mask;
+     uint32_t pushes;        // the callee-saved registers the prologue pushes
++    uint32_t cnt_stores;    // COUNT: how many stores without a purpose follow them, and where
++    uint32_t cnt_stores_at;
+     uint32_t isa;
+     uint32_t raw_regs;      // registers that RAW ops name, whose fields don't
+     const uint8_t* special; // the ops that wf_ke_one looks at: wf_ke_special, or all of them in a function with wide values
+@@ -80,6 +82,9 @@ struct WfEmit
+     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
+     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
+     const char* refused;
++    uint32_t at_where; // COUNT: for the next op
++    uint32_t at_src;
++    uint32_t at_edge;
+ };
+ 
+ static void wf_ke_refuse(WfEmit* e, const char* why)
+@@ -102,6 +107,9 @@ static void wf_ke_push(WfEmit* e, WfOptPhysMop m)
+     if (e->op_count < e->op_cap)
+     {
+         e->ops[e->op_count] = m;
++        e->out->cnt_where[e->op_count] = e->at_where;
++        e->out->cnt_src[e->op_count] = e->at_src;
++        e->out->cnt_edge[e->op_count] = e->at_edge;
+         e->op_count += 1u;
+     }
+     else
+@@ -566,13 +574,19 @@ static void wf_ke_cond(WfEmit* e, uint8_t cc)
+     const bool yes_moves = wf_ke_edge_critical(e, yes);
+     const bool no_moves = wf_ke_edge_critical(e, no);
+     const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label;
++    e->at_src = WF_CNT_OWN | WF_CNT_OWN_BRANCH;
++    e->at_edge = yes_follows ? no : yes;
+     wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, wf_ke_edge_label(e, yes_follows ? no : yes));
+     const uint32_t follows = yes_follows ? yes : no;
++    e->at_where = e->fn->block_count + follows;
++    e->at_edge = follows;
+     if (wf_ke_edge_critical(e, follows))
+     {
+         wf_ke_edge_moves(e, follows);
+     }
++    e->at_src = WF_CNT_OWN | WF_CNT_OWN_BRANCH;
+     wf_ke_way_on(e, e->fn->succs[follows]);
++    e->at_edge = UINT32_MAX;
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -1114,11 +1128,17 @@ static void wf_ke_prologue(WfEmit* e)
+     wf_ke_raw(e, UINT64_C(0xE589485540), 5u); // push rbp; mov rbp, rsp
+     for (uint32_t k = 0u; k < e->pushes; k += 1u)
+     {
++        e->at_src = WF_CNT_OWN | WF_CNT_OWN_PUSH;
+         wf_ke_raw(e, push[k], 2u);
++        e->at_src = WF_CNT_OWN | WF_CNT_OWN_ENTRY;
+     }
+     const uint32_t frame = ((e->frame + e->outgoing + 15u) & ~15u) - 8u * e->pushes;
+     wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, BUSTER_WF_EMIT_RSP, (int32_t)frame);
+     wf_ke_align_stack(e);
++    for (uint32_t k = 0u; k < e->cnt_stores; k += 1u)
++    {
++        wf_ke_store(e, 8u, BUSTER_WF_EMIT_RBP, BUSTER_WF_EMIT_RBP, -(int32_t)e->cnt_stores_at + 8 * (int32_t)k);
++    }
+     if (e->hidden)
+     {
+         wf_ke_store(e, 8u, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, -(int32_t)e->hidden_at);
+@@ -1228,7 +1248,10 @@ static void wf_ke_return(WfEmit* e, WfOptPhysMop m)
+     {
+         if (((e->callee_mask >> wf_ke_saved[k]) & 1u) != 0u)
+         {
++            const uint32_t src = e->at_src;
++            e->at_src = WF_CNT_OWN | WF_CNT_OWN_PUSH;
+             wf_ke_load(e, 8u, wf_ke_saved[k], BUSTER_WF_EMIT_RBP, -8 * (int32_t)(k + 1u));
++            e->at_src = src;
+         }
+     }
+     wf_ke_rr(e, WF_MACH_LEAVE, 0u, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
+@@ -2722,6 +2745,7 @@ static void wf_ke_switch(WfEmit* e, WfOptIrArena* arena, WfOptPhysMop m)
+     }
+     else
+     {
++        e->at_src = WF_CNT_OWN | WF_CNT_OWN_SWITCH;
+         const uint32_t otherwise = wf_ke_edge_label(e, blk->succ_off);
+         const uint32_t n = count != 0u ? wf_ke_ranges(e, blk, width, r) : 0u;
+         const bool in_i32 = n == 0u || (wf_ke_fits_i32(r[0].lo) && wf_ke_fits_i32(r[n - 1u].hi) && r[0].lo != INT32_MIN);
+@@ -3045,8 +3069,17 @@ static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
+         else
+         {
+             _mm512_storeu_si512((void*)(e->ops + e->op_count), _mm512_mask_add_epi32(v, (__mmask16)(framed << 2), v, v_bias));
++            const bool of_edge = m >= e->b2->edge_mops && m < e->b2->edge_mops + e->b2->edge_mop_count;
++            const uint32_t base = of_edge ? WF_CNT_EDGE | (uint32_t)(m - e->b2->edge_mops) : (uint32_t)(m - e->b2->pmops);
++            for (uint32_t k = 0u; k < plain; k += 1u)
++            {
++                e->out->cnt_where[e->op_count + k] = e->at_where;
++                e->out->cnt_src[e->op_count + k] = base + i + k;
++                e->out->cnt_edge[e->op_count + k] = UINT32_MAX;
++            }
+             e->op_count += plain;
+             i += plain;
++            e->at_src = base + i;
+             i = marked != 0u ? wf_ke_one(e, m, i, count) : i;
+         }
+     }
+@@ -3080,6 +3113,8 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
+     const WfOptPhysMop* const m = e->b2->pmops + e->b2->bb_pmop_off[b];
+     const uint32_t count = e->b2->bb_pmop_cnt[b];
+     e->cur_bb = b;
++    e->at_where = b;
++    e->at_edge = UINT32_MAX;
+     wf_ke_place(e, b);
+     if (blk->pred_count == 1u)
+     {
+@@ -3103,7 +3138,10 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
+     {
+         // A block with one successor makes that edge's moves itself.
+         wf_ke_edge_moves(e, blk->succ_off);
++        e->at_src = WF_CNT_OWN | WF_CNT_OWN_BRANCH;
++        e->at_edge = blk->succ_off;
+         wf_ke_way_on(e, fn->succs[blk->succ_off]);
++        e->at_edge = UINT32_MAX;
+     }
+     else if (e->refused == NULL && last.op == WF_MOP2_JCC)
+     {
+@@ -3312,6 +3350,12 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
+         const uint32_t spare = wf_ke_thread_spare(e);
+         uint32_t* const moved = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)op_count + 1u) * sizeof(uint32_t), 64u);
+         e->ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)cap * sizeof(WfOptPhysMop), 64u);
++        const uint32_t* const old_where = e->out->cnt_where;
++        const uint32_t* const old_src = e->out->cnt_src;
++        const uint32_t* const old_edge = e->out->cnt_edge;
++        e->out->cnt_where = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(cap + 4u) * 3u * sizeof(uint32_t), 64u);
++        e->out->cnt_src = e->out->cnt_where + cap + 4u;
++        e->out->cnt_edge = e->out->cnt_src + cap + 4u;
+         e->op_count = 0u;
+         e->op_cap = cap;
+         if (moved == NULL || e->ops == NULL)
+@@ -3351,6 +3395,16 @@ static void wf_ke_thread_locals(WfEmit* e, WfOptIrArena* arena)
+         {
+             e->out->label_op[l] = moved[e->out->label_op[l]];
+         }
++        for (uint32_t i = 0u; i < op_count && e->refused == NULL; i += 1u)
++        {
++            const uint32_t end = i + 1u < op_count ? moved[i + 1u] : e->op_count;
++            for (uint32_t k = moved[i]; k < end; k += 1u)
++            {
++                e->out->cnt_where[k] = old_where[i];
++                e->out->cnt_src[k] = old_src[i];
++                e->out->cnt_edge[k] = old_edge[i];
++            }
++        }
+     }
+ }
+ 
+@@ -3500,6 +3554,11 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const
+         e.label_cap = (uint32_t)label_cap;
+         e.const_cap = const_cap;
+         e.ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)(op_cap + 4u) * sizeof(WfOptPhysMop), 64u);
++        out->cnt_where = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(op_cap + 4u) * 3u * sizeof(uint32_t), 64u);
++        out->cnt_src = out->cnt_where + op_cap + 4u;
++        out->cnt_edge = out->cnt_src + op_cap + 4u;
++        out->cnt_stub_label = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->succ_count + 1u) * 2u * sizeof(uint32_t), 64u);
++        out->cnt_stub_edge = out->cnt_stub_label + fn->succ_count + 1u;
+         e.stubs = (WfEmitStub*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->succ_count + 1u) * sizeof(WfEmitStub), 64u);
+         e.block_label = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->block_count + 1u) * sizeof(uint32_t), 64u);
+         out->label_op = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)label_cap * sizeof(uint32_t), 64u);
+@@ -3528,6 +3587,12 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const
+         e.save = e.hidden_at + (va_starts ? 176u : 0u);
+         e.pairs = e.save + (pairs ? 16u * fn->param_count : 0u);
+         e.frame = e.pairs;
++        // COUNT: WF_PROTO_STORES: a seed for 0 to 3 stores without a purpose in each prologue, to time a version at many store counts.
++        const char* const cnt_seed = getenv("WF_PROTO_STORES");
++        const uint32_t cnt_of = cnt_seed != NULL ? (uint32_t)strtoul(cnt_seed, NULL, 10) : 0u;
++        e.cnt_stores = cnt_of != 0u ? (uint32_t)(((uint64_t)(fn->sym_id * 2u + 1u) * (cnt_of * 2u + 1u) * UINT64_C(0xD6E8FEB86659FD93)) >> 62) : 0u;
++        e.frame += cnt_of != 0u ? 32u : 0u;
++        e.cnt_stores_at = e.frame;
+         e.outgoing = (outgoing + 15u) & ~15u;
+         if ((uint64_t)e.frame + e.outgoing >= BUSTER_WF_B2_FRAME_MOST)
+         {
+@@ -3564,7 +3629,11 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const
+         const WfOptPhysMop* const params = b2->pmops + b2->bb_pmop_off[entry];
+         wf_ke_places(&e, &e.places);
+         e.dirty = e.dirty || e.places.wide;
++        e.at_where = UINT32_MAX;
++        e.at_edge = UINT32_MAX;
++        e.at_src = WF_CNT_OWN | WF_CNT_OWN_ENTRY;
+         wf_ke_prologue(&e);
++        e.at_src = WF_CNT_OWN | WF_CNT_OWN_ENTRY;
+         wf_ke_params(&e, params, wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]), &e.places);
+         for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
+         {
+@@ -3574,9 +3643,16 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const
+         e.next_label = UINT32_MAX;
+         for (uint32_t s = 0u; s < e.stub_count && e.refused == NULL; s += 1u)
+         {
++            e.at_where = fn->block_count + fn->succ_count + e.stubs[s].edge;
++            out->cnt_stub_label[out->cnt_stubs] = e.stubs[s].label;
++            out->cnt_stub_edge[out->cnt_stubs] = e.stubs[s].edge;
++            out->cnt_stubs += 1u;
+             wf_ke_place(&e, e.stubs[s].label);
+             wf_ke_edge_moves(&e, e.stubs[s].edge);
++            e.at_src = WF_CNT_OWN | WF_CNT_OWN_BRANCH;
++            e.at_edge = e.stubs[s].edge;
+             wf_ke_jmp(&e, fn->succs[e.stubs[s].edge]);
++            e.at_edge = UINT32_MAX;
+         }
+         if (has_thread_locals && e.refused == NULL)
+         {
+diff --git a/src/buster/compiler/c_wavefront_opt_emit.h b/src/buster/compiler/c_wavefront_opt_emit.h
+index e1c278db..57236de1 100644
+--- a/src/buster/compiler/c_wavefront_opt_emit.h
++++ b/src/buster/compiler/c_wavefront_opt_emit.h
+@@ -71,4 +71,22 @@ struct WfOptEmitOut
+     uint32_t table_count;
+     uint32_t entry_count;
+     const char* refused; // why the function can't be emitted, or NULL
++    // COUNT: for each op where it runs (a block; BLOCKS + an edge, on the way that falls through; BLOCKS + EDGES + an edge, in its stub; or
++    // UINT32_MAX at the entry), the operation it comes of (a pmop, WF_CNT_EDGE | an edge's, or WF_CNT_OWN | a kind), and the edge that a jump is.
++    uint32_t* cnt_where;
++    uint32_t* cnt_src;
++    uint32_t* cnt_edge;
++    uint32_t* cnt_stub_label; // and the label of each stub
++    uint32_t* cnt_stub_edge;
++    uint32_t cnt_stubs;
++};
++
++#define WF_CNT_EDGE UINT32_C(0x40000000)
++#define WF_CNT_OWN UINT32_C(0x80000000)
++enum WfCountOwn
++{
++    WF_CNT_OWN_ENTRY,  // the prologue but for its pushes, and the parameters
++    WF_CNT_OWN_BRANCH, // what ends a block
++    WF_CNT_OWN_SWITCH,
++    WF_CNT_OWN_PUSH,   // a callee-saved register, saved or given back
+ };
+diff --git a/src/buster/compiler/c_wavefront_opt_inline.c b/src/buster/compiler/c_wavefront_opt_inline.c
+index b2660209..b2506f48 100644
+--- a/src/buster/compiler/c_wavefront_opt_inline.c
++++ b/src/buster/compiler/c_wavefront_opt_inline.c
+@@ -219,11 +219,22 @@ static inline bool wf_inl_here(const WfB1FnCtx* fc, uint32_t fi, bool name)
+ }
+ 
+ // Whether the function that is being lowered may grow by the body of function FI, which it takes then.
++// G's rows without the declarations' undefined values, so that they change no decision.
++static uint32_t wf_proto_rows(const WfOptFunc* g)
++{
++    uint32_t n = g->inst_count;
++    for (uint32_t i = 0u; i < g->inst_count && (wf_proto_steps() & WF_PROTO_UNDEF) != 0u; i += 1u)
++    {
++        n -= g->insts[i].op == WF_IR_OP_UNDEF && (g->insts[i].flags & WF_PROTO_F_MARK) != 0u ? 1u : 0u;
++    }
++    return n;
++}
++
+ static inline bool wf_inl_grows(const WfB1ModuleCtx* mc, WfInline* inl, uint32_t fi)
+ {
+     const WfInlFn* const f = &inl->fns[fi];
+     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
+-    const uint32_t rows = always ? 0u : mc->mod->funcs[f->func].inst_count;
++    const uint32_t rows = always ? 0u : wf_proto_rows(&mc->mod->funcs[f->func]);
+     const bool grows = always || (inl->grown + rows <= inl->most && inl->frame + f->bytes <= 4u * BUSTER_WF_INL_FRAME);
+     inl->grown += grows ? rows : 0u;
+     return grows;
+@@ -1716,7 +1727,11 @@ static void wf_inl_end_block(WfB1FnCtx* fc, WfInlBody* b)
+         }
+         else if (next == BUSTER_WF_INL_WAYS && in.op == WF_IR_OP_COND_BR)
+         {
+-            wf_b1_emit_cond_br(fc, v, b->starts[in.op1], b->starts[in.op2]);
++            const uint32_t id = wf_b1_emit_cond_br_id(fc, v, b->starts[in.op1], b->starts[in.op2]);
++            if (id != BUSTER_WF_IR_VAL_NONE && (wf_proto_steps() & WF_PROTO_RARE) != 0u)
++            {
++                fc->ssa->draft_inst[id].flags |= (uint16_t)(in.flags & (WF_PROTO_F_RARE_YES | WF_PROTO_F_RARE_NO));
++            }
+         }
+         else if (next == BUSTER_WF_INL_WAYS)
+         {
+@@ -1968,7 +1983,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
+     const uint32_t n = g->inst_count;
+     const bool always = (f->flags & WF_INL_ALWAYS) != 0u;
+     const WfInlRule* const rule = always ? NULL : wf_inl_rule_of(mc, fi);
+-    bool ok = (always || (rule != NULL && n <= rule->few)) && (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
++    bool ok = (always || (rule != NULL && wf_proto_rows(g) <= rule->few)) && (f->flags & WF_INL_OWN_DATA) == 0u && g->block_count < BUSTER_WF_INL_BLOCKS && n + g->home_count < BUSTER_WF_INL_ROWS;
+     uint32_t returns = 0u;
+     uint64_t bytes = 0u;
+     uint32_t calls = 0u;
+@@ -1997,7 +2012,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
+                  (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
+         }
+     }
+-    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n, calls) : 0u;
++    const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, wf_proto_rows(g), calls) : 0u;
+     ok = ok && params == g->param_count && where != 0u;
+     f->flags |= (uint16_t)(where & (WF_INL_FEW | WF_INL_LOOPS));
+     f->bytes = bytes < UINT32_MAX ? (uint32_t)bytes : UINT32_MAX;
+@@ -2098,7 +2113,7 @@ static inline void wf_inl_add_room(const WfB1ModuleCtx* mc, uint32_t caller, uin
+         room->blocks += g->block_count + 1u + f->through * 2u;
+         room->vars += g->home_count + g->param_count + 2u + f->through * 2u;
+         room->objects += f->objects;
+-        room->ordinary += always ? 0u : g->inst_count;
++        room->ordinary += always ? 0u : wf_proto_rows(g);
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_wavefront_opt_ir.c b/src/buster/compiler/c_wavefront_opt_ir.c
+index 14463181..4272f50b 100644
+--- a/src/buster/compiler/c_wavefront_opt_ir.c
++++ b/src/buster/compiler/c_wavefront_opt_ir.c
+@@ -3534,6 +3534,10 @@ static BUSTER_WF_OPT_SSA_COLD_OZ uint32_t wf_opt_ssa_emit_stack(WfOptSsaBuilder*
+     return at;
+ }
+ 
++#define WF_PROTO_VARS (UINT32_C(1) << 20)
++static uint32_t wf_proto_decl_undef[WF_PROTO_VARS];
++static uint32_t wf_proto_decl_bb[WF_PROTO_VARS];
++
+ // 2-tier local declaration: non-addr-taken non-volatile scalar -> Tier 1 SSA; addr-taken/volatile/agg -> Tier 2 ALLOCA.
+ static BUSTER_WF_OPT_SSA_HOT uint32_t wf_opt_ssa_decl_local(WfOptSsaBuilder* b, uint8_t ir_ty, bool is_addr_taken, bool is_volatile_or_atomic,
+                                        uint32_t size_bytes, uint16_t align)
+@@ -3578,11 +3582,94 @@ static BUSTER_WF_OPT_SSA_HOT uint32_t wf_opt_ssa_decl_local(WfOptSsaBuilder* b,
+             v->cur_bb_val = BUSTER_WF_IR_VAL_NONE;
+             v->last_write_epoch = 0u;
+             v->last_write_ev = UINT32_MAX;
++            if (!stack_homed && (wf_proto_steps() & WF_PROTO_UNDEF) != 0u && var_id < WF_PROTO_VARS)
++            {
++                // It has no value yet, whatever an earlier turn of a loop around it left.
++                const uint32_t none = BUSTER_WF_IR_VAL_NONE;
++                wf_proto_decl_undef[var_id] = 1u + wf_opt_ssa_emit(b, WF_IR_OP_UNDEF, ir_ty, WF_PROTO_F_MARK, none, none, none, 0u, 0u, 0u);
++                wf_proto_decl_bb[var_id] = b->cur_bb;
++            }
+         }
+     }
+     return var_id;
+ }
+ 
++// Writes the declarations' undefined values to the variables that get a home, in the blocks that don't write them otherwise. A block's writes
++// stand together.
++static uint32_t wf_opt_ssa_var_is_value(const WfOptSsaVar* v);
++static void wf_proto_declare_homes(WfOptSsaBuilder* b)
++{
++    const uint32_t old = b->write_count;
++    const uint32_t nv = b->var_count < WF_PROTO_VARS ? b->var_count : WF_PROTO_VARS;
++    uint32_t added = 0u;
++    WfOptSsaWriteRec* const fresh = (WfOptSsaWriteRec*)malloc(((size_t)old + nv + 1u) * sizeof(WfOptSsaWriteRec));
++    WfOptSsaWriteRec* const all = (WfOptSsaWriteRec*)malloc(((size_t)old + nv + 1u) * sizeof(WfOptSsaWriteRec));
++    for (uint32_t v = 0u; v < nv && (wf_proto_steps() & WF_PROTO_UNDEF) != 0u; v += 1u)
++    {
++        const WfOptSsaVar* const sv = &b->vars[v];
++        const bool home = sv->is_stack_homed == 0u && (sv->read_flags & 1u) != 0u && sv->def_count != 0u && wf_opt_ssa_var_is_value(sv) == 0u;
++        const uint32_t undef = wf_proto_decl_undef[v] - 1u;
++        wf_proto_decl_undef[v] = 0u;
++        bool written = !home || undef == BUSTER_WF_IR_VAL_NONE || undef >= b->draft_count || b->draft_inst[undef].op != WF_IR_OP_UNDEF;
++        const uint32_t bb = home ? wf_proto_decl_bb[v] : 0u;
++        for (uint32_t w = b->bb_write_head[bb]; w != UINT32_MAX && !written; w = b->writes[w].next_in_bb)
++        {
++            written = b->writes[w].var_id == v;
++        }
++        if (!written && old + added < b->write_cap)
++        {
++            fresh[added].bb = bb;
++            fresh[added].var_id = v;
++            fresh[added].val_inst = undef;
++            added += 1u;
++        }
++    }
++    if (added != 0u)
++    {
++        uint32_t n = 0u;
++        for (uint32_t w = 0u; w < old; w += 1u)
++        {
++            all[n] = b->writes[w];
++            n += 1u;
++            for (uint32_t k = 0u; k < added && (w + 1u == old || b->writes[w + 1u].bb != b->writes[w].bb); k += 1u)
++            {
++                if (fresh[k].bb == b->writes[w].bb)
++                {
++                    all[n] = fresh[k];
++                    n += 1u;
++                    fresh[k].bb = UINT32_MAX;
++                }
++            }
++        }
++        for (uint32_t k = 0u; k < added; k += 1u)
++        {
++            const uint32_t bb = fresh[k].bb;
++            for (uint32_t q = k; q < added && bb != UINT32_MAX; q += 1u)
++            {
++                if (fresh[q].bb == bb)
++                {
++                    all[n] = fresh[q];
++                    n += 1u;
++                    fresh[q].bb = UINT32_MAX;
++                }
++            }
++        }
++        for (uint32_t w = 0u; w < n; w += 1u)
++        {
++            b->bb_write_head[all[w].bb] = UINT32_MAX;
++        }
++        for (uint32_t w = 0u; w < n; w += 1u)
++        {
++            b->writes[w] = all[w];
++            b->writes[w].next_in_bb = b->bb_write_head[all[w].bb];
++            b->bb_write_head[all[w].bb] = w;
++        }
++        b->write_count = n;
++    }
++    free(fresh);
++    free(all);
++}
++
+ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_write_var(WfOptSsaBuilder* b, uint32_t var_id, uint32_t val_inst, uint16_t mem_flags, uint32_t alias_id)
+ {
+     bool ok = false;
+@@ -5977,7 +6064,7 @@ static BUSTER_WF_OPT_SSA_COLD_OZ bool wf_opt_ssa_copy_rare_tables_cold(
+ 
+ // Whether a variable is one value in every block: it has one definition, which dominates its reads, and isn't another
+ // variable's value, which may be a home.
+-static inline uint32_t wf_opt_ssa_var_is_value(const WfOptSsaVar* v)
++static uint32_t wf_opt_ssa_var_is_value(const WfOptSsaVar* v)
+ {
+     const uint32_t in_entry = (uint32_t)(v->last_def_bb == 0u) & (uint32_t)((v->read_flags & 2u) == 0u);
+     const uint32_t declared = (uint32_t)((v->read_flags & BUSTER_WF_SSA_VAR_DECLARED) != 0u);
+@@ -6025,6 +6112,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
+ {
+     bool ok = false;
+     wf_opt_ssa_flush_cur_bb(b);
++    wf_proto_declare_homes(b);
+     const uint32_t nb = b->block_count;
+     const uint32_t nd = b->draft_count;
+     const size_t scratch_mark = b->scratch.used;
+diff --git a/src/buster/compiler/c_wavefront_opt_ir.h b/src/buster/compiler/c_wavefront_opt_ir.h
+index 87771847..0b43c550 100644
+--- a/src/buster/compiler/c_wavefront_opt_ir.h
++++ b/src/buster/compiler/c_wavefront_opt_ir.h
+@@ -10,6 +10,8 @@
+ //   - Standalone: zero dependency on -O0 engine structs (+0 B impact in buster-wf-cc).
+ #pragma once
+ 
++#include <buster/compiler/c_wavefront_opt_proto_steps.h>
++
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
+diff --git a/src/buster/compiler/c_wavefront_opt_proto_steps.h b/src/buster/compiler/c_wavefront_opt_proto_steps.h
+new file mode 100644
+index 00000000..84907732
+--- /dev/null
++++ b/src/buster/compiler/c_wavefront_opt_proto_steps.h
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// COUNT: which prototypes of #5620's steps are on. WF_PROTO names them by number or letter:
++//   2 = n, x and u; n: a call to a noreturn function ends its block; x: __builtin_expect and cold calls make blocks rare;
++//   u: a variable declared without a value has none there; 3 = e and r; 4 = p; 5 = w and l; 0: the prototype's emission without a step.
++#pragma once
++
++#include <stdio.h>
++#include <stdlib.h>
++
++#define WF_PROTO_ENDS 1u    // 3: a value ends at its last use
++#define WF_PROTO_REUSE 2u   // 3: what was loaded, stored or made stays usable
++#define WF_PROTO_PRICE 4u   // 4: calls have a price
++#define WF_PROTO_WEBS 8u    // 5: a variable's independent parts
++#define WF_PROTO_LOOPS 16u  // 5: a register for one loop
++#define WF_PROTO_NORETURN 32u
++#define WF_PROTO_RARE 64u
++#define WF_PROTO_UNDEF 128u
++
++// On a COND_BR: its first or its second way is rare. On a CALL: it is rare. On an UNDEF: a declaration's.
++#define WF_PROTO_F_RARE_YES UINT16_C(0x4000)
++#define WF_PROTO_F_RARE_NO UINT16_C(0x8000)
++#define WF_PROTO_F_MARK UINT16_C(0x2000)
++
++static inline uint32_t wf_proto_steps(void)
++{
++    static uint32_t on = UINT32_MAX;
++    if (on == UINT32_MAX)
++    {
++        free(malloc(1u)); // starts glibc, which has the environment
++        const char* const s = getenv("WF_PROTO");
++        on = 0u;
++        for (uint32_t k = 0u; s != NULL && s[k] != '\0'; k += 1u)
++        {
++            const char c = s[k];
++            on |= c == 'e' ? WF_PROTO_ENDS : c == 'r' ? WF_PROTO_REUSE : c == '3' ? WF_PROTO_ENDS | WF_PROTO_REUSE : 0u;
++            on |= c == '4' || c == 'p' ? WF_PROTO_PRICE : 0u;
++            on |= c == 'w' ? WF_PROTO_WEBS : c == 'l' ? WF_PROTO_LOOPS : c == '5' ? WF_PROTO_WEBS | WF_PROTO_LOOPS : 0u;
++            on |= c == 'n' ? WF_PROTO_NORETURN : c == 'x' ? WF_PROTO_RARE : c == 'u' ? WF_PROTO_UNDEF : c == '2' ? WF_PROTO_NORETURN | WF_PROTO_RARE | WF_PROTO_UNDEF : 0u;
++            on |= c == '0' ? UINT32_C(1) << 31 : 0u;
++        }
++    }
++    return on;
++}
+diff --git a/src/buster/compiler/c_wavefront_opt_verify.c b/src/buster/compiler/c_wavefront_opt_verify.c
+index bea24725..3e599de3 100644
+--- a/src/buster/compiler/c_wavefront_opt_verify.c
++++ b/src/buster/compiler/c_wavefront_opt_verify.c
+@@ -584,7 +584,7 @@ static void wf_verify_check_inst_types_and_flags(WfOptVerifyResult* res, const W
+         {
+             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "FP contract/fast/fenv flag on non-FP op");
+         }
+-        else if ((fl & BUSTER_WF_IR_F_ATOMIC_WEAK) != 0u && !wf_verify_op_allows_atomic_weak(op))
++        else if (op != WF_IR_OP_UNDEF && op != WF_IR_OP_CALL && op != WF_IR_OP_CALL_IND && (fl & BUSTER_WF_IR_F_ATOMIC_WEAK) != 0u && !wf_verify_op_allows_atomic_weak(op))
+         {
+             wf_verify_fail(res, WF_VERIFY_ERR_FLAGS, fi, bb, iid, "atomic weak flag only valid on atomic.cas");
+         }
