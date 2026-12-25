@@ -1,7 +1,7 @@
 # mutorder.py [NAMES]: plants one mistake at a time in the rule for order and in the timing of reads; the self-test must notice each
 import os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/pair/tools/wavefront"; D="/dev/shm/mo2"
+S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/order/tools/wavefront"; D="/dev/shm/mo"
 O,R,X="wf_equiv_order.c","wf_equiv_run.c","wf_equiv_term.c"
 M=[
 ("place-logic",O,"!logic && !eq_is_change(t, at)","!eq_is_change(t, at)"),
@@ -100,7 +100,7 @@ M=[
 ("missing-none",R,"fewer || run->too_long || missing != 0u ?","fewer || run->too_long ?"),
 ("missing-cut",R,"uint32_t i = cut ? a->called : a->span; i != 0u && !spans","uint32_t i = a->span; i != 0u && !spans"),
 ("missing-after",R,"(seen[i] & (EQ_SEEN_CUT | EQ_SEEN_AFTER)) != 0u","(seen[i] & EQ_SEEN_CUT) != 0u"),
-("more-turns",R,'    run->fixed = run->fixed || (!on && cuts && s->decided >= run->turns);\n',""),
+("more-turns",R,"    run->fixed = run->fixed || (!on && s->side == 0u && s->decided >= run->turns);\n",""),
 ("last-first",R,"run->last_first ? run->line_count - 1u - i : i","i"),
 ("settle-never",R,"(alike != 0u && alike == alike_constant)","false"),
 ("settle-any",R,"(alike != 0u && alike == alike_constant)","alike_constant != 0u"),
@@ -123,7 +123,7 @@ def one(m):
     if a is None: return name,"skipped",""
     if s.count(a)!=1: return name,f"the text is there {s.count(a)} times",""
     open(f"{d}/{f}","w").write(s.replace(a,b))
-    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",T,"-I",S+"/pair/tools/wavefront",f"{d}/wf_equiv.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
+    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",T,"-I",S+"/order/tools/wavefront",f"{d}/wf_equiv.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
     if r.returncode: return name,"doesn't compile",r.stderr[:300]
     try: r=subprocess.run([f"{d}/eq","--self-test","--jobs","1"],capture_output=True,text=True,timeout=400,cwd=S)
     except subprocess.TimeoutExpired: shutil.rmtree(d,ignore_errors=True); return name,"noticed","doesn't end"

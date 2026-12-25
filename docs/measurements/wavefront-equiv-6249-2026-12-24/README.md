@@ -76,12 +76,38 @@ buster#6415 lets C's rules decide which order of evaluation is open, and makes a
 pair` and `wf_equiv layer`: two versions of a vector kernel, both from clang, one for Zen 5 at `-O0` and one for x86-64-v3 at `-O2`.
 As before, this is no throughput claim.
 
+### buster#6415 on its merged head
+
+`0470de69` has `main` with buster#6387, #6361, #6376, #6417 and #6424 in it. buster#6361 changed a rule of the checker, so its controls ran again there,
+and the random functions had seeds that no earlier run had.
+
+- **Gates:** all that can run in the container, which leaves out `csmith`, and `build` and `equiv` with both versions of clang.
+- **Verdicts** (`checks/verdicts.py`, by unit, compiler and function): of 52,220 at `adfd1e8e`, 52,214 are the same. The other six were `differs`
+  because of bugs that buster#6387 fixed. None is weaker or gone, and the merges bring 375 new ones.
+- **Planted mistakes** (`order/mutorder.py`, `bools/mutbool.py`): 114 of 116 are noticed. `swap-call` would let a read come after the write that
+  needs its value, which no code can do. `whole-register` looks at a whole register where clang has extended the byte.
+- **ASan and UBSan:** no finding in the self-test, without its processor part, and on 121 units.
+- **Other orders of evaluation** (`order/campaigns/`): 5,836 variants that are called proved ran on random states of memory beside orders that C
+  allows. 5,835 always do what one of those orders does. The other one is `proved in part`, for the inputs that skip its loop, and the reason says so.
+- **A place in the frame that is used twice:** of 20,000 functions, 11,332 behave differently from their original, and none of these is proved.
+- **Random functions** (`fuzz/fzall.sh 82001 82030 120`): 480 runs of generators 2 to 5, 15,757 pairs proved, and none behaves differently.
+
+`order/campaigns/results-0470de69.txt` has these counts.
+
 ### The AVX2 vector layer of buster#6407
 
-`wf_equiv layer` proves all 242 operations of `host_isa.h` at `ab888db4` equal to the AVX-512 instructions of their names: 1,383 functions,
-one for each value of an immediate. 239 operations are proved for every input. For three (`_mm512_maskz_loadu_epi8`,
-`_mm512_mask_storeu_epi8`, `_mm512_mask_storeu_epi16`) the masks are any half beside an empty or a full other half, and all that repeat
-16 bits.
+`wf_equiv layer` compares the 242 operations of `host_isa.h` at `ab888db4` with the AVX-512 instructions of their names, with a function for
+each immediate that clang accepts. All 2,083 functions are proved:
+
+| Operations | Proved for |
+| ---: | --- |
+| 238 | Every input. Of `_mm512_castsi128_si512` and `_mm512_castsi256_si512` only the lower part is compared, since the upper one has no defined value |
+| 3 | Chosen masks: any half beside an empty or a full other half, and all that repeat 16 bits. These are `_mm512_maskz_loadu_epi8`, `_mm512_mask_storeu_epi8` and `_mm512_mask_storeu_epi16` |
+| 1 | Nothing, since `_mm512_undefined_epi32` has no defined result |
+
+Until 25 December this said 239 operations for every input and 1,383 functions. That counted `_mm512_undefined_epi32`, and it had only the first
+16, 32 and 20 immediates of `_mm512_alignr_epi32`, `_mm512_rol_epi32` and `_mm512_bslli_epi128`, which take 256 each. `layer.tsv` now has each
+operation with its class and its exact immediates, and any difference fails.
 
 **Mistakes planted in the layer** (`pair/mutlayer.py`, seed 7): of 60, 52 are noticed and one doesn't compile. Six more only swap the operands
 of a commutative operation. The last one made a loop endless. clang leaves such a function without any code, and `wf_equiv` had passed
@@ -109,8 +135,11 @@ mask also chooses wider lanes. Since then the reference is compiled at `-O0`.
 the scripts run 2 of the self-test's 40 batches of random cases. With those, one mistake in the first run went unnoticed that all
 40 show, and it has pairs of its own now.
 
-**Instructions:** 14,826 forms of vector instructions with random operands do in the tool what they do on the processor, on an Intel Xeon
-and on the 9700X (`logs/pair-9700x.txt`).
+**Instructions:** 14,898 of 14,954 forms of vector instructions do in the tool what they do on the processor with random operands, on an Intel
+Xeon. On the 9700X, 14,826 of them have run (`logs/pair-9700x.txt`), before 72 more were taken in. The tool leaves the other 56 undecided. clang
+doesn't make these for the engine: 36 expansions from memory, 10 moves of one lane with a mask, 9 `vpermilps` with a vector of indices. The last one
+is AVX10.2's `vmovd` between vector registers. The self-test counts them every time, and fails for any other form that it can't test. (Until 25
+December it also left out 48 blends without a mask and 24 sums of products with a mask, though its rules for them were right.)
 
 **A mistake that this found in the tool itself:** the routine that works out a value's bits kept its list in static storage, and a load at a
 rounded address entered it a second time. The value was then left without bits. The self-test, half of whose runs had just been
@@ -131,9 +160,10 @@ no longer depends on places.
 
 - `logs/`: the gate's output on both machines; `pair-*.txt` are step 4's.
 - `fuzz/fz1` to `fz5`: the generators, their test programs and `run.sh SEED COUNT HOW`; `mixed.sh` runs one of them. The paths
-  in them are the session's. `runs-1.txt.xz` and `runs-2.txt.xz` have one line a run.
-- `checks/`: the planted mistakes, the scripts for the known reports, and their results.
-- `order/`, `pair/mut*`: the mistakes planted later, and their results.
+  in them are the session's. `runs-*.txt.xz` have one line a run.
+- `checks/`: the planted mistakes, the scripts for the known reports, and their results. `verdicts.py` compares two outputs of `wf_equiv --all`.
+- `order/`, `pair/mut*`: the mistakes planted later, and their results. `order/campaigns/` has the generators of functions with another order of
+  evaluation and of reused places, and the programs that run them.
 - `pair/gen.py`, `camp.sh`, `many.sh`, `res.*.txt`: the random kernels and their counts.
 - `pair/clang-mask/`: clang's bug (`min3.c`), 64 combinations of lane widths (`wa.c`, `wb.c`, `wm.c`), and the search for such places
   in our own compilers (`scan.py`), which have none.
