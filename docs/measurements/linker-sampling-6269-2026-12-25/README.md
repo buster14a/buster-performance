@@ -148,7 +148,7 @@ sample from before this change is used for anything else. The whole links had th
 
 ## 4. When a planted delay counts as delivered
 
-**Written on December 25 at 12:40 UTC, before the first sample of this measurement was looked at.** Two holds with a delay at a link's
+**Written on December 25, committed at 12:47 UTC, before the first sample of this measurement was looked at.** Two holds with a delay at a link's
 start and at its end had been queued by then. The planted pairs of section 2 for whole links don't count any more: in `synth_g` 1.5% had
 read 0.98% (0.63 to 1.32) and 2% had read 1.24% (0.90 to 1.59).
 
@@ -171,7 +171,7 @@ read 0.98% (0.63 to 1.32) and 2% had read 1.24% (0.90 to 1.59).
 margin: 97% (55 to 138) and 98% (59 to 137) in `hello_pie` at the start and at the end, 71% (24 to 118) and 115% (70 to 159) in `raddbg`,
 76% (19 to 133) and 145% (77 to 213) in `synth_g`. Six holds would leave it inconclusive too. The second hold was cancelled.
 
-So the estimator changes, written on December 25 at 12:55 UTC, before the first sample of the new kind exists. The limits, the six holds and
+So the estimator changes, committed on December 25 at 12:48 UTC, before the first sample of the new kind exists. The limits, the six holds and
 the three attempts stay as they are above.
 
 - **The delay stands at the end:** of a link behind `main`, of a relink in front of the daemon's answer. The linker writes down the time right
@@ -180,3 +180,50 @@ the three attempts stay as they are above.
   comes later, so its scatter doesn't belong into the estimate.
 - **A round** has a link without a delay, one with 1.5% and one with 2%, in random order. The rest of the estimate is as above.
 - **This way can't judge a delay at the start.** None is used any more.
+
+**The answer** (`scripts/planted/arrive.c`, `raw/arrive.txt.xz`), after one hold. All twelve are delivered, so the second hold was cancelled:
+
+| Row | Rounds | Delay for 1.5% | arrives | Delay for 2% | arrives |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `hello_pie`, one lane | 952 | 7.6 µs | 102.7% (94.8 to 110.7) | 10.1 µs | 105.4% (100.0 to 110.8) |
+| `raddbg`, default lanes | 646 | 39.2 µs | 100.2% (99.3 to 101.1) | 52.3 µs | 100.6% (100.0 to 101.3) |
+| `synth_g`, default lanes | 120 | 405 µs | 100.1% (99.7 to 100.5) | 540 µs | 100.2% (99.8 to 100.5) |
+| `letter-synth_o` | 1,423 | 4.6 µs | 99.0% (97.4 to 100.6) | 6.2 µs | 99.2% (97.7 to 100.7) |
+| `letter-synthcpp_g` | 800 | 4.9 µs | 102.3% (97.8 to 106.8) | 6.6 µs | 104.9% (99.6 to 110.3) |
+| `shared-synth_o` | 173 | 324 µs | 101.8% (101.0 to 102.6) | 432 µs | 101.4% (100.5 to 102.2) |
+
+## 5. The second freeze
+
+**Frozen is buster `0d63b9ecd`.** This part was committed before the first of its runs. What changed since `a584b4e37`:
+
+- **Relinks:** a round deals the daemons' files anew (section 3), and the reader checks that. So no relink sample from before counts.
+- **Links of slow inputs** (`synth_o`, `synth_g`, `synthcpp_o`, `synthcpp_g`, `buster_self`) run from fresh copies of the executables in every round. So none of theirs from before counts either.
+- **Links of quick inputs** are timed as before. What may have changed is where a cell ends, since the interval is another one. `scripts/replay.py` asks both rules of each cell of the two equal builds. 18 of 20 end at the same round. Both cells of `raddbg` on one lane had ended early, at 200 and 300 rounds, and would now go on. So the nine other rows are kept, and that one starts over.
+- **The interval** is the wider of the one by rounds and the one by blocks of rounds that share files: ten of a quick link, four of a relink. Eight values that are repeated ten times each read "within" by rounds alone, and are undecided now. It's the 95% interval of *one* look.
+- **A string that grows** is checked, and it's one that the program uses.
+
+**The verdicts, in this order.** A fault: samples that aren't whole, a wrong output, one that wasn't checked, or daemons that did different things. Then
+undecided, whatever the head reads: a control that isn't level, or fewer than eight blocks. Only then the head's interval.
+
+| Runs | Passed | Undecided after eight holds | Failed |
+| --- | --- | --- | --- |
+| Two equal builds | the whole interval lies from 0.99 to 1.01 | it crosses a limit: a result for a relink that is patched, a failure for any other row | it lies wholly outside |
+| A delay of 1.5% or 2% | found: the lower end is above 1.01 | not found, and reported as that | missed: the tool says "within" |
+
+An undecided delay doesn't fail the qualification, since undecided never passes a pull request. That is said here knowing that the old pairs of
+`synth_g` had ended undecided, with delays that didn't fully arrive.
+
+**How often a slower row passes** (`scripts/pass_rate.c`). It draws comparisons from the samples of the two equal builds and judges them by the
+tool's rules, with a check against the tool's own verdict.
+
+- A drawn hold has whole blocks of one real hold, and the builds trade places once for the hold. Its own ratio is taken out, and the effect of
+  any hold of its kind is put in, as far as such ratios are larger than chance explains.
+- 100,000 draws a row, seed 6269, with the exact one-sided 95% bound of Clopper and Pearson. And 200 times the holds and their blocks drawn anew,
+  with 5,000 comparisons each: the 95th percentile of those bounds.
+- **Both bounds have to be below 10% for a head that is 1% slower, 1% for 1.5% and 0.1% for 2%.** If a row misses that, the tool needs a stricter
+  rule and starts over.
+- Three numbers are reported apart: how often the interval has the truth after two holds, how often at the look that ends the row, and how
+  often the row passes. Only the last has limits.
+
+**The runs:** two equal builds for the ten rows of slow links, `raddbg` on one lane and all 15 relinks. And twelve planted pairs, one for each delay
+of the table above. No rule here is changed to fit a result. If the tool fails one, this record says so.
