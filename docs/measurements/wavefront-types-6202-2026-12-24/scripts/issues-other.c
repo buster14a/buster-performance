@@ -1,0 +1,1 @@
+_Atomic(int*) ap; enum A { X } a; int (*pa)[]; int (*pf)(); int xf() { return 0; } int (*xa)[]; void *vp; double d; _Complex float z; long double ld; _Complex double zd; typedef long long V __attribute__((vector_size(16))); V u, wv; int *ef; int t7 __attribute__((aligned(64))); int *p7 = &t7;
