@@ -163,6 +163,8 @@ they pay for; I haven't timed it apart.
   and in set A cycles, instructions, mispredicted branches and the kernel's cycles, in set B misses of the op cache, slots without an op from the front end,
   slots that the back end stalled, and ops.
 - `filled.sh`, `filled-time.sh`, `filled.tar.xz`: the build with filler and its timings.
+- `layout.sh`, `layout.py`: how far the hot code moved between two checkouts, without the 9700X. Worth a minute before a sweep of a change that adds
+  cold code.
 
 ---
 Agent session: [private session](https://claude.ai/code/session_01TiDLnscv2MBwV6kFktbX6i)
