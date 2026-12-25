@@ -1,17 +1,25 @@
 # mutpair.py [NAMES]: plants one mistake at a time in what `wf_equiv pair` needs; the self-test or the kernels must notice each
 import os, shutil, subprocess, sys, re
 from concurrent.futures import ThreadPoolExecutor
-S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/pair/tools/wavefront"; D="/dev/shm/mp2"
+S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/t/pairfix/tools/wavefront"; D="/dev/shm/mp3"
 R,X,V,I="wf_equiv_run.c","wf_equiv_term.c","wf_equiv_vector.c","wf_equiv_x86.c"
 M=[
+# what #6453's first review led to
+("versions-settle",R,"const bool can = !versions || eq_is_constant(ours, y->st_shndx);","const bool can = true;"),
+("versions-first-constant",R,"((!run->pair && thing->section[0] != 0u) ||","((thing->section[0] != 0u) ||"),
+("versions-nameless",R,"else if (!inside || side == 0u || run->pair)","else if (!inside || side == 0u)"),
+("widen-half",X,"result = eq_lin(q, eq_zext_part(q, n.a, width), n.imm, result, 1u, 0u);","result = eq_lin(q, eq_zext_part(q, n.a, width), 1u, result, 1u, 0u);"),
+("load-next-byte",X,"eq_lin_of(q, n.a, 1u, zero, 0u, i);","eq_lin_of(q, n.a, 1u, zero, 0u, i > 1u ? 1u : i);"),
+("bit-place",V,"v = eq_const(q, (uint64_t)bits[i] << i | n.imm, i + 1u);","v = eq_const(q, (uint64_t)bits[i] << (i & 7u) | n.imm, i + 1u);"),
+("bit-zero-lost",V,"else if (bits[i] == BUSTER_EQ_FALSE)\n        {\n            v = eq_zext_part(q, v, i + 1u);","else if (bits[i] == BUSTER_EQ_FALSE)\n        {\n            v = eq_term(q, EQ_CAT, i + 1u, zero, v, 0u, 0u, n.flags);"),
+("widen-any-sum",X,"n.width != width && eq_is_small_sum(q, t, UINT64_C(1) << n.width);","n.width != width;"),
 # which bytes are used
-("pages-never",R,"(run->pair ? eq_same_pages_touched : eq_same_bytes_touched)(run, b);","if (!run->pair) { eq_same_bytes_touched(run, b); }"),
+("pages-never",R,"        eq_same_pages_touched(run, b);\n","        (void)eq_same_pages_touched;\n"),
 ("pages-first-byte",R,"at += writes || bytes == 1u ? 1u : bytes - 1u","at += writes ? 1u : bytes"),
 ("pages-writes-read",R,"== (pass != 2u) && (!writes || (m.imm & 256u) != 0u);","== (pass != 2u);"),
 ("pages-their-condition",R,"eq_not(eq_and(q, there, m.c != 0u ? m.c : BUSTER_EQ_TRUE))","eq_not(there)"),
 ("pages-our-condition",R,"EqBit missing = n.c != 0u ? n.c : BUSTER_EQ_TRUE;\n            // First","EqBit missing = BUSTER_EQ_TRUE;\n            // First"),
 ("pages-writes-by-page",R,"(uint32_t)m.imm & 255u, !writes && pass != 0u)","(uint32_t)m.imm & 255u, pass != 0u)"),
-("pages-object",R,"(writes || !eq_is_in_object(run, s, x, 1u)) && eq_stands(run, s, missing);","!writes && !eq_is_in_object(run, s, x, 1u) && eq_stands(run, s, missing);"),
 ("page-end",R,"BUSTER_EQ_PAGE - (uint64_t)apart, 64u)","BUSTER_EQ_PAGE - (uint64_t)apart + 1u, 64u)"),
 ("page-side",R,"eq_ext(q, away < 0 ? x : last, 0u, 12u)","eq_ext(q, x, 0u, 12u)"),
 ("page-apart",R,"away < 0 ? -away : away - (int64_t)size + 1;","away < 0 ? -away : away - (int64_t)size;"),
@@ -29,7 +37,10 @@ M=[
 ("places-too-many",R,"return count <= BUSTER_EQ_PLACES ? count : 0u;","return count <= BUSTER_EQ_PLACES ? count : BUSTER_EQ_PLACES;"),
 ("places-always-bits",R,"always |= bits[i] == BUSTER_EQ_TRUE ? UINT64_C(1) << i : 0u;",""),
 # tables
-("table-beyond",R,"if (table && eq_is_in_object(run, s, addr, bytes))","if (table)"),
+("table-digits",R,"__builtin_clz(((uint32_t)t->size - 1u) | 1u);","__builtin_clz((uint32_t)t->size | 1u);"),
+("table-too-large",R,"eq_undecided(s, \"a table of more than 4096 bytes\");","(void)0;"),
+("table-limit-less",R,"if (inside && t->size > BUSTER_EQ_TABLE_BYTES)","if (inside && t->size >= BUSTER_EQ_TABLE_BYTES)"),
+("table-beyond",R,"const bool inside = table && eq_is_in_object(run, s, addr, bytes);","const bool inside = table;"),
 ("table-order",R,"left[k] = eq_choose(q, at[i], left[2u * k + 1u], left[2u * k]);\n            }\n        }\n        result = known","left[k] = eq_choose(q, at[i], left[2u * k], left[2u * k + 1u]);\n            }\n        }\n        result = known"),
 ("table-start",R,"t->section[s->side], t->at[s->side] + i, bytes)","t->section[s->side], t->at[s->side] + i + 1u, bytes)"),
 ("object-end",R,"at < t->size + BUSTER_EQ_PAGE && at + bytes > t->size)","at < t->size + BUSTER_EQ_PAGE && at > t->size)"),
@@ -46,7 +57,7 @@ M=[
 ("small-most",X,"    return most < limit;","    return most <= limit;"),
 ("small-factor",X,"most += (unsigned __int128)(more ? n.imm : 1u) * eq_most(","most += (unsigned __int128)1u * eq_most("),
 ("small-signed",X,"eq_is_small_sum(q, t, UINT64_C(1) << (n.width - 1u))","eq_is_small_sum(q, t, UINT64_C(1) << n.width)"),
-("widen-factor",X,"result = eq_lin(q, eq_zext(q, n.a, width), n.imm, result, 1u, 0u);","result = eq_lin(q, eq_zext(q, n.a, width), n.imm & 7u, result, 1u, 0u);"),
+("widen-factor",X,"result = eq_lin(q, eq_zext_part(q, n.a, width), n.imm, result, 1u, 0u);","result = eq_lin(q, eq_zext_part(q, n.a, width), n.imm & 7u, result, 1u, 0u);"),
 ("bit-of-level",X,"return q->lanes ? place - first : first - place;","return q->lanes ? (place - first) ^ (place - first == 7u ? 1u : 0u) : first - place;"),
 ("chooser-none",X,"found = q->chooses[i] == t;","found = false;"),
 # lanes
@@ -71,7 +82,6 @@ M=[
 ("logic-a",V,"low == 15u - high ? eq_logic(q, EQ_XOR, a, x)","low == 15u - high ? eq_logic(q, EQ_XOR, a, y)"),
 ("pick-order",V,"left[k] = eq_choose(q, bits[i], left[2u * k + 1u], left[2u * k]);","left[k] = eq_choose(q, bits[i], left[2u * k], left[2u * k + 1u]);"),
 ("pick-digit",V,"left[0] = table[eq_at(q, index)->imm & (count - 1u)];","left[0] = table[eq_at(q, index)->imm & (count / 2u - 1u)];"),
-("bits-list",X,"    const uint32_t first = count;\n","    const uint32_t first = 0u; count = 0u;\n"),
 ("choice-arm",X,"ite.a == one ? ite.c : eq_not(ite.c)","ite.a == one ? eq_not(ite.c) : ite.c"),
 ("choice-rest",X,"result = eq_or(q, ite.a == one ? ite.c : eq_not(ite.c), eq_test_as_is(q, EQ_IS_EQUAL, ite.a == one ? ite.b : ite.a, one, false));","result = ite.a == one ? ite.c : eq_not(ite.c);"),
 ("narrow-sign",R,"return p->is_signed ? eq_sext(q, low, 32u) : eq_zext(q, low, 32u);","return eq_zext(q, low, 32u);"),
@@ -98,10 +108,10 @@ def one(m):
     s=open(f"{d}/{f}").read()
     if s.count(a)!=1: return name,f"the text is there {s.count(a)} times",""
     open(f"{d}/{f}","w").write(s.replace(a,b))
-    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",T,"-I",S+"/pair/tools/wavefront",f"{d}/wf_equiv.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
+    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",T,"-I",S+"/t/pairfix/tools/wavefront",f"{d}/wf_equiv.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
     if r.returncode: return name,"doesn't compile",r.stderr[:300]
     by="self-test"; why=""
-    try: r=subprocess.run([f"{d}/eq","--self-test","--jobs","1"]+(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []),capture_output=True,text=True,timeout=600,cwd=S+"/pair"); out=r.stdout
+    try: r=subprocess.run([f"{d}/eq","--self-test","--jobs","1"]+(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else []),capture_output=True,text=True,timeout=600,cwd=S+"/t/pairfix"); out=r.stdout
     except subprocess.TimeoutExpired: shutil.rmtree(d,ignore_errors=True); return name,"noticed","doesn't end"
     bad=[l for l in out.splitlines() if l.startswith("wf_equiv: ")]
     if any("don't compile" in l or "clang: " in l for l in bad): return name,"BROKEN","the pairs don't compile"
@@ -109,7 +119,7 @@ def one(m):
     why=" | ".join(b[10:110] for b in bad[:3]) or (out.splitlines() or ["crash"])[-1]
     if not noticed:
         by="kernels"
-        try: r=subprocess.run([f"{d}/eq","pair","--jobs","1","--known",S+"/pair/tests/wavefront/equiv/kernels.tsv",S+"/pair/tests/wavefront/equiv/kernels.c"],capture_output=True,text=True,timeout=900,cwd=S+"/pair"); noticed=r.returncode!=0; why=" | ".join(l[:90] for l in r.stdout.splitlines() if "functions:" not in l and l.strip())[:200]
+        try: r=subprocess.run([f"{d}/eq","pair","--jobs","1","--known",S+"/t/pairfix/tests/wavefront/equiv/kernels.tsv",S+"/t/pairfix/tests/wavefront/equiv/kernels.c"],capture_output=True,text=True,timeout=900,cwd=S+"/t/pairfix"); noticed=r.returncode!=0; why=" | ".join(l[:90] for l in r.stdout.splitlines() if "functions:" not in l and l.strip())[:200]
         except subprocess.TimeoutExpired: noticed=True; why="doesn't end"
     shutil.rmtree(d,ignore_errors=True)
     return name,("noticed" if noticed else "NOT NOTICED"),by+": "+why

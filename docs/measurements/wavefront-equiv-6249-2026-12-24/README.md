@@ -126,14 +126,15 @@ runs both on 60 random inputs.
 | 1000 to 1059 | 2,400 | 1,324 | 0 | 837 | 1 (a) | 239 |
 | 2000 to 2299 | 12,000 | 6,896 | 0 | 4,045 | 1 (b) | 1,059 |
 | 3000 to 3249 | 10,000 | 5,840 | 0 | 3,467 | 1 (b) | 693 |
+| 9001 to 9050, on the head that went into the review (`48c6c4c4`) | 4,000 | 2,379 | 0 | 1,348 | 0 | 273 |
 
 (a) A bug of clang 23 (buster#6419), which the run had in its reference as well: a load that is masked by bytes loses its mask when the same
 mask also chooses wider lanes. Since then the reference is compiled at `-O0`.
 (b) With 2,000,000 inputs instead of 60 they do behave differently.
 
-**Mistakes planted in the rules:** the self-test notices 232 of 234. All 76 of `pair/mutpair.py`, which are about kernels, all 42 of
+**Mistakes planted in the rules:** the self-test notices 240 of 243. 84 of the 85 of `pair/mutpair.py`, which are about kernels, all 42 of
 `pair/mutlist.py`, about the lists, the layer and the forms that aren't tested, and 114 of the 116 of `order/mutorder.py` and `bools/mutbool.py`,
-as above. At first ten of `mutlist.py`'s went unnoticed, and the self-test got cases and checks for them. One of the ten took away a check itself,
+as above. The one of `mutpair.py` that isn't noticed only makes more terms. At first ten of `mutlist.py`'s went unnoticed, and the self-test got cases and checks for them. One of the ten took away a check itself,
 and a mistake that this check has to notice stands in its place now. For speed, the scripts run 2 of the self-test's 40 batches of random cases.
 With those, one mistake in the first run went unnoticed that all 40 show, and it has pairs of its own, too.
 
@@ -146,7 +147,12 @@ self-test counts them every time, and fails for any other form that it can't tes
 **Time on the 9700X** with the pinned clang: the gate `equiv` takes 34 s (29 s before step 4), all forms of vector instructions 36 s, and the layer
 14 s.
 
-**For our compilers' code** no verdict is weaker with step 4's checker: of 52,595, 138 changed, 125 of them from `undecided` to `proved`.
+**For our compilers' code** no verdict is weaker with step 4's checker: of 60,372 (`48c6c4c4` beside its `main`, `7ae4aa97`), 141 changed, 125 of
+them from `undecided` to `proved`.
+
+**Two false proofs that a review and I found late** (buster#6453): a table of exactly 4,096 bytes, the largest one, was read as one of 8,192, and
+a static variable that only the second version has was a constant. Both have pairs in the self-test now. No kernel and no operation of the layer
+has either.
 
 **A mistake that this found in the tool itself:** the routine that works out a value's bits kept its list in static storage, and a load at a
 rounded address entered it a second time. The value was then left without bits. The self-test, half of whose runs had just been
@@ -165,7 +171,7 @@ no longer depends on places.
 
 ## Files
 
-- `logs/`: the gate's output on both machines; `pair-*.txt` are step 4's.
+- `logs/`: the gate's output on both machines; `pair-*.txt` are step 4's, and `pair-9700x-48c6c4c4.txt` is that of its last head.
 - `fuzz/fz1` to `fz5`: the generators, their test programs and `run.sh SEED COUNT HOW`; `mixed.sh` runs one of them. The paths
   in them are the session's. `runs-*.txt.xz` have one line a run.
 - `checks/`: the planted mistakes, the scripts for the known reports, and their results. `verdicts.py` compares two outputs of `wf_equiv --all`.

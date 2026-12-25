@@ -1,7 +1,7 @@
 # mutlist.py [NAMES]: plants one mistake at a time in the rules for the lists, the layer and the untested forms; the self-test must notice each
 import os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/pair/tools/wavefront"; D="/dev/shm/mlist"
+S="/tmp/claude-0/s/784911910304/scratchpad"; T=S+"/t/pairfix/tools/wavefront"; D="/dev/shm/mlist"
 L,E,V,C="wf_equiv_layer.c","wf_equiv.c","wf_equiv_vector.c","wf_equiv_cpu.c"
 M=[
 ("proof-twice",L,"                noted = (line->values[value / 64u] >> (value % 64u) & 1u) == 0u;\n","                noted = true;\n"),
@@ -54,7 +54,7 @@ def one(m):
     s=open(f"{d}/{f}").read()
     if s.count(a)!=1: return name,f"the text is there {s.count(a)} times",""
     open(f"{d}/{f}","w").write(s.replace(a,b)); shutil.copy(S+"/t/lgen/quick.c",d)
-    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",d,"-I",T,"-I",S+"/pair/src",f"{d}/quick.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
+    r=subprocess.run(["clang","-std=c17","-O1","-march=x86-64-v3","-fno-strict-aliasing","-w","-I",d,"-I",T,"-I",S+"/t/pairfix/src",f"{d}/quick.c","-lm","-o",f"{d}/eq"],capture_output=True,text=True)
     if r.returncode: return name,"doesn't compile",r.stderr[:300]
     r=subprocess.run([f"{d}/eq"]+(["forms"] if f in (V,C) else []),capture_output=True,text=True,timeout=300,cwd=S); shutil.rmtree(d,ignore_errors=True)
     bad=[l for l in r.stdout.splitlines() if l.startswith("wf_equiv: ")]
