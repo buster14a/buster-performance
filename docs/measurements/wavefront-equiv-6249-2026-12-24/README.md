@@ -83,7 +83,8 @@ and the random functions had seeds that no earlier run had.
 
 - **Gates:** all that can run in the container, which leaves out `csmith`, and `build` and `equiv` with both versions of clang.
 - **Verdicts** (`checks/verdicts.py`, by unit, compiler and function): of 52,220 at `adfd1e8e`, 52,214 are the same. The other six were `differs`
-  because of bugs that buster#6387 fixed. None is weaker or gone, and the merges bring 375 new ones.
+  because of bugs that buster#6387 fixed. None is weaker or gone, and the merges bring 375 new ones. The merge after it, `5cb3930d`, has buster#6425,
+  which changes 120: 83 functions are no longer in our objects, and `pmain` of `luac` is proved for one turn of its loops instead of three.
 - **Planted mistakes** (`order/mutorder.py`, `bools/mutbool.py`): 114 of 116 are noticed. `swap-call` would let a read come after the write that
   needs its value, which no code can do. `whole-register` looks at a whole register where clang has extended the byte.
 - **ASan and UBSan:** no finding in the self-test, without its processor part, and on 121 units.
@@ -136,10 +137,15 @@ the scripts run 2 of the self-test's 40 batches of random cases. With those, one
 40 show, and it has pairs of its own now.
 
 **Instructions:** 14,898 of 14,954 forms of vector instructions do in the tool what they do on the processor with random operands, on an Intel
-Xeon. On the 9700X, 14,826 of them have run (`logs/pair-9700x.txt`), before 72 more were taken in. The tool leaves the other 56 undecided. clang
-doesn't make these for the engine: 36 expansions from memory, 10 moves of one lane with a mask, 9 `vpermilps` with a vector of indices. The last one
-is AVX10.2's `vmovd` between vector registers. The self-test counts them every time, and fails for any other form that it can't test. (Until 25
-December it also left out 48 blends without a mask and 24 sums of products with a mask, though its rules for them were right.)
+Xeon and on the 9700X (`logs/pair-*.txt`). The tool leaves the other 56 undecided. clang doesn't make these for the engine: 36 expansions from
+memory, 10 moves of one lane with a mask, 9 `vpermilps` with a vector of indices. The last one is AVX10.2's `vmovd` between vector registers. The
+self-test counts them every time, and fails for any other form that it can't test. (Until 25 December it also left out 48 blends without a mask and
+24 sums of products with a mask, though its rules for them were right.)
+
+**Time on the 9700X** with the pinned clang: the gate `equiv` takes 34 s (29 s before step 4), all forms of vector instructions 36 s, and the layer
+14 s.
+
+**For our compilers' code** no verdict is weaker with step 4's checker: of 52,595, 138 changed, 125 of them from `undecided` to `proved`.
 
 **A mistake that this found in the tool itself:** the routine that works out a value's bits kept its list in static storage, and a load at a
 rounded address entered it a second time. The value was then left without bits. The self-test, half of whose runs had just been
