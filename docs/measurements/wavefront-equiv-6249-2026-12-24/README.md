@@ -168,13 +168,23 @@ local needs, all found by reviews on 25 December:
 | `_Alignas(16) struct C16 a; struct C16 b;` with `a` at a multiple of 1 | a slot asks for the least that any local of its size asks for | buster#6461: the locals are where slots of their sizes follow each other in the IR's order. If that is so at several places, each slot has a least and a most, and where that matters the function is `undecided` |
 | `_Alignas(16) char a[16]` at a multiple of 8 | clang aligns every array of 16 bytes or more to 16, so the elements' alignment counted | buster#6466: clang's debug information says what the source asks for, of the variable or in its type |
 | the same through a typedef or a member | the same | buster#6466 |
+| the same in a kernel, for `wf_equiv pair` | the same | buster#6466 |
 
-`checks/mutalign.py` plants 13 mistakes in the rules of buster#6466, all of which the self-test notices. For our compilers' code nothing was hidden: of 60,372
+If the source may ask for an alignment and clang's IR doesn't say of what, every array that clang aligns to 16 in any case may ask for it, and what depends on
+that is `undecided`.
+
+`checks/mutalign.py` plants 18 mistakes in the rules of buster#6466, all of which the self-test notices. For our compilers' code nothing was hidden: of 60,372
 verdicts, two of `values/types` that had been wrongly `differs` are right with buster#6461, one of raddbg that was `order` behind an open point is
 `undecided`, and buster#6466 changes none.
 
 **The floating-point status isn't compared.** A proof is about the bits of results and about memory. The 32 comparisons of `vcmpsd` ask 16 questions, and of each
 two one raises the invalid exception for a quiet NaN. Two kernels with one of each are `proved`. The self-test asks the processor all 32 (`eq_test_signals`).
+
+### How long the gate takes in the merge queue
+
+`logs/queue-times.tsv` has the 15 successful queue runs of 25 December since 09:43 UTC. The item that runs `msan,equiv` took 196 to 277 s, `equiv` itself 95 to
+162 s, and the longest wavefront item of the same run 300 to 482 s. So the owner's rule held in each: that item ends before the longest one. The last two runs
+have step 4 and the vector layer, with 206 of 482 s, and 277 of 414 s on a slower processor (EPYC 9V74).
 
 ### Which bytes are `_Bool`s
 
@@ -189,7 +199,7 @@ no longer depends on places.
 
 ## Files
 
-- `logs/`: the gate's output on both machines; `pair-*.txt` are step 4's, and `pair-9700x-48c6c4c4.txt` is that of its last head.
+- `logs/`: `queue-times.tsv`, and the gate's output on both machines; `pair-*.txt` are step 4's, and `pair-9700x-48c6c4c4.txt` is that of its last head.
 - `fuzz/fz1` to `fz5`: the generators, their test programs and `run.sh SEED COUNT HOW`; `mixed.sh` runs one of them. The paths
   in them are the session's. `runs-*.txt.xz` have one line a run.
 - `checks/`: the planted mistakes, the scripts for the known reports, and their results. `verdicts.py` compares two outputs of `wf_equiv --all`.
