@@ -166,3 +166,17 @@ read 0.98% (0.63 to 1.32) and 2% had read 1.24% (0.90 to 1.59).
 - **The place is chosen by delivery too:** of the two, the one whose estimate is closer to what is intended.
 - **None of this looks at the tool.** The comparisons with the planted builds start only when their delays are delivered, and what they say
   changes nothing here.
+
+**The first hold, and a sharper estimator.** One hold of that (`raw/arrive-first.txt.xz`) is inconclusive for each input and place, by a wide
+margin: 97% (55 to 138) and 98% (59 to 137) in `hello_pie` at the start and at the end, 71% (24 to 118) and 115% (70 to 159) in `raddbg`,
+76% (19 to 133) and 145% (77 to 213) in `synth_g`. Six holds would leave it inconclusive too. The second hold was cancelled.
+
+So the estimator changes, written on December 25 at 12:55 UTC, before the first sample of the new kind exists. The limits, the six holds and
+the three attempts stay as they are above.
+
+- **The delay stands at the end:** of a link behind `main`, of a relink in front of the daemon's answer. The linker writes down the time right
+  before it, with a delay or without one.
+- **Only what follows is compared:** the time from there until the caller has its answer. What came before can't depend on a delay that
+  comes later, so its scatter doesn't belong into the estimate.
+- **A round** has a link without a delay, one with 1.5% and one with 2%, in random order. The rest of the estimate is as above.
+- **This way can't judge a delay at the start.** None is used any more.
