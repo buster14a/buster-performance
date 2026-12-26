@@ -1,20 +1,62 @@
 # B1 column production and K-Match batching on the Ryzen 7 9700X
 
-**Keep the row readers and test the vector converter in the driver. Stop the proposed
-K-Match batching experiment.** Both measurements ran on `benchpress` on 26 December 2026,
-using the SQLite input from the original B2 comparison. All changes are confined to
-standalone measurement builds.
+**Keep the row readers, pursue the vector converter and stop the proposed K-Match
+batching experiment.** On `benchpress` on 26 December 2026, the two boundary tests
+used the original B2 SQLite input. A separate driver check used the same C source
+on a newer compiler. All changes are confined to measurement builds.
 
 * [#5620](https://github.com/buster14a/buster/issues/5620) — Direct B1 output saves
   **2.03 M user cycles** against the original whole-module conversion. Rebuilding
   all rows to serve existing readers erases that gain. On the per-function schedule,
   a converter that retains the rows saves **2.28 M user cycles** against the original
-  conversion at the same point.
+  conversion at the same point. It also cut the [complete SQLite compile time](#sqlite-driver-check)
+  by **1.12–1.23%**, with byte-identical objects.
 * [#5678](https://github.com/buster14a/buster/issues/5678) — The cheapest complete
   empty-emitter path costs **9.44 user cycles per input row** on its first pass and
   **8.06 on reuse**. Every observation of all three complete paths exceeds the proposed
   stop threshold of six. Even the lookup and mask compression alone exceed the four-cycle
   budget for proceeding.
+
+## SQLite driver check
+
+At [64f3782a](https://github.com/buster14a/buster/commit/64f3782a4e04f185cc39c6ec90ffc563e1651b24), the vector converter
+reduced the elapsed time for a complete SQLite `-O2 -c` compile by **1.12–1.23%**.
+It kept the rows and won 91 of 93 pairs that ran after the same mode. These numbers
+cover one input at three placements. A production patch would still need the full
+correctness checks and eight-placement driver sweep.
+
+| Code pad (bytes) | Original median (ms) | Vector median (ms) | Time saved | Pairs won |
+|---:|---:|---:|---:|---:|
+| 0 | 37.889 | 37.466 | 1.12% | 30/31 |
+| 1,056 | 37.845 | 37.411 | 1.15% | 31/31 |
+| 2,112 | 37.741 | 37.277 | 1.23% | 30/31 |
+
+[The driver experiment](scripts/driver.py) adds two out-of-line versions of
+`wf_b2_soa_build_func` to a disposable copy of `buster-wf-opt`. Each executable runs
+either the original converter (`--col=0`) or the single-slab AVX-512 converter
+(`--col=1`). The latter reuses the transpose and tail initialization from the boundary
+test and preserves the newer compiler's extra values and type fields. Both paths
+use the same executable file, command length and placement of the surrounding code.
+The dispatch and out-of-line calls are specific to this experiment.
+
+[Verification](logs/build-driver.log) ran both converters for each function in a third mode
+with `--opt-verify`. At each placement, all nine columns including padding and all size
+fields agreed across 1,702 conversions covering 303,804 IR instructions. This newer driver
+compiles the same C file with its own inlining and optimization pipeline. Its counts differ
+from the older B1-only test. All nine build checks and the six final objects from the
+[timing run](logs/pair-driver.log) reproduced SHA-256
+`a1b7b780fa31119e49862b25d689c9fab3aa7f676d08a46b0fed3afe5b6fcf63`.
+
+The [build commands](scripts/job.sh) use the project's Zen 5 host flags, its
+`drivers.flags` and both hot and ordinary code padding. `wf_bench --check-placements`
+confirmed three distinct page offsets for all eight tracked symbols. `wf_bench --pair`
+ran six arms on CPU 2 in a single 15-second hold. It started a fresh process twice
+in a row for each arm in each of 31 rounds after warm-up. For every pad,
+[the summary](scripts/driver_summary.py) divides the second-run median of the vector
+mode by that of the original mode at the same pad. The [raw samples](out/driver.raw)
+and [table](out/driver.tsv) also give first runs after the other arm. Their fixed order
+can favor the vector mode because it follows the same executable, while the original
+mode follows a different one. Only the second runs enter the table above.
 
 ## B1 through B2 column availability
 
@@ -141,8 +183,8 @@ the compiler already converts and consumes one function at a time, then rewinds 
 and [K-Emit](https://github.com/buster14a/buster/blob/64f3782a4e04f185cc39c6ec90ffc563e1651b24/src/buster/compiler/c_wavefront_opt_emit.c#L932-L933)
 still read rows. [Home values and branch temporaries](https://github.com/buster14a/buster/blob/64f3782a4e04f185cc39c6ec90ffc563e1651b24/src/buster/compiler/c_wavefront_opt_b2.h#L296-L380)
 also affect column sizing and type initialization. Even `stock_early` retains all the columns
-for a whole module in this test. Only a separate current compiler measurement could establish
-a production saving.
+for a whole module in this test. The driver check above uses its normal per-function
+arena lifetime.
 
 ### Empty K-Match batches
 
@@ -207,16 +249,19 @@ K-Match-only branch was filled in. To verify that version's hash, run
 Both versions execute the same column code.
 
 To reproduce, copy `scripts/` into a fresh issue directory on benchpress and set
-`BUSTER` to a checkout containing the pinned revision. Transfer the source archive if
+`BUSTER` to a checkout containing both pinned revisions. Transfer the source archives if
 the checkout lives elsewhere. Each [lock invocation](scripts/hold.sh) covers one build
 with parity checks or one interleaved comparison.
 
 ```bash
 git -C "$BUSTER" archive --format=tar.gz 8d3fbe8878f42c9db6fbe06e35869a2509920f62 src tools/wavefront > source.tar.gz
-mkdir srcroot
+git -C "$BUSTER" archive --format=tar.gz 64f3782a4e04f185cc39c6ec90ffc563e1651b24 src tools/wavefront > driver.tar.gz
+mkdir srcroot driver
 tar -xzm -f source.tar.gz -C srcroot
-for job in input build-columns pair-columns build-match pair-match; do
+tar -xzm -f driver.tar.gz -C driver
+for job in input build-columns pair-columns build-match pair-match build-driver pair-driver; do
     bash scripts/hold.sh "$job" "$job" || exit 1
 done
 python3 scripts/summarize.py
+python3 scripts/driver_summary.py
 ```
