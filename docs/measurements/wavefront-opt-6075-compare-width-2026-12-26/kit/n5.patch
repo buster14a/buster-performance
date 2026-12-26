@@ -1,0 +1,159 @@
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b1_common.c nwidth5/src/buster/compiler/c_wavefront_opt_b1_common.c
+--- base64/src/buster/compiler/c_wavefront_opt_b1_common.c	2026-12-26 10:28:30.000000000 +0100
++++ nwidth5/src/buster/compiler/c_wavefront_opt_b1_common.c	2026-12-26 11:58:27.250301332 +0100
+@@ -4206,6 +4206,30 @@
+ }
+ 
+ // `lhs TOK rhs` for an operator from `|` to `%`.
++// A comparison observes order, not the promoted value. If both operands have the same narrow type,
++// promotion preserves their order. A literal can stand for one operand when it is in range and
++// the common type does not convert a signed operand to unsigned.
++static uint32_t wf_b1_compare_width(WfB1Val lhs, WfB1Val rhs, uint32_t ty)
++{
++    uint32_t width = ty;
++    if (lhs.wf_ty == rhs.wf_ty)
++    {
++        width = lhs.wf_ty;
++    }
++    else
++    {
++        const bool right = wf_b1_v_kind(rhs) == WF_B1_V_IMM_I;
++        const WfB1Val imm = right ? rhs : lhs;
++        const uint32_t t = right ? lhs.wf_ty : rhs.wf_ty;
++        if ((t & 3u) < 2u && wf_b1_v_kind(imm) == WF_B1_V_IMM_I && ((~t & ty) & BUSTER_WF_TY_UNSIGNED) == 0u)
++        {
++            const uint64_t value = wf_b1_imm_as(wf_b1_imm_as(imm.u, imm.wf_ty), ty);
++            width = wf_b1_imm_as(value, t) == value ? t : ty;
++        }
++    }
++    return width;
++}
++
+ BUSTER_WF_OPT_B1_HOT
+ static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs)
+ {
+@@ -4215,7 +4239,8 @@
+     const bool pointer = wf_op_compares(tok) && (lty & BUSTER_WF_TY_PTR_MASK) != 0u && wf_b1_is_plain(lty) && wf_b1_is_plain(rty);
+     if (BUSTER_LIKELY(((lty | rty) & ~UINT32_C(7)) == 0u || pointer))
+     {
+-        const uint32_t ty = pointer ? lty : wf_arith_plain(tok, lty, rty);
++        const uint32_t promoted = pointer ? lty : wf_arith_plain(tok, lty, rty);
++        const uint32_t ty = !pointer && wf_op_compares(tok) && ((lty & rty & 2u) == 0u) ? wf_b1_compare_width(lhs, rhs, promoted) : promoted;
+         const uint32_t l = wf_b1_materialize_as(fc, lhs, ty);
+         const uint32_t r = wf_b1_materialize_as(fc, rhs, ty);
+         const WfOpKind kind = { .ir_ty = pointer ? WF_IR_TY_PTR : (uint8_t)(WF_IR_TY_I8 + (ty & 3u)), .is_unsigned = pointer || (ty & BUSTER_WF_TY_UNSIGNED) != 0u };
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_interp.c nwidth5/src/buster/compiler/c_wavefront_opt_b2_interp.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_interp.c	2026-12-26 10:28:30.000000000 +0100
++++ nwidth5/src/buster/compiler/c_wavefront_opt_b2_interp.c	2026-12-26 12:12:28.269525260 +0100
+@@ -1830,9 +1830,10 @@
+ static void wf_b2i_compare_op(WfB2iMachine* m, const WfOptPhysMop* pm)
+ {
+     const uint32_t bytes = pm->width;
+-    const WfB2iVal a = wf_b2i_reg(m, pm->src0_reg, bytes);
++    const bool memory = pm->op == WF_MOP2_CMP_RI && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u;
++    const WfB2iVal a = memory ? wf_b2i_load(m, wf_b2i_place(m, pm, pm->src0_reg, pm->src1_reg, 0u), bytes) : wf_b2i_reg(m, pm->src0_reg, bytes);
+     const bool by_imm = pm->op == WF_MOP2_CMP_RI || pm->op == WF_MOP2_TEST_RI;
+-    const WfB2iVal b = by_imm ? wf_b2i_imm(pm->disp, bytes) : wf_b2i_src1(m, pm, bytes);
++    const WfB2iVal b = by_imm ? wf_b2i_imm(memory ? pm->imm32 : pm->disp, bytes) : wf_b2i_src1(m, pm, bytes);
+     if (bytes == 0u)
+     {
+         wf_b2i_fail(m, WF_B2I_ERR_REFUSED, "comparison without a width");
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_soa.c nwidth5/src/buster/compiler/c_wavefront_opt_b2_soa.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 10:28:30.000000000 +0100
++++ nwidth5/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 12:12:29.337510014 +0100
+@@ -3191,6 +3191,19 @@
+ }
+ 
+ // Cold CMP_RM, COND_BR non-ICMP, and EXT_RM handlers (preserve_most -> zero spills in wf_b2_soa_match!).
++static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cmp_mi(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
++                                                       uint8_t* restrict folded, uint64_t* restrict match_bits,
++                                                       WfOptMop* cur_m, uint32_t b, uint32_t i, uint8_t cw, uint32_t ca,
++                                                       int32_t imm)
++{
++    wf_b2_soa_fold(folded, match_bits, ca);
++    ctx->use_cnt[ca] = 0u;
++    const WfB2SoaAddr am = wf_b2_soa_match_vec_addr(sf, ctx, folded, match_bits, b, sf->op0[ca], true);
++    return wf_b2_soa_push_m(cur_m, WF_MOP2_CMP_RI, cw, wf_b2_pack_cc_scale(0u, am.scale_shift, false),
++                            (uint8_t)(BUSTER_WF_VMOP_F_HAS_IMM | BUSTER_WF_VMOP_F_HAS_MEM | am.mem_flags), i,
++                            sf->val_count, am.base_v, am.idx_v, sf->val_count, am.disp, (uint32_t)imm);
++}
++
+ static BUSTER_B2_COLD_PMOST WfOptMop* wf_b2_soa_match_cmp_rm(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx,
+                                                        uint8_t* restrict folded, uint64_t* restrict match_bits,
+                                                        WfOptMop* cur_m, uint32_t b, uint32_t i, uint8_t cw, uint32_t ca,
+@@ -3316,7 +3329,7 @@
+                 wf_b2_soa_is_written_home(cb, ni, home_end, hw_written_bb);
+         if (!reads && sf->op[cond] == WF_IR_OP_ICMP)
+         {
+-            // What else the branch can take in: an AND that is compared with 0, and a load on the right.
++            // The branch can take in an AND compared with zero, or a load on either side.
+             const bool a_zero = ca < ni && sf->op[ca] == WF_IR_OP_ICONST && sf->imm_u64[ca] == 0u;
+             const bool b_zero = cb < ni && sf->op[cb] == WF_IR_OP_ICONST && sf->imm_u64[cb] == 0u;
+             const uint32_t bits = b_zero ? ca : a_zero ? cb : BUSTER_WF_IR_VAL_NONE;
+@@ -3325,9 +3338,10 @@
+                 reads = wf_b2_soa_is_written_home(sf->op0[bits], ni, home_end, hw_written_bb) ||
+                         wf_b2_soa_is_written_home(sf->op1[bits], ni, home_end, hw_written_bb);
+             }
+-            else if (cb < ni && sf->op[cb] == WF_IR_OP_LOAD)
++            else
+             {
+-                reads = wf_b2_soa_ptr_reads_written_home(sf, ni, home_end, sf->op0[cb], hw_written_bb);
++                reads = (ca < ni && sf->op[ca] == WF_IR_OP_LOAD && wf_b2_soa_ptr_reads_written_home(sf, ni, home_end, sf->op0[ca], hw_written_bb)) ||
++                        (cb < ni && sf->op[cb] == WF_IR_OP_LOAD && wf_b2_soa_ptr_reads_written_home(sf, ni, home_end, sf->op0[cb], hw_written_bb));
+             }
+         }
+     }
+@@ -3971,7 +3985,9 @@
+                                     uint32_t pred = wf_ir_aux_lo(sf->imm_u64[cond]);
+                                     uint32_t ca = sf->op0[cond];
+                                     uint32_t cb = sf->op1[cond];
+-                                    if (sf_op[ca] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[ca]) &&
++                                    const bool left = sf_op[ca] == WF_IR_OP_LOAD && sf_op[cb] != WF_IR_OP_LOAD &&
++                                                      wf_b2_soa_can_fold_load(sf, ctx, live_bar_bits, b, i, ca, true);
++                                    if ((left || (sf_op[ca] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[ca]))) &&
+                                         !(sf_op[cb] == WF_IR_OP_ICONST && wf_b2_fits_i32(sf->imm_u64[cb])))
+                                     {
+                                         const uint32_t t = ca;
+@@ -3992,7 +4008,12 @@
+                                         {
+                                             wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, cb);
+                                         }
+-                                        if (imm == 0 && (pred == WF_IR_ICMP_EQ || pred == WF_IR_ICMP_NE) &&
++                                        if (cw <= 8u && wf_b2_soa_can_fold_load(sf, ctx, live_bar_bits, b, i, ca, true))
++                                        {
++                                            cur_m = wf_b2_soa_match_cmp_mi(sf, ctx, folded, match_bits, cur_m, b, i, cw, ca, imm);
++                                            mw = match_bits[w_idx];
++                                        }
++                                        else if (imm == 0 && (pred == WF_IR_ICMP_EQ || pred == WF_IR_ICMP_NE) &&
+                                             sf_op[ca] == WF_IR_OP_AND && use_cnt[ca] == 1u && ctx->inst_bb[ca] == b)
+                                         {
+                                             wf_b2_soa_fold_mw(folded, match_bits, w_idx, &mw, ca);
+@@ -4014,7 +4035,7 @@
+                                         }
+                                     }
+                                     else if (__builtin_expect(
+-                                                 wf_b2_soa_can_fold_load(sf, ctx, live_bar_bits, b, i, cb, false), 0))
++                                                 wf_b2_soa_can_fold_load(sf, ctx, live_bar_bits, b, i, cb, true), 0))
+                                     {
+                                         cur_m = wf_b2_soa_match_cmp_rm(sf, ctx, folded, match_bits, cur_m, b, i, cw, ca,
+                                                                        cb);
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_verify.c nwidth5/src/buster/compiler/c_wavefront_opt_b2_verify.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_verify.c	2026-12-26 10:28:30.000000000 +0100
++++ nwidth5/src/buster/compiler/c_wavefront_opt_b2_verify.c	2026-12-26 12:12:28.417523146 +0100
+@@ -1401,6 +1401,16 @@
+             {
+                 ok = wf_b2v_is_reg_mem(c, b, i, m, WF_MOP2_CMP_RM, w, none, x, y);
+             }
++            else if (!real && m->op == WF_MOP2_CMP_RI && (m->flags & BUSTER_WF_VMOP_F_HAS_MEM) != 0u)
++            {
++                WfOptMop want = wf_b2v_want(WF_MOP2_CMP_RI, w, none, wf_b2v_val(c, m->v_src0), wf_b2v_val(c, m->v_src1), none);
++                want.flags = (uint8_t)(wf_b2v_mem_flags(m) | BUSTER_WF_VMOP_F_HAS_IMM);
++                want.cc_scale = wf_b2_pack_cc_scale(0u, wf_b2_unpack_scale(m->cc_scale), false);
++                want.disp = m->disp;
++                ok = (m->flags & BUSTER_WF_VMOP_F_MEM_RIP) == 0u && wf_b2v_const_i32(c, y, &imm) && wf_b2v_absorbs_load(c, b, i, x);
++                want.aux = (uint32_t)imm;
++                ok = ok && wf_b2v_same(c, m, want) && wf_b2v_address(c, m, fn->insts[x].op0, m->v_src0, m->v_src1);
++            }
+             else if (!real && wf_b2v_const_i32(c, y, &imm))
+             {
+                 // x & x and p & q set the flags that comparing them with zero sets.

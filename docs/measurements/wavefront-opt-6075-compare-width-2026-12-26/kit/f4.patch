@@ -1,0 +1,878 @@
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2.h forward4/src/buster/compiler/c_wavefront_opt_b2.h
+--- base64/src/buster/compiler/c_wavefront_opt_b2.h	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_b2.h	2026-12-26 11:43:17.789768242 +0100
+@@ -159,6 +159,7 @@
+         root = true;
+     }
+     else if (op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
++             op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
+              op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
+              (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS ||
+              (op >= WF_IR_OP_SDIV && op <= WF_IR_OP_UREM))
+@@ -180,6 +181,7 @@
+ {
+     bool bar = false;
+     if (op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
++        op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
+         op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
+         (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS)
+     {
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_interp.c forward4/src/buster/compiler/c_wavefront_opt_b2_interp.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_interp.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_b2_interp.c	2026-12-26 12:01:17.843937249 +0100
+@@ -2311,7 +2311,26 @@
+     {
+         wf_b2i_fail(m, WF_B2I_ERR_OPERAND, "copy without the scratch register that its length needs");
+     }
+-    if (m->st.res->ok && n != 0u)
++    if (m->st.res->ok && wf_b2_forward_stream(pm->op, pm->cc_scale))
++    {
++        const WfB2iVal value = fill ? wf_b2i_reg(m, pm->src1_reg, pm->width) : wf_b2i_const(0u);
++        uint64_t raw = (uint64_t)value.v;
++        uint64_t shadow = (uint64_t)value.undef;
++        WfB2iMem from = src;
++        WfB2iMem to = dst;
++        for (uint64_t k = 0u; m->st.res->ok && k < (uint64_t)len.v; k += 1u)
++        {
++            if (fill || wf_b2i_read(m, from, (uint8_t*)&raw, (uint8_t*)&shadow, 1u))
++            {
++                wf_b2i_write(m, to, (uint8_t*)&raw, (uint8_t*)&shadow, pm->width);
++            }
++            from.addr += 1u;
++            from.spill += 1u;
++            to.addr += pm->width;
++            to.spill += pm->width;
++        }
++    }
++    else if (m->st.res->ok && n != 0u)
+     {
+         uint8_t* const tmp = (uint8_t*)malloc((size_t)n * 2u);
+         if (tmp == NULL)
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_layout.h forward4/src/buster/compiler/c_wavefront_opt_b2_layout.h
+--- base64/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 12:01:17.298835373 +0100
+@@ -370,6 +370,13 @@
+ #define BUSTER_WF_B2_ARG_SIGNED UINT8_C(0x20)
+ #define BUSTER_WF_B2_ARG_AT 1
+ #define BUSTER_WF_B2_ARG_HALF 2
++// For MEMCPY and MEMSET only, cc_scale 4 or 8 denotes forward iteration. It is the width of the count in idx.
++// WIDTH is the size of one element, one byte for copy. Ordinary automatic copies can also have nonzero WIDTH.
++static inline bool wf_b2_forward_stream(uint8_t op, uint8_t cc_scale)
++{
++    return (op == WF_MOP2_MEMCPY || op == WF_MOP2_MEMSET) && (cc_scale == 4u || cc_scale == 8u);
++}
++
+ #define BUSTER_WF_B2_OUTGOING UINT8_C(1)      // cc_scale of COPY and MEMCPY: to [rsp + disp]
+ #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
+ #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_soa.c forward4/src/buster/compiler/c_wavefront_opt_b2_soa.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 12:01:18.563927297 +0100
+@@ -2722,6 +2722,15 @@
+             cur_m = count != 0u ? wf_b2_soa_push_copy(cur_m, i, ni, to.base, to.disp, from, count, piece) : cur_m;
+         }
+     }
++    else if (op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD)
++    {
++        const uint32_t s = sf->op1[i];
++        const uint32_t n = sf->op2[i];
++        const bool copy = op == WF_IR_OP_COPY_FWD;
++        const uint8_t width = copy ? 1u : (uint8_t)wf_ir_type_bytes(sf->ty[s]);
++        cur_m = wf_b2_soa_push_m(cur_m, copy ? WF_MOP2_MEMCPY : WF_MOP2_MEMSET, width, (uint8_t)wf_ir_type_bytes(sf->ty[n]),
++                                  BUSTER_WF_VMOP_F_SIDE_EFFECT, i, ni, a, s, n, 0, 0u);
++    }
+     else
+     {
+         const uint32_t s = sf->op1[i];
+@@ -4142,6 +4151,8 @@
+                                 cur_m = wf_b2_soa_push_m(cur_m, mop, w, 0u, 0u, i, vd, sf->op0[i], nval, nval, 0, 0u);
+                                 break;
+                             }
++                            case WF_IR_OP_COPY_FWD:
++                            case WF_IR_OP_FILL_FWD:
+                             case WF_IR_OP_MEMCPY:
+                             case WF_IR_OP_MEMMOVE:
+                             case WF_IR_OP_MEMSET:
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_b2_verify.c forward4/src/buster/compiler/c_wavefront_opt_b2_verify.c
+--- base64/src/buster/compiler/c_wavefront_opt_b2_verify.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_b2_verify.c	2026-12-26 12:01:17.679939517 +0100
+@@ -117,7 +117,8 @@
+ static bool wf_b2v_is_barrier(const WfOptInst* ins)
+ {
+     const uint8_t op = ins->op;
+-    return op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
++    return op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD ||
++           op == WF_IR_OP_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_MEMSET ||
+            op == WF_IR_OP_AGG_STORE || (op >= WF_IR_OP_ATOMIC_LOAD && op <= WF_IR_OP_FENCE) ||
+            (op >= WF_IR_OP_CALL && op <= WF_IR_OP_VA_END) || op == WF_IR_OP_X86_SYS || op == WF_IR_OP_VEC_STORE || op == WF_IR_OP_VEC_SCATTER || wf_b2v_is_volatile_read(ins);
+ }
+@@ -1790,6 +1791,14 @@
+             ok = absorbs && wf_b2v_same(c, m, wf_b2v_copy(to, fn->insts[load].op0, count, either, frame, 0u, disp));
+         }
+     }
++    else if (ins->op == WF_IR_OP_COPY_FWD || ins->op == WF_IR_OP_FILL_FWD)
++    {
++        const bool fill = ins->op == WF_IR_OP_FILL_FWD;
++        const uint8_t width = fill ? (uint8_t)wf_ir_type_bytes(wf_b2v_val_ty(c, ins->op1)) : 1u;
++        WfOptMop want = wf_b2v_want(fill ? WF_MOP2_MEMSET : WF_MOP2_MEMCPY, width, none, ins->op0, ins->op1, ins->op2);
++        want.cc_scale = (uint8_t)wf_ir_type_bytes(wf_b2v_val_ty(c, ins->op2));
++        ok = n == 1u && wf_b2v_same(c, m, want);
++    }
+     else
+     {
+         const bool set = ins->op == WF_IR_OP_MEMSET;
+@@ -1941,7 +1950,7 @@
+         ok = wf_b2v_call_row(c, b, i, m, n);
+     }
+     else if (op == WF_IR_OP_AGG_LOAD || op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE ||
+-             op == WF_IR_OP_MEMSET)
++             op == WF_IR_OP_MEMSET || op == WF_IR_OP_COPY_FWD || op == WF_IR_OP_FILL_FWD)
+     {
+         ok = wf_b2v_memory_row(c, b, i, m, n);
+     }
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_codegen.c forward4/src/buster/compiler/c_wavefront_opt_codegen.c
+--- base64/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 12:04:39.867402232 +0100
+@@ -26,6 +26,7 @@
+ #include <buster/compiler/c_wavefront_opt_verify.c>
+ #include <buster/compiler/c_wavefront_opt_b2_verify.c>
+ #include <buster/compiler/c_wavefront_opt_period.c>
++#include <buster/compiler/c_wavefront_opt_forward.c>
+ 
+ #define BUSTER_WF_OPT_CG_OPS (UINT32_C(1) << 20)
+ 
+@@ -809,6 +810,7 @@
+     WfOptB2FuncOut b2;
+     WfOptEmitOut emit;
+     WfOptSoAFunc soa;
++    WfForwardEdit* edits = NULL;
+     memset(&b2, 0, sizeof(b2));
+     memset(&emit, 0, sizeof(emit));
+     if (cg->why == NULL && !eng->failed)
+@@ -817,8 +819,20 @@
+         cg->b2.unshared_slots = wf_inl_returns_twice(&cg->mc, ir);
+         cg->b2.syms = cg->mod.syms;
+         wf_opt_codegen_advise_b2_huge(cg, (size_t)ir->inst_count * 640u);
+-        if (!wf_b2_soa_build_func(&cg->mod.arena, ir, &soa) ||
+-            !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
++        const bool columns = wf_b2_soa_build_func(&cg->mod.arena, ir, &soa);
++        if (columns && saved == NULL)
++        {
++            edits = wf_forward_find(&cg->mod.arena, &cg->mod.funcs[built], &soa);
++            if (edits != NULL)
++            {
++                saved = wf_forward_exits(&cg->mod.arena, &cg->mod.funcs[built], &soa, edits);
++            }
++            if (edits != NULL && verify)
++            {
++                wf_opt_codegen_verify_ir(cg, eng, fn, built);
++            }
++        }
++        if (!columns || !wf_b2_soa_run_func(&cg->b2, &soa, built, WF_B2_K_ALL, verify, &b2))
+         {
+             cg->why = "B2 ran out of memory";
+             cg->lacks_memory = true;
+@@ -833,11 +847,15 @@
+             wf_opt_codegen_verify_b2(cg, eng, fn, built, &b2);
+         }
+     }
+-    // The inliner's copies of B1 live across code generation. Only this call sees the added blocks.
++    // The inliner's copies of B1 live across code generation. Only this call sees the added blocks or streams.
+     if (saved != NULL)
+     {
+         cg->mod.funcs[built] = *saved;
+     }
++    if (edits != NULL)
++    {
++        wf_forward_restore(&cg->mod.funcs[built], edits);
++    }
+     cg->mod.arena.used = mark;
+     if (cg->why == NULL && !eng->failed)
+     {
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_emit.c forward4/src/buster/compiler/c_wavefront_opt_emit.c
+--- base64/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 12:32:14.772102034 +0100
+@@ -1282,30 +1282,39 @@
+     }
+ }
+ 
++static BUSTER_B2_OUTLINE void wf_ke_forward(WfEmit* e, WfOptPhysMop m);
++
+ // MEMCPY, MEMMOVE and MEMSET as calls. K-RA treats them as such, so every register a call may change is free.
+ static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m)
+ {
+-    WfEmitCopies c;
+-    wf_ke_copies_init(&c);
+-    const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
+-    const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
+-    c.from[BUSTER_WF_B2_GPR_RDI] = frame ? BUSTER_WF_EMIT_NONE : m.src0_reg;
+-    c.from[BUSTER_WF_B2_GPR_RSI] = m.src1_reg;
+-    c.from[BUSTER_WF_B2_GPR_RDX] = m.idx_reg;
+-    wf_ke_copies(e, &c);
+-    if (frame)
+-    {
+-        wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
+-    }
+-    else if (outgoing)
++    if (wf_b2_forward_stream(m.op, m.cc_scale))
+     {
+-        wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RSP, m.disp);
++        wf_ke_forward(e, m);
+     }
+-    if ((m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
++    else
+     {
+-        wf_ke_const(e, BUSTER_WF_B2_GPR_RDX, (uint32_t)m.imm32, 4u);
++        WfEmitCopies c;
++        wf_ke_copies_init(&c);
++        const bool frame = (m.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u;
++        const bool outgoing = m.cc_scale == BUSTER_WF_B2_OUTGOING;
++        c.from[BUSTER_WF_B2_GPR_RDI] = frame ? BUSTER_WF_EMIT_NONE : m.src0_reg;
++        c.from[BUSTER_WF_B2_GPR_RSI] = m.src1_reg;
++        c.from[BUSTER_WF_B2_GPR_RDX] = m.idx_reg;
++        wf_ke_copies(e, &c);
++        if (frame)
++        {
++            wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RBP, m.disp - e->bias);
++        }
++        else if (outgoing)
++        {
++            wf_ke_lea(e, BUSTER_WF_B2_GPR_RDI, BUSTER_WF_EMIT_RSP, m.disp);
++        }
++        if ((m.flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
++        {
++            wf_ke_const(e, BUSTER_WF_B2_GPR_RDX, (uint32_t)m.imm32, 4u);
++        }
++        wf_ke_call(e, BUSTER_WF_EMIT_SYM_HELPER + (uint32_t)(m.op - WF_MOP2_MEMCPY));
+     }
+-    wf_ke_call(e, BUSTER_WF_EMIT_SYM_HELPER + (uint32_t)(m.op - WF_MOP2_MEMCPY));
+ }
+ 
+ // OPCODE [BASE], REG after PREFIX, or none when that is 0, WIDTH bytes wide; the opcode's bytes in order from the low one.
+@@ -1384,6 +1393,100 @@
+     wf_ke_raw(e, 0xC4u | (first << 8) | (second << 16) | (UINT64_C(0xF5) << 24) | (modrm << 32), 5u);
+ }
+ 
++// Ordered forward streams use the memory helper's call clobbers. On SysV the direction flag
++// is clear. Even on overlapping ranges MOVSB reads each byte before writing it.
++static BUSTER_B2_OUTLINE void wf_ke_forward(WfEmit* e, WfOptPhysMop m)
++{
++    const uint8_t rcx = BUSTER_WF_B2_GPR_RCX;
++    const uint8_t rax = BUSTER_WF_B2_GPR_RAX;
++    const uint8_t rdi = BUSTER_WF_B2_GPR_RDI;
++    const uint8_t rsi = BUSTER_WF_B2_GPR_RSI;
++    const uint8_t none = BUSTER_WF_EMIT_NONE;
++    const bool copy = m.op == WF_MOP2_MEMCPY;
++    WfEmitCopies c;
++    wf_ke_copies_init(&c);
++    c.from[rdi] = m.src0_reg;
++    c.from[copy ? rsi : rax] = m.src1_reg;
++    c.from[rcx] = m.idx_reg;
++    wf_ke_copies(e, &c);
++    e->raw_regs |= (UINT32_C(1) << rdi) | (UINT32_C(1) << (copy ? rsi : rax)) | (UINT32_C(1) << rcx);
++    if (m.cc_scale == 4u)
++    {
++        wf_ke_raw(e, 0xC989u, 2u); // mov ecx, ecx: the upper half of a 32-bit argument need not be zero
++    }
++
++    const uint64_t features = BUSTER_WF_ISA_AVX512F | BUSTER_WF_ISA_AVX512BW | BUSTER_WF_ISA_BMI2;
++    const uint32_t rep = copy ? 0xA4F3u : m.width == 1u ? 0xAAF3u : m.width == 2u ? 0xAB66F3u : m.width == 4u ? 0xABF3u : 0xAB48F3u;
++    if ((e->fn->isa & features) != features)
++    {
++        wf_ke_raw(e, rep, rep > 0xFFFFu ? 3u : 2u);
++    }
++    else
++    {
++        const uint8_t data = BUSTER_WF_B2_XMM_HIGH_BASE;
++        const uint8_t mask = BUSTER_WF_B2_KMASK_BASE + 1u;
++        const uint32_t shift = (uint32_t)__builtin_ctz(m.width);
++        const uint32_t done = copy ? wf_ke_new_label(e) : 0u;
++        const uint32_t line = wf_ke_new_label(e);
++        const uint32_t tail = wf_ke_new_label(e);
++        const int32_t lanes = 64 >> shift;
++        if (copy)
++        {
++            // Each group reads before it writes and completes before the next group. Only a
++            // forward distance of less than one group can have an intra-group dependence.
++            const uint32_t vector = wf_ke_new_label(e);
++            wf_ke_move(e, rax, rdi, 8u);
++            wf_ke_rr(e, WF_MOP2_SUB_RR, 8u, rax, rax, rsi);
++            wf_ke_cmp_imm(e, 8u, rax, 64);
++            wf_ke_jcc(e, BUSTER_WF_EMIT_CC_AE, vector);
++            wf_ke_raw(e, rep, 2u);
++            wf_ke_jmp(e, done);
++            wf_ke_place(e, vector);
++        }
++        else
++        {
++            wf_ke_vector(e, WF_VI_REPEAT_GB + shift, 64u, data, rax, none);
++        }
++
++        wf_ke_cmp_imm(e, 8u, rcx, lanes);
++        wf_ke_jcc(e, BUSTER_WF_EMIT_CC_A ^ 1u, tail);
++        wf_ke_place(e, line);
++        if (copy)
++        {
++            wf_ke_load(e, 64u, data, rsi, 0);
++            wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rsi, 64);
++        }
++        wf_ke_store(e, 64u, data, rdi, 0);
++        wf_ke_ri(e, WF_MOP2_ADD_RI, 8u, rdi, 64);
++        wf_ke_ri(e, WF_MOP2_SUB_RI, 8u, rcx, lanes);
++        wf_ke_cmp_imm(e, 8u, rcx, lanes);
++        wf_ke_jcc(e, BUSTER_WF_EMIT_CC_A, line);
++        wf_ke_place(e, tail);
++
++        // Only the low RCX lanes may touch memory. This also covers an exact last group.
++        wf_ke_const(e, rax, UINT64_MAX, 8u);
++        wf_ke_bzhi(e, 8u, rax, rax, rcx);
++        wf_ke_vector(e, WF_VI_K_FROM_G, 8u, mask, rax, none);
++        if (copy)
++        {
++            WfOptPhysMop load = wf_ke_mop(wf_vi_op(WF_VI_LOAD_B), 64u, data, rsi, none);
++            load.flags = BUSTER_WF_PMOP_F_HAS_MEM;
++            load.cc_scale = wf_vi_cs(WF_VI_LOAD_B) | 1u | BUSTER_WF_VI_CS_ZERO;
++            wf_ke_push(e, load);
++        }
++        const uint32_t vi = WF_VI_STORE_B + shift;
++        WfOptPhysMop store = wf_ke_mop(wf_vi_op(vi), 64u, none, rdi, none);
++        store.flags = BUSTER_WF_PMOP_F_HAS_MEM;
++        store.cc_scale = wf_vi_cs(vi) | 1u;
++        store.idx_reg = data;
++        wf_ke_push(e, store);
++        if (copy)
++        {
++            wf_ke_place(e, done);
++        }
++    }
++}
++
+ static void wf_ke_thread_pointer(WfEmit* e, uint8_t dst);
+ 
+ // An instruction that C has no operator for.
+@@ -3484,7 +3587,7 @@
+         const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
+         // A conversion from long double to __int128 passes its operand on the stack.
+         const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
+-        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
++        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL || wf_b2_forward_stream(m->op, m->cc_scale);
+         expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
+         outgoing = end > outgoing ? end : outgoing;
+         va_starts = va_starts || m->op == WF_MOP2_VA_START;
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_forward.c forward4/src/buster/compiler/c_wavefront_opt_forward.c
+--- base64/src/buster/compiler/c_wavefront_opt_forward.c	1970-01-01 01:00:00.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_forward.c	2026-12-26 12:04:38.913011000 +0100
+@@ -0,0 +1,331 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Replace an ordered unit-stride stream with one operation. Read B2's columns as they stand, before DCE.
++// For i = 0; i < n; ++i, the original test remains the zero-trip guard (including signed n < 0).
++// The store now does all n iterations in address order and the latch writes i = n, so the final test
++// and every exit value still execute as in C. No alias test, CFG edits or new edge copies are required.
++// Only two rows change for B2. Restore them before the inliner reads the function again.
++#pragma once
++
++typedef struct WfForwardEdit WfForwardEdit;
++struct WfForwardEdit
++{
++    WfForwardEdit* prev;
++    uint32_t store;
++    uint32_t cmp;
++    uint32_t term;
++    uint32_t hw;
++    uint32_t step;
++    WfOptInst old;
++    WfOptInstAux aux;
++};
++
++typedef struct WfForward WfForward;
++struct WfForward
++{
++    const WfOptSoAFunc* sf;
++    const WfOptBlock* body;
++    uint32_t iv;
++    uint32_t bound;
++    uint32_t term;
++    uint32_t load;
++    uint32_t store;
++    bool sign;
++};
++
++static bool wf_forward_here(const WfForward* p, uint32_t v)
++{
++    return v - p->body->inst_off < p->body->inst_count;
++}
++
++// In the body only literals, symbols, and values from outside it can be bases or the word to repeat.
++// No other home changes. The test only computes constants and the comparison.
++static bool wf_forward_fixed(const WfForward* p, uint32_t v)
++{
++    return v != p->iv && (!wf_forward_here(p, v) || p->sf->op[v] == WF_IR_OP_ICONST || p->sf->op[v] == WF_IR_OP_SYMADDR);
++}
++
++// Match the scale after widening. Widening a wrapped 32-bit offset or sign extending a full unsigned index would differ.
++static uint32_t wf_forward_base(const WfForward* p, uint32_t ptr, uint32_t shift)
++{
++    const WfOptSoAFunc* const sf = p->sf;
++    uint32_t base = BUSTER_WF_IR_VAL_NONE;
++    if (wf_forward_here(p, ptr) && sf->op[ptr] == WF_IR_OP_PTRADD && wf_forward_fixed(p, sf->op0[ptr]))
++    {
++        uint32_t i = sf->op1[ptr];
++        bool ok = true;
++        if (shift != 0u)
++        {
++            ok = wf_forward_here(p, i) && sf->op[i] == WF_IR_OP_SHL && sf->op[sf->op1[i]] == WF_IR_OP_ICONST &&
++                 sf->imm_u64[sf->op1[i]] == shift;
++            i = ok ? sf->op0[i] : i;
++        }
++        if (sf->ty[p->iv] == WF_IR_TY_I32)
++        {
++            ok = ok && wf_forward_here(p, i) && (sf->op[i] == WF_IR_OP_ZEXT || (p->sign && sf->op[i] == WF_IR_OP_SEXT));
++            i = ok ? sf->op0[i] : i;
++        }
++        if (ok && i == p->iv)
++        {
++            base = sf->op0[ptr];
++        }
++    }
++    return base;
++}
++
++// All other effects, including volatile and atomic accesses, refuse the rewrite.
++static bool wf_forward_body(WfForward* p, const WfOptBlock* b)
++{
++    const WfOptSoAFunc* const sf = p->sf;
++    const uint32_t end = b->inst_off + b->inst_count - 1u;
++    bool ok = b->phi_count == 0u && sf->op[end] == WF_IR_OP_BR;
++    for (uint32_t i = b->inst_off; ok && i < end; i += 1u)
++    {
++        const uint8_t op = sf->op[i];
++        if (op == WF_IR_OP_LOAD)
++        {
++            ok = b == p->body && p->load == BUSTER_WF_IR_VAL_NONE && sf->ty[i] == WF_IR_TY_I8 && sf->flags[i] == 0u;
++            p->load = i;
++        }
++        else if (op == WF_IR_OP_STORE)
++        {
++            ok = b == p->body && p->store == BUSTER_WF_IR_VAL_NONE && sf->flags[i] == 0u;
++            p->store = i;
++        }
++        else
++        {
++            ok = op == WF_IR_OP_PTRADD || op == WF_IR_OP_SYMADDR || op == WF_IR_OP_ICONST || op == WF_IR_OP_ADD ||
++                 op == WF_IR_OP_SHL || op == WF_IR_OP_ZEXT || op == WF_IR_OP_SEXT;
++        }
++    }
++    return ok;
++}
++
++// Prove a single straight path from a two-input header to the latch. A separate latch may only do pure arithmetic.
++static bool wf_forward_shape(WfForward* p, uint32_t ci, uint32_t* hw)
++{
++    const WfOptSoAFunc* const sf = p->sf;
++    const WfOptFunc* const fn = sf->base_fn;
++    const WfOptBlock* const bb = fn->blocks;
++    const uint32_t bid = sf->op1[ci + 1u];
++    const WfOptBlock* const body = &bb[bid];
++    p->body = body;
++    bool ok = body->pred_count == 1u && body->succ_count == 1u && sf->op0[ci + 1u] == ci && bid != 0u &&
++              (body->flags & BUSTER_WF_BB_IN_CYCLE) != 0u;
++    if (ok)
++    {
++        const uint32_t h = fn->preds[body->pred_off];
++        const WfOptBlock* const head = &bb[h];
++        const uint32_t next = fn->succs[body->succ_off];
++        const uint32_t l = next == h ? bid : next;
++        const WfOptBlock* const latch = &bb[l];
++        ok = h != 0u && l != 0u && head->pred_count == 2u && head->hw_count == 0u && head->inst_off + head->inst_count == ci + 2u &&
++             head->phi_count == 0u && latch->hw_count == 1u && latch->pred_count == 1u && latch->succ_count == 1u &&
++             fn->succs[latch->succ_off] == h && (bid == l || body->hw_count == 0u);
++        for (uint32_t i = head->inst_off; ok && i < ci; i += 1u)
++        {
++            ok = sf->op[i] == WF_IR_OP_ICONST;
++        }
++        if (ok)
++        {
++            *hw = latch->hw_off;
++            p->term = latch->inst_off + latch->inst_count - 1u;
++            const WfOptHomeWrite w = fn->home_writes[*hw];
++            const uint32_t v = w.val;
++            ok = w.home + sf->inst_count == p->iv && v - latch->inst_off < latch->inst_count && sf->op[v] == WF_IR_OP_ADD &&
++                 sf->op0[v] == p->iv && sf->op[sf->op1[v]] == WF_IR_OP_ICONST && sf->imm_u64[sf->op1[v]] == 1u;
++            const uint32_t a = fn->preds[head->pred_off];
++            const WfOptBlock* const pre = &bb[a == l ? fn->preds[head->pred_off + 1u] : a];
++            bool zero = false;
++            for (uint32_t k = 0u; ok && k < pre->hw_count; k += 1u)
++            {
++                const WfOptHomeWrite init = fn->home_writes[pre->hw_off + k];
++                if (init.home == w.home)
++                {
++                    zero = sf->op[init.val] == WF_IR_OP_ICONST && sf->imm_u64[init.val] == 0u;
++                }
++            }
++            ok = ok && zero && wf_forward_body(p, body) && (body == latch || wf_forward_body(p, latch));
++        }
++    }
++    return ok && p->store != BUSTER_WF_IR_VAL_NONE;
++}
++
++static WfForwardEdit* wf_forward_try(WfOptIrArena* arena, WfOptFunc* fn, WfOptSoAFunc* sf, WfForwardEdit* prev, uint32_t ci)
++{
++    WfForwardEdit* top = prev;
++    const uint32_t pred = wf_ir_aux_lo(sf->imm_u64[ci]);
++    WfForward p = {
++        .sf = sf,
++        .iv = sf->op0[ci],
++        .bound = sf->op1[ci],
++        .load = BUSTER_WF_IR_VAL_NONE,
++        .store = BUSTER_WF_IR_VAL_NONE,
++        .sign = pred == WF_IR_ICMP_SLT,
++    };
++    uint32_t hw = 0u;
++    if (p.iv >= sf->inst_count && p.iv != p.bound && (sf->ty[p.iv] == WF_IR_TY_I32 || sf->ty[p.iv] == WF_IR_TY_I64) &&
++        (p.sign || pred == WF_IR_ICMP_ULT) && wf_forward_shape(&p, ci, &hw))
++    {
++        const uint32_t s = p.store;
++        const uint32_t v = sf->op1[s];
++        const uint8_t ty = sf->ty[v];
++        const bool copy = p.load != BUSTER_WF_IR_VAL_NONE;
++        const bool ok = copy ? v == p.load : (ty >= WF_IR_TY_I8 && ty <= WF_IR_TY_I64 && wf_forward_fixed(&p, v));
++        const uint32_t dst = wf_forward_base(&p, sf->op0[s], (uint32_t)ty - WF_IR_TY_I8);
++        const uint32_t src = copy ? wf_forward_base(&p, sf->op0[p.load], 0u) : v;
++        if (ok && dst != BUSTER_WF_IR_VAL_NONE && src != BUSTER_WF_IR_VAL_NONE)
++        {
++            WfForwardEdit* const e = wf_opt_ir_arena_alloc(arena, sizeof(*e), 8u);
++            if (e != NULL)
++            {
++                *e = (WfForwardEdit){
++                    .prev = prev,
++                    .cmp = ci,
++                    .term = p.term,
++                    .store = s,
++                    .hw = hw,
++                    .step = fn->home_writes[hw].val,
++                    .old = fn->insts[s],
++                    .aux = fn->aux[s],
++                };
++                top = e;
++                sf->op[s] = copy ? WF_IR_OP_COPY_FWD : WF_IR_OP_FILL_FWD;
++                sf->op0[s] = dst;
++                sf->op1[s] = src;
++                sf->op2[s] = p.bound;
++                sf->imm_u64[s] = 0u;
++                sf->alias_id[s] = 0u;
++                sf->meta[s] = 0u;
++                fn->insts[s] = (WfOptInst){
++                    .op = sf->op[s],
++                    .ty = WF_IR_TY_VOID,
++                    .op0 = dst,
++                    .op1 = src,
++                    .op2 = p.bound,
++                };
++                fn->aux[s] = (WfOptInstAux){ 0 };
++                fn->home_writes[hw].val = p.bound;
++            }
++        }
++    }
++    return top;
++}
++
++// A byte per instruction, already padded to a multiple of 64. Check only a comparison immediately before a branch.
++static WfForwardEdit* wf_forward_find(WfOptIrArena* arena, WfOptFunc* fn, WfOptSoAFunc* sf)
++{
++    WfForwardEdit* top = NULL;
++    if (fn->loop_count != 0u && fn->home_write_count >= 2u &&
++        (fn->flags & (BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB | BUSTER_WF_IR_FN_HAS_INDIRECT_BR)) == 0u)
++    {
++        for (uint32_t i = 0u; i < sf->inst_count; i += 64u)
++        {
++            const __m512i op = _mm512_load_si512(sf->op + i);
++            const uint64_t cmp = _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_IR_OP_ICMP));
++            const uint64_t br = _mm512_cmpeq_epi8_mask(op, _mm512_set1_epi8(WF_IR_OP_COND_BR));
++            const bool next = i + 64u < sf->inst_count && sf->op[i + 64u] == WF_IR_OP_COND_BR;
++            uint64_t both = cmp & ((br >> 1) | ((uint64_t)next << 63));
++            while (both != 0u)
++            {
++                const uint32_t ci = i + (uint32_t)__builtin_ctzll(both);
++                both &= both - 1u;
++                top = wf_forward_try(arena, fn, sf, top, ci);
++            }
++        }
++    }
++    return top;
++}
++
++static void wf_forward_restore(WfOptFunc* fn, WfForwardEdit* top)
++{
++    for (const WfForwardEdit* e = top; e != NULL; e = e->prev)
++    {
++        fn->insts[e->store] = e->old;
++        fn->aux[e->store] = e->aux;
++        fn->home_writes[e->hw].val = e->step;
++    }
++}
++
++// Branch straight to the exit if only the branch observes the comparison. A final false evaluation
++// would otherwise be needed. The guard still executes even when the count is negative or zero.
++static bool wf_forward_test_alone(const WfOptFunc* fn, const WfOptSoAFunc* sf, uint32_t ci)
++{
++    const __m512i val = _mm512_set1_epi32((int)ci);
++    bool ok = fn->switch_case_count == 0u && fn->blocks[sf->op2[ci + 1u]].phi_count == 0u;
++    for (uint32_t i = 0u; ok && i < sf->inst_count; i += 16u)
++    {
++        const uint32_t uses = _mm512_cmpeq_epi32_mask(val, _mm512_load_si512(sf->op0 + i)) |
++                              _mm512_cmpeq_epi32_mask(val, _mm512_load_si512(sf->op1 + i)) |
++                              _mm512_cmpeq_epi32_mask(val, _mm512_load_si512(sf->op2 + i));
++        ok = uses == (ci + 1u - i < 16u ? 1u << (ci + 1u - i) : 0u);
++    }
++    for (uint32_t i = 0u; ok && i < fn->home_write_count; i += 1u)
++    {
++        ok = fn->home_writes[i].val != ci;
++    }
++    for (uint32_t i = 0u; ok && i < fn->call_arg_count; i += 1u)
++    {
++        ok = fn->call_args[i] != ci;
++    }
++    for (uint32_t i = 0u; ok && i < fn->phi_arg_count; i += 1u)
++    {
++        ok = fn->phi_args[i] != ci;
++    }
++    return ok;
++}
++
++static WfOptFunc* wf_forward_exits(WfOptIrArena* arena, WfOptFunc* fn, WfOptSoAFunc* sf, const WfForwardEdit* top)
++{
++    const size_t mark = arena->used;
++    WfOptFunc* saved = NULL;
++    WfOptFunc next = *fn;
++    next.blocks = wf_opt_ir_arena_alloc(arena, (size_t)fn->block_count * sizeof(*fn->blocks), 64u);
++    next.aux = wf_opt_ir_arena_alloc(arena, (size_t)fn->inst_count * sizeof(*fn->aux), 64u);
++    if (next.blocks != NULL && next.aux != NULL)
++    {
++        memcpy(next.blocks, fn->blocks, (size_t)fn->block_count * sizeof(*fn->blocks));
++        memcpy(next.aux, fn->aux, (size_t)fn->inst_count * sizeof(*fn->aux));
++        bool change = false;
++        for (const WfForwardEdit* e = top; e != NULL; e = e->prev)
++        {
++            if (wf_forward_test_alone(fn, sf, e->cmp))
++            {
++                next.aux[e->term].imm_u64 = sf->op2[e->cmp + 1u];
++                change = true;
++            }
++        }
++        for (uint32_t b = 0u; change && b < fn->block_count; b += 1u)
++        {
++            const WfOptBlock* const bb = &fn->blocks[b];
++            change = sf->op[bb->inst_off + bb->inst_count - 1u] != WF_IR_OP_BR_TABLE;
++        }
++        if (change && wf_opt_func_rebuild_cfg(arena, &next) && wf_opt_analyze_cfg_fastpath(arena, &next))
++        {
++            for (uint32_t b = 0u; change && b < fn->block_count; b += 1u)
++            {
++                const WfOptBlock* const bb = &fn->blocks[b];
++                const WfOptBlock* const nb = &next.blocks[b];
++                change = bb->phi_count == 0u || (nb->pred_count == bb->pred_count &&
++                         memcmp(next.preds + nb->pred_off, fn->preds + bb->pred_off, (size_t)bb->pred_count * sizeof(uint32_t)) == 0);
++            }
++            saved = change ? wf_opt_ir_arena_alloc(arena, sizeof(*saved), 64u) : NULL;
++            if (saved != NULL)
++            {
++                for (uint32_t b = 0u; b < fn->block_count; b += 1u)
++                {
++                    const WfOptBlock* const bb = &fn->blocks[b];
++                    const uint32_t t = bb->inst_off + bb->inst_count - 1u;
++                    sf->imm_u64[t] = next.aux[t].imm_u64;
++                }
++                *saved = *fn;
++                *fn = next;
++            }
++        }
++    }
++    if (saved == NULL)
++    {
++        arena->used = mark;
++    }
++    return saved;
++}
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_interp.c forward4/src/buster/compiler/c_wavefront_opt_interp.c
+--- base64/src/buster/compiler/c_wavefront_opt_interp.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_interp.c	2026-12-26 11:40:50.406119547 +0100
+@@ -4734,6 +4734,31 @@
+                 }
+                 break;
+             }
++            case WF_IR_OP_COPY_FWD:
++            case WF_IR_OP_FILL_FWD:
++            {
++                const bool copy = op == WF_IR_OP_COPY_FWD;
++                const uint64_t n = vals[inst->op2].v.u64;
++                const uint32_t width = copy ? 1u : wf_ir_type_bytes(vals[inst->op1].ty);
++                if (wf_interp_require_defined(&st, &vals[inst->op2], "forward count") && n != 0u &&
++                    wf_interp_require_defined(&st, &vals[inst->op0], "forward destination") &&
++                    (!copy || wf_interp_require_defined(&st, &vals[inst->op1], "forward source")))
++                {
++                    uint64_t value = vals[inst->op1].v.u64;
++                    uint64_t shadow = wf_interp_sh64(&vals[inst->op1]);
++                    uint8_t* const raw = (uint8_t*)&value;
++                    uint8_t* const sh = (uint8_t*)&shadow;
++                    for (uint64_t k = 0u; k < n; k += 1u)
++                    {
++                        if ((copy && !wf_interp_mem_read_sh(&st, vals[inst->op1].v.u64 + k, raw, sh, width)) ||
++                            !wf_interp_mem_write_sh(&st, vals[inst->op0].v.u64 + k * width, raw, sh, width))
++                        {
++                            break;
++                        }
++                    }
++                }
++                break;
++            }
+             case WF_IR_OP_MEMCPY:
+             case WF_IR_OP_MEMMOVE:
+             {
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_ir.h forward4/src/buster/compiler/c_wavefront_opt_ir.h
+--- base64/src/buster/compiler/c_wavefront_opt_ir.h	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_ir.h	2026-12-26 11:40:48.129454601 +0100
+@@ -256,9 +256,11 @@
+     BUSTER_WF_IR_OP(VEC_GATHER, "vec.gather", 3u, WF_IR_RT_VEC, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY) \
+     BUSTER_WF_IR_OP(VEC_MASK, "vec.mask", 1u, WF_IR_RT_VOID, BUSTER_WF_IR_OT1(WF_IR_OT_MASK), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
+     BUSTER_WF_IR_OP(VEC_SCATTER, "vec.scatter", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_VEC, WF_IR_OT_VEC), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT) \
+-    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT)
++    BUSTER_WF_IR_OP(X86_NUL, "x86.nul", 0u, WF_IR_RT_I64, BUSTER_WF_IR_OT0, WF_IR_TR_VOLATILE | WF_IR_TR_PURE | WF_IR_TR_B2_VROOT) \
++    BUSTER_WF_IR_OP(COPY_FWD, "copy.fwd", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_PTR, WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_READS_MEMORY | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT) \
++    BUSTER_WF_IR_OP(FILL_FWD, "fill.fwd", 3u, WF_IR_RT_VOID, BUSTER_WF_IR_OT3(WF_IR_OT_PTR, WF_IR_OT_INT, WF_IR_OT_INT), WF_IR_TR_REMAP_OP0 | WF_IR_TR_REMAP_OP12 | WF_IR_TR_WRITES_MEMORY | WF_IR_TR_BARRIER | WF_IR_TR_B2_ROOT | WF_IR_TR_PLAIN_TEXT)
+ 
+-// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..94 (#5679).
++// Opcodes are generated from BUSTER_WF_IR_OP_LIST; the explicit values stay 0..96 (#5679).
+ enum WfOptIrOp
+ {
+ #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) WF_IR_OP_##name,
+@@ -267,8 +269,9 @@
+     WF_IR_OP_COUNT,
+ };
+ _Static_assert(WF_IR_OP_INVALID == 0 && WF_IR_OP_SSA_READ == 81 && WF_IR_OP_X86_SYS == 84 && WF_IR_OP_VEC_BIN == 86 &&
+-                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 && WF_IR_OP_COUNT == 95,
+-               "the binary IR's opcode numbering is append-only; keep the 95 row values (#5679)");
++                   WF_IR_OP_VEC_TER == 88 && WF_IR_OP_VEC_SCATTER == 93 && WF_IR_OP_X86_NUL == 94 &&
++                   WF_IR_OP_COPY_FWD == 95 && WF_IR_OP_FILL_FWD == 96 && WF_IR_OP_COUNT == 97,
++               "the binary IR's opcode numbering is append-only; keep the 97 row values (#5679)");
+ 
+ // The x86-64 instructions that a program asks for by a builtin or a statement, which no C operator is: the low aux word of
+ // x86.un and x86.bin, on integers of 32 or 64 bits, and of x86.sys, whose second byte is vpcmpub's immediate. An instruction outside baseline x86-64 is there only when
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_t1.c forward4/src/buster/compiler/c_wavefront_opt_t1.c
+--- base64/src/buster/compiler/c_wavefront_opt_t1.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_t1.c	2026-12-26 11:43:17.915681066 +0100
+@@ -240,6 +240,8 @@
+             break;
+         case WF_IR_OP_FMA:
+         case WF_IR_OP_SELECT:
++        case WF_IR_OP_COPY_FWD:
++        case WF_IR_OP_FILL_FWD:
+         case WF_IR_OP_MEMCPY:
+         case WF_IR_OP_MEMMOVE:
+         case WF_IR_OP_MEMSET:
+@@ -866,6 +868,7 @@
+                 if (in->op == WF_IR_OP_CALL || in->op == WF_IR_OP_CALL_IND || in->op == WF_IR_OP_SYSCALL ||
+                     in->op == WF_IR_OP_INLINE_ASM || in->op == WF_IR_OP_X86_SYS || (in->op >= WF_IR_OP_ATOMIC_LOAD && in->op <= WF_IR_OP_FENCE) ||
+                     (in->op >= WF_IR_OP_MEMCPY && in->op <= WF_IR_OP_AGG_STORE) ||
++                    in->op == WF_IR_OP_COPY_FWD || in->op == WF_IR_OP_FILL_FWD ||
+                     (in->flags & BUSTER_WF_IR_F_VOLATILE) != 0u)
+                 {
+                     dirty = true;
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_t3.c forward4/src/buster/compiler/c_wavefront_opt_t3.c
+--- base64/src/buster/compiler/c_wavefront_opt_t3.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_t3.c	2026-12-26 11:43:17.930549091 +0100
+@@ -899,6 +899,8 @@
+             k = wf_t3_classify_icmp(fn, work, i, out);
+             break;
+         case WF_IR_OP_STORE:
++        case WF_IR_OP_COPY_FWD:
++        case WF_IR_OP_FILL_FWD:
+         case WF_IR_OP_MEMCPY:
+         case WF_IR_OP_MEMMOVE:
+         case WF_IR_OP_MEMSET:
+@@ -1072,6 +1074,8 @@
+             switch (in->op)
+             {
+                 case WF_IR_OP_STORE:
++                case WF_IR_OP_COPY_FWD:
++                case WF_IR_OP_FILL_FWD:
+                 case WF_IR_OP_MEMCPY:
+                 case WF_IR_OP_MEMMOVE:
+                 case WF_IR_OP_MEMSET:
+diff -Naur '--exclude=.rev' base64/src/buster/compiler/c_wavefront_opt_verify.c forward4/src/buster/compiler/c_wavefront_opt_verify.c
+--- base64/src/buster/compiler/c_wavefront_opt_verify.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/src/buster/compiler/c_wavefront_opt_verify.c	2026-12-26 11:40:48.952169219 +0100
+@@ -849,6 +849,19 @@
+                     wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "store align must be power of two");
+                 }
+                 break;
++            case WF_IR_OP_COPY_FWD:
++            case WF_IR_OP_FILL_FWD:
++                if (res->ok)
++                {
++                    const uint8_t t = wf_verify_val_ty(fn, inst->op1);
++                    const uint8_t n = wf_verify_val_ty(fn, inst->op2);
++                    if ((n != WF_IR_TY_I32 && n != WF_IR_TY_I64) ||
++                        (op == WF_IR_OP_FILL_FWD && (t < WF_IR_TY_I8 || t > WF_IR_TY_I64)))
++                    {
++                        wf_verify_fail(res, WF_VERIFY_ERR_TYPE_MISMATCH, fi, bb, iid, "invalid forward block width or count");
++                    }
++                }
++                break;
+             case WF_IR_OP_MEMCPY:
+                 wf_verify_piece(res, aux, fi, bb, iid);
+                 break;
+diff -Naur '--exclude=.rev' base64/tools/wavefront/wf_opt_ir_test.c forward4/tools/wavefront/wf_opt_ir_test.c
+--- base64/tools/wavefront/wf_opt_ir_test.c	2026-12-26 10:28:30.000000000 +0100
++++ forward4/tools/wavefront/wf_opt_ir_test.c	2026-12-26 11:40:52.666087401 +0100
+@@ -5669,6 +5669,7 @@
+             s->meta = wf_ir_meta_pack(8u, 0u);
+             s->mem_ptr0 = true;
+             break;
++        case WF_IR_OP_COPY_FWD:
+         case WF_IR_OP_MEMCPY:
+         case WF_IR_OP_MEMMOVE:
+             s->nops = 3u;
+@@ -5680,6 +5681,7 @@
+             s->mem_ptr0 = true;
+             s->mem_ptr1 = true;
+             break;
++        case WF_IR_OP_FILL_FWD:
+         case WF_IR_OP_MEMSET:
+             s->nops = 3u;
+             s->res_ty = WF_IR_TY_VOID;
+@@ -6011,13 +6013,13 @@
+             base_i[1] = 0u;
+             base_i[2] = 1u;
+         }
+-        else if (op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE)
++        else if (op == WF_IR_OP_MEMCPY || op == WF_IR_OP_MEMMOVE || op == WF_IR_OP_COPY_FWD)
+         {
+             base_i[0] = 0u;
+             base_i[1] = 0u;
+             base_i[2] = 0u;
+         }
+-        else if (op == WF_IR_OP_MEMSET)
++        else if (op == WF_IR_OP_MEMSET || op == WF_IR_OP_FILL_FWD)
+         {
+             base_i[0] = 0u;
+             base_i[1] = 4u;
+@@ -6128,6 +6130,7 @@
+         const bool dst1_diff = memcmp(oa.rw1, ob.rw1, 64u) != 0;
+         const uint32_t wr_len = op == WF_IR_OP_STORE || op == WF_IR_OP_ATOMIC_STORE               ? 8u
+                                 : op == WF_IR_OP_MEMSET                                           ? 4u
++                                : op == WF_IR_OP_FILL_FWD                                         ? 16u
+                                 : op == WF_IR_OP_AGG_STORE || op == WF_IR_OP_VEC_STORE || s->is_x86_sys ? 16u
+                                                                                                         : 0u;
+         const bool wr_out_diff = wr_len != 0u && memcmp(oa.rw0, ob.rw0, wr_len) != 0;
+@@ -7038,8 +7041,10 @@
+         case WF_IR_OP_PTRADD:
+         case WF_IR_OP_LOAD:
+         case WF_IR_OP_STORE:
++        case WF_IR_OP_COPY_FWD:
+         case WF_IR_OP_MEMCPY:
+         case WF_IR_OP_MEMMOVE:
++        case WF_IR_OP_FILL_FWD:
+         case WF_IR_OP_MEMSET:
+         case WF_IR_OP_AGG_LOAD:
+         case WF_IR_OP_AGG_STORE:
