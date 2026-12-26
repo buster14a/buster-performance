@@ -157,4 +157,4 @@ in its second part, because gcc 16 takes `bool` for a keyword, and hold d repeat
 
 ---
 Agent session: [private session](https://claude.ai/code/session_01TiDLnwWmZ2HQ1WHmasgVp2)
-Model: Anthropic / claude-opus-5-6
+Model: Anthropic / Claude Opus 5.6
