@@ -1,0 +1,221 @@
+diff -Naur '--exclude=.rev' base7b/src/buster/compiler/c_wavefront_opt_b1_sink.c switch4/src/buster/compiler/c_wavefront_opt_b1_sink.c
+--- base7b/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 13:02:37.000000000 +0100
++++ switch4/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 13:42:43.699992412 +0100
+@@ -2825,36 +2825,35 @@
+     else
+     {
+         const uint32_t off = ssa->switch_case_count;
+-        uint32_t k = 0u;
++        // The list is backwards. Insert at the low end so an ascending switch
++        // or a case range takes a single pass. Keep the first node seen for ties.
++        WfOptSwitchCase* const cases = ssa->switch_cases + off;
++        uint32_t begin = cnt;
++        uint32_t uniq = 0u;
+         for (uint32_t ci = sw->case_head; ci != UINT32_MAX; ci = sink->cases[ci].next)
+         {
+-            ssa->switch_cases[off + k].value = sink->cases[ci].val;
+-            ssa->switch_cases[off + k].target_bb = sink->cases[ci].target_bb;
+-            ssa->switch_cases[off + k].edge_ord = 0u;
+-            k += 1u;
+-        }
+-        // Sort cases ascending by value (matches Arm 1 canonical IR!).
+-        for (uint32_t a = 1u; a < k; a += 1u)
+-        {
+-            const WfOptSwitchCase key = ssa->switch_cases[off + a];
+-            uint32_t b = a;
+-            while (b > 0u && ssa->switch_cases[off + b - 1u].value > key.value)
++            const WfB1SinkCaseNode node = sink->cases[ci];
++            uint32_t at = begin;
++            while (at < cnt && cases[at].value < node.val)
+             {
+-                ssa->switch_cases[off + b] = ssa->switch_cases[off + b - 1u];
+-                b -= 1u;
++                at += 1u;
+             }
+-            ssa->switch_cases[off + b] = key;
+-        }
+-        // Deduplicate identical case values.
+-        uint32_t uniq = 0u;
+-        for (uint32_t a = 0u; a < k; a += 1u)
+-        {
+-            if (uniq == 0u || ssa->switch_cases[off + a].value != ssa->switch_cases[off + uniq - 1u].value)
++            if (at == cnt || cases[at].value != node.val)
+             {
+-                ssa->switch_cases[off + uniq++] = ssa->switch_cases[off + a];
++                if (at > begin)
++                {
++                    memmove(cases + begin - 1u, cases + begin, (size_t)(at - begin) * sizeof(*cases));
++                }
++                begin -= 1u;
++                cases[at - 1u] = (WfOptSwitchCase){ .value = node.val, .target_bb = node.target_bb };
++                uniq += 1u;
+             }
+         }
+-        if (BUSTER_UNLIKELY(uniq != k) && wf_checks_on(fc->eng))
++        if (begin != 0u)
++        {
++            memmove(cases, cases + begin, (size_t)uniq * sizeof(*cases));
++        }
++        if (BUSTER_UNLIKELY(uniq != cnt) && wf_checks_on(fc->eng))
+         {
+             wf_fail_cold(fc->eng, "duplicate case value");
+         }
+@@ -3725,6 +3724,7 @@
+ 
+     if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT)
+     {
++        const uint32_t label = p;
+         uint32_t sw_ci = UINT32_MAX;
+         bool in_loop_above_sw = false;
+         for (uint32_t i = csp; i > cbase; i -= 1u)
+@@ -3783,15 +3783,20 @@
+             {
+                 wf_b1_label_enters(fc, sink->sctrl[sw_ci].loc_mark);
+             }
+-            const uint32_t cbb = wf_opt_ssa_new_block(ssa);
++            WfB1SinkSwitchRec* const sw = &sink->sws[sink->sctrl[sw_ci].sw_idx];
++            const bool same = label == sw->after_label && !fc->cur_terminated;
++            const uint32_t cbb = same ? ssa->cur_bb : wf_opt_ssa_new_block(ssa);
+             if (cbb == BUSTER_WF_IR_BB_NONE || sink->case_used >= BUSTER_WF_SINK_MAX_CASES)
+             {
+                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "switch case/bb cap");
+             }
+             else
+             {
+-                wf_b1_switch_bb(fc, cbb);
+-                WfB1SinkSwitchRec* const sw = &sink->sws[sink->sctrl[sw_ci].sw_idx];
++                if (!same)
++                {
++                    wf_b1_switch_bb(fc, cbb);
++                }
++                sw->after_label = p;
+                 if (k == WF_TOK_KW_DEFAULT)
+                 {
+                     sw->default_bb = cbb;
+@@ -3985,6 +3990,7 @@
+                     .default_bb = BUSTER_WF_IR_BB_NONE,
+                     .case_head = UINT32_MAX,
+                     .case_count = 0u,
++                    .after_label = UINT32_MAX,
+                     .bb_end = bb_end,
+                     .cond_ty = sw_wty,
+                     .value = known ? wf_switch_case_norm((int64_t)bits, sw_wty) : 0,
+diff -Naur '--exclude=.rev' base7b/src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h switch4/src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h
+--- base7b/src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h	2026-12-26 13:02:37.000000000 +0100
++++ switch4/src/buster/compiler/c_wavefront_opt_b1_sink_hdr.h	2026-12-26 13:42:40.637327719 +0100
+@@ -97,6 +97,7 @@
+     uint32_t default_bb;
+     uint32_t case_head;
+     uint32_t case_count;
++    uint32_t after_label; // position of the next token, if the previous label can share its block
+     uint32_t bb_end;
+     uint32_t cond_ty; // the controlling expression's, promoted
+     int64_t value;    // and its value, if it is known
+diff -Naur '--exclude=.rev' base7b/src/buster/compiler/c_wavefront_opt_emit.c switch4/src/buster/compiler/c_wavefront_opt_emit.c
+--- base7b/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 13:02:37.000000000 +0100
++++ switch4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 13:42:40.044043514 +0100
+@@ -2504,37 +2504,35 @@
+     const uint32_t term = blk->inst_off + blk->inst_count - 1u;
+     const uint32_t first = wf_ir_aux_lo(e->fn->aux[term].imm_u64);
+     const uint32_t count = wf_ir_aux_hi(e->fn->aux[term].imm_u64);
+-    const uint32_t bits = 64u - 8u * width;
+-    uint32_t n = 0u;
+-    for (uint32_t c = 0u; c < count; c += 1u)
+-    {
+-        const int64_t value = (int64_t)((uint64_t)e->fn->switch_cases[first + c].value << bits) >> bits;
+-        r[c] = (WfEmitCase){ .lo = value, .hi = value, .label = wf_ke_edge_label(e, blk->succ_off + 1u + c) };
+-    }
+-    // An unsigned index's cases above the signed maximum come last in the IR and are the smallest here.
+-    uint32_t wrap = 1u;
+-    while (wrap < count && r[wrap - 1u].lo < r[wrap].lo)
++    const WfOptSwitchCase* const cases = e->fn->switch_cases + first;
++    // The IR orders 32-bit unsigned cases above INT32_MAX last. Start there so the
++    // search compares signed values in order, reading each edge once.
++    uint32_t at = 0u;
++    if (width == 4u && (int32_t)cases[0].value > (int32_t)cases[count - 1u].value)
+     {
+-        wrap += 1u;
+-    }
+-    for (uint32_t c = 0u; c < count; c += 1u)
+-    {
+-        r[count + c] = r[wrap + c < count ? wrap + c : wrap + c - count];
++        while (at < count && (int32_t)cases[at].value >= 0)
++        {
++            at += 1u;
++        }
+     }
++    uint32_t n = 0u;
+     for (uint32_t c = 0u; c < count; c += 1u)
+     {
+-        const WfEmitCase next = r[count + c];
+-        if (n != 0u && next.lo <= r[n - 1u].hi)
++        at = at == count ? 0u : at;
++        const int64_t value = width == 4u ? (int32_t)cases[at].value : cases[at].value;
++        const uint32_t label = wf_ke_edge_label(e, blk->succ_off + 1u + at);
++        at += 1u;
++        if (n != 0u && value <= r[n - 1u].hi)
+         {
+             wf_ke_refuse(e, "a switch's cases are not in order");
+         }
+-        if (n != 0u && next.label == r[n - 1u].label && next.lo == r[n - 1u].hi + 1)
++        else if (n != 0u && label == r[n - 1u].label && value == r[n - 1u].hi + 1)
+         {
+-            r[n - 1u].hi = next.hi;
++            r[n - 1u].hi = value;
+         }
+         else
+         {
+-            r[n] = next;
++            r[n] = (WfEmitCase){ .lo = value, .hi = value, .label = label };
+             n += 1u;
+         }
+     }
+@@ -2627,6 +2625,10 @@
+                 {
+                     wf_ke_cmp_index(e, x, c.lo);
+                     wf_ke_jcc(e, BUSTER_WF_EMIT_CC_E, c.label);
++                    if (low == c.lo)
++                    {
++                        low += 1;
++                    }
+                 }
+                 else
+                 {
+@@ -2659,8 +2661,13 @@
+             const uint32_t below = wf_ke_new_label(e);
+             wf_ke_cmp_index(e, x, r[mid].lo);
+             wf_ke_jcc(e, BUSTER_WF_EMIT_CC_L, below);
++            const bool single = r[mid].lo == r[mid].hi;
++            if (single)
++            {
++                wf_ke_jcc(e, BUSTER_WF_EMIT_CC_E, r[mid].label);
++            }
+             todo[top] = (WfEmitSearch){ .low = s.low, .high = r[mid].lo - 1, .first = s.first, .last = mid, .label = below };
+-            todo[top + 1u] = (WfEmitSearch){ .low = r[mid].lo, .high = s.high, .first = mid, .last = s.last, .label = UINT32_MAX };
++            todo[top + 1u] = (WfEmitSearch){ .low = r[mid].lo + single, .high = s.high, .first = mid + single, .last = s.last, .label = UINT32_MAX };
+             top += 2u;
+         }
+     }
+@@ -2722,7 +2729,7 @@
+     const uint32_t term = blk->inst_off + blk->inst_count - 1u;
+     const uint32_t count = wf_ir_aux_hi(e->fn->aux[term].imm_u64);
+     const uint8_t width = wf_b2_type_width(wf_ke_type(e->fn, e->fn->insts[term].op0));
+-    WfEmitCase* const r = (WfEmitCase*)wf_opt_ir_arena_alloc(arena, (size_t)(count + 1u) * 2u * sizeof(WfEmitCase), 64u);
++    WfEmitCase* const r = (WfEmitCase*)wf_opt_ir_arena_alloc(arena, ((size_t)count + 1u) * sizeof(WfEmitCase), 64u);
+     if (r == NULL)
+     {
+         wf_ke_refuse(e, "no memory for a switch");
+@@ -2736,11 +2743,8 @@
+         const uint32_t otherwise = wf_ke_edge_label(e, blk->succ_off);
+         const uint32_t n = count != 0u ? wf_ke_ranges(e, blk, width, r) : 0u;
+         const bool in_i32 = n == 0u || (wf_ke_fits_i32(r[0].lo) && wf_ke_fits_i32(r[n - 1u].hi) && r[0].lo != INT32_MIN);
+-        uint64_t covered = 0u;
+-        for (uint32_t k = 0u; k < n; k += 1u)
+-        {
+-            covered += (uint64_t)r[k].hi - (uint64_t)r[k].lo + 1u;
+-        }
++        // Each case contributes exactly one value, including those folded into ranges.
++        const uint64_t covered = count;
+         // From INT64_MIN to INT64_MAX this is 0. Such cases don't fit 32 bits, which is asked first.
+         const uint64_t span = n != 0u ? (uint64_t)r[n - 1u].hi - (uint64_t)r[0].lo + 1u : 0u;
+         const WfEmitIndex x = { .width = width, .reg = m.src0_reg, .spare = m.dst_reg, .slot = m.disp - e->bias };

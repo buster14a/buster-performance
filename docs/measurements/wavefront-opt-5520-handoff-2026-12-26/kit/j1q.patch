@@ -1,0 +1,357 @@
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b1_c17.c labels1/src/buster/compiler/c_wavefront_opt_b1_c17.c
+--- basea4/src/buster/compiler/c_wavefront_opt_b1_c17.c	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_b1_c17.c	2026-12-26 14:57:33.053248387 +0100
+@@ -1131,116 +1131,36 @@
+     return found;
+ }
+ 
+-// Whether the function can't tell that NAME_ID, a static table of labels, is written into its frame at each call (#6065). That holds
+-// if no use between tokens FROM and END changes the table or takes an address in it: in a const one each is `NAME[...]` without a `&`,
+-// and in any other one `goto *NAME[...];`.
++// The ordinary initializer reader has already decided which elements and
++// relocations survive, including a designator that replaces a label. Translate
++// only its surviving addresses. A difference or an offset still takes -O0.
+ BUSTER_WF_COLD
+-static bool wf_b1d_table_may_move(const uint8_t* kinds, const uint32_t* datas, uint32_t name_id, bool is_const, uint32_t from, uint32_t end)
++static void wf_b1d_label_relocs(WfB1FnCtx* fc, uint32_t first, uint32_t first_reloc)
+ {
+-    const __m512i name = _mm512_set1_epi32((int)name_id);
+-    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+-    bool result = true;
+-    for (uint32_t i = from; i < end && result; i += 16u)
+-    {
+-        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, end - i < 16u ? end - i : 16u);
+-        const __mmask16 idents = _mm_mask_cmpeq_epi8_mask(live, _mm_maskz_loadu_epi8(live, kinds + i), ident);
+-        for (uint32_t uses = _mm512_mask_cmpeq_epi32_mask(idents, _mm512_maskz_loadu_epi32(live, datas + i), name); uses != 0u && result; uses &= uses - 1u)
+-        {
+-            const uint32_t q = i + _tzcnt_u32(uses);
+-            uint32_t before = q - 1u;
+-            while (kinds[before] == WF_TOK_LPAREN)
++    WfEngine* const eng = fc->eng;
++    for (uint32_t i = first; i < eng->label_data_fixup_count && wf_b1_ok(fc); i += 1u)
++    {
++        const WfLabelDataFixup f = eng->label_data_fixups[i];
++        uint32_t name = 0u;
++        for (uint32_t j = 0u; j < eng->goto_label_count && name == 0u; j += 1u)
++        {
++            if ((eng->goto_labels[j].label_id & ~BUSTER_WF_GOTO_LABEL_PLACED) == f.label_a)
+             {
+-                before -= 1u;
++                name = eng->goto_labels[j].ident_id;
+             }
+-            const bool member = kinds[q - 1u] == WF_TOK_DOT || kinds[q - 1u] == WF_TOK_ARROW;
+-            const bool element = kinds[q + 1u] == WF_TOK_LBRACKET;
+-            const bool jump = kinds[q - 1u] == WF_TOK_STAR && kinds[q - 2u] == WF_TOK_KW_GOTO && element && kinds[wf_group_end(kinds, q + 1u, end)] == WF_TOK_SEMI;
+-            result = member || jump || (is_const && element && kinds[before] != WF_TOK_AMP);
+         }
+-    }
+-    return result;
+-}
+-
+-BUSTER_WF_COLD
+-static bool wf_b1d_emit_blockaddr_table_local(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
+-                                              uint32_t name_id, uint32_t var_wty, WfTypeCode var_code, uint32_t var_oty,
+-                                              uint32_t init_s, uint32_t init_e, uint32_t body_end)
+-{
+-    // Handles `static const void *const disptab[N] = { &&L_0, &&L_1, ... };` (luaV_execute)!
+-    // Its elements are the pointers `&&label` alone. -O0's code has the rest: a difference, an offset or a cast (#5857), another value,
+-    // a designator, an object that is no array, and elements without a label, which are null pointers (#6065).
+-    bool ok = false;
+-    uint32_t cnt = 0u;
+-    uint32_t q = init_s;
+-    bool plain = q < init_e && kinds[q] == WF_TOK_LBRACE && (var_wty & BUSTER_WF_TY_ARRAY) != 0u &&
+-                 (wf_ty_deref_ext(fc->eng, var_wty) & BUSTER_WF_TY_PTR_MASK) != 0u;
+-    q += plain ? 1u : 0u;
+-    uint32_t labels = 0u;
+-    for (uint32_t t = q; t + 1u < init_e && plain; t += 3u)
+-    {
+-        plain = t + 2u < init_e && kinds[t] == WF_TOK_LAND && kinds[t + 1u] == WF_TOK_IDENT && (kinds[t + 2u] == WF_TOK_COMMA || t + 3u == init_e);
+-        labels += 1u;
+-    }
+-    plain = plain && wf_type_byte_size(fc->eng, var_wty) <= labels * 8u;
+-    const uint32_t quals = wf_type_own_quals(fc->eng, var_code);
+-    if (!plain)
+-    {
+-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer with more than the addresses of labels");
+-        q = init_e;
+-    }
+-    else if ((quals & BUSTER_WF_TYPE_VOLATILE) != 0u ||
+-             !wf_b1d_table_may_move(kinds, datas, name_id, (quals & BUSTER_WF_TYPE_CONST) != 0u, init_e, body_end))
+-    {
+-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a static table of labels that changes or whose address is used");
+-        q = init_e;
+-    }
+-    for (uint32_t t = q; t + 1u < init_e && kinds[t] != WF_TOK_RBRACE; t += 1u)
+-    {
+-        if (kinds[t] == WF_TOK_LAND && kinds[t + 1u] == WF_TOK_IDENT)
+-        {
+-            cnt += 1u;
+-        }
+-    }
+-    if (cnt != 0u)
+-    {
+-        const uint32_t arr_wty = (var_wty & BUSTER_WF_TY_ARRAY) != 0u && wf_type_byte_size(fc->eng, var_wty) >= cnt * 8u
+-                                     ? var_wty
+-                                     : wf_make_array_type_cold(fc->eng, wf_ty_ptr(wf_ty_void(), 0u), cnt);
+-        const uint32_t sz = wf_type_byte_size(fc->eng, arr_wty);
+-        const uint32_t vid = wf_opt_ssa_decl_local(fc->ssa, WF_IR_TY_AGG, true, false, sz, 8u);
+-        if (vid != UINT32_MAX)
+-        {
+-            const uint32_t base_ptr = fc->ssa->vars[vid].alloca_inst;
+-            uint32_t idx = 0u;
+-            uint32_t t = q;
+-            while (t < init_e && kinds[t] != WF_TOK_RBRACE && wf_b1_ok(fc))
+-            {
+-                if (kinds[t] == WF_TOK_LAND && t + 1u < init_e && kinds[t + 1u] == WF_TOK_IDENT)
+-                {
+-                    const uint32_t lid = datas[t + 1u];
+-                    const uint32_t lbb = wf_b1_get_label_bb(fc, lid, true);
+-                    if (wf_b1_ok(fc))
+-                    {
+-                        const uint32_t ba = wf_b1_emit_checked(fc, WF_IR_OP_BLOCKADDR, WF_IR_TY_PTR, 0u,
+-                                                               BUSTER_WF_IR_VAL_NONE, BUSTER_WF_IR_VAL_NONE,
+-                                                               BUSTER_WF_IR_VAL_NONE, wf_ir_aux_pack(lbb, 0u), 0u, 0u);
+-                        const uint32_t ep = wf_b1_emit_ptradd_const(fc, base_ptr, (int64_t)(idx * 8u));
+-                        (void)wf_b1_emit_checked(fc, WF_IR_OP_STORE, WF_IR_TY_VOID, 0u, ep, ba, BUSTER_WF_IR_VAL_NONE,
+-                                                 0u, 0u, wf_ir_meta_pack(8u, 0u));
+-                    }
+-                    idx += 1u;
+-                    t += 2u;
+-                }
+-                else
+-                {
+-                    t += 1u;
+-                }
+-            }
+-            wf_b1_loc_bind(fc, name_id, vid, UINT32_MAX, arr_wty, var_code, var_oty, 0u);
+-            ok = wf_b1_ok(fc);
++        if (name == 0u || f.data_reloc_idx < first_reloc || f.data_reloc_idx >= eng->data_reloc_count ||
++            f.add != 0 || f.is_tls || f.width != 8u || eng->data_relocs[f.data_reloc_idx].offset != f.data_off)
++        {
++            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a static initializer with a difference or an offset of labels");
++        }
++        else
++        {
++            WfObjReloc* const r = &eng->data_relocs[f.data_reloc_idx];
++            r->sym_idx = BUSTER_WF_IR_SYM_NONE;
++            r->addend = (int32_t)wf_b1_get_label_bb(fc, name, true);
+         }
+     }
+-    return ok;
+ }
+ 
+ BUSTER_WF_COLD
+@@ -1536,7 +1456,21 @@
+         {
+             memset(eng->rodata + eng->rodata_used, 0, st.first_ro - eng->rodata_used);
+             eng->rodata_used = st.first_ro;
++            const uint32_t fixups = eng->label_data_fixup_count;
++            const uint32_t fix_end = eng->label_data_end;
++            const uint32_t names = eng->goto_label_count;
++            const uint32_t labels = eng->label_count;
++            const uint32_t pad = eng->fn_pad0;
+             wf_b1d_eval_static_init(fc, kinds, datas, name_id, wty, init_s, init_e, &st);
++            if (eng->label_data_fixup_count != fixups)
++            {
++                wf_b1d_label_relocs(fc, fixups, first_reloc);
++                eng->label_data_fixup_count = fixups;
++                eng->label_data_end = fix_end;
++            }
++            eng->goto_label_count = names;
++            eng->label_count = labels;
++            eng->fn_pad0 = pad;
+             const uint32_t count = eng->data_reloc_count - first_reloc;
+             WfObjReloc* const relocs = eng->data_relocs + first_reloc; // it may have grown
+             sym_id = wf_opt_mod_add_global_unique(fc->mc->mod, sname, slen, WF_IR_SYM_GLOBAL_DATA, al, eng->data_sec + st.off, st.size);
+@@ -1545,7 +1479,11 @@
+             {
+                 uint32_t target = BUSTER_WF_IR_SYM_NONE;
+                 int64_t add = 0;
+-                if (relocs[ri].offset < st.off || relocs[ri].offset >= st.off + st.size ||
++                if (relocs[ri].sym_idx == BUSTER_WF_IR_SYM_NONE)
++                {
++                    relocs[ri].offset -= st.off;
++                }
++                else if (relocs[ri].offset < st.off || relocs[ri].offset >= st.off + st.size ||
+                     !wf_b1d_static_target(fc, &st, relocs[ri], &target, &add))
+                 {
+                     wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "unsupported static initializer address target in B1");
+@@ -1558,7 +1496,11 @@
+             // The object's own relocations go in after every global they lead to, whose own would else lie between them.
+             for (uint32_t ri = 0u; ri < count && sym_id != BUSTER_WF_IR_SYM_NONE && wf_b1_ok(fc); ri += 1u)
+             {
+-                if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, relocs[ri].sym_idx, relocs[ri].addend))
++                const uint32_t target = relocs[ri].sym_idx;
++                const int64_t add = target == BUSTER_WF_IR_SYM_NONE
++                                        ? (int64_t)wf_ir_aux_pack(fc->mc->fn_desc_to_sym[fc->fn_desc->fn_index] - 1u, (uint32_t)relocs[ri].addend)
++                                        : relocs[ri].addend;
++                if (!wf_opt_mod_add_global_reloc(fc->mc->mod, sym_id, relocs[ri].offset, target, add))
+                 {
+                     wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
+                 }
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b1_sink.c labels1/src/buster/compiler/c_wavefront_opt_b1_sink.c
+--- basea4/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 14:57:34.412944582 +0100
+@@ -5031,10 +5031,6 @@
+         {
+             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a thread-local table of labels");
+         }
+-        else if (has_init && wf_b1d_init_has_blockaddr(kinds, init_s, init_e))
+-        {
+-            (void)wf_b1d_emit_blockaddr_table_local(fc, kinds, datas, v_id, v_wty, d->code, v_oty, init_s, init_e, sink->body_limit);
+-        }
+         else
+         {
+             uint32_t final_wty = v_wty;
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_codegen.c labels1/src/buster/compiler/c_wavefront_opt_codegen.c
+--- basea4/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 14:57:38.363306443 +0100
+@@ -48,6 +48,12 @@
+     WfOptIrArena verify;    // the verifiers' own, with --opt-verify only
+     WfOptIrArena inl_arena; // stashed between units for wf_inl_begin
+     size_t b2_huge_end;     // bytes from b2.arena.base already advised MADV_HUGEPAGE
++    const uint32_t* block_label; // blocks of the function being appended -> destination labels, including stubs
++    const uint32_t* label_off;
++    const uint32_t* rpo_num;
++    uint32_t block_count;
++    uint32_t fn_sym;
++    uint32_t fn_start;
+     WfOptHome* homes;       // by IR symbol
+     uint32_t* placing;      // globals whose relocations are still to be written
+     uint32_t* homed;        // the symbols that got a home for the function being appended
+@@ -453,7 +459,22 @@
+             {
+                 const WfOptGlobalReloc* const r = &mod->relocs[s->reloc_off + reloc];
+                 const WfOptHome to = r->target_sym < cg->home_cap ? cg->homes[r->target_sym] : (WfOptHome){ 0 };
+-                if (to.sym == BUSTER_WF_OPT_HOME_NONE)
++                if (r->target_sym == BUSTER_WF_IR_SYM_NONE)
++                {
++                    const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
++                    if (cg->label_off == NULL || wf_ir_aux_lo((uint64_t)r->addend) != cg->fn_sym ||
++                        bb >= cg->block_count || cg->rpo_num[bb] == UINT32_MAX)
++                    {
++                        cg->why = "the address of a label without code";
++                    }
++                    else
++                    {
++                        const uint32_t addr = cg->fn_start + cg->label_off[cg->block_label[bb]];
++                        wf_opt_codegen_data_reloc(cg, eng, owner, r->byte_off, UINT32_C(0x80000000) | BUSTER_WF_SH_TEXT, (int32_t)addr);
++                        reloc += 1u;
++                    }
++                }
++                else if (to.sym == BUSTER_WF_OPT_HOME_NONE)
+                 {
+                     next = r->target_sym;
+                     reloc = 0u;
+@@ -849,7 +870,10 @@
+         const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
+         WfOptEncReloc* const relocs =
+             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
+-        uint32_t* const label_off = emit.table_count != 0u
++        const WfOptFunc* const ir = &cg->mod.funcs[built];
++        const bool block_addresses = (ir->flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) != 0u;
++        const bool offsets = emit.table_count != 0u || block_addresses;
++        uint32_t* const label_off = offsets
+                                         ? (uint32_t*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.label_count + 1u) * sizeof(uint32_t), 64u)
+                                         : NULL;
+         WfOptEncWork enc;
+@@ -858,7 +882,7 @@
+         {
+             (void)wf_elf_map_grow_text_cold(eng, need);
+         }
+-        if (relocs == NULL || (emit.table_count != 0u && label_off == NULL) || !enc_ok || need > eng->text_cap)
++        if (relocs == NULL || (offsets && label_off == NULL) || !enc_ok || need > eng->text_cap)
+         {
+             cg->why = "no room to encode it";
+         }
+@@ -891,7 +915,17 @@
+                 {
+                     wf_opt_emit_tables(&emit, label_off, eng->text + start);
+                 }
++                if (block_addresses)
++                {
++                    cg->block_label = emit.block_label;
++                    cg->label_off = label_off;
++                    cg->rpo_num = b2.rpo_num;
++                    cg->block_count = ir->block_count;
++                    cg->fn_sym = ir->sym_id;
++                    cg->fn_start = start;
++                }
+                 wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
++                cg->label_off = NULL;
+             }
+         }
+     }
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_emit.c labels1/src/buster/compiler/c_wavefront_opt_emit.c
+--- basea4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 14:57:37.708890680 +0100
+@@ -3596,6 +3596,7 @@
+     }
+     out->ops = e.ops;
+     out->op_count = e.op_count;
++    out->block_label = e.block_label;
+     out->label_count = e.label_count;
+     out->refused = e.refused;
+     return e.refused == NULL;
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_emit.h labels1/src/buster/compiler/c_wavefront_opt_emit.h
+--- basea4/src/buster/compiler/c_wavefront_opt_emit.h	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_emit.h	2026-12-26 14:57:36.949372693 +0100
+@@ -61,6 +61,7 @@
+ struct WfOptEmitOut
+ {
+     WfOptPhysMop* ops;
++    const uint32_t* block_label; // the label of the block or its indirect edge stub
+     uint32_t* label_op; // label -> the op it stands before
+     WfOptConst128* consts;
+     WfOptEmitTable* tables;
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_ir.c labels1/src/buster/compiler/c_wavefront_opt_ir.c
+--- basea4/src/buster/compiler/c_wavefront_opt_ir.c	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_ir.c	2026-12-26 14:57:35.984915216 +0100
+@@ -6052,9 +6052,24 @@
+     }
+ }
+ 
+-static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptFunc* fn, const uint32_t* old_to_new,
+-                                                                      uint32_t nd, uint32_t nb)
++static BUSTER_WF_OPT_SSA_COLD_OZ void wf_opt_ssa_patch_blockaddr_cold(WfOptModule* mod, uint32_t sym, WfOptFunc* fn,
++                                                                      const uint32_t* old_to_new, uint32_t nd, uint32_t nb)
+ {
++    if (old_to_new != NULL)
++    {
++        for (uint32_t i = 0u; i < mod->reloc_count; i += 1u)
++        {
++            WfOptGlobalReloc* const r = &mod->relocs[i];
++            if (r->target_sym == BUSTER_WF_IR_SYM_NONE && wf_ir_aux_lo((uint64_t)r->addend) == sym)
++            {
++                const uint32_t bb = wf_ir_aux_hi((uint64_t)r->addend);
++                if (bb < nb)
++                {
++                    r->addend = (int64_t)wf_ir_aux_pack(sym, old_to_new[bb]);
++                }
++            }
++        }
++    }
+     for (uint32_t fi = 0u; fi < nd; fi += 1u)
+     {
+         if (fn->insts[fi].op == WF_IR_OP_BLOCKADDR)
+@@ -6567,7 +6582,7 @@
+ 
+                             if (BUSTER_UNLIKELY(b->has_addr_bb))
+                             {
+-                                wf_opt_ssa_patch_blockaddr_cold(fn, old_to_new, nd, nb);
++                                wf_opt_ssa_patch_blockaddr_cold(mod, sym_id, fn, old_to_new, nd, nb);
+                             }
+ 
+                             wf_opt_ssa_finish_sym(mod, fn, fn_idx, sym_id, ret_ty, fn_flags, param_tys, param_agg_sizes,
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_ir.h labels1/src/buster/compiler/c_wavefront_opt_ir.h
+--- basea4/src/buster/compiler/c_wavefront_opt_ir.h	2026-12-26 14:27:28.000000000 +0100
++++ labels1/src/buster/compiler/c_wavefront_opt_ir.h	2026-12-26 14:57:36.478178662 +0100
+@@ -1031,7 +1031,7 @@
+ struct WfOptGlobalReloc
+ {
+     uint32_t byte_off;
+-    uint32_t target_sym;
++    uint32_t target_sym; // SYM_NONE for &&label, with (function symbol, block) in the two halves of addend
+     int64_t addend;
+ };
+ 

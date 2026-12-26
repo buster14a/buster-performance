@@ -1,0 +1,89 @@
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b2_layout.h facts1/src/buster/compiler/c_wavefront_opt_b2_layout.h
+--- basea4/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 14:27:28.000000000 +0100
++++ facts1/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 16:07:33.123730892 +0100
+@@ -491,6 +491,9 @@
+     uint64_t* live_bits;       // ceil(inst_count / 64) words (bit i == 1 iff IR inst i is live)
+     uint32_t live_words;
+     uint32_t live_inst_count;
++    // The classification at entry to K-LiveDCE, including dead rows.
++    const uint64_t* alloca_rows;
++    const uint64_t* call_rows; // CALL, CALL_IND and SYSCALL
+     uint32_t* rpo_order;       // rpo_order[0..rpo_count), which K-RA numbers places in
+     uint32_t* layout;          // the same blocks in the order that K-Emit lays them out (#6298)
+     uint32_t* rpo_num;         // rpo_num[b] = RPO index or UINT32_MAX if unreachable
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b2_soa.c facts1/src/buster/compiler/c_wavefront_opt_b2_soa.c
+--- basea4/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 14:27:28.000000000 +0100
++++ facts1/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 16:07:35.065456783 +0100
+@@ -1665,8 +1665,13 @@
+             else
+             {
+                 has_uses_w0 = u0m | call_m | pm;
++                // With a single word there is no separate calls column. sz_pw includes
++                // two extra words, and K-Emit needs this one even when DCE doesn't.
++                ctx->alloca_bits[pwords] = call_m;
+             }
+         }
++        out->alloca_rows = any_alloca_m != 0u ? ctx->alloca_bits : NULL;
++        out->call_rows = use_multi_bits ? ctx->call_bits : ctx->alloca_bits + pwords;
+         ctx->has_any_alloca = (any_alloca_m != 0u);
+         ctx->has_any_u2 = (any_u2_m != 0u);
+         ctx->has_any_call = (any_call_m != 0u);
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_emit.c facts1/src/buster/compiler/c_wavefront_opt_emit.c
+--- basea4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 14:27:28.000000000 +0100
++++ facts1/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 16:07:35.865442254 +0100
+@@ -3437,16 +3437,21 @@
+ }
+ 
+ // What the scalar path has no code for yet, by the IR's types and opcodes.
+-static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
++static const char* wf_ke_unsupported(const WfOptB2FuncOut* b2, const WfOptFunc* fn)
+ {
+     const char* why = fn->param_count > 64u ? "more than 64 parameters" : NULL;
+-    BUSTER_UNUSED(mod);
+-    for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
++    if (b2->alloca_rows != NULL && why == NULL)
+     {
+-        const WfOptInst* const ins = &fn->insts[i];
+-        if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
++        for (uint32_t w = 0u; w < b2->live_words; w += 1u)
+         {
+-            why = "a local aligned to more than 16 bytes";
++            for (uint64_t left = b2->alloca_rows[w]; left != 0u; left &= left - 1u)
++            {
++                const uint32_t i = w * 64u + (uint32_t)__builtin_ctzll(left);
++                if (fn->insts[i].op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
++                {
++                    why = "a local aligned to more than 16 bytes";
++                }
++            }
+         }
+     }
+     return why;
+@@ -3470,7 +3475,7 @@
+     e.special = b2->wide_bytes != 0u || b2->has_masks ? wf_ke_each : wf_ke_special;
+     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
+     e.callee_mask = b2->callee_saved_mask;
+-    e.refused = wf_ke_unsupported(mod, fn);
++    e.refused = wf_ke_unsupported(b2, fn);
+     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
+     // a duplicate edge may count for two), and the switches' searches and tables.
+     uint32_t expansions = 0u;
+@@ -3545,11 +3550,15 @@
+             wf_ke_refuse(&e, "a frame of 2^31 bytes or more");
+         }
+         // A call's descriptors are in the function's pool of constants, which few functions have.
+-        for (uint32_t i = 0u; i < fn->inst_count && fn->const_pool_count != 0u; i += 1u)
++        for (uint32_t w = 0u; w < b2->live_words && fn->const_pool_count != 0u; w += 1u)
+         {
+-            if (fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND)
++            for (uint64_t left = b2->call_rows[w]; left != 0u; left &= left - 1u)
+             {
+-                wf_ke_call_needs(&e, i);
++                const uint32_t i = w * 64u + (uint32_t)__builtin_ctzll(left);
++                if (fn->insts[i].op != WF_IR_OP_SYSCALL && (fn->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT) != 0u)
++                {
++                    wf_ke_call_needs(&e, i);
++                }
+             }
+         }
+         // No other function has an op on more than 16 bytes.

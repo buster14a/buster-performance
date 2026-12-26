@@ -1,0 +1,186 @@
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b2_layout.h facts7/src/buster/compiler/c_wavefront_opt_b2_layout.h
+--- basea4/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 14:27:28.000000000 +0100
++++ facts7/src/buster/compiler/c_wavefront_opt_b2_layout.h	2026-12-26 16:07:33.123730892 +0100
+@@ -491,6 +491,9 @@
+     uint64_t* live_bits;       // ceil(inst_count / 64) words (bit i == 1 iff IR inst i is live)
+     uint32_t live_words;
+     uint32_t live_inst_count;
++    // The classification at entry to K-LiveDCE, including dead rows.
++    const uint64_t* alloca_rows;
++    const uint64_t* call_rows; // CALL, CALL_IND and SYSCALL
+     uint32_t* rpo_order;       // rpo_order[0..rpo_count), which K-RA numbers places in
+     uint32_t* layout;          // the same blocks in the order that K-Emit lays them out (#6298)
+     uint32_t* rpo_num;         // rpo_num[b] = RPO index or UINT32_MAX if unreachable
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_b2_soa.c facts7/src/buster/compiler/c_wavefront_opt_b2_soa.c
+--- basea4/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 14:27:28.000000000 +0100
++++ facts7/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 16:07:35.065456783 +0100
+@@ -1665,8 +1665,13 @@
+             else
+             {
+                 has_uses_w0 = u0m | call_m | pm;
++                // With a single word there is no separate calls column. sz_pw includes
++                // two extra words, and K-Emit needs this one even when DCE doesn't.
++                ctx->alloca_bits[pwords] = call_m;
+             }
+         }
++        out->alloca_rows = any_alloca_m != 0u ? ctx->alloca_bits : NULL;
++        out->call_rows = use_multi_bits ? ctx->call_bits : ctx->alloca_bits + pwords;
+         ctx->has_any_alloca = (any_alloca_m != 0u);
+         ctx->has_any_u2 = (any_u2_m != 0u);
+         ctx->has_any_call = (any_call_m != 0u);
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_emit.c facts7/src/buster/compiler/c_wavefront_opt_emit.c
+--- basea4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 14:27:28.000000000 +0100
++++ facts7/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 16:26:18.267736824 +0100
+@@ -2761,14 +2761,16 @@
+ // ---------------------------------------------------------------------------
+ 
+ // Ops that are not one instruction as they stand, or not always.
++// The low two bits give the expansion allowance. The high bit marks ops
++// that determine the stack size or the setup for parameters and va_start.
+ #define BUSTER_WF_EMIT_X 1u
+ static const uint8_t wf_ke_special[128] __attribute__((aligned(64))) = {
+     [WF_MOP2_NOP] = BUSTER_WF_EMIT_X,          [WF_MOP2_HOME_MOV] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_MOV_RI32] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_MOV_RI64] = BUSTER_WF_EMIT_X,     [WF_MOP2_MOV_FCONST] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_MOV_UNDEF] = BUSTER_WF_EMIT_X,    [WF_MOP2_XCHG_RR] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_ARG_MOV] = BUSTER_WF_EMIT_X,      [WF_MOP2_STK_ARG] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_PARAM_IN] = BUSTER_WF_EMIT_X,     [WF_MOP2_ALL_DYN] = BUSTER_WF_EMIT_X,
++    [WF_MOP2_ARG_MOV] = BUSTER_WF_EMIT_X,      [WF_MOP2_STK_ARG] = 0x81u,
++    [WF_MOP2_PARAM_IN] = 0x81u,     [WF_MOP2_ALL_DYN] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_SHLX] = BUSTER_WF_EMIT_X,         [WF_MOP2_SHRX] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_SARX] = BUSTER_WF_EMIT_X,         [WF_MOP2_IDIV] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_UDIV] = BUSTER_WF_EMIT_X,         [WF_MOP2_IREM] = BUSTER_WF_EMIT_X,
+@@ -2780,19 +2782,19 @@
+     [WF_MOP2_FNEG] = BUSTER_WF_EMIT_X,         [WF_MOP2_FMA] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_VLOAD_PAGE] = BUSTER_WF_EMIT_X,   [WF_MOP2_VBROADCAST] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_VEXTRACT] = BUSTER_WF_EMIT_X,     [WF_MOP2_VINSERT] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_MEMCPY] = BUSTER_WF_EMIT_X,       [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,
++    [WF_MOP2_MEMCPY] = 0x81u,       [WF_MOP2_MEMMOVE] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_MEMSET] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_MASK_IN] = BUSTER_WF_EMIT_X,      [WF_MOP2_ATOMIC_LOAD] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_ATOMIC_STORE] = BUSTER_WF_EMIT_X, [WF_MOP2_ATOMIC_RMW] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_ATOMIC_CAS] = BUSTER_WF_EMIT_X,   [WF_MOP2_FENCE] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_CALL_REL] = BUSTER_WF_EMIT_X,     [WF_MOP2_CALL_IND] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_INLINE_ASM] = BUSTER_WF_EMIT_X,   [WF_MOP2_VA_START] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_VA_ARG] = BUSTER_WF_EMIT_X,       [WF_MOP2_VA_COPY] = BUSTER_WF_EMIT_X,
++    [WF_MOP2_INLINE_ASM] = BUSTER_WF_EMIT_X,   [WF_MOP2_VA_START] = 0x81u,
++    [WF_MOP2_VA_ARG] = 3u,       [WF_MOP2_VA_COPY] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_VA_END] = BUSTER_WF_EMIT_X,       [WF_MOP2_JMP] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_JCC] = BUSTER_WF_EMIT_X,          [WF_MOP2_JMP_TABLE] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_RET] = BUSTER_WF_EMIT_X,          [WF_MOP2_LEA_BLOCK] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_COPY] = BUSTER_WF_EMIT_X,         [WF_MOP2_FILL] = BUSTER_WF_EMIT_X,
+-    [WF_MOP2_WIDE] = BUSTER_WF_EMIT_X,         [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,
++    [WF_MOP2_COPY] = 0x83u,         [WF_MOP2_FILL] = 3u,
++    [WF_MOP2_WIDE] = 0x83u,         [WF_MOP2_RESULT] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_X86] = BUSTER_WF_EMIT_X,          [WF_MOP2_X86_SYS] = BUSTER_WF_EMIT_X,
+     [WF_MOP2_VEC] = BUSTER_WF_EMIT_X,
+ };
+@@ -3437,16 +3439,21 @@
+ }
+ 
+ // What the scalar path has no code for yet, by the IR's types and opcodes.
+-static const char* wf_ke_unsupported(const WfOptModule* mod, const WfOptFunc* fn)
++static const char* wf_ke_unsupported(const WfOptB2FuncOut* b2, const WfOptFunc* fn)
+ {
+     const char* why = fn->param_count > 64u ? "more than 64 parameters" : NULL;
+-    BUSTER_UNUSED(mod);
+-    for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
++    if (b2->alloca_rows != NULL && why == NULL)
+     {
+-        const WfOptInst* const ins = &fn->insts[i];
+-        if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
++        for (uint32_t w = 0u; w < b2->live_words; w += 1u)
+         {
+-            why = "a local aligned to more than 16 bytes";
++            for (uint64_t left = b2->alloca_rows[w]; left != 0u; left &= left - 1u)
++            {
++                const uint32_t i = w * 64u + (uint32_t)__builtin_ctzll(left);
++                if (fn->insts[i].op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
++                {
++                    why = "a local aligned to more than 16 bytes";
++                }
++            }
+         }
+     }
+     return why;
+@@ -3470,29 +3477,38 @@
+     e.special = b2->wide_bytes != 0u || b2->has_masks ? wf_ke_each : wf_ke_special;
+     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
+     e.callee_mask = b2->callee_saved_mask;
+-    e.refused = wf_ke_unsupported(mod, fn);
++    e.refused = wf_ke_unsupported(b2, fn);
+     // What the buffers must hold: every op, the expansions, the edges' moves twice (inline and in a stub never both, but
+     // a duplicate edge may count for two), and the switches' searches and tables.
+-    uint32_t expansions = 0u;
++    const __m512i lo = _mm512_load_si512((const void*)wf_ke_special);
++    const __m512i hi = _mm512_load_si512((const void*)(wf_ke_special + 64u));
++    __m512i sum = _mm512_setzero_si512();
+     uint32_t outgoing = 0u;
+     bool va_starts = false;
+     bool pairs = false;
+-    for (uint32_t i = 0u; i < b2->pmop_count; i += 1u)
++    for (uint32_t i = 0u; i < b2->pmop_count; i += 4u)
+     {
+-        const WfOptPhysMop* const m = &b2->pmops[i];
+-        const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && m->cc_scale == BUSTER_WF_B2_OUTGOING;
+-        const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
+-        // A conversion from long double to __int128 passes its operand on the stack.
+-        const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
+-        const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
+-        expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
+-        outgoing = end > outgoing ? end : outgoing;
+-        va_starts = va_starts || m->op == WF_MOP2_VA_START;
+-        pairs = pairs || (m->op == WF_MOP2_PARAM_IN && m->width == 16u);
++        const uint32_t n = b2->pmop_count - i < 4u ? b2->pmop_count - i : 4u;
++        const __mmask8 q = (__mmask8)((1u << (2u * n)) - 1u);
++        const uint64_t valid = UINT64_C(0x0001000100010001) >> (16u * (4u - n));
++        const __m512i v = _mm512_maskz_loadu_epi64(q, b2->pmops + i);
++        const __m512i kind = _mm512_maskz_permutex2var_epi8(valid, lo, v, hi);
++        sum = _mm512_add_epi32(sum, _mm512_and_si512(kind, _mm512_set1_epi32(3)));
++        for (uint64_t left = _mm512_movepi8_mask(kind); left != 0u; left &= left - 1u)
++        {
++            const WfOptPhysMop* const m = &b2->pmops[i + (uint32_t)__builtin_ctzll(left) / 16u];
++            const bool copies = (m->op == WF_MOP2_COPY || m->op == WF_MOP2_MEMCPY) && m->cc_scale == BUSTER_WF_B2_OUTGOING;
++            const uint32_t size = m->op == WF_MOP2_STK_ARG ? (m->width > 8u ? m->width : 8u) : copies ? (uint32_t)m->imm32 : 0u;
++            const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
++            outgoing = end > outgoing ? end : outgoing;
++            va_starts = va_starts || m->op == WF_MOP2_VA_START;
++            pairs = pairs || (m->op == WF_MOP2_PARAM_IN && m->width == 16u);
++        }
+     }
++    const uint32_t expansions = (uint32_t)_mm512_reduce_add_epi32(sum);
+     uint32_t entries = 0u;
+     uint32_t tables = 0u;
+-    for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
++    for (uint32_t ri = 0u; fn->switch_case_count >= BUSTER_WF_EMIT_TABLE_CASES && ri < b2->rpo_count; ri += 1u)
+     {
+         const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
+         const uint32_t term = blk->inst_off + blk->inst_count - 1u;
+@@ -3545,11 +3561,15 @@
+             wf_ke_refuse(&e, "a frame of 2^31 bytes or more");
+         }
+         // A call's descriptors are in the function's pool of constants, which few functions have.
+-        for (uint32_t i = 0u; i < fn->inst_count && fn->const_pool_count != 0u; i += 1u)
++        for (uint32_t w = 0u; w < b2->live_words && fn->const_pool_count != 0u; w += 1u)
+         {
+-            if (fn->insts[i].op == WF_IR_OP_CALL || fn->insts[i].op == WF_IR_OP_CALL_IND)
++            for (uint64_t left = b2->call_rows[w]; left != 0u; left &= left - 1u)
+             {
+-                wf_ke_call_needs(&e, i);
++                const uint32_t i = w * 64u + (uint32_t)__builtin_ctzll(left);
++                if (fn->insts[i].op != WF_IR_OP_SYSCALL && (fn->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT) != 0u)
++                {
++                    wf_ke_call_needs(&e, i);
++                }
+             }
+         }
+         // No other function has an op on more than 16 bytes.
+@@ -3562,7 +3582,7 @@
+             e.block_label[b] = b;
+         }
+         // A computed goto cannot make an edge's moves before it jumps, so a block's address is that edge's stub.
+-        for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
++        for (uint32_t ri = 0u; fn->ind_target_count != 0u && ri < b2->rpo_count; ri += 1u)
+         {
+             const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
+             const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;

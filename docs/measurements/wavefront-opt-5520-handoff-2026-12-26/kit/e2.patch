@@ -1,0 +1,190 @@
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_emit.c edges2/src/buster/compiler/c_wavefront_opt_emit.c
+--- basea4/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 14:27:28.000000000 +0100
++++ edges2/src/buster/compiler/c_wavefront_opt_emit.c	2026-12-26 16:05:27.504164688 +0100
+@@ -47,6 +47,7 @@
+     const WfOptB2FuncOut* b2;
+     WfOptEmitOut* out;
+     WfOptPhysMop* ops;
++    uint32_t* direct;
+     uint32_t* block_label;  // where a block's address leads: the block, or the stub of the computed goto's edge to it
+     WfEmitStub* stubs;
+     uint32_t op_count;
+@@ -540,7 +541,7 @@
+ // The label of the way along EDGE from a branch: the target, or a stub that makes the edge's moves first.
+ static uint32_t wf_ke_edge_label(WfEmit* e, uint32_t edge)
+ {
+-    uint32_t label = e->fn->succs[edge];
++    uint32_t label = e->direct[e->fn->succs[edge]];
+     if (wf_ke_edge_critical(e, edge))
+     {
+         label = wf_ke_new_label(e);
+@@ -565,14 +566,14 @@
+     const uint32_t no = yes + 1u;
+     const bool yes_moves = wf_ke_edge_critical(e, yes);
+     const bool no_moves = wf_ke_edge_critical(e, no);
+-    const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label;
++    const bool yes_follows = yes_moves != no_moves ? yes_moves : e->direct[e->fn->succs[yes]] == e->next_label;
+     wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, wf_ke_edge_label(e, yes_follows ? no : yes));
+     const uint32_t follows = yes_follows ? yes : no;
+     if (wf_ke_edge_critical(e, follows))
+     {
+         wf_ke_edge_moves(e, follows);
+     }
+-    wf_ke_way_on(e, e->fn->succs[follows]);
++    wf_ke_way_on(e, e->direct[e->fn->succs[follows]]);
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -3092,7 +3093,8 @@
+     const uint32_t count = e->b2->bb_pmop_cnt[b];
+     e->cur_bb = b;
+     wf_ke_place(e, b);
+-    if (blk->pred_count == 1u)
++    // Only a phi at this block can need moves along a predecessor's edge.
++    if (BUSTER_UNLIKELY(blk->phi_count != 0u && blk->pred_count == 1u))
+     {
+         // The moves of the edge into it, when its source has other successors and so could not make them.
+         const WfOptBlock* const pred = &fn->blocks[fn->preds[blk->pred_off]];
+@@ -3113,8 +3115,11 @@
+     if (e->refused == NULL && last.op == WF_MOP2_JMP)
+     {
+         // A block with one successor makes that edge's moves itself.
+-        wf_ke_edge_moves(e, blk->succ_off);
+-        wf_ke_way_on(e, fn->succs[blk->succ_off]);
++        if (e->b2->edge_mop_cnt[blk->succ_off] != 0u)
++        {
++            wf_ke_edge_moves(e, blk->succ_off);
++        }
++        wf_ke_way_on(e, e->direct[fn->succs[blk->succ_off]]);
+     }
+     else if (e->refused == NULL && last.op == WF_MOP2_JCC)
+     {
+@@ -3452,6 +3457,53 @@
+     return why;
+ }
+ 
++// Mark a plain transfer with its destination, leaving addresses for the
++// computed-goto path untouched. Walk backwards so a chain that goes
++// forward costs one lookup per block. An earlier block named as the
++// final target of another stays in the list, even in a cycle.
++static __attribute__((noinline)) const uint32_t* wf_ke_direct_layout(WfOptIrArena* arena, WfEmit* e, uint32_t* count)
++{
++    const WfOptFunc* const fn = e->fn;
++    const WfOptB2FuncOut* const b2 = e->b2;
++    uint32_t* const order = (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)*count * sizeof(uint32_t), 64u);
++    uint32_t* const dest = e->direct;
++    const uint32_t* result = b2->layout;
++    memset(dest, 0xFF, (size_t)fn->block_count * sizeof(uint32_t));
++    if (order != NULL)
++    {
++        uint32_t first = *count;
++        for (uint32_t end = *count; end != 0u; end -= 1u)
++        {
++            const uint32_t b = b2->layout[end - 1u];
++            const WfOptBlock* const block = &fn->blocks[b];
++            uint32_t target = b;
++            if (dest[b] == UINT32_MAX && end > 1u && block->phi_count == 0u &&
++                block->succ_count == 1u && b2->bb_pmop_cnt[b] == 1u &&
++                b2->pmops[b2->bb_pmop_off[b]].op == WF_MOP2_JMP && b2->edge_mop_cnt[block->succ_off] == 0u)
++            {
++                const uint32_t next = fn->succs[block->succ_off];
++                target = dest[next] == UINT32_MAX ? next : dest[next];
++                dest[target] = target;
++            }
++            dest[b] = target;
++            if (b == target)
++            {
++                order[--first] = b;
++            }
++        }
++        *count -= first;
++        result = order + first;
++    }
++    else
++    {
++        for (uint32_t b = 0u; b < fn->block_count; b += 1u)
++        {
++            dest[b] = b;
++        }
++    }
++    return result;
++}
++
+ // Emits FN, which B2 allocated as B2 (without certificates or with them). OUT's buffers come from ARENA. HAS_THREAD_LOCALS
+ // says that some symbol of the module is a thread-local object's.
+ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const WfOptFunc* fn, const WfOptB2FuncOut* b2,
+@@ -3512,7 +3564,8 @@
+         e.const_cap = const_cap;
+         e.ops = (WfOptPhysMop*)wf_opt_ir_arena_alloc(arena, (size_t)(op_cap + 4u) * sizeof(WfOptPhysMop), 64u);
+         e.stubs = (WfEmitStub*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->succ_count + 1u) * sizeof(WfEmitStub), 64u);
+-        e.block_label = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->block_count + 1u) * sizeof(uint32_t), 64u);
++        const bool indirect = (fn->flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) != 0u;
++        e.block_label = (uint32_t*)wf_opt_ir_arena_alloc(arena, ((size_t)fn->block_count + 1u) * sizeof(uint32_t) * (indirect ? 2u : 1u), 64u);
+         out->label_op = (uint32_t*)wf_opt_ir_arena_zalloc(arena, (size_t)label_cap * sizeof(uint32_t), 64u);
+         out->consts = (WfOptConst128*)wf_opt_ir_arena_alloc(arena, (size_t)const_cap * sizeof(WfOptConst128), 64u);
+         out->tables = (WfOptEmitTable*)wf_opt_ir_arena_alloc(arena, ((size_t)tables + 1u) * sizeof(WfOptEmitTable), 64u);
+@@ -3557,19 +3610,31 @@
+         {
+             wf_ke_wide_needs(&e);
+         }
+-        for (uint32_t b = 0u; b < fn->block_count; b += 1u)
+-        {
+-            e.block_label[b] = b;
++        uint32_t count = b2->rpo_count;
++        const uint32_t* layout = b2->layout;
++        e.direct = e.block_label;
++        if ((fn->flags & BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB) != 0u)
++        {
++            e.direct = e.block_label + fn->block_count;
++            for (uint32_t b = 0u; b < fn->block_count; b += 1u)
++            {
++                e.block_label[b] = b;
++                e.direct[b] = b;
++            }
++            // A computed goto cannot make an edge's moves before it jumps, so a block's address is that edge's stub.
++            for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
++            {
++                const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
++                const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;
++                for (uint32_t s = blk->succ_off; jumps && s < blk->succ_off + blk->succ_count; s += 1u)
++                {
++                    e.block_label[fn->succs[s]] = wf_ke_edge_label(&e, s);
++                }
++            }
+         }
+-        // A computed goto cannot make an edge's moves before it jumps, so a block's address is that edge's stub.
+-        for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
++        else
+         {
+-            const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
+-            const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;
+-            for (uint32_t s = blk->succ_off; jumps && s < blk->succ_off + blk->succ_count; s += 1u)
+-            {
+-                e.block_label[fn->succs[s]] = wf_ke_edge_label(&e, s);
+-            }
++            layout = wf_ke_direct_layout(arena, &e, &count);
+         }
+         const uint32_t entry = b2->rpo_order[0];
+         const WfOptPhysMop* const params = b2->pmops + b2->bb_pmop_off[entry];
+@@ -3577,17 +3642,17 @@
+         e.dirty = e.dirty || e.places.wide;
+         wf_ke_prologue(&e);
+         wf_ke_params(&e, params, wf_ke_param_ops(params, b2->bb_pmop_cnt[entry]), &e.places);
+-        for (uint32_t ri = 0u; ri < b2->rpo_count && e.refused == NULL; ri += 1u)
++        for (uint32_t ri = 0u; ri < count && e.refused == NULL; ri += 1u)
+         {
+-            e.next_label = ri + 1u < b2->rpo_count ? b2->layout[ri + 1u] : UINT32_MAX;
+-            wf_ke_block(&e, arena, b2->layout[ri]);
++            e.next_label = ri + 1u < count ? layout[ri + 1u] : UINT32_MAX;
++            wf_ke_block(&e, arena, layout[ri]);
+         }
+         e.next_label = UINT32_MAX;
+         for (uint32_t s = 0u; s < e.stub_count && e.refused == NULL; s += 1u)
+         {
+             wf_ke_place(&e, e.stubs[s].label);
+             wf_ke_edge_moves(&e, e.stubs[s].edge);
+-            wf_ke_jmp(&e, fn->succs[e.stubs[s].edge]);
++            wf_ke_jmp(&e, e.direct[fn->succs[e.stubs[s].edge]]);
+         }
+         if (has_thread_locals && e.refused == NULL)
+         {

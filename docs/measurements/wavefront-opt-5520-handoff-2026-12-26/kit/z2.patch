@@ -1,0 +1,72 @@
+diff -Naur '--exclude=.rev' base7b/src/buster/compiler/c_wavefront_opt_b2_soa.c seeds2/src/buster/compiler/c_wavefront_opt_b2_soa.c
+--- base7b/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 13:02:37.000000000 +0100
++++ seeds2/src/buster/compiler/c_wavefront_opt_b2_soa.c	2026-12-26 14:24:40.514390494 +0100
+@@ -559,6 +559,52 @@
+     return ok;
+ }
+ 
++// In one 512-value strip each header needs at most eight words. Translate 64 home
++// numbers in parallel. Each output bit selects a byte of the input row by its high
++// bits and tests the one bit named by its low three. SSA values select no bit.
++// Build these selectors once for every header in the function.
++static BUSTER_B2_NOINLINE void wf_b2_soa_seed_bytes(const WfOptFunc* fn, const WfB2SoaCtx* ctx, const uint32_t* values, uint32_t count,
++                                                      uint64_t* restrict in)
++{
++    const uint32_t words = (fn->home_count + 63u) >> 6;
++    const __mmask8 low = words >= 8u ? 0xFFu : (__mmask8)((1u << words) - 1u);
++    const __mmask8 high = words > 8u ? (__mmask8)((1u << (words - 8u)) - 1u) : 0u;
++    const uint32_t groups = (count + 63u) >> 6;
++    _Alignas(64) uint8_t bytes[512];
++    _Alignas(64) uint8_t bits[512];
++    const __m512i first = _mm512_set1_epi32((int)fn->inst_count);
++    const __m512i span = _mm512_set1_epi32((int)fn->home_count);
++    // The final group is padded with zero tests. In a short load each missing
++    // value is zero, a row number rather than a home.
++    _mm512_store_si512(bytes + (groups - 1u) * 64u, _mm512_setzero_si512());
++    _mm512_store_si512(bits + (groups - 1u) * 64u, _mm512_setzero_si512());
++    BUSTER_B2_NOVEC
++    for (uint32_t x = 0u; x < count; x += 16u)
++    {
++        const __mmask16 k = count - x >= 16u ? 0xFFFFu : (__mmask16)((1u << (count - x)) - 1u);
++        const __m512i h = _mm512_sub_epi32(_mm512_maskz_loadu_epi32(k, values + x), first);
++        const __m512i index = _mm512_srli_epi32(h, 3);
++        const __m512i shift = _mm512_and_si512(h, _mm512_set1_epi32(7));
++        const __m512i test = _mm512_sllv_epi32(_mm512_set1_epi32(1), shift);
++        _mm_store_si128((__m128i*)(bytes + x), _mm512_cvtepi32_epi8(index));
++        _mm_store_si128((__m128i*)(bits + x), _mm512_cvtepi32_epi8(_mm512_maskz_mov_epi32(_mm512_cmplt_epu32_mask(h, span), test)));
++    }
++    for (uint32_t i = 0u; i < ctx->loops.count; i += 1u)
++    {
++        const uint32_t b = ctx->loops.headers[i];
++        const uint64_t* const row = ctx->home_in + (size_t)b * words;
++        const __m512i lo = _mm512_maskz_loadu_epi64(low, row);
++        const __m512i hi = high != 0u ? _mm512_maskz_loadu_epi64(high, row + 8u) : _mm512_setzero_si512();
++        BUSTER_B2_NOVEC
++        for (uint32_t g = 0u; g < groups; g += 1u)
++        {
++            const __m512i sel = _mm512_load_si512(bytes + g * 64u);
++            const __m512i test = _mm512_load_si512(bits + g * 64u);
++            in[(size_t)b * 8u + g] = _mm512_test_epi8_mask(_mm512_permutex2var_epi8(lo, sel, hi), test);
++        }
++    }
++}
++
+ // The same outer-to-inner pass as wf_b2_soa_live_u64, on 512 cross-block values at a time.
+ static BUSTER_B2_NOINLINE void wf_b2_soa_fill_loops(const WfB2LiveLoops* loops, const WfOptB2FuncOut* out, uint64_t* restrict in, __m512i homes)
+ {
+@@ -659,7 +705,14 @@
+ 
+             if (ctx->home_in != NULL)
+             {
+-                wf_b2_soa_seed_homes(fn, ctx, xlo, 8u, s_in);
++                if (fn->home_count <= 1024u && ctx->loops.count >= 4u)
++                {
++                    wf_b2_soa_seed_bytes(fn, ctx, xbb_val + xlo, xhi - xlo, s_in);
++                }
++                else
++                {
++                    wf_b2_soa_seed_homes(fn, ctx, xlo, 8u, s_in);
++                }
+             }
+             bool changed = true;
+             while (changed)

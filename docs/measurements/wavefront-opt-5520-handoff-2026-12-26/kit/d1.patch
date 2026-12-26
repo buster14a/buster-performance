@@ -1,0 +1,149 @@
+diff -Naur '--exclude=.rev' base7b/src/buster/compiler/c_wavefront_opt_b1_sink.c choose1/src/buster/compiler/c_wavefront_opt_b1_sink.c
+--- base7b/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 13:02:37.000000000 +0100
++++ choose1/src/buster/compiler/c_wavefront_opt_b1_sink.c	2026-12-26 13:48:22.879131783 +0100
+@@ -2110,7 +2110,14 @@
+     {
+         const uint32_t res_wty = wf_b1_wfty_is_agg_val(eng, tw) || wf_ty_is_vector(eng, tw) ? tw : wf_ty_common(tw, fw);
+         const uint8_t res_ir = wf_b1_ir_ty_from_wfty(eng, res_wty);
+-        if (res_ir == WF_IR_TY_AGG)
++        if (e.bb_end == BUSTER_WF_IR_BB_NONE)
++        {
++            const uint32_t t = wf_b1_convert_id(fc, e.true_val_id, tw, res_wty);
++            const uint32_t f = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, fv), fw, res_wty);
++            const uint32_t id = wf_b1_emit_checked(fc, WF_IR_OP_SELECT, res_ir, 0u, e.cond_br_id, t, f, 0u, 0u, 0u);
++            out = wf_b1_make_rval(id, res_wty, 0u);
++        }
++        else if (res_ir == WF_IR_TY_AGG)
+         {
+             const uint32_t res_sz = wf_type_byte_size(eng, res_wty);
+             const uint32_t tvar = wf_opt_ssa_decl_local(ssa, WF_IR_TY_AGG, true, false,
+@@ -2358,6 +2365,54 @@
+     return out;
+ }
+ 
++// Ask only whether parsing the two arms can emit a side effect or a trap. The
++// usual expression walker still reads them and checks their types.
++static BUSTER_WF_OPT_B1_COLD_OZ bool wf_sink_pick_values(WfB1SinkCtx* sink, uint32_t p)
++{
++    WfB1FnCtx* const fc = wf_sink_fc(sink);
++    const WfEngine* const eng = fc->eng;
++    const uint8_t* const kinds = eng->tok_kind;
++    const uint32_t end = sink->body_limit;
++    bool ok = true;
++    for (uint32_t arm = 0u; ok && arm < 2u; arm += 1u)
++    {
++        const uint32_t start = p;
++        while (p < end && kinds[p] == WF_TOK_LPAREN)
++        {
++            p += 1u;
++        }
++        const uint32_t depth = p - start;
++        if (p < end && kinds[p] == WF_TOK_IDENT)
++        {
++            const uint32_t id = eng->tok_data[p];
++            const WfB1LocFast lf = id != 0u && id < fc->mc->ident_cap ? fc->mc->loc_fast[id] : (WfB1LocFast){ 0 };
++            ok = lf.meta_fast != 0u && (lf.aux & 3u) == 0u && (lf.wf_ty & ~UINT32_C(7)) == 0u &&
++                 (lf.wf_ty & 3u) >= 2u && fc->ssa->vars[lf.var_id].is_stack_homed == 0u;
++        }
++        else
++        {
++            ok = p < end && kinds[p] == WF_TOK_INT;
++        }
++        p += 1u;
++        for (uint32_t d = 0u; ok && d < depth; d += 1u)
++        {
++            ok = p < end && kinds[p] == WF_TOK_RPAREN;
++            p += 1u;
++        }
++        if (ok && p < end)
++        {
++            const uint8_t k = kinds[p];
++            ok = k == WF_TOK_COLON || (arm != 0u && (k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_SEMI || k == WF_TOK_COMMA || k == WF_TOK_RBRACE));
++            p += 1u;
++        }
++        else
++        {
++            ok = false;
++        }
++    }
++    return ok;
++}
++
+ BUSTER_WF_OPT_B1_COLD_OZ
+ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io, uint32_t* d_osp_io, uint32_t* otop_io,
+                             uint32_t sb, WfB1Val vtop, uint32_t push_op)
+@@ -2516,10 +2571,13 @@
+         else
+         {
+             const uint32_t c_i1 = wf_b1_to_cond_i1(fc, vtop);
+-            const uint32_t bb_true = wf_opt_ssa_new_block(ssa);
+-            const uint32_t bb_false = wf_opt_ssa_new_block(ssa);
+-            const uint32_t bb_end = wf_opt_ssa_new_block(ssa);
+-            if (bb_true == BUSTER_WF_IR_BB_NONE || bb_false == BUSTER_WF_IR_BB_NONE || bb_end == BUSTER_WF_IR_BB_NONE)
++            uint64_t holds = 0u;
++            const bool constant = wf_b1_const_int(ssa, c_i1, &holds);
++            const bool pick = !constant && wf_sink_pick_values(sink, *p_io);
++            const uint32_t bb_true = pick ? BUSTER_WF_IR_BB_NONE : wf_opt_ssa_new_block(ssa);
++            const uint32_t bb_false = pick ? BUSTER_WF_IR_BB_NONE : wf_opt_ssa_new_block(ssa);
++            const uint32_t bb_end = pick ? BUSTER_WF_IR_BB_NONE : wf_opt_ssa_new_block(ssa);
++            if (!pick && (bb_true == BUSTER_WF_IR_BB_NONE || bb_false == BUSTER_WF_IR_BB_NONE || bb_end == BUSTER_WF_IR_BB_NONE))
+             {
+                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "ternary bb cap");
+                 ok = false;
+@@ -2527,21 +2585,23 @@
+             else
+             {
+                 // With a constant condition nothing leads to one of the arms.
+-                uint64_t holds = 0u;
+-                const bool constant = wf_b1_const_int(ssa, c_i1, &holds);
+-                if (constant)
++                if (!pick)
+                 {
+-                    wf_b1_emit_br(fc, holds != 0u ? bb_true : bb_false);
+-                }
+-                else
+-                {
+-                    wf_b1_emit_cond_br(fc, c_i1, bb_true, bb_false);
++                    if (constant)
++                    {
++                        wf_b1_emit_br(fc, holds != 0u ? bb_true : bb_false);
++                    }
++                    else
++                    {
++                        wf_b1_emit_cond_br(fc, c_i1, bb_true, bb_false);
++                    }
++                    wf_opt_ssa_set_block(ssa, bb_true);
++                    fc->cur_terminated = false;
+                 }
+-                wf_opt_ssa_set_block(ssa, bb_true);
+-                fc->cur_terminated = false;
+                 WfB1SinkScEntry* const e = &sink->sc_stk[sink->sc_top++];
+                 memset(e, 0, sizeof(*e));
+                 e->kind = 3u;
++                e->cond_br_id = c_i1;
+                 e->dead = !constant ? 0u : holds != 0u ? 2u : 1u;
+                 e->bb_rhs = bb_false;
+                 e->bb_end = bb_end;
+@@ -2583,12 +2643,17 @@
+             if (!fc->cur_terminated)
+             {
+                 uint32_t tid = t_void ? BUSTER_WF_IR_VAL_NONE : wf_b1_materialize_rval(fc, tv);
+-                tid = wf_opt_ssa_freeze_read(ssa, tid);
+-                e->true_val_id = tid;
+-                wf_b1_emit_br(fc, e->bb_end);
++                e->true_val_id = e->bb_end == BUSTER_WF_IR_BB_NONE ? tid : wf_opt_ssa_freeze_read(ssa, tid);
++                if (e->bb_end != BUSTER_WF_IR_BB_NONE)
++                {
++                    wf_b1_emit_br(fc, e->bb_end);
++                }
++            }
++            if (e->bb_end != BUSTER_WF_IR_BB_NONE)
++            {
++                wf_opt_ssa_set_block(ssa, e->bb_rhs);
++                fc->cur_terminated = false;
+             }
+-            wf_opt_ssa_set_block(ssa, e->bb_rhs);
+-            fc->cur_terminated = false;
+             otop = (d_osp & 0xff000000u) | (3u << 16) | 0x84u;
+         }
+         else

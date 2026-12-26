@@ -53,3 +53,7 @@ The [common build and qualification procedure](https://github.com/buster14a/bust
 Open a separate Buster PR for each qualified change with its exact base, head, full report, limitations and a permanent link to evidence. Keep unfinished or failed experiments as such. Do not merge as part of this handoff.
 
 The six provisional integration builds also passed the full local program oracles, including the loop suites. `checks/oracle-u*`, `checks/integration-trees` and the matching build logs identify them.
+
+## Experiment archive
+
+[Program and stage measurements, regressions and open design questions](PILOTS.md) · [Reproduction and patch bases](REPRODUCE.md) · [Prototype patches](kit) · [Raw program runs](time) · [Assembly](assembly) · [Compiler counters](compiler)

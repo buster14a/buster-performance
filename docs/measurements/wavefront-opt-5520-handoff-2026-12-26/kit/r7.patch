@@ -1,0 +1,81 @@
+diff -Naur '--exclude=.rev' basea4/src/buster/compiler/c_wavefront_opt_codegen.c turn7/src/buster/compiler/c_wavefront_opt_codegen.c
+--- basea4/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 14:27:28.000000000 +0100
++++ turn7/src/buster/compiler/c_wavefront_opt_codegen.c	2026-12-26 15:30:57.081760284 +0100
+@@ -764,6 +764,56 @@
+     }
+ }
+ 
++// The encoder already knows every final back edge. Moving an entire
++// function preserves every local displacement, stub and jump table. Pick
++// one of the four 16-byte starts, charging a point per line crossing.
++BUSTER_WF_COLD
++static uint32_t wf_opt_codegen_loop_start(WfEngine* eng, const WfOptEncWork* enc, WfOptEncReloc* relocs,
++                                          const WfOptEncResult* r, uint32_t start)
++{
++    uint32_t costs[4] = { 0u, 0u, 0u, 0u };
++    bool any = false;
++    for (uint32_t k = 0u; k < r->branch_count; k += 1u)
++    {
++        const uint32_t span = 0u - (uint32_t)enc->br_final[k];
++        if (span > 1u && span <= 64u && enc->br_grow[k] != 0u)
++        {
++            const uint32_t off = enc->op_off[enc->br_op[k] + 1u];
++            const uint32_t to = start + off + (r->long_branches != 0u ? enc->br_cum[k + 1u] : 0u) - span;
++            for (uint32_t i = 0u; i < 4u; i += 1u)
++            {
++                const uint32_t at = to + 16u * i;
++                costs[i] += (at & 63u) + span > 64u ? 3u : 0u;
++                costs[i] += span <= 32u && (at & 31u) + span > 32u ? 1u : 0u;
++            }
++            any = true;
++        }
++    }
++    uint32_t best = 0u;
++    for (uint32_t i = 1u; i < 4u; i += 1u)
++    {
++        best = costs[i] < costs[best] ? i : best;
++    }
++    const uint32_t bias = best * 16u;
++    if (any)
++    {
++        if (eng->text_align < 64u)
++        {
++            eng->text_align = 64u;
++        }
++        if (bias != 0u)
++        {
++            memmove(eng->text + start + bias, eng->text + start, r->bytes);
++            memset(eng->text + start, 0xCC, bias);
++            for (uint32_t j = 0u; j < r->reloc_count; j += 1u)
++            {
++                relocs[j].offset += bias;
++            }
++        }
++    }
++    return start + bias;
++}
++
+ // Compiles function FI of the capture store into the object. False when the scalar path can't: cg->why says why, and the
+ // object is as if it had not been tried.
+ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
+@@ -845,7 +895,7 @@
+         {
+             wf_place_aligned_fn_cold(eng, fn->name_id);
+         }
+-        const uint32_t start = (eng->text_used + 15u) & ~15u;
++        uint32_t start = (eng->text_used + 15u) & ~15u;
+         const uint64_t need = (uint64_t)start + (uint64_t)emit.op_count * 15u + 128u;
+         WfOptEncReloc* const relocs =
+             (WfOptEncReloc*)wf_opt_ir_arena_alloc(&cg->b2.arena, ((size_t)emit.op_count + 1u) * sizeof(WfOptEncReloc), 64u);
+@@ -887,6 +937,11 @@
+             }
+             else
+             {
++                if ((cg->mod.funcs[built].flags & BUSTER_WF_IR_FN_ACYCLIC) == 0u &&
++                    (eng->fn_align_count == 0u || wf_fn_align_of_cold(eng, fn->name_id) <= 16u))
++                {
++                    start = wf_opt_codegen_loop_start(eng, &enc, relocs, &r, start);
++                }
+                 if (emit.table_count != 0u)
+                 {
+                     wf_opt_emit_tables(&emit, label_off, eng->text + start);
