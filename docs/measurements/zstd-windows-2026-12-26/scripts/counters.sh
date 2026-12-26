@@ -1,0 +1,3 @@
+cd ~/buster-fast-bench/zstd-johnson
+for w in 0 1; do taskset -c 2 perf stat -e cycles:u,instructions:u,branches:u,branch-misses:u,ls_bad_status2.stli_other:u ./b_one $w 40 zs/*.o 2>&1 | grep -v "^$\|elapsed\|sys\|Perf"; done
+taskset -c 2 perf record -q -o p.data -e cycles:u ./b_one 0 40 zs/*.o 2>/dev/null; perf report -i p.data --stdio 2>/dev/null | grep "%" | head -8; perf record -q -o m.data -e branch-misses:u taskset -c 2 ./b_one 0 40 zs/*.o 2>/dev/null; perf annotate -i m.data --stdio -l zstd_decode_sequences 2>/dev/null | grep -E "^ +[0-9]+\.[0-9]+ +one|^ +[0-9]+\.[0-9]+ " | sort -rn | head -14
