@@ -1,5 +1,7 @@
 # Wavefront Opt frame addresses for members, copies and fills
 
+**[Revised results on integrated main](revised/README.md)** cover the restriction for shared computed gotos at `a96b69af5`, the Lua follow-ups and the new cold compile sweep. The original measurements below include the `calls` regression that prompted that change.
+
 [Issue #6292](https://github.com/buster14a/buster/issues/6292) • 2026-12-26 • AMD Ryzen 7 9700X • [Reproduction and offline checks](REPRODUCE.md)
 
 The [measured compiler](https://github.com/buster14a/buster/compare/f7c7ae062df2dae6f00dfeb1e7bdd1b482c7a701...1d9555d616663932b92af2544d2ceb1e0c1d0ed4) folds a constant member offset into a frame address. A small copy can name either frame operand directly, including a source passed on the stack. A fill can name its destination. A shared member pointer stays in the frame operands even across blocks. B2 materializes the pointer once if a reader needs the address itself.

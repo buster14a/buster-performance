@@ -1,6 +1,8 @@
 # Reproducing the frame address measurements
 
-The code is in [buster](https://github.com/buster14a/buster). The base was `f7c7ae062df2dae6f00dfeb1e7bdd1b482c7a701`, and the measured compiler was `1d9555d616663932b92af2544d2ceb1e0c1d0ed4`. Later changes for this issue only affect tests and the optimizer guide. Builds used buster's pinned Clang 23.1.4 on Debian 13. See [the build log](checks/common), [binary and input hashes](checks/hashes) and the [placement checks](checks/sweep-build.log).
+For `a96b69af5` and the shared-dispatch check, see [the revised instructions](revised/REPRODUCE.md). This page describes the original comparison through `3cd53fd8f`.
+
+The code is in [buster](https://github.com/buster14a/buster). The base was `f7c7ae062df2dae6f00dfeb1e7bdd1b482c7a701`, and the measured compiler was `1d9555d616663932b92af2544d2ceb1e0c1d0ed4`. Changes after this measured head through `3cd53fd8f` only affect tests and the optimizer guide. Builds used buster's pinned Clang 23.1.4 on Debian 13. See [the build log](checks/common), [binary and input hashes](checks/hashes) and the [placement checks](checks/sweep-build.log).
 
 ## Cold compiles
 
