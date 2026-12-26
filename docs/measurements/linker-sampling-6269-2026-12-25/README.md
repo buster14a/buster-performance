@@ -329,3 +329,18 @@ Without it, all ten rows still miss the limit, so that section's conclusion stan
 So the calculated rate itself can be a little low, and the bound is what counts, as section 5 says.
 
 **Nothing else changes:** the 35 rows, the twelve planted pairs, the kinds of holds, what each run has to show, the limits, and what happens if a row misses one.
+
+## 10. The fourth qualification, first part
+
+**The runs ended on December 26 at 01:03 UTC** (`raw/fourth-qualification.txt`). This part and the question below were written before the pass rates were calculated.
+
+- **Planted delays:** none got through. 9 of the 12 are found, and 3 stay undecided after eight holds: `hello_pie-one`, `letter-synthcpp_g` and `shared-synth_o` with 1.5%.
+- **Two equal builds:** 27 of the 35 rows are level, and 8 are undecided after eight holds. By section 5 that is a result for the 3 relinks that are patched, and a failure for the other 5: `synth_o`, `synth_g` and `synthcpp_o` on the default lanes,
+  `shared-synth_o` and `grown-synth_o`. So **the qualification failed for 5 rows.** No rule is changed for that.
+
+**One more question.** Over all 92 holds of relinks the head of two equal builds reads 0.20% slower. If whole holds trade places at random, a mean as far from 0 comes in 0.55% of the cases (`scripts/lean.py`). The second qualification had +0.01% over 40 holds. I looked at
+several groups of rows, so it may be chance. Nothing in the tool explains it: the orders and the sets of files are dealt evenly, and each daemon runs from a fresh copy.
+
+**So the 15 relinks of two equal builds run once more,** with the same frozen tool and the same files. This was committed before the first of them. The question is only whether the head reads slower again, by the mean over all holds with whole holds trading places at random.
+If that is below 5%, on the same side, the tool has a lean that has to be found. Otherwise it was chance. **It doesn't replace the result above,** whatever it says.
+
