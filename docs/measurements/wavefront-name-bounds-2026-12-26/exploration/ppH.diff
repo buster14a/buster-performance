@@ -1,0 +1,310 @@
+--- a/src/buster/compiler/c_wavefront_intern.c
++++ b/src/buster/compiler/c_wavefront_intern.c
+@@ -2640,7 +2640,7 @@
+             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+             const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-            if (BUSTER_UNLIKELY(m_nl == 0u || (m_bs != 0u && (m_nl & (0u - m_nl)) >= (m_bs & (0u - m_bs)))))
++            if (BUSTER_UNLIKELY((m_nl & _blsmsk_u64(m_bs)) == 0u))
+             {
+                 streak_alive = false;
+                 break;
+@@ -2651,13 +2651,8 @@
+                 streak_alive = false;
+                 break;
+             }
+-            const __mmask64 is_a = _mm512_cmplt_epu8_mask(
+-                _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
+-                _mm512_set1_epi8(26));
+-            const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-            const __mmask64 is_u = wf_name_mark_mask(v);
+-            const uint64_t is_id_start = (uint64_t)(is_a | is_u);
+-            const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
++            const uint64_t is_id_start = (uint64_t)wf_name_start_mask(v);
++            const uint64_t stop = ~(uint64_t)wf_name_mask(v);
+             const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
+             if (BUSTER_UNLIKELY((is_id_start & 1u) == 0u)) // no name, or one that is no identifier (#6340)
+             {
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -140,10 +140,32 @@
+     ['$'] = 1, // a letter in names, as in clang and gcc (#6198)
+ };
+
+-// The two bytes of names that are neither letters nor digits.
+-static inline __attribute__((always_inline)) __mmask64 wf_name_mark_mask(__m512i v)
++// A name byte is above its signed lower bound. The two ASCII candidates for each index are 64 apart.
++// '$' shares a slot with 'd', and '0'..'9' with 'p'..'y'. A digit clears the bound by exactly one,
++// every other name byte by at least two. Negative bytes never clear it.
++static inline __attribute__((always_inline)) __m512i wf_name_bound(__m512i v)
++{
++    static const int8_t bound[64] __attribute__((aligned(64))) = {
++        127,  63,  63,  63,  63,  63,  63,  63,
++         63,  63,  63,  63,  63,  63,  63,  63,
++         63,  63,  63,  63,  63,  63,  63,  63,
++         63,  63,  63, 127, 127, 127, 127,  63,
++        127,  63,  63,  63,   0,  63,  63,  63,
++         63,  63,  63,  63,  63,  63,  63,  63,
++         47,  48,  49,  50,  51,  52,  53,  54,
++         55,  56,  63, 127, 127, 127, 127, 127,
++    };
++    return _mm512_permutexvar_epi8(v, _mm512_load_si512(bound));
++}
++
++static inline __attribute__((always_inline)) __mmask64 wf_name_mask(__m512i v)
++{
++    return _mm512_cmpgt_epi8_mask(v, wf_name_bound(v));
++}
++
++static inline __attribute__((always_inline)) __mmask64 wf_name_start_mask(__m512i v)
+ {
+-    return _kor_mask64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')), _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$')));
++    return _mm512_cmpgt_epi8_mask(_mm512_subs_epi8(v, _mm512_set1_epi8(1)), wf_name_bound(v));
+ }
+
+ // What the tile's words are made of.
+@@ -2369,7 +2391,7 @@
+         const __m512i v = _mm512_loadu_si512((const void*)(src + p));
+         const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+         const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-        if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
++        if (BUSTER_LIKELY((m_nl & _blsmsk_u64(m_bs)) != 0u))
+         {
+             const uint64_t nl_off = (uint64_t)__builtin_ctzll(m_nl);
+             const uint64_t before = (m_nl & (0u - m_nl)) - 1u;
+@@ -2748,7 +2770,7 @@
+     const __m512i v = _mm512_loadu_si512((const void*)(src + p));
+     const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+     const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-    return m_nl == 0u || (m_bs & (_blsi_u64(m_nl) - 1u)) != 0u;
++    return (m_nl & _blsmsk_u64(m_bs)) == 0u;
+ }
+
+ // Finds the splices of the logical line at `start` 64 bytes at a time and rewrites the line (wf_splice_rewrite_cold)
+@@ -3541,18 +3563,10 @@
+ {
+     uint64_t result;
+     bool done = false;
+-    const __m512i v20 = _mm512_set1_epi8(0x20);
+-    const __m512i va = _mm512_set1_epi8('a');
+-    const __m512i v26 = _mm512_set1_epi8(26);
+-    const __m512i v0 = _mm512_set1_epi8('0');
+-    const __m512i v10 = _mm512_set1_epi8(10);
+     while (p < limit)
+     {
+         const __m512i v = _mm512_loadu_si512((const void*)(src + p));
+-        const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, v20), va), v26);
+-        const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, v0), v10);
+-        const __mmask64 is_u = wf_name_mark_mask(v);
+-        const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
++        const uint64_t stop = ~(uint64_t)wf_name_mask(v);
+         if (BUSTER_LIKELY(stop != 0u))
+         {
+             const uint64_t end = p + (uint64_t)__builtin_ctzll(stop);
+@@ -4171,10 +4185,7 @@
+     while (i < n)
+     {
+         const __m512i v = _mm512_loadu_si512((const void*)(s + i));
+-        const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
+-        const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-        const __mmask64 is_u = wf_name_mark_mask(v);
+-        const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
++        const uint64_t stop = ~(uint64_t)wf_name_mask(v);
+         if (stop != 0u)
+         {
+             const uint32_t e = i + (uint32_t)_tzcnt_u64(stop);
+@@ -4188,14 +4199,7 @@
+
+ static inline uint32_t wf_if_skip_ws(const uint8_t* s, uint32_t i, uint32_t n)
+ {
+-    if (i < n && (s[i] == ' ' || s[i] == '\t'))
+-    {
+-        i += 1u;
+-        if (i < n && (s[i] == ' ' || s[i] == '\t'))
+-        {
+-            i = wf_if_ws_run_end(s, i + 1u, n);
+-        }
+-    }
++    i = wf_if_ws_run_end(s, i, n);
+     if (BUSTER_UNLIKELY(i < n && (s[i] == '/' || s[i] == '\\' || s[i] == '\r' || s[i] == '\n')))
+     {
+         i = wf_if_skip_cmt_cold(s, i, n);
+@@ -5374,15 +5378,10 @@
+                                 const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+                                 const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                                 const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-                                const __mmask64 is_a = _mm512_cmplt_epu8_mask(
+-                                    _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
+-                                    _mm512_set1_epi8(26));
+-                                const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-                                const __mmask64 is_u = wf_name_mark_mask(v);
+-                                const uint64_t is_id_start = (uint64_t)(is_a | is_u);
+-                                const uint64_t stop = ~(is_id_start | (uint64_t)is_d);
++                                const uint64_t is_id_start = (uint64_t)wf_name_start_mask(v);
++                                const uint64_t stop = ~(uint64_t)wf_name_mask(v);
+                                 const uint32_t nlen = (uint32_t)_tzcnt_u64(stop);
+-                                if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
++                                if (BUSTER_LIKELY((m_nl & _blsmsk_u64(m_bs)) != 0u))
+                                 {
+                                     const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
+                                     if (BUSTER_LIKELY(q + nl_off < len && (is_id_start & 1u) != 0u))
+@@ -5524,17 +5523,12 @@
+                             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+                             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                             const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-                            if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
++                            if (BUSTER_LIKELY((m_nl & _blsmsk_u64(m_bs)) != 0u))
+                             {
+                                 const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
+                                 if (BUSTER_LIKELY(q + nl_off < len))
+                                 {
+-                                    const __mmask64 is_a = _mm512_cmplt_epu8_mask(
+-                                        _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
+-                                        _mm512_set1_epi8(26));
+-                                    const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-                                    const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+-                                    const uint32_t nlen = (uint32_t)__builtin_ctzll(~(uint64_t)(is_a | is_d | is_u));
++                                    const uint32_t nlen = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(v));
+                                     bool tail_ok = (nlen == nl_off);
+                                     if (!tail_ok && nlen > 0u)
+                                     {
+@@ -5544,7 +5538,7 @@
+                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+                                         tail_ok = wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, nlen, nl_off);
+                                     }
+-                                    if (BUSTER_LIKELY(((is_a | is_u) & 1u) != 0u && tail_ok))
++                                    if (BUSTER_LIKELY((wf_name_start_mask(v) & 1u) != 0u && tail_ok))
+                                     {
+                                         const uint64_t next = q + nl_off + 1u;
+                                         const bool def = wf_is_macro_defined_src(eng, src + q, nlen);
+@@ -5646,17 +5640,12 @@
+                             const __m512i v = _mm512_loadu_si512((const void*)(src + q));
+                             const uint64_t m_nl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n'));
+                             const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-                            if (BUSTER_LIKELY(m_nl != 0u && (m_bs == 0u || (m_nl & (0u - m_nl)) < (m_bs & (0u - m_bs)))))
++                            if (BUSTER_LIKELY((m_nl & _blsmsk_u64(m_bs)) != 0u))
+                             {
+                                 const uint32_t nl_off = (uint32_t)__builtin_ctzll(m_nl);
+                                 if (BUSTER_LIKELY(q + nl_off < len))
+                                 {
+-                                    const __mmask64 is_a = _mm512_cmplt_epu8_mask(
+-                                        _mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')),
+-                                        _mm512_set1_epi8(26));
+-                                    const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-                                    const __mmask64 is_u = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_'));
+-                                    const uint32_t nlen = (uint32_t)__builtin_ctzll(~(uint64_t)(is_a | is_d | is_u));
++                                    const uint32_t nlen = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(v));
+                                     bool tail_ok = (nlen == nl_off);
+                                     if (!tail_ok && nlen > 0u)
+                                     {
+@@ -5666,7 +5655,7 @@
+                                         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/'));
+                                         tail_ok = wf_tail_mask_ws_or_cmt(src + q, v, m_ws, m_sl, nlen, nl_off);
+                                     }
+-                                    if (BUSTER_LIKELY(((is_a | is_u) & 1u) != 0u && tail_ok))
++                                    if (BUSTER_LIKELY((wf_name_start_mask(v) & 1u) != 0u && tail_ok))
+                                     {
+                                         wf_unregister_define(eng, src + q, nlen);
+                                         pos = q + nl_off + 1u;
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -5363,47 +5363,6 @@
+     ['<'] = WF_TOK_SHL, ['>'] = WF_TOK_SHR, ['&'] = WF_TOK_LAND, ['|'] = WF_TOK_LOR,
+ };
+
+-static inline __attribute__((always_inline)) uint32_t wf_pp_scan_ident_end_padded(
+-    const uint8_t* buf, uint32_t p, uint32_t len)
+-{
+-    uint32_t res = p;
+-    if (BUSTER_LIKELY(p < len && wf_ident_char_lut[buf[p]] != 0u))
+-    {
+-        p += 1u;
+-        if (p >= len || wf_ident_char_lut[buf[p]] == 0u)
+-        {
+-            res = p;
+-        }
+-        else
+-        {
+-            p += 1u;
+-            const __m512i v20 = _mm512_set1_epi8(0x20);
+-            const __m512i va = _mm512_set1_epi8('a');
+-            const __m512i v26 = _mm512_set1_epi8(26);
+-            const __m512i v0 = _mm512_set1_epi8('0');
+-            const __m512i v10 = _mm512_set1_epi8(10);
+-            res = len;
+-            while (p < len)
+-            {
+-                const __m512i v = _mm512_loadu_si512((const void*)(buf + p));
+-                const __mmask64 is_a = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, v20), va), v26);
+-                const __mmask64 is_d = _mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, v0), v10);
+-                const __mmask64 is_u = wf_name_mark_mask(v);
+-                const uint64_t stop = ~(uint64_t)(is_a | is_d | is_u);
+-                const uint32_t rem = len - p;
+-                if (BUSTER_LIKELY(stop != 0u || rem <= 64u))
+-                {
+-                    const uint32_t adv = (uint32_t)_tzcnt_u64(stop);
+-                    res = p + (adv < rem ? adv : rem);
+-                    break;
+-                }
+-                p += 64u;
+-            }
+-        }
+-    }
+-    return res;
+-}
+-
+ // Whether the string literal at buf[p], which wf_scan_string ended at the buffer's end, is left open there (#5894). The
+ // buffer is one logical line (a replacement list, a directive's operand) with its splices removed.
+ BUSTER_WF_COLD
+@@ -5601,7 +5560,7 @@
+                 }
+             }
+             const uint32_t s = p;
+-            p = wf_pp_scan_ident_end_padded(buf, p + 1u, len);
++            p = wf_if_ident_end(buf, p, len);
+             const uint32_t ilen = p - s;
+             const uint64_t baked = wf_pp_intern_baked_padded(eng, buf + s, ilen);
+             const uint32_t id = (uint32_t)baked;
+@@ -8955,11 +8914,7 @@
+                 if (wf_pp_is_ident_start(work[p]))
+                 {
+                     const uint32_t ps = p;
+-                    p += 1u;
+-                    while (p < wlen && wf_pp_is_ident_cont(work[p]))
+-                    {
+-                        p += 1u;
+-                    }
++                    p = wf_if_ident_end(work, p, wlen);
+                     const uint32_t plen = p - ps;
+                     while (p < wlen && (work[p] == ' ' || work[p] == '\t'))
+                     {
+@@ -9207,7 +9162,7 @@
+                 }
+
+                 const uint32_t s = p;
+-                p = wf_pp_scan_ident_end_padded(bp, p + 1u, body_bytes);
++                p = wf_if_ident_end(bp, p, body_bytes);
+                 const uint32_t ilen = p - s;
+                 if (BUSTER_UNLIKELY(ilen == 10u && memcmp(bp + s, "__VA_OPT__", 10u) == 0))
+                 {
+@@ -9887,9 +9842,8 @@
+     const uint64_t inside = _bzhi_u64(UINT64_MAX, (uint32_t)(next - p < 64u ? next - p : 64u)); // the logical line's bytes
+     const uint64_t close = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(')')) & inside;
+     const uint64_t list = _blsmsk_u64(close) >> 1; // the bytes before the ')'
+-    const uint64_t digit = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8('0')), _mm512_set1_epi8(10));
+-    const uint64_t word = digit | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('_')) |
+-                          (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(_mm512_or_si512(v, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(26));
++    const uint64_t word = wf_name_mask(v);
++    const uint64_t initial = wf_name_start_mask(v);
+     const uint64_t comma = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(','));
+     const uint64_t blank = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\t')));
+     const uint64_t start = word & ~(word << 1) & list;
+@@ -9897,7 +9851,7 @@
+     const uint32_t count = (uint32_t)_mm_popcnt_u64(event);
+     // The words and commas in order must alternate from a word to a word: ones at the even places of an odd count.
+     const uint64_t order = _pext_u64(start, event) ^ _bzhi_u64(UINT64_C(0x5555555555555555), count);
+-    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & digit) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
++    const uint64_t wrong = (list & ~(word | comma | blank)) | (start & ~initial) | order | (uint64_t)(count != 0u && (count & 1u) == 0u);
+     if (BUSTER_UNLIKELY(close == 0u || wrong != 0u))
+     {
+         wf_pp_params_check_cold(eng, p, next);
