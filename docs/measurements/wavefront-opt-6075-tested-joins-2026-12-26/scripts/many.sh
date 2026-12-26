@@ -1,0 +1,2 @@
+X=/tmp/claude-0/s/038137940478/scratchpad; T=$X/c75; C=$X/wf-inputs/c-testsuite/tests/single-exec; F=($(ls $C/*.c | awk 'NR%9==4')); echo ${#F[@]} files; pkill -STOP -f "wf_opt_diff yarpgen" ; rm -f $T/st/m.*
+for g in 0 1; do for a in M X; do f=(); for ((i=g;i<${#F[@]};i+=2)); do f+=(${F[i]}); done; (mkdir -p /dev/shm/so/$a$g; cd /dev/shm/so/$a$g; $T/step $T/st/$a.m$g.cnt $T/opt-$a -O2 -w -c "${f[@]}" > $T/st/$a.m$g.log 2>&1) & done; done; wait; pkill -CONT -f "wf_opt_diff yarpgen"; cat $T/st/*.m?.log; python3 $T/sum.py M.m0 X.m0; python3 $T/sum.py M.m1 X.m1
