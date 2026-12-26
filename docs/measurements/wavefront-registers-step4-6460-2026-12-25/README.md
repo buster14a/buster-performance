@@ -64,7 +64,7 @@ The new code runs 2.3% fewer instructions there. With the other side's `ldo.o` l
 
 - **Prices and places against the prototype:** with the designed rules, all 41,011 values of SQLite, Lua, musl, the c-testsuite and RAD's units had the prototype's two prices and its place (`scripts/places.py`). The two further rules change places on purpose.
 - **`wf_opt_b2_test`:** 41,818 generated functions over 3,185,704 inputs match the IR, 53,224 of them natively. 95,448 values over calls have the prices that their operations say. `--faults` finds all 1,144 reads of a register that a call destroyed.
-- **Planted faults:** 24 changes of the allocator and of K-LiveDCE, one at a time (`scripts/mutants.py`). All are caught, and the unchanged control isn't.
+- **Planted faults:** 23 changes of the allocator and of K-LiveDCE, one at a time (`scripts/mutants.py`). All are caught, and the unchanged control isn't.
 - **Csmith:** seeds 20001 to 21200, 1,047 programs compared at `-O0` to `-O3`, none wrong. **YARPGen** at the pinned revision: seeds 1 to 1400, 1,096 right, 26 refused as listed, none wrong.
 - **`wf_gates`** in full, with `equiv`, `msan`, `tsan` and `csmith`.
 

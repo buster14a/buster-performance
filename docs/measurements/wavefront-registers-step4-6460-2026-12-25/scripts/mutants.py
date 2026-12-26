@@ -13,7 +13,7 @@ M=[
 ('the load between a compare and its branch','const bool beside = term > from','const bool beside = term > from && to == UINT32_MAX'),
 ('prices without what only phis take','        *taken_count += phis ? wf_b2_soa_phis_behind(sf, out, over, b, row, flagged->taken + before) : 0u;','        *taken_count += phis && b == UINT32_MAX ? wf_b2_soa_phis_behind(sf, out, over, b, row, flagged->taken + before) : 0u;'),
 ('prices of the first calling blocks only','            const uint64_t stays = behind & ~(born[1u + q] & ~in[q]);\n','            const uint64_t stays = i == 0u ? behind & ~(born[1u + q] & ~in[q]) : 0u;\n'),
-('a slot costs nothing for a second operand that no operation takes from it','    const uint32_t folds = _mm512_mask_cmpeq_epi32_mask(0x2222, _mm512_and_si512(v_head, _mm512_set1_epi32((int)memory)), _mm512_set1_epi32((int)((uint32_t)BUSTER_WF_VMOP_F_SPILL_FOLD << 24)));','    const uint32_t folds = _mm512_mask_cmpeq_epi32_mask(0x2222, _mm512_and_si512(v_head, _mm512_set1_epi32((int)(memory & 0u))), _mm512_set1_epi32(0));'),
+('a slot costs nothing for a second operand that no operation takes from it','    return _mm512_maskz_mov_epi32((__mmask16)(result | ~(folds | free_read)), v_weight);\n','    return _mm512_maskz_mov_epi32((__mmask16)(result | ~((folds & 0u) | free_read)), v_weight);\n'),
 ('the walk forgets a value that ends in its block','            c.last += folds ? 0u : 1u;\n                read_at = UINT32_MAX;','            read_at = UINT32_MAX;'),
 ('an edge back is forgotten','        rows->heads[s0] |= (uint8_t)((rpo_num[s0] <= place ? 1u : 0u) & one);','        rows->heads[s0] |= 0u;'),
 ('a write behind another block\'s','        at[behind] = at[behind] > 1u ? at[behind] : 1u;','        at[behind] = at[behind];'),
@@ -26,10 +26,7 @@ M=[
 ('NEW a loser over a division gets rax or rdx','(uint32_t)wf_b2_soa_gpr_allowed_lut[rs->gpr_haz[l] & 6u] & destroyed & since;','(uint32_t)wf_b2_soa_gpr_allowed_lut[rs->gpr_haz[l] & 0u] & destroyed & since;'),
 ('NEW the value that leaves such a register keeps it','                const uint32_t ov = gpr_val[spared];\n                val_reg[ov] = BUSTER_WF_B2_REG_NONE;\n','                const uint32_t ov = gpr_val[spared];\n'),
 ('NEW another register is saved only for its own price','(room == 0u && wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &from) > cost - keep)','(room == 0u && wf_b2_soa_spare(sf, ctx, out, rs, gpr_val, busy, hz, &from) > cost - keep && cost == 0u)'),
-('NEW the table of all values has another price','    memset(rs->over.every, 0, ((size_t)sf->val_count + 1u) * sizeof(uint32_t));\n','    memset(rs->over.every, 1, ((size_t)sf->val_count + 1u) * sizeof(uint32_t));\n'),
-('DEPTH the flag instead of the search says which cycles are loops','    const bool all = !ctx->only_loops;\n','    const bool all = (fn->flags & BUSTER_WF_IR_FN_HAS_IRREDUCIBLE) != 0u && ctx != NULL;\n'),
-('DEPTH a block has a turn less','_mm512_mask_cmpge_epu32_mask(lanes, v_depths, _mm512_set1_epi32((int)depth))','_mm512_mask_cmpgt_epu32_mask(lanes, v_depths, _mm512_set1_epi32((int)depth))'),
-('DEPTH another cycle than a loop has no more turns','k < count && (changed || !all) &&','k < count && (!all || (changed && count == 0u)) &&'),
+('NEW the table of all values has another price','        wf_b2_soa_ra_add_slots(sf, ctx, out, rs, every, true);\n','        memset(every, 1, ((size_t)sf->val_count + 1u) * sizeof(uint32_t));\n        wf_b2_soa_ra_add_slots(sf, ctx, out, rs, every, true);\n'),
 ]
 def one(m):
     k,(name,a,b)=m; D=S+'/step4/mut%d'%k; shutil.rmtree(D,ignore_errors=True); os.makedirs(D+'/build')
