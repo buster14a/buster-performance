@@ -26,12 +26,12 @@ errors are better.**
 
 **What to take over, in this order:**
 
-1. **An error's line, and all errors of a unit.** 476 of buster's 526 error messages in its own test units name no line, and only the first error is reported.
+1. **An error's line, and all errors of a unit** ([#6533](https://github.com/buster14a/buster/issues/6533), new). 476 of buster's 526 error messages in its own test units name no line, and only the first error is reported.
    ftlc carries positions with every token. buster doesn't need to: when a unit fails, its driver can compile prefixes of it and find the shortest one with the same
    message. A prototype outside the compiler gets 64% of clang's error lines that way (75% within a line), where buster has 7% today and ftlc 83%. Correct code pays nothing.
 2. **The library builtins** ([#5565](https://github.com/buster14a/buster/issues/5565)). With `__builtin_abort`, `__builtin_memcpy` and the like mapped to the library's functions, buster
    refuses 79 of GCC's 1,563 tests of C99 and later, and 514 without that.
-3. **A jump of its own for each `goto *`** (new). In optimized code all of a function's `goto *` share one indirect jump: Lua's interpreter loop has 77 jumps that lead to
+3. **A jump of its own for each `goto *`** ([#6534](https://github.com/buster14a/buster/issues/6534), new). In optimized code all of a function's `goto *` share one indirect jump: Lua's interpreter loop has 77 jumps that lead to
    it. ftlc has 79 indirect ones there, clang 46. With these jumps patched in buster's object, Lua's scripts take
    1.7% ±0.6 fewer cycles.
 4. **Frames without `%rbp`** ([#5772](https://github.com/buster14a/buster/issues/5772)). They cost clang 0.9% on speedtest1 and 3.3% on Lua, and ftlc 6.8% and 10.2% with what it leaves out in such functions.
@@ -153,7 +153,7 @@ worth 69% on Lua. The patch now leaves builtins alone. In `raw/abl.*.raw` the ar
   names in identifiers ([results/probe.txt](results/probe.txt)).
 - **Its wrong results in GCC's tests are known:** vectors over 64 bytes ([#5573](https://github.com/buster14a/buster/issues/5573)), `switch` on `__int128` ([#6239](https://github.com/buster14a/buster/issues/6239)), `typeof` in `va_arg` (a comment of
   [#5565](https://github.com/buster14a/buster/issues/5565)). The others are gcc's own rules.
-- **One mistake is new:** `-std=c17` doesn't replace trigraphs, in either compiler: `sizeof "??="` is 4 and not 2.
+- **One mistake is new** ([#6535](https://github.com/buster14a/buster/issues/6535)): `-std=c17` doesn't replace trigraphs, in either compiler: `sizeof "??="` is 4 and not 2.
 - **Eight mistakes of ftlc,** each with a small program that clang, gcc and buster agree on ([defects/](defects), [results/defects.txt](results/defects.txt)): it drops reads of `volatile long double` and `volatile __int128`,
   `_Complex long double` has 16 bytes, `__VA_OPT__` beside `##` pastes wrongly, `_Generic` loses a `restrict` behind a pointer, a packed bit-field over nine bytes gets
   another layout, `#` adds a blank at a spliced line, `__LINE__` is one too low behind a spliced `*/`, and an initializer that `goto` runs again reads zeros. They weren't reported to its authors.
