@@ -66,5 +66,21 @@ The same two equal trees, with the new rule, finished on December 26 at 03:16 UT
 
 **On the side:** if `buster_ld.c` started first, a clean Release build could be about 3.5 s shorter than its 23.5. The next chain of jobs ends at 19.4 to 20.2 s. That is something for Mod 4, which writes the build's table.
 
-What to do about the clean builds' wall time is David's decision.
+What to do about the clean builds' wall time was David's decision (section 4).
+
+## 4. The rule for the clean builds' wall time
+
+**David decided on December 26:** the wall time of a clean build may stay undecided. After 15 rounds its CPU time then decides alone, and the report says *wall time open*. A build whose wall time is shown to be more than 1% slower fails as before. Nothing changes for the CPU times and the edits.
+
+**What the rule finds,** with the scatter of section 3 and normal noise:
+
+| The wall time is slower by | Release: found, open, passes | Develop: found, open, passes |
+| ---: | ---: | ---: |
+| 0% | 1%, 70%, 29% | 0%, 55%, 45% |
+| 2% | 29%, 70%, 1% | 45%, 54%, 0% |
+| 3% | 72%, 28%, 0% | 93%, 7%, 0% |
+| 4% | 96%, 4%, 0% | 100%, 0%, 0% |
+
+**The samples of section 3 pass by it,** all six builds, two of them with an open wall time. But the rule was made after them, so they prove little. The same two equal trees run once more with the tool of buster `9f6d07e9b`. This was committed before the first of these builds. What has to come out: no build is slower or
+undecided. An open wall time of a clean build is a result, and by the table it is the usual one.
 
