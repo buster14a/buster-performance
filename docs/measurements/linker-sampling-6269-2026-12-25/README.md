@@ -344,3 +344,35 @@ several groups of rows, so it may be chance. Nothing in the tool explains it: th
 **So the 15 relinks of two equal builds run once more,** with the same frozen tool and the same files. This was committed before the first of them. The question is only whether the head reads slower again, by the mean over all holds with whole holds trading places at random.
 If that is below 5%, on the same side, the tool has a lean that has to be found. Otherwise it was chance. **It doesn't replace the result above,** whatever it says.
 
+## 11. The fourth qualification, the rest
+
+**The lean was chance.** In the second run of the relinks the head reads 0.11% faster over 96 holds, on the other side. As much comes by chance in 17% of the cases. By the rules of section 5 no row of that run fails: 13 are level, and `letter-buster_self` and `letter-synthcpp_g` are undecided, which a patched relink may be.
+It doesn't replace the first run.
+
+**The pass rates are inside the limits in all 35 rows,** with both bounds (`raw/fourth-rates.txt`):
+
+| The head is slower by | It passes in at most | The larger bound is at most | Allowed |
+| ---: | ---: | ---: | ---: |
+| 1% | 2.42% | 4.28% | 10% |
+| 1.5% | 0.053% | 0.364% | 1% |
+| 2% | 0% | 0.095% | 0.1% |
+
+**So the tool is safe, and too coarse.** It lets nothing slower through, and it can't clear a change that does nothing:
+
+- **In a pull request** a row passes if the upper end of its interval is at most 1.01. In 6 of the 35 rows of two equal builds it wasn't after eight holds, and undecided doesn't pass.
+- **By the calculation** two equal builds pass all 35 rows in only 10% of the comparisons, with 2 rows undecided on average. That there were 6 is more than it expects.
+- **A part of that is my doing.** The third freeze halved a cell's time, from 40 to 20 s, so that four holds cost as much as two did. I looked at the rates for slower heads then, and not at those for equal ones.
+
+**What longer cells would do,** with the same limits, holds and looks (`scripts/power.py`, `raw/longer-cells.txt`). The noisy rows are the 13 that pass in less than 98.5% of the cases:
+
+| Cells | Equal builds pass all 35 rows | Timing, without waiting for the machine | A head that is 1% slower passes in at most |
+| --- | ---: | ---: | ---: |
+| 20 s, as now | 10% | 63 min | 2.6% |
+| 40 s for all rows | 78% | 113 min | 2.8% |
+| 60 s for the noisy rows, 20 s for the others | 95% | 99 min | 2.6% |
+| 60 s for all rows | 98% | 161 min | 2.6% |
+
+These are from tonight's samples. Since reality had more undecided rows than the calculation, they may be too good.
+
+**What happens now is David's decision,** as section 8 says. Until then no rule changes and nothing starts over.
+

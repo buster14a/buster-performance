@@ -24,7 +24,7 @@ def holds(d):
         if x: out.setdefault(kind(os.path.basename(f)),[]).append((os.path.basename(f),trimmed(x)))
     return out
 random.seed(6269)
-for name,ds in (('fourth',['q4/q4-equal-links','q4/q4-equal-relinks']),('second',['q2/q2-equal-links','q2/q2-equal-relinks'])):
+for name,ds in (('fifth',['q5/q5-equal-relinks']),('fourth',['q4/q4-equal-links','q4/q4-equal-relinks']),('second',['q2/q2-equal-links','q2/q2-equal-relinks'])):
     all_={}
     for d in ds:
         for k,v in holds(d).items(): all_.setdefault(k,[]).extend(v)
