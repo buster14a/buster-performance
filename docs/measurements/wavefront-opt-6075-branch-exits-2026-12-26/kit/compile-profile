@@ -1,0 +1,43 @@
+#!/bin/bash
+set -eu -o pipefail
+arm=$1
+unit=$2
+shift 2
+out=data/$arm.$unit
+d=$(mktemp -d /dev/shm/wf5520.XXXXXXXX)
+trap 'rm -rf "$d"' EXIT
+exe=$PWD/$arm.opt
+c=/var/lib/buster-9700x/corpora/preprocessor-391e729af658
+case "$unit" in
+sqlite) flags=(-w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$c/sqlite" "$c/sqlite/sqlite3.c");;
+lvm) flags=(-w -c -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX inputs/lua/src/lvm.c);;
+tiny) echo 'int f(int x) { return x < 42; }' > "$d/tiny.c"; flags=(-w -c "$d/tiny.c");;
+esac
+cmd=("$exe" -O2 "${flags[@]}" -o "$d/out.o")
+: > "$out.attrs"
+date -u
+uname -a
+grep -m1 'model name' /proc/cpuinfo
+cat /sys/devices/system/cpu/cpu2/cpufreq/scaling_governor /sys/devices/system/cpu/online
+cat /sys/kernel/mm/transparent_hugepage/{enabled,defrag}
+sha256sum "$exe"
+printf '%q ' "${cmd[@]}"
+echo
+"${cmd[@]}" --opt-strict --opt-verify
+sha256sum "$d/out.o"
+for group in cycles:u,instructions:u,branches:u,branch-misses:u cycles:u,cycles:k,minor-faults,task-clock ic_tag_hit_miss.instruction_cache_miss:u,op_cache_hit_miss.op_cache_miss:u,l2_cache_req_stat.dc_access_in_l2:u,l2_cache_req_stat.dc_hit_in_l2:u; do
+    perf stat -vvv -x, -e "$group" -o "$d/events" "${cmd[@]}" 2>"$d/detail" || { cat "$d/detail"; exit 1; }
+    cat "$d/detail" "$d/events" >> "$out.attrs"
+    perf stat -r 9 -x, -e "$group" "${cmd[@]}"
+done
+sha256sum "$d/out.o"
+for pair; do
+    ev=${pair%/*}
+    count=${pair#*/}
+    p=$out.$ev
+    perf record -q -o "$d/perf.data" -e "$ev:u" -c "$count" -- bash -c 'for ((i=0;i<20;i++)); do "$@" || exit 1; done' -- "${cmd[@]}"
+    perf evlist -v -i "$d/perf.data"
+    perf script -i "$d/perf.data" -F comm,ip,sym --no-demangle | awk -v cmd="$arm.opt" '$1==cmd {n[$3]++} END{for(i in n) print n[i],i}' | sort -rn > "$p.syms"
+    wc -l "$p.syms"
+    head -25 "$p.syms"
+done

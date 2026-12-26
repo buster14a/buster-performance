@@ -1,0 +1,57 @@
+#!/bin/bash
+# Single invocation per sample.  Caller owns $d, $root is the campaign directory.
+set -euo pipefail
+export LC_ALL=C
+root=$PWD
+declare -a args
+prepare() {
+    local a=$1 bench=$2 k=$3
+    work=$root
+    input=/dev/null
+    output=$d/output
+    file=$bench
+    case "$bench" in
+        st) args=(--size 25 --verify --testset main);;
+        arithmetic|calls|closures|tables|strings) file=lua; args=(lua/$bench.lua);;
+        bz) args=(-c); input=common/book;;
+        zl) args=(-c); input=common/long;;
+        rad) args=(--rdi common/debug --out:"$d"/test.rdi --thread_count:1); rm -f "$d/test.rdi";;
+        link) work=$root/coff
+            args=(/BREPRO /NODEFAULTLIB /ENTRY:mainCRTStartup /SUBSYSTEM:CONSOLE /DEBUG:FULL /RAD_DEBUG /RAD_WORKERS:1 "/OUT:$d/output.exe" "/PDB:$d/output.pdb" @objs.rsp)
+            rm -f "$d"/output.{rdi,pdb,exe};;
+        al|t2) args=(check);;
+        *) echo "bad bench" >&2; exit 1;;
+    esac
+    exe=$root/bin/$a.$file.$k
+}
+answer() {
+    case "$1" in
+        st) grep '^Verification Hash: ' "$output";;
+        rad) sha256sum "$d/test.rdi" | cut -c1-64;;
+        link) sha256sum "$d"/output.{pdb,exe,rdi} | cut -c1-64;;
+        bz|zl) sha256sum "$output" | cut -c1-64;;
+        *) cat "$output";;
+    esac
+}
+profile() {
+    d=$(mktemp -d /dev/shm/wf5520.XXXXXXXX)
+    trap 'rm -rf "$d"' EXIT
+    for bench; do
+        for a in ${WF_PROFILE_ARMS:-clang2 main gcc2}; do
+            prepare "$a" "$bench" 0
+            name=data/$a.$bench
+            (cd "$work"; perf stat -vvv -x, -o "$d/stats" -e cycles:u,instructions:u,branches:u,branch-misses:u,duration_time -- "$exe" "${args[@]}" < "$input" > "$output") 2>"$name.attrs"
+            echo "$a $bench"; cat "$d/stats"
+            answer "$bench" > "$name.answer"
+            test -s "$name.answer"
+            cmp "data/clang2.$bench.answer" "$name.answer"
+            (cd "$work"; perf record -q -c 99013 -e cycles:u -o "$d/prof" -- "$exe" "${args[@]}" < "$input" > "$output")
+            perf evlist -v -i "$d/prof"
+            perf script -i "$d/prof" -F comm,ip,sym --no-demangle | awk '{n[$3]++} END{for(i in n) print n[i],i}' | sort -rn > "$name.symbols"
+            perf script -i "$d/prof" -F ip --no-demangle | sort | uniq -c | sort -nr | sed -n '1,250p' > "$name.ips"
+            head -9 "$name.symbols"
+            answer "$bench" | cmp "data/clang2.$bench.answer" -
+        done
+    done
+}
+if [[ ${1:-} = profile ]]; then shift; profile "$@"; fi
