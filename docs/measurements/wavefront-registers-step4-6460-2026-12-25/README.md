@@ -2,7 +2,7 @@
 
 25 and 26 December 2026. Timings are from the Ryzen 7 9700X, under its lock. The [design's record](../wavefront-registers-5620-2026-12-25/README.md) has the prototype and the first timings.
 
-**speedtest1 runs in 4.3% to 4.4% fewer user cycles, and Lua's scripts in 0.6% to 1.6% fewer.** RAD's `radbin` and `radlink` stay within 0.6% of `main`. One Lua script, `calls`, reads 3.4% slower in builds that differ in placement only, which is the number of stores in a loop and not the code's quality.
+**speedtest1 runs in 4.8% to 5.6% fewer user cycles than on today's `main`.** Lua's scripts, `radbin` and `radlink` stay within 1% of it. One Lua script, `calls`, reads 5.8% slower in builds that differ in placement only and 2.5% faster in those that also differ in stores, which is the number of stores in a loop and not the code's quality.
 
 ## Run time
 
@@ -10,14 +10,16 @@ User cycles against `main`, mean over twelve builds with its standard error, thr
 
 | `main` of | Builds | Lua, 5 scripts | speedtest1 | `radbin` | `radlink` | `calls` alone |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **26 December,** `1ddb37edc` | seeded | -1.6 ±0.4 | **-4.3 ±0.2** | -0.6 ±0.5 | +0.2 ±0.3 | -0.8 ±1.6 |
-| | plain | -0.6 ±0.3 | **-4.4 ±0.2** | -0.5 ±0.4 | -0.3 ±0.3 | +3.4 ±1.3 |
+| **26 December,** `8671b803c`, head `4b16ac570` | seeded | -0.7 ±0.5 | **-5.6 ±0.1** | -0.9 ±0.4 | -0.1 ±0.5 | -2.5 ±1.4 |
+| | plain | +0.2 ±0.3 | **-4.8 ±0.2** | -0.2 ±0.4 | +0.1 ±0.5 | +5.8 ±1.4 |
+| 26 December, `1ddb37edc` | seeded | -1.6 ±0.4 | -4.3 ±0.2 | -0.6 ±0.5 | +0.2 ±0.3 | -0.8 ±1.6 |
+| | plain | -0.6 ±0.3 | -4.4 ±0.2 | -0.5 ±0.4 | -0.3 ±0.3 | +3.4 ±1.3 |
 | 25 December, `4d91690cb` | seeded | -1.6 ±0.3 | -4.6 ±0.2 | -0.6 ±0.3 | -0.1 ±0.4 | -2.1 ±1.7 |
 | | plain | -1.1 ±0.3 | -4.5 ±0.2 | -0.9 ±0.3 | 0.0 ±0.4 | +3.3 ±1.4 |
 | 25 December, `fcf4b60ad`, only the designed rules | seeded | -1.7 ±0.3 | -3.0 ±0.2 | -0.7 ±0.3 | -0.1 ±0.4 | -3.2 ±1.3 |
 | | plain | -0.3 ±0.3 | -2.8 ±0.2 | -1.1 ±0.3 | -0.9 ±0.5 | +6.3 ±1.3 |
 
-Raw: [raw/seeded.txt](raw/seeded.txt) and [raw/plain.txt](raw/plain.txt), and the same in [raw/25-december](raw/25-december) and [raw/as-designed](raw/as-designed). `scripts/gapstable.py FILE H=head` makes the table.
+Raw, in the table's order: [raw/8671b803c](raw/8671b803c), [raw/seeded.txt](raw/seeded.txt) and [raw/plain.txt](raw/plain.txt), [raw/25-december](raw/25-december) and [raw/as-designed](raw/as-designed). `main` got a new way to lower conditions between the first two rows ([buster#6502](https://github.com/buster14a/buster/pull/6502)), and this branch an order for stores and loads at the same place, which moves them in 72 of 1,623 objects. `scripts/gapstable.py FILE H=head` makes the table.
 
 **The designed rules alone weren't enough.** The prototype itself, put on this `main`, read 2.9% ±0.2 for speedtest1 in plain builds and the new code 2.5% ±0.1 ([raw/as-designed/speedtest1-plain.txt](raw/as-designed/speedtest1-plain.txt), arms `R` and `H`), against 3.8% on the design's `main`. `sqlite3VdbeExec` has 279 values over calls, and with more of them alive than registers the late ones went to memory. Two rules more give the registers that calls destroy to the values that lose most:
 
@@ -32,14 +34,14 @@ Raw: [raw/seeded.txt](raw/seeded.txt) and [raw/plain.txt](raw/plain.txt), and th
 
 ### `calls`: the control
 
-Lua's `calls` takes about 119 M or 130 M cycles, and nothing in between. In plain builds `main` is in the fast state at all 12 placements and the new code at 7. A few stores without a purpose in `luaD_precall`, which the script calls in its loop, move either one from one state to the other. Twelve placements, nine rounds ([raw/calls-stores.txt](raw/calls-stores.txt), `scripts/callstab.py`):
+Lua's `calls` takes about 119 M or 130 M cycles, and nothing in between. In plain builds `main` is in the fast state at 11 of 12 placements and the new code at 3. A few stores without a purpose in `luaD_precall`, which the script calls in its loop, move either one from one state to the other. `main` at `8671b803c` against `4b16ac570`, twelve placements, nine rounds ([raw/8671b803c/calls-stores.txt](raw/8671b803c/calls-stores.txt), `scripts/callstab.py`):
 
 | Stores added | 0 | 1 | 2 | 3 | 4 | 8 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `main` | 0 | | +8.6 ±0.5 | | +9.3 ±0.5 | +11.6 ±0.5 |
-| New code | +3.1 ±1.3 | **-0.5 ±0.8** | +7.7 ±0.5 | +8.2 ±0.7 | +8.3 ±0.4 | |
+| `main` | 0 | | +7.6 ±0.7 | | +8.1 ±0.7 | +10.6 ±0.5 |
+| New code | +5.3 ±1.2 | **-0.7 ±0.8** | +6.7 ±0.6 | +5.9 ±0.6 | +6.6 ±0.6 | |
 
-The new code runs 2.3% fewer instructions there. With the other side's `ldo.o` linked in, `main` reads +5.4 ±1.4 and the new code +1.1 ±0.9, so the state follows that file's code. [raw/calls-by-function.txt](raw/calls-by-function.txt) has the cycles by function: the slow state costs 17 M in `luaV_execute` and gives 6 M back in `luaD_precall`.
+The new code runs 2.3% fewer instructions there. With the other side's `ldo.o` linked in, `main` reads +5.9 ±1.0 and the new code -0.3 ±0.7, so the state follows that file's code. The same control on the code of 25 December read +8.6, +9.3 and +11.6 for `main` and -0.5 for the new code with one store ([raw/calls-stores.txt](raw/calls-stores.txt)). [raw/calls-by-function.txt](raw/calls-by-function.txt) has the cycles by function: the slow state costs 17 M in `luaV_execute` and gives 6 M back in `luaD_precall`.
 
 ## Against buster#6484
 
@@ -67,7 +69,32 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 
 ## Compile time
 
-**The final sweep is still running** (26 December). Its table and raw samples follow here.
+**The sweep of the final code is still running** (26 December): `4b16ac570` against `main` at `8671b803c`, all eight corpora at eight placements. Of the cells that are done, musl has the highest, 1.0075. Lua's highest is 1.0029 and the c-testsuite's 0.9937. The table and the raw samples follow here.
+
+### Small units: what brought them back
+
+The sweep before, of `7d2994eff` against `7b7c81d0a`, missed the limit at one placement for Lua (1.0104) and the c-testsuite (1.0149), each timed twice: [its report and samples](raw/sweep-missed). The cost was spread over all functions, about 700 cycles for each. So the way back was what such inputs waste in `main` as well.
+
+**The kernel clears a page of 2 MiB whole, however little of it is used.** `scripts/small-units/hugeuse.py` runs a driver with and without huge pages and counts the small pages that it touches in each. The c-testsuite got nine huge pages and touched 49 to 191 of 512 small ones in eight of them. Lua touched three in one of its ten.
+
+Each idea alone and all together, on top of the joined liveness (below): user and kernel cycles against `main` at `7b7c81d0a`, medians of eleven rounds, mean of four placements ([raw/small-units](raw/small-units)):
+
+| | Lua, 33 files | c-testsuite |
+| --- | ---: | ---: |
+| Step 4 (`d40913992`) | +0.83% | +0.51% |
+| With liveness solved once | +0.75% | +0.62% |
+| And huge pages for the code generator by each function's rows, not by the unit's longest list of tokens | +0.02% | -0.42% |
+| Or no huge pages for a batch's tokens, unless a unit has 1 MiB | +0.12% | -1.35% |
+| Or fewer places in two tables that are cleared for every unit | +0.46% | -0.39% |
+| **All of them** | **-0.12%** | **-2.22%** |
+
+All of them together on the other inputs, medians of six rounds: musl -2.15%, SQLite's shell -1.31%, `sqlite3.c` -0.11%, `raddbg` -0.03%. The objects are the same with each.
+
+- **Lua's interpreter loop** needs 4.03 MiB in the code generator. Its 43,370 tokens asked for 14 MiB, and its 14,902 rows for 10. So a third huge page was cleared for the last 32 KiB. Now a row counts 256 bytes, which is what large functions take at least (250 to 400).
+- **The two tables** had 3,584 places and more, one for each symbol that a unit may have. The fullest small unit of the corpora has 58 symbols for 443 places now, and none of 1,623 units needs a table to grow.
+- Peak memory for Lua's files falls from 27.6 to 22.3 MiB, and for the c-testsuite from 24.4 to 19.1.
+
+**Liveness solved once.** K-LiveDCE solved it for the variables, to find the writes that somebody reads, and then again for all values. If 64 bits are enough for all of them and every loop has one entry, the first solution has them all now. That's so in 4,072 of 7,841 functions. K-LiveDCE takes 3.3% less time for Lua, 3.9% for SQLite and its shell and 2.0% for `raddbg` (container, Intel). `scripts/joined` compares the rows with the general solver's: 129,268 blocks with 924,986 values, and no difference.
 
 **By commit,** user cycles of 25 December, mean of four placements (0, 528, 1584 and 2640) against `main` at `4d91690cb`. Lua's 33 files are compiled one by one here. The price pass has become faster since:
 
@@ -103,9 +130,11 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 
 - **Prices and places against the prototype:** with the designed rules, all 41,011 values of SQLite, Lua, musl, the c-testsuite and RAD's units had the prototype's two prices and its place (`scripts/places.py`). The two further rules change places on purpose.
 - **`wf_opt_b2_test`:** 41,818 generated functions over 3,185,704 inputs match the IR, 53,224 of them natively. 95,448 values over calls have the prices that their operations say. `--faults` finds all 1,144 reads of a register that a call destroyed.
-- **Planted faults:** 23 changes of the allocator and of K-LiveDCE, one at a time (`scripts/mutants.py`). All are caught, and the unchanged control isn't.
-- **Csmith:** seeds 20001 to 21200, 1,047 programs compared at `-O0` to `-O3`, none wrong. **YARPGen** at the pinned revision: seeds 1 to 1400, 1,096 right, 26 refused as listed, none wrong.
-- **`wf_gates`** in full, with `equiv`, `msan`, `tsan` and `csmith`.
+- **What is alive between blocks:** 20,000 functions of random rows, phis, variables and writes on random graphs, and 18 with exactly 63, 64 or 65 values between blocks, with the answers worked out from the definitions (`--self-test`).
+- **Small units with many symbols:** `tests/wavefront/opt_exec/symbols.c` and sizes around the first table's. Six faults planted in the tables' growth are all caught (`scripts/mutants-symbols.py`).
+- **Planted faults:** 31 changes of the allocator and of K-LiveDCE, one at a time (`scripts/mutants.py`), and the unchanged control isn't caught. 30 are caught. The other one changes nothing: what the table of values adds to number 0, whose price nobody reads. 25 more, in the joined liveness, the order of moves and the choice of registers, are still running.
+- **Csmith:** seeds 20001 to 23600, 3,158 programs compared at `-O0` to `-O3`, none wrong. **YARPGen** at the pinned revision: seeds 1 to 2800, 2,167 right, the others refused as listed, none wrong. Both with earlier commits of the branch. New seeds with the final code are running.
+- **`wf_gates`** in full on `4b16ac570`, with `equiv`, `msan`, `tsan` and `csmith`. The build for AVX2 hosts writes the same 1,623 objects.
 
 ## What didn't work
 
@@ -126,3 +155,4 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 - `scripts/pads.sh`, `ps5.sh` and `9700x/ps5.sh` time whole corpora at four placements with counters, `evr.sh` and `evdp.py` by function, `zl5.sh` and `zl3.py` by line. `rss.py` has the peak memory by corpus.
 - `scripts/cgall.sh` and `cgsum.py` count the generated programs' instructions, `fncmp.py` compares them by function, `hotslots.py` by slot.
 - `scripts/same.sh` compares all 1,623 objects of two drivers.
+- `scripts/small-units`: `arm.py` and `mk.sh` build each idea as an arm, `ps7.sh` puts a comparison in the 9700X's line and `ps7tab.py` makes its table. `est.py` sets each function's memory against the estimates, and `zero.sh` counts the bytes cleared by the place that asks.
