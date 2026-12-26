@@ -64,7 +64,7 @@ The same two equal trees, with the new rule, finished on December 26 at 03:16 UT
 - **Develop:** what lasts longest is the compile of `buster-wf-opt`. It starts at once, and takes 17.2 or 18.0 s.
 - **What doesn't help:** one thread for each core (`taskset -c 0-7`): 23.5 to 24.8 s, as before. A duration for `buster_ld.c.o` in ninja's log beforehand: ninja started it as late as before.
 
-**On the side:** if `buster_ld.c` started first, a clean Release build would take 4 to 5 s less of its 23.5. That is something for Mod 4, which writes the build's table.
+**On the side:** if `buster_ld.c` started first, a clean Release build could be about 3.5 s shorter than its 23.5. The next chain of jobs ends at 19.4 to 20.2 s. That is something for Mod 4, which writes the build's table.
 
 What to do about the clean builds' wall time is David's decision.
 
