@@ -6,7 +6,8 @@ step of L0 gets a directory here.
 | Part | Directory | State |
 | --- | --- | --- |
 | What buster's own C looks like, for the language's limits and rules | [`census/`](census) | done, on buster `affc7f112` |
-| Translators, prototypes, timings | | not started |
+| Parsing and typing 64 tokens in registers ([buster#6435](https://github.com/buster14a/buster/issues/6435)) | [`window-question/`](window-question) | Standalone experiment on generated expressions, with static instruction counts |
+| Translators, complete compilers, timings | | not started |
 
 ## The census
 
