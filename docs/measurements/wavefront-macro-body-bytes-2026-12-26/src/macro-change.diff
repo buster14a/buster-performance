@@ -1,0 +1,133 @@
+diff --git a/src/buster/compiler/c_wavefront_pp.c b/src/buster/compiler/c_wavefront_pp.c
+index e151faf9a0514d64e48c68704339b4a85b08e345..0c1cdcd94edc6ceaa94fa8bc4db16429afb61ea4 100644
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -8831,6 +8831,29 @@ static inline bool wf_kinds_have(const uint8_t* kinds, uint32_t n, uint8_t k)
+     return found != 0u;
+ }
+
++// In a replacement list these punctuation marks always stand alone. Leave anything that can
++// begin a longer token (including a digraph or a literal) to the regular scanner. A name still
++// checks for a literal prefix. Zero means no shortcut, and only punctuation exceeds the space tag.
++#define BUSTER_WF_BODY_SPACE 2u
++static const uint8_t wf_pp_body_class[256] __attribute__((aligned(64))) = {
++    ['a' ... 'z'] = WF_TOK_IDENT,
++    ['A' ... 'Z'] = WF_TOK_IDENT,
++    ['_'] = WF_TOK_IDENT,
++    ['$'] = WF_TOK_IDENT,
++    [9 ... 13] = BUSTER_WF_BODY_SPACE,
++    [' '] = BUSTER_WF_BODY_SPACE,
++    ['('] = WF_TOK_LPAREN,
++    [')'] = WF_TOK_RPAREN,
++    ['['] = WF_TOK_LBRACKET,
++    [']'] = WF_TOK_RBRACKET,
++    ['{'] = WF_TOK_LBRACE,
++    ['}'] = WF_TOK_RBRACE,
++    [';'] = WF_TOK_SEMI,
++    [','] = WF_TOK_COMMA,
++    ['?'] = WF_TOK_QUESTION,
++    ['~'] = WF_TOK_BITNOT,
++};
++
+ BUSTER_WF_WARM_FE
+ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
+ {
+@@ -9079,33 +9102,29 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
+
+         while (p < body_bytes)
+         {
+-            const uint8_t c = bp[p];
+-            if (c <= ' ')
++            // Absorb a single gap without an extra trip around the loop. Both the original
++            // source and the spliced copy above have padding for the lookahead and vector load.
++            const uint32_t gap = (uint32_t)(wf_pp_body_class[bp[p]] == BUSTER_WF_BODY_SPACE);
++            const uint8_t c = bp[p + gap];
++            const uint8_t tag = wf_pp_body_class[c];
++            had_space |= gap != 0u;
++            p += gap;
++            if (p >= body_bytes)
+             {
+-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
++                break;
++            }
++            if (tag == BUSTER_WF_BODY_SPACE)
++            {
++                do
+                 {
+-                    had_space = true;
+-                    p += 1u;
+-                    if (p < body_bytes && (bp[p] == ' ' || bp[p] == '\t'))
+-                    {
+-                        const __m512i vsp = _mm512_set1_epi8(' ');
+-                        const __m512i vtb = _mm512_set1_epi8('\t');
+-                        while (p < body_bytes)
+-                        {
+-                            const uint32_t rem = body_bytes - p;
+-                            const uint64_t lim = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
+-                            const __m512i v = _mm512_loadu_si512((const void*)(bp + p));
+-                            const uint64_t non_ws = ~(uint64_t)(_mm512_cmpeq_epi8_mask(v, vsp) | _mm512_cmpeq_epi8_mask(v, vtb)) & lim;
+-                            if (non_ws != 0u)
+-                            {
+-                                p += (uint32_t)_tzcnt_u64(non_ws);
+-                                break;
+-                            }
+-                            p += rem >= 64u ? 64u : rem;
+-                        }
+-                    }
+-                    continue;
+-                }
++                    const __m512i v = _mm512_loadu_si512((const void*)(bp + p));
++                    const __m512i offset = _mm512_sub_epi8(v, _mm512_set1_epi8(9));
++                    const uint64_t spaces = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' '));
++                    const uint64_t controls = (uint64_t)_mm512_cmplt_epu8_mask(offset, _mm512_set1_epi8(5));
++                    const uint32_t n = (uint32_t)_tzcnt_u64(~(spaces | controls));
++                    p += n < body_bytes - p ? n : body_bytes - p;
++                } while (p < body_bytes && wf_pp_body_class[bp[p]] == BUSTER_WF_BODY_SPACE);
++                continue;
+             }
+             if (c == '/' && p + 1u < body_bytes)
+             {
+@@ -9155,7 +9174,24 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
+             const uint32_t cur_off = base_off + p;
+             had_space = false;
+
+-            if (BUSTER_LIKELY(wf_pp_is_ident_start(c)))
++            // __VA_OPT__ counts parentheses and consumes its own closing parenthesis.
++            if (tag > BUSTER_WF_BODY_SPACE && !in_va_opt)
++            {
++                if (BUSTER_UNLIKELY(tw >= tok_cap))
++                {
++                    wf_fail_cold(eng, "macro token pool exhausted");
++                    aborted = true;
++                    break;
++                }
++                tk[tw] = tag;
++                tl[tw] = 1u;
++                tfl[tw] = fl;
++                td[tw] = cur_off;
++                tw += 1u;
++                p += 1u;
++                continue;
++            }
++            if (BUSTER_LIKELY(tag == WF_TOK_IDENT))
+             {
+                 if (BUSTER_UNLIKELY((c == 'L' || c == 'u' || c == 'U') && p + 1u < body_bytes))
+                 {
+diff --git a/tests/wavefront/values/va_opt.c b/tests/wavefront/values/va_opt.c
+index 9f0b2f8d3e4163ac3347462e383e48aa7b5fbc80..3d9301fd64445c0d0e428800baa01df947005989 100644
+--- a/tests/wavefront/values/va_opt.c
++++ b/tests/wavefront/values/va_opt.c
+@@ -38,7 +38,13 @@ int vo_logs(void)
+ #define VO_DUP(...) __VA_OPT__(__VA_ARGS__ __VA_ARGS__)
+ #define VO_PRED(...) (1 __VA_OPT__(+ 40))
+
++// Check the spaces visible after expanding a body with adjacent punctuation, a gap longer than
++// one vector and a splice. The nested parentheses inside __VA_OPT__ belong to the result.
++#define VO_GAPS(x, ...) [x]/**/{~x; x?x:x}                                                                   \
++    __VA_OPT__((x, (__VA_ARGS__))) [x]
+ const char* const vo_strings[] = {
++    VO_XSTR(VO_GAPS(n)),
++    VO_XSTR(VO_GAPS(n, a, b)),
+     VO_XSTR(VO_F1(1)),
+     VO_XSTR(VO_F1(1, )),
+     VO_XSTR(VO_F1(1, 2)),
