@@ -1,5 +1,9 @@
 # Two-pass SSA liveness on the Ryzen 7 9700X
 
+**[Integrated PR #6482 results](integrated/README.md)** compare `d4857bbeb` with `11112b980` after the review tests and main-branch integration. RAD Debugger saved 8.959 M user cycles per iteration. The slowest optimizing driver ratio was 1.0011, within the 1% limit. The earlier experiments follow.
+
+## Initial comparison
+
 **[Buster #5692](https://github.com/buster14a/buster/issues/5692) passes on the 26 December 2026 comparison.** The median paired saving for RAD Debugger was **8.837 million user cycles per K-LiveDCE iteration**. The slowest of the three placement gains was 8.790 million, above the 6.0 million gate. SQLite and Lua took fewer cycles and had fewer branch misses at every placement. All three WFMOP1 files matched byte for byte.
 
 ## Paired results
