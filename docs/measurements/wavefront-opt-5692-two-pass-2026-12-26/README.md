@@ -94,6 +94,23 @@ clang $flags -Ihead/src -Ihead/tools/wavefront stress.c -lm -o stress
 ./stress
 ```
 
+## End-to-end driver comparison
+
+The [eight-placement report](sweep/report.md) measures the optimizing driver at `-O2` on SQLite and its shell. It compares [1ddb37edc](https://github.com/buster14a/buster/commit/1ddb37edc713020b4f1896cc5f138817dfd163ff) with [cee521df8](https://github.com/buster14a/buster/commit/cee521df8eaa73af05f2bd5156e19d800c877084) on the same Ryzen 7 9700X. The [PR](https://github.com/buster14a/buster/pull/6482) subsequently added [473768678](https://github.com/buster14a/buster/commit/4737686783d49c37ccbc358b48f53b640369b843), which changed only the optimizer guide. The ratios divide candidate time by baseline time. Values below 1 mean the candidate is faster. **The 1% gate passed.** The slowest ratio was 0.9992. Mean ratios of 0.9962 for SQLite and 0.9955 for the shell are within the largest baseline copy spreads (0.86% and 0.69%). These results support the regression check. The kernel results above give the more precise estimate of the liveness improvement.
+
+Each placement used 25 rounds in the order base, candidate, candidate, base, with four fresh copies per build. If the first ratio exceeds 1.01, the harness measures that placement again with eight copies per build. The second ratio decides the gate. No placement required a repeat. The two lock holds lasted 99.45 and 67.55 seconds. The [build log](sweep/build.log) shows the placement checks. The [manifest](sweep/manifest) identifies the harness, both sets of drivers and the input tree. Each file in [raw/](sweep/raw/) ends with a receipt for sweep `e10b6746a115523d`. The [hold log](sweep/holds.log) contains the harness's progress and timing lines.
+
+To reproduce the table offline, set `BUSTER` to a checkout of `cee521df8`. From this record's directory, run the measured harness's own reader on the saved samples. It checks every round, copy and receipt and returns the same exit status as `wf_bench --sweep report`.
+
+```sh
+cd sweep
+clang -O2 -I"$BUSTER/tools/wavefront" replay.c -lm -o /tmp/replay-5692
+/tmp/replay-5692 > /tmp/5692-report.md
+cmp report.md /tmp/5692-report.md
+```
+
+For fresh timings use the [project sweep procedure](https://github.com/buster14a/buster/blob/cee521df8eaa73af05f2bd5156e19d800c877084/docs/commands/wavefront-timing.md) with `BUSTER_SWEEP_DRIVER=buster-wf-opt`, `BUSTER_SWEEP_BASE=1ddb37edc713020b4f1896cc5f138817dfd163ff` and the default `sqlite3,shell` inputs. Use the shared host lock for the build and the standard `send` and `report` commands for the timing.
+
 ## Provenance
 
 The two patches apply to the Buster tree above. The implementation and fixtures are original Buster contributions under Apache-2.0 WITH LLVM-exception. The experiments use that tree's B2 and graph helpers. No external source or compiler binaries are bundled. The IR, WFMOP1 files and raw bitsets are regenerated from the referenced inputs. Unrelated lock holders' identities and commands have been removed from the queue messages. The counters and executable hashes are unchanged.
