@@ -77,7 +77,36 @@ The patch's objects for this fixture were identical at tile targets 16 through 8
 24576 and 49152. All 14 default [gates](sweep/gates.log) passed on the Ryzen 7 9700X.
 QEMU was unavailable for the optional test of startup without AVX-512.
 
-### Placement sweep
+## Review follow-up on header exit
+
+[The review](https://github.com/buster14a/buster/pull/6476#issuecomment-8090227853) exposed a second
+case at header EOF. When the tile filled, the compiler could leave a header with a deferred name still
+in the spill buffer. [The fix](https://github.com/buster14a/buster/commit/b112cd569c1005732548d8c6d8e493dbcc945789) makes both
+post-fill header exits wait for the drain. The directive path already drains before the next lex.
+
+[pp_spill.c](https://github.com/buster14a/buster/blob/b112cd569c1005732548d8c6d8e493dbcc945789/tests/wavefront/values/pp_spill.c)
+uses four ordinary replacement lists to put 262,144 null statements before the last name of a
+header and again before a directive. The first PR head (`d5ed09ccf`) gave **184** from 42 + 142.
+The corrected head, Clang 22 and GCC 14 give **283** from 141 + 142.
+[pp_runs.c](https://github.com/buster14a/buster/blob/b112cd569c1005732548d8c6d8e493dbcc945789/tests/wavefront/values/pp_runs.c)
+repeats a parent header around the name at the end of its child. Both calls return 149.
+The gate also checks a batch with the preamble pool off against standalone objects.
+Both fixtures gave byte-identical objects at 16 through 80, 4096, 24576 and 49152, and in
+a local check using `--wf-pipe`. The [14 default gates](review-sweep/gates.log) passed on the 9700X.
+QEMU was unavailable for the optional test of startup without AVX-512.
+
+### Placement sweep after review
+
+All 64 placements passed the 1% gate. The worst ratio was **1.0064** for radbin at p1584.
+The corpus means ranged from 0.9982 to 1.0014. No placement required the eight-copy retest.
+The runner timed out waiting for the host after 62 placements and resumed the last two using
+the same manifest (`47f3fa604da891d6`). The standard report verified all samples.
+
+The sweep compares `b112cd569` with merge base `ba27ff747`. The commands below apply to this
+revision too. See the [report](review-sweep/report.md), [manifest](review-sweep/manifest),
+[raw samples](review-sweep/raw), [placements](review-sweep/build.log) and [run log](review-sweep/run.log).
+
+### Placement sweep before review
 
 The 64 cells passed the 1% gate. The slowest ratio of head to base was **1.0097** for SQLite
 at p1056. The eight corpus means range from 0.9989 to 1.0032. No cell required a second run.
