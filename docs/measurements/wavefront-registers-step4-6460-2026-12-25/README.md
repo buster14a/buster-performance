@@ -69,7 +69,20 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 
 ## Compile time
 
-**The sweep of the final code is still running** (26 December): `4b16ac570` against `main` at `8671b803c`, all eight corpora at eight placements. Of the cells that are done, musl has the highest, 1.0075. Lua's highest is 1.0029 and the c-testsuite's 0.9937. The table and the raw samples follow here.
+**The sweep of the final code is within the limit:** `buster-wf-opt -O2` of `4b16ac570` over its base `8671b803c`, by `wf_bench --sweep` in three parts, four fresh copies a build and 25 rounds. The slowest placement of any corpus reads 1.0075.
+
+| Corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | Mean | Slowest | `main` again | Copies of `main` apart |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| sqlite3 | 0.9981 | 0.9966 | 0.9933 | 0.9977 | 0.9946 | 0.9930 | 0.9972 | 0.9962 | **0.9958** | 0.9981 | 0.9984 | 0.84% |
+| shell | 0.9965 | 0.9957 | 0.9907 | 0.9924 | 0.9912 | 0.9912 | 0.9922 | 0.9944 | **0.9930** | 0.9965 | 0.9987 | 0.79% |
+| lua33 | 1.0010 | 0.9999 | 1.0029 | 1.0010 | 0.9966 | 0.9997 | 0.9934 | 0.9989 | **0.9992** | 1.0029 | 1.0031 | 0.92% |
+| musl1336 | 0.9993 | 0.9974 | 1.0075 | 0.9988 | 0.9916 | 0.9921 | 0.9943 | 0.9918 | **0.9966** | 1.0075 | 0.9989 | 1.27% |
+| ctest220 | 0.9852 | 0.9855 | 0.9937 | 0.9859 | 0.9895 | 0.9820 | 0.9631 | 0.9733 | **0.9823** | 0.9937 | 1.0058 | 1.30% |
+| raddbg | 1.0025 | 0.9989 | 0.9982 | 0.9976 | 0.9993 | 0.9992 | 1.0010 | 1.0028 | **0.9999** | 1.0028 | 0.9990 | 0.58% |
+| radbin | 0.9895 | 0.9890 | 0.9931 | 0.9937 | 0.9870 | 0.9889 | 0.9891 | 0.9901 | **0.9900** | 0.9937 | 0.9982 | 0.90% |
+| lnk | 0.9955 | 0.9929 | 0.9965 | 0.9965 | 0.9950 | 0.9939 | 0.9964 | 0.9973 | **0.9955** | 0.9973 | 0.9995 | 0.45% |
+
+Samples and manifests: [sweep](sweep). The commits behind `4b16ac570` leave `buster-wf-opt` bit for bit the same, for CI's target and for Zen 5 at the placements 0 and 2640.
 
 ### Small units: what brought them back
 
@@ -132,8 +145,8 @@ All of them together on the other inputs, medians of six rounds: musl -2.15%, SQ
 - **`wf_opt_b2_test`:** 41,818 generated functions over 3,185,704 inputs match the IR, 53,224 of them natively. 95,448 values over calls have the prices that their operations say. `--faults` finds all 1,144 reads of a register that a call destroyed.
 - **What is alive between blocks:** 20,000 functions of random rows, phis, variables and writes on random graphs, and 18 with exactly 63, 64 or 65 values between blocks, with the answers worked out from the definitions (`--self-test`).
 - **Small units with many symbols:** `tests/wavefront/opt_exec/symbols.c` and sizes around the first table's. Six faults planted in the tables' growth are all caught (`scripts/mutants-symbols.py`).
-- **Planted faults:** 31 changes of the allocator and of K-LiveDCE, one at a time (`scripts/mutants.py`), and the unchanged control isn't caught. 30 are caught. The other one changes nothing: what the table of values adds to number 0, whose price nobody reads. 25 more, in the joined liveness, the order of moves and the choice of registers, are still running.
-- **Csmith:** seeds 20001 to 23600, 3,158 programs compared at `-O0` to `-O3`, none wrong. **YARPGen** at the pinned revision: seeds 1 to 2800, 2,167 right, the others refused as listed, none wrong. Both with earlier commits of the branch. New seeds with the final code are running.
+- **Planted faults:** 56 changes of the allocator, of K-LiveDCE and of the order of moves, one at a time (`scripts/mutants.py`). 55 are caught, and the unchanged control isn't. The other one changes nothing: what the table of values adds to number 0, whose price nobody reads.
+- **Csmith:** seeds 20001 to 24800, 4,179 programs compared at `-O0` to `-O3`, none wrong. **YARPGen** at the pinned revision: seeds 1 to 4200, 3,231 right, none wrong. The last 1,021 and 1,064 are with `4b16ac570`, the others with earlier commits of the branch. 86 of YARPGen's are refused at limits that `main` has as well: more than 64 parameters (buster#5607), an object of 2 GiB (buster#5311), and one program each whose data the linker can't reach and with a function too large for a tile.
 - **`wf_gates`** in full on `4b16ac570`, with `equiv`, `msan`, `tsan` and `csmith`. The build for AVX2 hosts writes the same 1,623 objects.
 
 ## What didn't work

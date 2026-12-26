@@ -57,8 +57,8 @@ M=[
 ('JOIN only the first 63 variables count','.homes = homes < 64u ? (UINT64_C(1) << homes) - 1u : ~UINT64_C(0),','.homes = homes < 64u ? (UINT64_C(1) << homes) - 1u : ~UINT64_C(0) >> 1,'),
 ('JOIN only the first 16 variables have their bits','        for (uint32_t h = 0u; h < homes; h += 16u)\n','        for (uint32_t h = 0u; h < 16u; h += 16u)\n'),
 ('JOIN a later read of a block that had its turn is forgotten','                if (at != b && its >= from)\n','                if (at != b && its > from + 1u)\n'),
-('JOIN the values of the bits are not kept','            keep = behind_vals;\n','            keep = behind_in;\n'),
-('JOIN the variables\' rows are not kept','            keep = ctx->home_in != NULL ? behind_in : saved;\n','            keep = saved;\n'),
+('JOIN the values of the bits are not kept','            keep = behind_vals;\n','            keep = behind_vals < behind_in ? behind_vals : behind_in;\n'),
+('JOIN the variables\' rows are not kept','            keep = ctx->home_in != NULL ? behind_in : saved;\n','            keep = behind_in < saved ? behind_in : saved;\n'),
 ('ORDER by value in front of the kind','    return (uint64_t)move->at << 34 | (uint64_t)move->kind << 32 | move->val;\n','    return (uint64_t)move->at << 34 | (uint64_t)move->val << 2 | move->kind;\n'),
 ]
 def one(m):
