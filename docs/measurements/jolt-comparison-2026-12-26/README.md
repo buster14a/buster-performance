@@ -106,7 +106,7 @@ buster's `-O2` 45.3 M (`c.tsv`). There is no time for jolt's arm64 code, because
 buster `-O0` 1,669 M, **buster `-O2` 1,788 M**. Jolt's README has its code at 1.03 times clang's time. The difference is `fib`: jolt and clang turn
 the last call into a loop with a sum, and buster makes both calls.
 
-- **`buster-wf-opt` makes no tail call at all,** not even to the function itself. In SQLite and Lua that hardly matters: at most 0.12 of 100
+- **`buster-wf-opt` makes no tail call at all** ([#6538](https://github.com/buster14a/buster/issues/6538)), not even to the function itself. In SQLite and Lua that hardly matters: at most 0.12 of 100
   executed instructions are calls in tail position, and none that ran calls its own function (`tail_census.py`).
 - **It limits how deep a recursion goes.** With 8 MiB of stack a function that adds up a list reaches
 
@@ -121,25 +121,39 @@ Cycles over today's, mean of four code placements (`e.tsv`, `g.tsv`). Every buil
 
 | | speedtest1 | jolt's compiler | Lua: arithmetic, calls, closures, strings, tables | Code of `sqlite3.c` |
 | --- | ---: | ---: | --- | ---: |
-| **Frames as large as needed** | 0.986 | 0.963 | 0.976, 0.992, 0.977, 0.976, 0.967 | -0.5% |
+| **Frames as large as needed** | 0.986 | 0.963 | 0.976, 0.992, 0.977, 0.976, 0.967 | -0.6% |
 | Registers by weighted uses, as jolt | **1.013** | 0.998 | 0.908, 0.949, 0.956, 0.985, 0.965 | -2.5% |
 
 - **Frames.** `-O0` gives every function at least 256 bytes besides its saved registers, although the size it needs is known when the prologue is
-  patched. With the exact size 25 of 28 comparisons are faster, 2.3% on average, at the same number of instructions, and the function above
+  patched. With the exact size 25 of 28 comparisons are faster, 2.4% on average, at the same number of instructions, and the function above
   reaches 129,900 calls. `wf_objcheck` finds no access below the stack pointer in 24,058 functions.
 - **Registers.** `-O0` gives its five registers to locals in the order of their declarations. Jolt ranks them by uses, each weighed by 8 for every
   loop around it, which is also what the language design plans. `rank_c.py` and `jt2c --rank` try that without a change to buster: a dead `&x` hides
-  the losers. All 20 comparisons on Lua are faster, 4.8% on average, and all four on SQLite slower. What counting the uses costs a compile isn't
-  measured.
+  the losers. All 20 comparisons on Lua are faster, 4.8% on average, and all four on SQLite slower. The idea isn't new here: it is one of the
+  owner's options in [buster#4961](https://github.com/buster14a/buster/issues/4961) ("homes by reference count"), which puts the counting at 1.3 to
+  3.5 cycles a token, 2% to 5% of a compile, inside a design that was dropped. In today's loop it is unmeasured.
 
 ## Behaviour
 
 | | jolt | buster |
 | --- | --- | --- |
-| `-o` names the input | refuses | wrote over the source, and deleted it if it had an error (fixed after this record) |
-| Errors | file, line, column, source line, caret | file and message, seldom a line |
+| `-o` names the input | refuses | wrote over the source, and deleted it if it had an error ([#6532](https://github.com/buster14a/buster/pull/6532) refuses) |
+| Errors | file, line, column, source line, caret | file and message, seldom a line ([#6533](https://github.com/buster14a/buster/issues/6533)) |
 | A failed build | leaves the last output | removes the object, as gcc and clang do |
 | Random expressions | 57,120 more than its own test, from 119 other seeds: all right | |
+
+## What came of it
+
+- **Frames:** [buster#6537](https://github.com/buster14a/buster/pull/6537). The compile takes as long as before: means of 0.9986 to 1.0012 over eight
+  corpora, slowest placement 1.0061. `frames/sweep-cc` and `frames/sweep-opt` have the tables, manifests, logs and raw samples. They ran on
+  `806b49d3e82f4967447a92c54b7ee06c75f4af82`; the pull request's `f96361ffa80e5e671ebb320afb50ec10116f2b32` has the same tree,
+  `a2aadd77e55be641bdcfb80362f40259434c5ebf`.
+- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532). `outputs-6532/cost` times the obvious way. To ask who every
+  input is, as soon as a batch writes over a file, takes 3.3% on c-testsuite's 220 files, 3.0% on musl's 1,336 and 0.35% on Lua's 33 (four copies of
+  each executable, 25 rounds). The change asks only where what is known already leaves it open.
+- **Tail calls:** [buster#6538](https://github.com/buster14a/buster/issues/6538).
+- **An error's line:** [buster#6533](https://github.com/buster14a/buster/issues/6533), from the
+  [comparison with ftlc](../ftlc-comparison-2026-12-26) of the same day.
 
 ## What isn't covered
 
