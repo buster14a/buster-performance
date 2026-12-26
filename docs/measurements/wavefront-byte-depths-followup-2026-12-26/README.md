@@ -1,4 +1,4 @@
-# Byte depth scans after the expression changes (partial sweep)
+# Byte depth scans after the expression changes
 
 ## Cost on the Ryzen 7 9700X
 
@@ -31,23 +31,25 @@ The tile function executed 7,232,584 fewer instructions and made 1,671,177 fewer
 
 ## Cold single-threaded compilation
 
-**Incomplete.** The [official report](sweep/report.log) stopped at 46 of 64 comparisons, with `p2640-radbin` next. The scheduler was withdrawn while it waited for the shared lock. The 1% gate has no result for this base.
+The [official report](sweep/report.log) is within the 1% gate at all 64 comparisons of eight projects and eight placements. The slowest reads 1.0044 (`ctest220` without padding, whose main copies spread up to 1.20%). None needed a retest.
 
-The [available times](partial.tsv) are lower for the candidate in 34 of 46 comparisons, including all 16 available RAD comparisons. For each file in [raw](sweep/raw/), take the median of the 25 `state=self` samples separately for each odd slot. Average slots 1, 7, 9 and 15 for main and slots 3, 5, 11 and 13 for head. Divide the latter by the former. [The timing log](sweep/partial.log) includes the four arms. The groups have different numbers of placements, so the aggregate throughput result is still outstanding.
+[wall.tsv](wall.tsv) has the absolute times. With equal project weights the candidate's throughput is **+0.237%**. It was faster in 49 of 64 comparisons and in the mean of six projects. All 24 RAD comparisons were faster, by 0.50%, 0.53% and 0.38% on average for `raddbg`, `radbin` and `lnk`. SQLite, its shell and c-testsuite gained 0.20%, 0.24% and 0.17%. Lua lost 0.09% and musl 0.02%. Those five are within what copies of one binary differ by.
+
+[split.tsv](split.tsv) compares each head arm with the main arm beside it. The three RAD projects are faster in both halves, and also after the other compiler ran. For Lua, musl and c-testsuite the two halves disagree about the sign.
+
+The first 46 comparisons ran in one session and the last 18, from `p2640-radbin` on, in another after a handoff. Both used the same directory, drivers and runner, which checks every file against the [manifest](sweep/manifest) at each hold. [run.log](sweep/run.log) covers both.
 
 The [layout check](sweep/build.log) matched the page offsets of five of seven monitored functions on all pads. Both `wf_handle_directive` and `wf_warp_inactive_if` moved back by 256 bytes without padding and by 80 bytes modulo the page at every other placement. Pad 1584 moved the seven functions back a whole page as well. The [symbol addresses](proof/placement.tsv) come from `nm -n` on the 16 sweep drivers. Code placement remains a possible source of variation. The two pairings and the other-predecessor samples share the same drivers and host. The [tile and tail functions](proof/scan-positions.tsv) match page offsets at every pad.
 
-The [first complete sweep](https://github.com/buster14a/buster-performance/tree/586e73f63cf76a55d5e9f5954a3025b5275a3874/docs/measurements/wavefront-byte-depths-2026-12-26) measured +0.214% throughput with equal project weights, 46 of 64 comparisons faster and lower mean time on five of eight projects. It used the base before the expression changes. All 24 RAD comparisons were faster. The other five projects together were essentially flat.
-
-## Resume the measurement
-
-The [manifest](sweep/manifest) has identity `e9ad06a80d7a237e`. While the directory survives the host's automatic cleanup, check for another running scheduler and confirm the manifest matches before resuming. Run `./wf_bench --sweep run .` inside `~/buster-fast-bench/codex-0c-6b2f7560-sweep-e9ad06a80d7a237e` on benchpress. It reacquires the shared lock for each hold. Use the same first line of the owner file locally, `codex-0c-6b2f7560`, and the same manifest for `--sweep report`. If it has expired, rebuild and send a fresh sweep under a new owner. Use a fresh sweep if the measured compiler changes.
+The [first complete sweep](https://github.com/buster14a/buster-performance/tree/586e73f63cf76a55d5e9f5954a3025b5275a3874/docs/measurements/wavefront-byte-depths-2026-12-26) used the base before the expression changes and measured +0.214%, with 46 of 64 comparisons faster. All 24 RAD comparisons were faster there too.
 
 ## Correctness
 
 The [build and self log](proof/gates5b-orig.log) shows a successful build including the QEMU checks and a failed combined self run. Both optimized-test executables for `atomic_rmw` hit the old harness's 30-second limit under concurrent load. The runner compared their empty outputs as equal. The ordinary suite caught a timeout of the Clang reference. I repeated the [ordinary values suite](proof/values.log) by itself with stock deadlines. All 230 units, 1,215 refusal rows, 65 tile targets and 39 feature macros passed. I also checked the [retained binaries and outputs](proof/atomic.log). The same Clang and optimized executables each exited zero in 31 ms in isolation with identical output including `threaded 1`. The other 212 pairs had identical, nonempty output. [PR 6488](https://github.com/buster14a/buster/pull/6488) contains the separate fixture and runner fixes. This measurement uses neither.
 
-In a [second combined run](proof/gates5b-self-only.log) only the [Clang reference in the ordinary suite](proof/self-only-values.log) timed out. The [optimized suite](proof/self-only-output.log) gave all 213 matching nonempty pairs. A further CPU affinity trial was stopped before it finished. The combined self group remains open.
+In a [second combined run](proof/gates5b-self-only.log) only the [Clang reference in the ordinary suite](proof/self-only-values.log) timed out. The [optimized suite](proof/self-only-output.log) gave all 213 matching nonempty pairs. A further CPU affinity trial was stopped before it finished.
+
+The [combined self group passes](proof/gates-self-6488.log) with stock deadlines once PR 6488's fixes are merged in. That run built `58030c263` merged with `a148891dd`, which changes no compiler source, and ran `--only build,self` with QEMU required. All 213 optimized fixtures matched under the runner that also requires both programs to exit with 0.
 
 The [other groups](proof/gates5b-rest.log) passed. The [local runner adjustment](proof/gate-time.diff) gave the [B2 sanitizer execution](proof/san_opt_b2_test.log) 480 seconds instead of 120, with all 40 inputs. Parent and candidate had identical objects for 1,837 units at each of `-O0` and `-O2`. One function at each level was outside the control-flow check. The ABI tests ran 41,964 pairings, covering 50 known signature discrepancies and no unexpected ones. The archive builds lack Git metadata. The [revision check](proof/revisions.log) compared the tracked files separately. [Style](proof/style.log) passed. The [module check](proof/modules-icf.log) used [the module table correction](proof/modules.diff) from the separate fixes branch.
 
