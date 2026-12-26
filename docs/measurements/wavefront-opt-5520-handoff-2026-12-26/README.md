@@ -2,6 +2,8 @@
 
 [Tracking issue #5520](https://github.com/buster14a/buster/issues/5520). The first change, [#6502](https://github.com/buster14a/buster/pull/6502), is in main. See its [separate report](https://github.com/buster14a/buster-performance/tree/bf8ba4680a744cbab3666ad3eb03b9dc5d881d21/docs/measurements/wavefront-opt-6075-branch-exits-2026-12-26) for the full program, kernel and cold compiler scorecards, hot assembly, exact inputs and measurement code. That qualification applies only to that diff.
 
+**[Resume from another checkout](CONTINUE.md)** with the in-flight comparison names, a progress snapshot, and exact commands for collecting all sweeps and diagnostics. See also the independent [predicate](../wavefront-opt-6075-predicate-values-2026-12-26) and [narrow comparison](../wavefront-opt-6075-compare-width-2026-12-26) records.
+
 ## Independent branches
 
 The seven branches below preserve the original experiments. Each sweep measures the version of main at the start of that experiment. The manifest's first line gives the full revisions and all eight project names. Later edits on these branches were to tests, documentation or the equivalence checker. They did not change the measured compiler. Do not add independent speedups or treat them as one build. The follow-ups are handed off **pending cold qualification** unless a completed report is explicitly linked.
