@@ -41,3 +41,30 @@ By this rule ten of the twelve times above pass after five rounds, and the wall 
 
 **What the second run has to show:** the same two trees, and every build passes. If one stays undecided after 15 rounds, or is called
 slower, the rule or the harness isn't good enough yet, and this record says so.
+
+## 3. The second run: the clean builds' wall time can't be decided
+
+The same two equal trees, with the new rule, finished on December 26 at 03:16 UTC (`raw/second-report.txt`, `raw/second.txt`).
+
+| Build | Wall time, head / base | CPU time, head / base | Rounds | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| Clean, Release | +1.79% (+0.12 to +3.46) | +0.19% (−0.18 to +0.55) | 15 | **undecided** |
+| Clean, Develop | +0.03% (−1.18 to +1.23) | +0.19% (−0.05 to +0.43) | 15 | **undecided** |
+| A declaration in the shared header | −0.06% (−0.51 to +0.39) | −0.18% (−0.46 to +0.11) | 5 | passes |
+| A declaration beside the arena's | −0.10% (−0.95 to +0.76) | −0.05% (−0.91 to +0.81) | 5 | passes |
+| A function of the linker | −0.34% (−0.73 to +0.05) | −0.18% (−0.61 to +0.25) | 5 | passes |
+| A function of the C compiler | −0.08% (−0.35 to +0.19) | +0.00% (−0.20 to +0.20) | 5 | passes |
+
+**By section 2 the rule isn't good enough yet.** Nothing equal is called slower any more, all CPU times pass, and so do the edits. But the wall time of a clean build scatters by 3.0% (Release) and 2.2% (Develop) from round to round. To pass equal trees nearly always it would need about 60 to
+150 rounds, which are one to four hours of the 9700X for one comparison.
+
+**Where it comes from,** by ninja's logs of eight Release builds (`raw/clean-builds.txt`):
+
+- **Release:** the wall time ends with one compile, `buster_ld.c`, which takes 18 s. Ninja gives it a slot only 3.8 to 5.5 s after the start, since it orders jobs by the steps behind them and not by their length. When it starts decides when the build ends.
+- **Develop:** what lasts longest is the compile of `buster-wf-opt`. It starts at once, and takes 17.2 or 18.0 s.
+- **What doesn't help:** one thread for each core (`taskset -c 0-7`): 23.5 to 24.8 s, as before. A duration for `buster_ld.c.o` in ninja's log beforehand: ninja started it as late as before.
+
+**On the side:** if `buster_ld.c` started first, a clean Release build would take 4 to 5 s less of its 23.5. That is something for Mod 4, which writes the build's table.
+
+What to do about the clean builds' wall time is David's decision.
+
