@@ -1,0 +1,118 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_LEDGER_COUNT 1
++#include "rates.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -3345,6 +3347,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4885,6 +4888,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -747,6 +747,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+--- a/src/buster/compiler/c_wavefront_intern.c
++++ b/src/buster/compiler/c_wavefront_intern.c
+@@ -2593,6 +2593,8 @@
+     wf_register_define_ex(eng, name, name_len, BUSTER_WF_DEF_KIND_LAZY, tok_start, tok_count);
+ }
+ 
++#include "ledger.h"
++
+ // Compact 2-phase fused 8-wide batched #define streak handler (#5490 M3b): replaces wf_prefetch_define_burst_leaf,
+ // fixes #5271's batch_ident_persist bypass (86.5% of musl >=4 streaks), uses 160B SoA staging, hashes each name ONCE
+ // while overlapping T1M/T1S L1D prefetches in Phase A (including <=64B complex defines via BUSTER_WF_DEF_KIND_FULL so
+@@ -2749,10 +2751,23 @@
+             break;
+         }
+ 
+-        // Phase B: Intern (reusing Phase A's prehashed T1M/T1S hash, zero re-hash) and commit in strict source order.
++        // Publish the adjacent new rows as two ordinal ranges. On a
++        // barrier commit that record in source order before trying again.
++#if BUSTER_LEDGER_COUNT
++        work.streaks += 1u;
++        work.defines += n;
++#endif
+ #pragma clang loop vectorize(disable) unroll(disable)
+         for (uint32_t i = 0u; i < n && !eng->failed; i += 1u)
+         {
++            if (n - i >= 3u && !eng->batch_mode)
++            {
++                i += ledger_run(eng, b_h64 + i, b_q + i, b_va + i, b_meta + i, n - i);
++                if (i == n)
++                {
++                    break;
++                }
++            }
+             const uint32_t meta = b_meta[i];
+             const uint32_t nlen = meta & 0xffu;
+             const uint32_t dkind = (meta >> 8) & 0xffu;
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -31704,6 +31704,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;

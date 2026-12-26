@@ -1,0 +1,180 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_CATALOG_COUNT 1
++#include "directory_count.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -1814,6 +1816,11 @@
+ #if BUSTER_WF_CHECK_LABELS
+     memset(eng->label_off, 0xff, (size_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t));
+ #endif
++    if (eng->catalog_active)
++    {
++        memset(eng->catalog, 0, sizeof(eng->catalog));
++        eng->catalog_active = false;
++    }
+     eng->id_lazy_mode = 0u;
+     eng->pp_baked_lazy = false;
+     eng->hdr_rec_active = false;
+@@ -3345,6 +3352,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4885,6 +4893,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+@@ -6947,6 +6958,11 @@
+ #endif
+     eng->deferred_warm_reset = false;
+     eng->pre_mat_active_sid = 0u;
++    if (eng->catalog_active)
++    {
++        memset(eng->catalog, 0, sizeof(eng->catalog));
++        eng->catalog_active = false;
++    }
+     eng->id_lazy_mode = 0u;
+     eng->pp_baked_lazy = false;
+     eng->hdr_rec_active = false;
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -3740,6 +3740,8 @@
+     // tail so no hot field moves.
+     uint32_t const_waiting;
+     _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
++    _Alignas(64) uint32_t catalog[1024][4];
++    bool catalog_active;
+ #if BUSTER_WF_CXX
+     CxxUnit cxx;
+ #endif
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -747,6 +747,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+--- a/src/buster/compiler/c_wavefront_intern.c
++++ b/src/buster/compiler/c_wavefront_intern.c
+@@ -578,6 +578,9 @@
+     _mm512_store_si512((void*)(eng->t1_long + sl0), entry);
+ }
+ 
++BUSTER_WF_PRESERVE_FE_COLD
++static void pending_publish(WfEngine* e, uint32_t* row, uint32_t hash);
++
+ // Read-only lazy lookup into baked predef table (mode 1) or batch predef snapshot (mode 2).
+ BUSTER_WF_PRESERVE_FE_COLD
+ static uint32_t wf_lazy_id_lookup_cold(const WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t hash_lo)
+@@ -634,6 +637,32 @@
+             }
+         }
+     }
++    if (!result && eng->catalog_active && len <= 24u)
++    {
++        const uint32_t slot = hash_lo & 1023u;
++        const uint32_t* const row = eng->catalog[slot];
++        const uint32_t tag = row[3];
++#if BUSTER_CATALOG_COUNT
++        ++work.miss_probes;
++        work.tested += row[0] != 0u;
++#endif
++        if ((tag & 0x7fff001fu) == ((hash_lo & 0x7fff0000u) | len) &&
++            wf_eq_bytes(eng->src + row[1], p, len))
++        {
++            if (tag >> 31)
++            {
++                // All lazy lookups operate on the process's mutable
++                // engine. Publish only after full spelling equality.
++                pending_publish((WfEngine*)eng, (uint32_t*)row, len <= 8u ? hash_lo : hash_lo | 0x80000000u);
++            }
++            result = row[0] & 65535u;
++#if BUSTER_CATALOG_COUNT
++            ++work.lookup_hits;
++            work.observed += !catalog_seen[slot];
++            catalog_seen[slot] = 1u;
++#endif
++        }
++    }
+     return result;
+ }
+ 
+@@ -2593,6 +2622,8 @@
+     wf_register_define_ex(eng, name, name_len, BUSTER_WF_DEF_KIND_LAZY, tok_start, tok_count);
+ }
+ 
++#include "pending.h"
++
+ // Compact 2-phase fused 8-wide batched #define streak handler (#5490 M3b): replaces wf_prefetch_define_burst_leaf,
+ // fixes #5271's batch_ident_persist bypass (86.5% of musl >=4 streaks), uses 160B SoA staging, hashes each name ONCE
+ // while overlapping T1M/T1S L1D prefetches in Phase A (including <=64B complex defines via BUSTER_WF_DEF_KIND_FULL so
+@@ -2760,7 +2791,7 @@
+             if (BUSTER_LIKELY(dkind != BUSTER_WF_DEF_KIND_FULL))
+             {
+                 const uint64_t pmeta = (uint64_t)nlen | ((uint64_t)dkind << 32) | ((uint64_t)vb << 40);
+-                wf_register_define_prehashed(eng, src + b_q[i], b_h64[i], b_va[i], pmeta);
++                pending_define(eng, b_q[i], b_h64[i], b_va[i], pmeta);
+             }
+             else
+             {
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -31704,6 +31704,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;

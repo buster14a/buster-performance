@@ -1,0 +1,195 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_PACKET_COUNTS 1
++#include "seals.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -3345,6 +3347,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4885,6 +4888,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -499,7 +499,7 @@
+         const uint32_t lo = (uint32_t)mop;
+         const uint32_t imm = (uint32_t)(mop >> 32);
+         const uint32_t op = lo & 0x3fu;
+-        const uint32_t fl = (lo >> 20) & 0xfu;
++        const uint32_t fl = lo >> 31 ? 0u : (lo >> 20) & 0xfu;
+         const uint32_t insn_off = text_pos;
+         uint8_t raw[8];
+         memcpy(raw, &slo_arr[lane], 4u);
+@@ -729,6 +729,7 @@
+     }
+ }
+ 
++#include "packet.h"
+ BUSTER_WF_HOT_ENC
+ static void wf_encode_flush(WfEngine* eng)
+ {
+@@ -747,6 +748,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+@@ -808,8 +810,34 @@
+             {
+                 const __m512i m0 = _mm512_load_si512((const void*)(eng->mops + b));
+                 const __m512i m1 = _mm512_load_si512((const void*)(eng->mops + b + 8u));
+-                const __m512i v_lo = _mm512_permutex2var_epi32(m0, v_dlo_idx, m1);
++                const __m512i tags = _mm512_permutex2var_epi32(m0, v_dlo_idx, m1);
++                const __mmask16 ready = _mm512_movepi32_mask(tags);
++                const __m512i v_lo = _mm512_maskz_mov_epi32(_knot_mask16(ready), tags);
+                 const __m512i v_imm_raw = _mm512_permutex2var_epi32(m0, v_dhi_idx, m1);
++                const __m512i literal = _mm512_or_si512(_mm512_and_si512(tags, _mm512_set1_epi32(0xffffff)),
++                                                        _mm512_slli_epi32(v_imm_raw, 24));
++                const __m128i size = _mm512_cvtepi32_epi8(_mm512_and_si512(_mm512_srli_epi32(tags, 24), _mm512_set1_epi32(15)));
++                const __mmask16 omitted = _mm512_mask_test_epi32_mask(ready, tags, _mm512_set1_epi32(1u << 28));
++#if BUSTER_PACKET_COUNTS
++                work.ready += (uint32_t)__builtin_popcount(ready);
++                work.groups += 1u;
++                work.closed += ready == 0xffffu;
++#endif
++                if (ready == 0xffffu)
++                {
++                    const __m128i take = _mm_mask_sub_epi8(_mm_shuffle_epi8(lut_lmask, size), omitted,
++                                                          _mm_shuffle_epi8(lut_lmask, size), _mm_set1_epi8(1));
++                    const uint64_t a = (uint64_t)_mm_cvtsi128_si64(take);
++                    const uint64_t c = _mm_extract_epi64(take, 1);
++                    const __m512i upper = _mm512_srli_epi32(v_imm_raw, 8);
++                    const __m512i first = _mm512_permutex2var_epi32(literal, v_ilo, upper);
++                    const __m512i second = _mm512_permutex2var_epi32(literal, v_ihi, upper);
++                    _mm512_storeu_si512(text_base + text_pos, _mm512_maskz_compress_epi8(a, first));
++                    text_pos += (uint32_t)__builtin_popcountll(a);
++                    _mm512_storeu_si512(text_base + text_pos, _mm512_maskz_compress_epi8(c, second));
++                    text_pos += (uint32_t)__builtin_popcountll(c);
++                    continue;
++                }
+ 
+                 // VPERMB ignores index bits [7:6], so feed raw_b16 directly (zero hot-path op_b16!).
+                 const __m128i raw_b16 = _mm512_cvtepi32_epi8(v_lo);
+@@ -922,7 +950,8 @@
+                 const uint32_t rare_bits = (uint32_t)_mm_movemask_epi8(lwfmt_b16);
+                 const __mmask16 km_is_40 = _mm_cmpeq_epi8_mask(_mm512_cvtepi32_epi8(out_lo), v_40_b16);
+                 const __m128i keep_mask_b16 = _mm_or_si128(_mm_and_si128(reg_b16, _mm_set1_epi8(0x44)), _mm_set1_epi8((char)WF_EF_NO_DROP_REX));
+-                const __mmask16 km_drop_rex = _kandn_mask16(
++                len_b16 = _mm_mask_mov_epi8(len_b16, ready, size);
++                const __mmask16 km_drop_rex = omitted | _kandn_mask16(
+                     _kor_mask16(km_raw, _mm_mask_test_epi8_mask(km_is_40, flags_b16, keep_mask_b16)), km_is_40);
+                 const __m128i v_one_b16 = _mm_set1_epi8(1);
+                 const __m128i mask16_full = _mm_shuffle_epi8(lut_lmask, len_b16);
+@@ -1018,6 +1047,8 @@
+ 
+                 // Inline raw MicroOp lanes (op=WF_MOP_NOP, flags=RAW, aux=1..4, imm=raw bytes) -> 1 masked move, ZERO flushes!
+                 out_lo = _mm512_mask_mov_epi32(out_lo, km_raw, v_imm_raw);
++                out_lo = _mm512_mask_mov_epi32(out_lo, ready, literal);
++                out_hi = _mm512_mask_mov_epi32(out_hi, ready, _mm512_srli_epi32(v_imm_raw, 8));
+ 
+                 // x86-64 ModRM rm==4 (RSP/R12) on base+disp memory ops requires a mandatory SIB byte 0x24 after ModRM!
+                 const __mmask16 km_sib_op = _mm_test_epi8_mask(flags_b16, _mm_set1_epi8((char)WF_EF_SIB_OP));
+@@ -1181,19 +1212,19 @@
+ 
+ static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
+ {
+-    eng->mops[idx] = mop;
++    eng->mops[idx] = packet_form(mop);
+ }
+ 
+ // Single 8-byte AoS MicroOp store (replaces dual 4-byte disp32 stores -> 3x smaller emitter code, 2x fewer store uops!).
+ static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, uint32_t mc, uint32_t lo, uint32_t hi)
+ {
+-    eng->mops[mc] = (uint64_t)lo | ((uint64_t)hi << 32);
++    eng->mops[mc] = packet_form((uint64_t)lo | ((uint64_t)hi << 32));
+ }
+ 
+ static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng, uint64_t mop)
+ {
+     const uint32_t c = eng->mop_count;
+-    eng->mops[c] = mop;
++    eng->mops[c] = packet_form(mop);
+     eng->mop_count = c + 1u;
+ }
+ 
+@@ -1208,7 +1239,7 @@
+ static inline void wf_emit_mop(WfEngine* eng, uint64_t mop)
+ {
+     const uint32_t c = eng->mop_count;
+-    eng->mops[c] = mop;
++    eng->mops[c] = packet_form(mop);
+     eng->mop_count = c + 1u;
+     if (BUSTER_UNLIKELY(c + 1u >= BUSTER_WF_MOP_MID_FLUSH_AT))
+     {
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -6965,7 +6965,7 @@
+ static inline __attribute__((always_inline)) void wf_em_raw(WfEngine* eng, uint32_t lo, uint32_t hi)
+ {
+     const uint32_t c = eng->mop_count;
+-    eng->mops[c] = (uint64_t)lo | ((uint64_t)hi << 32);
++    eng->mops[c] = packet_form((uint64_t)lo | ((uint64_t)hi << 32));
+     eng->mop_count = c + 1u;
+ }
+ 
+@@ -31704,6 +31704,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;

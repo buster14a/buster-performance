@@ -1,0 +1,111 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_STRIPE_COUNT 1
++#include "rows.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -3345,6 +3347,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4885,6 +4888,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -747,6 +747,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -31172,6 +31172,8 @@
+ #undef BUSTER_WF_WALK_IR
+ #endif
+ 
++#include "stripe.h"
++
+ // The same walk, making -O0's micro-ops: wf_lower_function_body_impl.
+ #define BUSTER_WF_WALK_IR 0
+ #include <buster/compiler/c_wavefront_walk_body.c>
+@@ -31704,6 +31706,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;
+--- a/src/buster/compiler/c_wavefront_walk_body.c
++++ b/src/buster/compiler/c_wavefront_walk_body.c
+@@ -186,6 +186,17 @@
+                                                                                    : BUSTER_WF_WALK_STMT_EXPR();
+             }
+ #else
++            if ((k1 == WF_TOK_ASSIGN || k1 == WF_TOK_DOT || k1 == WF_TOK_ARROW) &&
++                (uint8_t)ctrl_st != 255u && !eng->failed && eng->expr_stk_top == 0u &&
++                eng->mop_count < BUSTER_WF_MOP_RING_CAP - 288u && body_end - p >= 4u * BUSTER_STRIPE_MIN)
++            {
++                const uint32_t used = stripe_run(eng, tile, p, body_end);
++                if (used != 0u)
++                {
++                    p += used;
++                    continue;
++                }
++            }
+             const WfBind lb = eng->binds[datas[p]];
+             uint32_t next = 0u; // behind the statement, unless it is an expression that is still to be read
+             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))

@@ -1,0 +1,191 @@
+--- a/src/buster/compiler/c_wavefront_dead_code.c
++++ b/src/buster/compiler/c_wavefront_dead_code.c
+@@ -728,7 +728,6 @@
+     eng->expr_vstk[eng->expr_stk_top + vsp] = waits;
+     if (otop != 0u)
+     {
+-        eng->expr_ostk[eng->expr_stk_top + (d_osp & 0x3fu)] = otop;
+         d_osp += 1u;
+     }
+     eng->expr_io[1] = vsp + 1u;
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -11004,10 +11004,7 @@
+ // right operand there. Every other caller sets another of these bits or lacks that one, and gets the converted value (#5741).
+ #define BUSTER_WF_EXPR_UNUSED 0x40u
+ #define BUSTER_WF_EXPR_USES   0x800c0u
+-#if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
+-BUSTER_WF_HOT_BE_PM
+-#endif
+-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
++static inline __attribute__((always_inline)) WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp) __asm__("wf_demand_root");
+ 
+ // The tokens START to END as an expression. OUTER_LIVE has the registers whose values wait outside of it, or is BUSTER_WF_LIVE_UNUSED for an
+ // expression whose value nobody uses.
+@@ -12539,19 +12536,8 @@
+ static uint32_t wf_vstk_live_mask_warm(const WfEngine* eng, uint32_t d_osp, uint32_t vsp)
+ {
+     uint32_t live = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
+-    const WfVal* const vstk = eng->expr_vstk + eng->expr_stk_top;
+-    for (uint32_t i = 0u; i < vsp; i += 1u)
+-    {
+-        const WfVal sv = vstk[i];
+-        if ((sv & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u)
+-        {
+-            const uint8_t vr = wf_val_reg(sv);
+-            if (vr != WF_REG_RBX && vr < WF_REG_R12)
+-            {
+-                live |= UINT32_C(1) << vr;
+-            }
+-        }
+-    }
++    (void)vsp;
++    live |= eng->expr_ostk[eng->expr_stk_top];
+     return live;
+ }
+ 
+@@ -14014,19 +14000,8 @@
+ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfVal wf_expr_stmt_expr_wrap_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t sreg_v, uint32_t outer_live, uint32_t stk_base, uint32_t vsp, uint32_t* out_p)
+ {
+-    const WfVal* const vstk = eng->expr_vstk + stk_base;
+-    uint32_t se_live = outer_live;
+-    for (uint32_t i = 0u; i < vsp; i += 1u)
+-    {
+-        if (!wf_val_is_imm(vstk[i]) && !wf_val_is_stack(vstk[i]))
+-        {
+-            const uint8_t vr = wf_val_reg(vstk[i]);
+-            if (vr != WF_REG_RBX && vr < WF_REG_R12)
+-            {
+-                se_live |= UINT32_C(1) << vr;
+-            }
+-        }
+-    }
++    (void)vsp;
++    const uint32_t se_live = outer_live | eng->expr_ostk[stk_base];
+     return wf_eval_stmt_expr_cold(eng, p, end, sreg_v, se_live, out_p);
+ }
+ 
+@@ -14047,18 +14022,7 @@
+     uint32_t outer_live = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
+     if (vsp != 0u)
+     {
+-        const WfVal* const vstk = eng->expr_vstk + sb;
+-        for (uint32_t i = 0u; i < vsp; i += 1u)
+-        {
+-            if (!wf_val_is_imm(vstk[i]) && !wf_val_is_stack(vstk[i]))
+-            {
+-                const uint8_t vr = wf_val_reg(vstk[i]);
+-                if (vr != WF_REG_RBX && vr < WF_REG_R12)
+-                {
+-                    outer_live |= UINT32_C(1) << vr;
+-                }
+-            }
+-        }
++        outer_live |= eng->expr_ostk[sb];
+     }
+     eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
+     eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
+@@ -14374,21 +14338,10 @@
+         }
+         else
+         {
+-            const WfVal* const vstk = eng->expr_vstk + sb;
+             const uint8_t cpd = tile->paren_depth[p];
+             const uint32_t rp = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, p + 1u, end, cpd);
+             uint32_t call_live = outer_live;
+-            for (uint32_t i = 0u; i < vsp; i += 1u)
+-            {
+-                if (!wf_val_is_imm(vstk[i]) && !wf_val_is_stack(vstk[i]))
+-                {
+-                    const uint8_t vr = wf_val_reg(vstk[i]);
+-                    if (vr != WF_REG_RBX && vr < WF_REG_R12)
+-                    {
+-                        call_live |= UINT32_C(1) << vr;
+-                    }
+-                }
+-            }
++            call_live |= eng->expr_ostk[sb];
+             res = wf_emit_call_full_cold(eng, 0u, p, rp, sreg_v, call_live, vtop, true);
+             np = rp < end ? rp + 1u : end;
+         }
+@@ -15149,7 +15102,6 @@
+     const WfTile* const tile = eng->tile;
+     const uint32_t stk_base = eng->expr_stk_top;
+     WfVal* const vstk = eng->expr_vstk + stk_base;
+-    uint32_t* const ostk = eng->expr_ostk + stk_base;
+     uint64_t* const sc_meta = eng->expr_sc_meta + stk_base;
+     const uint32_t p = (uint32_t)eng->expr_io[0];
+     uint32_t vsp = (uint32_t)eng->expr_io[1];
+@@ -15178,7 +15130,6 @@
+             vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+             if (otop != 0u)
+             {
+-                ostk[d_osp & 0x3fu] = otop;
+                 d_osp += 1u;
+             }
+             eng->expr_io[0] = p + 1u;
+@@ -15195,7 +15146,6 @@
+             vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+             if (otop != 0u)
+             {
+-                ostk[d_osp & 0x3fu] = otop;
+                 d_osp += 1u;
+             }
+             d_osp += 0x01000000u;
+@@ -15403,7 +15353,6 @@
+     {
+         const uint32_t stk_base = eng->expr_stk_top;
+         WfVal* const vstk = eng->expr_vstk + stk_base;
+-        uint32_t* const ostk = eng->expr_ostk + stk_base;
+         uint64_t* const sc_meta = eng->expr_sc_meta + stk_base;
+         uint32_t vsp = (uint32_t)eng->expr_io[1];
+         uint32_t d_osp = (uint32_t)eng->expr_io[2];
+@@ -15440,7 +15389,6 @@
+                 vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+                 if (otop != 0u)
+                 {
+-                    ostk[d_osp & 0x3fu] = otop;
+                     d_osp += 1u;
+                 }
+                 eng->expr_io[1] = vsp;
+@@ -15485,18 +15433,7 @@
+             uint32_t save_mask = outer_live;
+             if (literal || varies)
+             {
+-                const WfVal* const vstk = eng->expr_vstk + sb;
+-                for (uint32_t i = 0u; i < vsp; i += 1u)
+-                {
+-                    if (!wf_val_is_imm(vstk[i]) && !wf_val_is_stack(vstk[i]))
+-                    {
+-                        const uint8_t vr = wf_val_reg(vstk[i]);
+-                        if (vr != WF_REG_RBX && vr < WF_REG_R12)
+-                        {
+-                            save_mask |= UINT32_C(1) << vr;
+-                        }
+-                    }
+-                }
++                save_mask |= eng->expr_ostk[sb];
+             }
+             if (varies)
+             {
+@@ -15601,7 +15538,6 @@
+             uint32_t nd = d_osp + 0x100000u;
+             if (cur_otop != 0u)
+             {
+-                eng->expr_ostk[eng->expr_stk_top + (nd & 0x3fu)] = cur_otop;
+                 nd += 1u;
+             }
+             eng->expr_io[2] = (uint64_t)nd;
+@@ -15630,10 +15566,7 @@
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+ #define wf_eval_expr wf_eval_expr_base
+ #endif
+-// The same walk, making -O0's micro-ops: wf_eval_expr.
+-#define BUSTER_WF_WALK_IR 0
+-#include <buster/compiler/c_wavefront_walk_expr.c>
+-#undef BUSTER_WF_WALK_IR
++#include "demand.h"
+ 
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+ #undef wf_eval_expr

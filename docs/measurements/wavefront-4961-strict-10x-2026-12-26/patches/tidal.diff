@@ -1,0 +1,200 @@
+--- a/tools/wavefront/wf_cc.c
++++ b/tools/wavefront/wf_cc.c
+@@ -32,7 +32,13 @@
+     return NULL;
+ }
+ // Page-aligned: a unit under a page touches one page of it, and a larger one is mapped in one call before its read.
+-static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
++static uint8_t wf_cc_fallback[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
++#ifndef BUSTER_UNIT_PRELOAD
++#define BUSTER_UNIT_PRELOAD 1
++#endif
++#ifndef BUSTER_UNIT_FALLBACK
++#define BUSTER_UNIT_FALLBACK 0
++#endif
+ 
+ // Scan leading source buffer in 64B AVX-512 steps:
+ //   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).
+@@ -320,6 +326,9 @@
+         uint64_t single_sz = 0u;
+         uint64_t single_pre_got = 0u;
+         bool have_prebuf = false;
++        uint8_t* wf_cc_prebuf = wf_cc_fallback;
++        uint8_t* arena = NULL;
++        void* unit = MAP_FAILED;
+         uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
+         {
+@@ -333,13 +342,43 @@
+             }
+             else
+             {
+-                // #5247 Part 1: read up to 8 KiB without fstat; small single-TU compiles finish in 1 read().
++                // Reserve once before the first read. This is the command's
++                // only source mapping. If unavailable use the stock allocator.
++                if (!BUSTER_UNIT_FALLBACK)
++                {
++                    unit = mmap(NULL, BUSTER_UNIT_MAP, PROT_READ | PROT_WRITE,
++                                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++                    if (unit != MAP_FAILED)
++                    {
++                        const uintptr_t start = ((uintptr_t)unit + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
++                        arena = (uint8_t*)start;
++                        (void)madvise(arena, BUSTER_UNIT_CAP, MADV_NOHUGEPAGE);
++                        if (BUSTER_UNIT_PRELOAD)
++                        {
++                            wf_cc_prebuf = arena;
++                        }
++                    }
++                }
++                // Short input is complete only on EOF. In particular a FIFO
++                // can have less than 8 KiB available without its writer closing.
+                 long pr = 0;
+-                do
++                while (pr < 8192)
+                 {
+-                    pr = wf_sys_read_raw(single_fd, wf_cc_prebuf, 8192u);
++                    const long n = wf_sys_read_raw(single_fd, wf_cc_prebuf + pr, 8192u - (size_t)pr);
++                    if (n == -EINTR)
++                    {
++                        continue;
++                    }
++                    if (n <= 0)
++                    {
++                        if (n < 0)
++                        {
++                            pr = n;
++                        }
++                        break;
++                    }
++                    pr += n;
+                 }
+-                while (pr == -EINTR);
+                 if (pr < 0)
+                 {
+                     (void)close(single_fd);
+@@ -478,7 +517,18 @@
+                 init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
+             }
+ 
+-            if (!wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags))
++            WfEngine* root = &eng;
++            if (arena != NULL && (init_flags & (BUSTER_WF_INIT_MEDIUM_UNIT | BUSTER_WF_INIT_SMALL_UNIT)))
++            {
++                uint8_t* const front = arena + BUSTER_WF_VFS_ARENA_BASE;
++                if (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT)
++                {
++                    (void)madvise(front, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
++                }
++                root = (WfEngine*)(front + BUSTER_UNIT_BIAS);
++                root->pre_trace = eng.pre_trace;
++            }
++            if (!wf_engine_init_unit(root, BUSTER_WF_SLAB_BYTES, init_flags, arena))
+             {
+                 if (single_fd >= 0)
+                 {
+@@ -490,16 +540,16 @@
+             }
+             else
+             {
+-                eng.elf_direct_data = true;
+-                wf_cli_apply(cli, &eng);
+-                eng.tile_target = tile_target;
+-                eng.pipe_mode = pipe_mode;
+-                eng.hdr_compose = hdr_compose;
+-                eng.batch_mode = in_count > 1u;
+-                eng.batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
+-                eng.pre_pool_off = !preamble_pool;
++                root->elf_direct_data = true;
++                wf_cli_apply(cli, root);
++                root->tile_target = tile_target;
++                root->pipe_mode = pipe_mode;
++                root->hdr_compose = hdr_compose;
++                root->batch_mode = in_count > 1u;
++                root->batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
++                root->pre_pool_off = !preamble_pool;
+ 
+-                if (BUSTER_UNLIKELY(eng.batch_large) && wf_cc_try_batch_grouped_cold(&eng, cli, in_count, in_files, out_path, &result))
++                if (BUSTER_UNLIKELY(root->batch_large) && wf_cc_try_batch_grouped_cold(root, cli, in_count, in_files, out_path, &result))
+                 {
+                     done = (result != 0);
+                 }
+@@ -510,16 +560,16 @@
+                     {
+                         if (fi != 0u)
+                         {
+-                            if (wf_pre_pool_active(&eng))
++                            if (wf_pre_pool_active(root))
+                             {
+-                                eng.deferred_warm_reset = true;
++                                root->deferred_warm_reset = true;
+                             }
+                             else
+                             {
+-                                wf_engine_reset_warm(&eng);
++                                wf_engine_reset_warm(root);
+                             }
+                         }
+-                        eng.batch_rem_plus1 = in_count - fi;
++                        root->batch_rem_plus1 = in_count - fi;
+                         const char* dst_o = out_path;
+                         if (dst_o == NULL)
+                         {
+@@ -538,31 +588,31 @@
+                             const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+                             const uint32_t init_res = is_unity ? (16u << 20) : (4u << 20);
+                             const uint64_t fallback_huge = is_unity ? (UINT64_C(24) << 20) : BUSTER_WF_HUGE_PAGE;
+-                            (void)wf_elf_map_begin_cold(&eng, dst_o, init_res, is_unity, true, fallback_huge);
++                            (void)wf_elf_map_begin_cold(root, dst_o, init_res, is_unity, true, fallback_huge);
+                         }
+                         bool built = false;
+                         if (fi == 0u && have_prebuf)
+                         {
+-                            built = wf_load_source_buf_into_slab(&eng, in_files[fi], wf_cc_prebuf, single_sz) && wf_compile_memory(&eng, false);
++                            built = wf_load_source_buf_into_slab(root, in_files[fi], wf_cc_prebuf, single_sz) && wf_compile_memory(root, false);
+                         }
+                         else if (fi == 0u && single_fd >= 0)
+                         {
+-                            built = wf_read_source_fd_into_slab_ex(&eng, in_files[fi], single_fd, single_sz, wf_cc_prebuf, single_pre_got) && wf_compile_memory(&eng, false);
++                            built = wf_read_source_fd_into_slab_ex(root, in_files[fi], single_fd, single_sz, wf_cc_prebuf, single_pre_got) && wf_compile_memory(root, false);
+                             single_fd = -1;
+                         }
+                         else
+                         {
+-                            built = wf_compile_unit_pooled(&eng, in_files[fi], false);
++                            built = wf_compile_unit_pooled(root, in_files[fi], false);
+                         }
+-                        if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) || !wf_write_elf_file(&eng, dst_o))
++                        if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, root, in_files[fi], dst_o)) || !wf_write_elf_file(root, dst_o))
+                         {
+-                            if (eng.elf_map != NULL)
++                            if (root->elf_map != NULL)
+                             {
+-                                wf_elf_map_abort_cold(&eng, true);
++                                wf_elf_map_abort_cold(root, true);
+                             }
+                             wf_cli_remove_failed_unit(cli, dst_o);
+                             fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[fi],
+-                                    eng.fail_reason != NULL ? eng.fail_reason : "memory/io");
++                                    root->fail_reason != NULL ? root->fail_reason : "memory/io");
+                             result = 1;
+                             done = true;
+                             break;
+@@ -573,12 +623,16 @@
+                 {
+                     if (preamble_stats)
+                     {
+-                        wf_pre_pool_report(&eng, stderr);
++                        wf_pre_pool_report(root, stderr);
+                     }
+                     _exit(0);
+                 }
+             }
+         }
++        if (unit != MAP_FAILED)
++        {
++            (void)munmap(unit, BUSTER_UNIT_MAP);
++        }
+     }
+     return result;
+ }

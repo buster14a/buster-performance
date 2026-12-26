@@ -1,0 +1,95 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -886,8 +886,30 @@
+     }
+ }
+ 
++// Experiment H. One process-private image with an ELF BSS root and
++// zero-initialized high-frequency arrays. No contents survive an exit.
++// Only the CLI instance uses it. No address depends on a project name.
++typedef struct UnitImage UnitImage;
++struct UnitImage
++{
++    WfEngine root;
++    uint8_t space[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
++};
++_Static_assert(sizeof(UnitImage) == BUSTER_WF_HUGE_PAGE, "one image");
++#pragma clang section bss=".lbss.wf_unit_image"
++static UnitImage unit_image __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
++#pragma clang section bss=""
++
+ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
+ {
++    // Choose physical backing before the first write. The economy
++    // depends on getting a large mapping, correctness does not.
++    const bool own = eng == &unit_image.root;
++    if (own)
++    {
++        const bool dense = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++        (void)madvise(&unit_image, sizeof(unit_image), dense ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
++    }
+     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
+     {
+         memset(eng, 0, sizeof(*eng));
+@@ -899,6 +921,7 @@
+     eng->hdr_compose = true;
+     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
+     const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++    const bool folded = own && is_medium;
+     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
+     const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+     const bool is_batch = (init_flags & BUSTER_WF_INIT_BATCH) != 0u;
+@@ -932,7 +955,7 @@
+     // Keep the 192 MiB source capacity when borrowing part of the header area.
+     // The main file still grows only up to the 96 MiB header boundary.
+     eng->elf_out_cap = 64u << 20;
+-    const uint64_t shared_bytes = (is_medium || is_batch) ? BUSTER_WF_HUGE_PAGE : 0u;
++    const uint64_t shared_bytes = ((is_medium && !folded) || is_batch) ? BUSTER_WF_HUGE_PAGE : 0u;
+     eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES + shared_bytes + (is_batch ? eng->elf_out_cap : 0u);
+     eng->src_arena_map_sz = eng->src_arena_cap + BUSTER_WF_HUGE_PAGE;
+     void* const sa = mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+@@ -970,6 +993,12 @@
+         vfs_slab.size = shared_bytes - (is_batch ? (256u << 10) : 0u);
+         (void)madvise(vfs_slab.base, is_batch ? eng->elf_out_cap : shared_bytes, MADV_HUGEPAGE);
+     }
++    WfSlab space = { 0 };
++    if (folded)
++    {
++        space.base = unit_image.space;
++        space.size = sizeof(unit_image.space);
++    }
+     if (is_batch && slab_bytes >= BUSTER_WF_SLAB_BYTES)
+     {
+         slab_bytes -= eng->elf_out_cap;
+@@ -988,7 +1017,7 @@
+             eng->work_slab.used = (uint64_t)(wal - wraw);
+             (void)madvise((void*)wal, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+         }
+-        WfSlab* const hs = is_medium ? &vfs_slab : &eng->hot_slab;
++        WfSlab* const hs = is_medium ? (folded ? &space : &vfs_slab) : &eng->hot_slab;
+         WfSlab* const s = &eng->slab;
+         WfSlab* const ws = use_work_huge ? &eng->work_slab : s;
+         WfSlab* const ds = use_dense_huge ? &eng->dense_slab : s;
+@@ -1065,9 +1094,9 @@
+ #if BUSTER_WF_CXX
+         eng->cxx.long_name_mask = BUSTER_WF_L2_SETS - 1u;
+ #endif
+-        eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
++        eng->members = (WfMemberSet*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
+         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
+-        eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
++        eng->label_off = (uint32_t*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
+ #if BUSTER_WF_CHECK_LABELS
+         if (eng->label_off != NULL)
+         {
+--- a/tools/wavefront/wf_cc.c
++++ b/tools/wavefront/wf_cc.c
+@@ -10,7 +10,7 @@
+ #include "wf_cc_start.c"
+ #include "wf_cli.c"
+ 
+-static WfEngine eng;
++#define eng (unit_image.root)
+ static WfCli wf_cc_cli;
+ 
+ // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:

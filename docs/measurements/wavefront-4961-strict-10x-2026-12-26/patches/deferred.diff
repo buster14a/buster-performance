@@ -1,0 +1,232 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -1653,7 +1653,7 @@
+         {
+             for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)
+             {
+-                if (eng->macros[m].mac_kind == WF_MAC_LAZY && eng->macros[m].tok_start < BUSTER_WF_VFS_ARENA_BASE)
++                if (full_definition(eng, m)->mac_kind == WF_MAC_LAZY && eng->macros[m].tok_start < BUSTER_WF_VFS_ARENA_BASE)
+                 {
+                     done = true;
+                     break;
+@@ -1871,7 +1871,7 @@
+             {
+                 for (uint32_t m = 1u; m <= old_mac_cnt; m += 1u)
+                 {
+-                    const uint32_t mid_id = eng->macros[m].ident_id;
++                    const uint32_t mid_id = full_definition(eng, m)->ident_id;
+                     if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS || mid_id == eng->line_ident_id)
+                     {
+                         continue;
+--- a/src/buster/compiler/c_wavefront_intern.c
++++ b/src/buster/compiler/c_wavefront_intern.c
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <buster/compiler/c_wavefront_base.h>
++#include "deferred.h"
+ 
+ #if !BUSTER_WF_CXX // C++'s are cxx_words
+ static const char* const wf_keywords[BUSTER_WF_KW_COUNT] = {
+@@ -496,7 +497,7 @@
+             if (BUSTER_UNLIKELY(eng->pp_has_line_macros))
+             {
+                 const uint32_t mid = d < BUSTER_WF_MAX_IDENTS ? eng->macro_of_ident[d] : 0u;
+-                if (mid != 0u && (eng->macros[mid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
++                if (mid != 0u && definition_carries_line(eng, mid))
+                 {
+                     result = true;
+                     done = true;
+@@ -2164,7 +2165,7 @@
+                     }
+                     else
+                     {
+-                        const WfMacro* const m = &eng->macros[mid];
++                        const WfMacro* const m = full_definition(eng, mid);
+                         if (m->mac_kind == WF_MAC_SINGLE && m->single_kind == WF_TOK_INT && (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u)
+                         {
+                             if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+@@ -2443,34 +2444,54 @@
+     }
+     if (BUSTER_LIKELY(!done))
+     {
+-        uint8_t* const mp = (uint8_t*)&eng->macros[mid];
+-        uint64_t mf64 = 0u;
+-        if (BUSTER_LIKELY(dkind != BUSTER_WF_DEF_KIND_LAZY))
+-        {
+-            const uint32_t is_int = (uint32_t)(dkind == BUSTER_WF_DEF_KIND_INT);
+-            const uint64_t mw0 = (uint64_t)id | wf_def_mw0_hi[is_int];
+-            const uint64_t mw1 = (uint64_t)va | ((uint64_t)(is_int << 2) << 32);
+-            _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x((long long)mw1, (long long)mw0));
+-            _mm_storeu_si128((__m128i*)(mp + 16), _mm_setzero_si128());
+-            _mm_storeu_si128((__m128i*)(mp + 32), _mm_set_epi64x(0LL, (long long)(int64_t)(int32_t)va));
+-            const uint64_t mf_int = UINT64_C(2) | ((uint64_t)WF_TOK_INT << 8) | (UINT64_C(4) << 16) | ((uint64_t)va << 32);
+-            mf64 = is_int != 0u ? mf_int : UINT64_C(1);
++        const bool pack = !track_dh && !eng->batch_mode && !eng->pipe_mode && eng->pp_predefs_seeded &&
++                          eng->pre_pool == NULL && eng->hdr_pool == NULL &&
++                          dkind < BUSTER_WF_DEF_KIND_FULL && vb < (1u << 21);
++        const uint64_t mf_int = UINT64_C(2) | ((uint64_t)WF_TOK_INT << 8) | (UINT64_C(4) << 16) | ((uint64_t)va << 32);
++        const uint64_t mf64 = dkind == BUSTER_WF_DEF_KIND_LAZY ? 0u :
++                              dkind == BUSTER_WF_DEF_KIND_INT ? mf_int : UINT64_C(1);
++        uint64_t record = mf64;
++        uint32_t descriptor = 0u;
++#if BUSTER_DEFER_COUNT
++        ++work.writes;
++#endif
++        if (pack)
++        {
++            descriptor = BUSTER_DEFER_MARK | (vb << 10) | (dkind << 8);
++            record |= (uint64_t)va << 32;
++#if BUSTER_DEFER_COUNT
++            ++work.packed;
++            work.packed_lazy += dkind == BUSTER_WF_DEF_KIND_LAZY;
++            work.packed_int += dkind == BUSTER_WF_DEF_KIND_INT;
++#endif
+         }
+         else
+         {
+-            const uint64_t mw0 = (uint64_t)id | ((uint64_t)WF_MAC_LAZY << 32);
+-            _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x(0LL, (long long)mw0));
+-            _mm_storeu_si128((__m128i*)(mp + 16), _mm_set_epi32(0, (int)vb, (int)va, 0));
+-            _mm_storeu_si128((__m128i*)(mp + 32), _mm_setzero_si128());
+-            mf64 = 0u;
++            uint8_t* const mp = (uint8_t*)&eng->macros[mid];
++            if (BUSTER_LIKELY(dkind != BUSTER_WF_DEF_KIND_LAZY))
++            {
++                const uint32_t is_int = (uint32_t)(dkind == BUSTER_WF_DEF_KIND_INT);
++                const uint64_t mw0 = (uint64_t)id | wf_def_mw0_hi[is_int];
++                const uint64_t mw1 = (uint64_t)va | ((uint64_t)(is_int << 2) << 32);
++                _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x((long long)mw1, (long long)mw0));
++                _mm_storeu_si128((__m128i*)(mp + 16), _mm_setzero_si128());
++                _mm_storeu_si128((__m128i*)(mp + 32), _mm_set_epi64x(0LL, (long long)(int64_t)(int32_t)va));
++            }
++            else
++            {
++                const uint64_t mw0 = (uint64_t)id | ((uint64_t)WF_MAC_LAZY << 32);
++                _mm_storeu_si128((__m128i*)mp, _mm_set_epi64x(0LL, (long long)mw0));
++                _mm_storeu_si128((__m128i*)(mp + 16), _mm_set_epi32(0, (int)vb, (int)va, 0));
++                _mm_storeu_si128((__m128i*)(mp + 32), _mm_setzero_si128());
++            }
+         }
+         if (BUSTER_UNLIKELY(((mid <= mid_hwm) | (id <= eng->snap_id_hwm)) != 0))
+         {
+             wf_def_note_mac_mut_cold(eng, mid, id);
+         }
+-        memcpy(&eng->mac_fast[mid], &mf64, sizeof(mf64));
++        memcpy(&eng->mac_fast[mid], &record, sizeof(mf64));
+         memcpy(&eng->mac_fast_id[id], &mf64, sizeof(mf64));
+-        eng->macro_pdep[mid] = 0u;
++        eng->macro_pdep[mid] = descriptor;
+         if (track_dh)
+         {
+             uint64_t dh = 0u;
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -1277,7 +1277,7 @@
+ 
+ static inline __attribute__((always_inline)) WfMacro* wf_pp_get_macro(WfEngine* eng, uint32_t mid)
+ {
+-    WfMacro* const m = &eng->macros[mid];
++    WfMacro* const m = full_definition(eng, mid);
+     if (BUSTER_UNLIKELY(m->mac_kind == WF_MAC_LAZY))
+     {
+         wf_pp_materialize_macro_cold(eng, mid);
+@@ -1787,7 +1787,7 @@
+         WfHdrRecorder* const rec = eng->hdr_rec;
+         if (!rec->aborted)
+         {
+-            const WfMacro* const m = &eng->macros[mid];
++            const WfMacro* const m = full_definition(eng, mid);
+             if (m->mac_kind == WF_MAC_DYNAMIC)
+             {
+                 wf_hdr_rec_abort_cold(eng);
+@@ -7275,7 +7275,7 @@
+             // If we are in the middle of substituting a function-like macro's body (after returning from a param prescan):
+             if (fr->macro_id != 0u)
+             {
+-                const WfMacro* const m = &eng->macros[eng->macro_of_ident[fr->macro_id]];
++                const WfMacro* const m = full_definition(eng, eng->macro_of_ident[fr->macro_id]);
+                 const uint32_t bstart = m->tok_start;
+                 const uint32_t bcount = m->tok_count;
+                 const uint8_t* const bks = eng->pp_tok_kind + bstart;
+@@ -8835,7 +8835,7 @@
+ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in)
+ {
+     BUSTER_UNUSED(allow_work_in);
+-    WfMacro* const slot = &eng->macros[mid];
++    WfMacro* const slot = full_definition(eng, mid);
+     const uint32_t id = slot->ident_id;
+     const uint64_t def_hash = (eng->batch_ident_persist && eng->hdr_pool != NULL && mid < BUSTER_WF_MAX_MACROS)
+                                   ? eng->macro_def_hash[mid]
+@@ -9410,7 +9410,7 @@
+                         else if (eng->pp_has_line_macros)
+                         {
+                             const uint32_t smid = eng->macro_of_ident[iid];
+-                            if (smid != 0u && (eng->macros[smid].flags & BUSTER_WF_MAC_HAS_LINE) != 0u)
++                            if (smid != 0u && definition_carries_line(eng, smid))
+                             {
+                                 body_has_line = true;
+                             }
+@@ -14332,7 +14332,7 @@
+                                 const uint32_t mid = eng->macro_of_ident[id];
+                                 if (sv.was_defined && mid != 0u)
+                                 {
+-                                    sv.saved = eng->macros[mid];
++                                    sv.saved = *full_definition(eng, mid);
+                                 }
+                                 eng->pp_macro_stack[eng->pp_macro_sp++] = sv;
+                             }
+@@ -16042,7 +16042,7 @@
+                           uint32_t* nout, uint32_t depth, uint32_t* next)
+ {
+     WfEngine* const eng = x->eng;
+-    const WfMacro* const m = &eng->macros[mid];
++    const WfMacro* const m = full_definition(eng, mid);
+     uint32_t as[16];
+     uint32_t ae[16];
+     uint32_t na = 0u;
+@@ -16241,7 +16241,7 @@
+             i += 1u;
+             continue;
+         }
+-        WfMacro* const m = &eng->macros[mid];
++        WfMacro* const m = full_definition(eng, mid);
+         if (wf_ifx_hidden(x, mid))
+         {
+             if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+@@ -16704,7 +16704,7 @@
+     {
+         const bool macro = id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+         const uint32_t mid = macro ? eng->macro_of_ident[id] : 0u;
+-        const WfMacro* const m = &eng->macros[mid];
++        const WfMacro* const m = full_definition(eng, mid);
+         if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
+         {
+             wf_pp_if_note_name_cold(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id);
+@@ -16755,7 +16755,7 @@
+     const uint32_t id = wf_pp_if_lookup(eng, name, len);
+     const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
+     const uint32_t mid = is_mac ? eng->macro_of_ident[id] : 0u;
+-    const WfMacro* const m = &eng->macros[mid];
++    const WfMacro* const m = full_definition(eng, mid);
+     if (mid != 0u && m->mac_kind == WF_MAC_LAZY)
+     {
+         wf_pp_materialize_macro_cold(eng, mid);
+@@ -16873,7 +16873,7 @@
+         uint32_t end = ns + len;
+         if (ok)
+         {
+-            WfMacro* const m = &eng->macros[mid];
++            WfMacro* const m = full_definition(eng, mid);
+             const bool int_val = (m->flags & BUSTER_WF_MAC_HAS_INT) != 0u && m->mac_kind != WF_MAC_FUNC &&
+                                  (m->mac_kind != WF_MAC_SINGLE || m->single_kind == WF_TOK_INT);
+             if (!int_val && m->mac_kind == WF_MAC_LAZY)
+@@ -26120,7 +26120,7 @@
+ {
+     for (uint32_t m = 1u; m <= eng->macro_count; m += 1u)
+     {
+-        if (eng->macros[m].mac_kind == WF_MAC_LAZY)
++        if (full_definition(eng, m)->mac_kind == WF_MAC_LAZY)
+         {
+             wf_pp_materialize_macro_cold(eng, m);
+         }

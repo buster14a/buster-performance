@@ -1,0 +1,113 @@
+--- a/src/buster/compiler/c_wavefront_walk_expr.c
++++ b/src/buster/compiler/c_wavefront_walk_expr.c
+@@ -425,13 +425,50 @@
+                     push_op = 0u;
+                 }
+ 
+-                // 4. Precedence-climb reduction
++                // Try one semantic contraction. A normal right leaf which
++                // immediately reduces can stay in registers all the way to
++                // emission. Do not enter if either stack, a spill, a flush,
++                // or the first operator's own precedence needs intervention.
++#if !BUSTER_WF_WALK_IR
++                uint32_t edge = 0u;
++                WfVal left = 0u;
++                const uint32_t room = ((d_osp >> 16) & 7u) + vsp;
++                const uint32_t ordinary = (push_op & 0x180u) == 0u && (push_op & 0xffffu) != 0u;
++                const uint32_t holds = otop <= (push_op & UINT32_C(0xffff8000));
++                if (ordinary && holds && room < 5u &&
++                    !((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)vtop & 0x2fu)) & 1u) &&
++                    mc < BUSTER_WF_MOP_RING_CAP - 128u && sb + vsp + 1u < BUSTER_WF_EXPR_STACK_CAP &&
++                    (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT)
++                {
++                    const uint8_t leaf = kinds[p];
++                    if (leaf == WF_TOK_INT || leaf == WF_TOK_IDENT)
++                    {
++                        const uint32_t d = eng->tok_data[p];
++                        const uint8_t after = kinds[p + 1u];
++                        const uint32_t following = wf_op_lut32[after];
++                        const uint32_t depth = d_osp & UINT32_C(0xff000000);
++                        const uint32_t next = following ? following | depth : 0u;
++                        const uint32_t code = push_op & ~UINT32_C(0x8000);
++                        const WfVal value = leaf == WF_TOK_INT ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d) : eng->binds[d];
++                        if (following < 0x100000u && !(after == WF_TOK_RPAREN && depth) &&
++                            code > (next & UINT32_C(0xffff8000)) && (leaf == WF_TOK_INT || wf_bind_is_fast(value)))
++                        {
++                            left = vtop;
++                            vtop = value;
++                            edge = code;
++                            p += 2u;
++                            push_op = next;
++                            d_osp &= ~UINT32_C(0xf000);
++                        }
++                    }
++                }
++#endif
+                 const uint32_t thresh = push_op & UINT32_C(0xffff8000);
+ #pragma clang loop vectorize(disable) unroll(disable)
++#if BUSTER_WF_WALK_IR
+                 while (otop > thresh)
+                 {
+                     const uint32_t op_packed = otop;
+-#if BUSTER_WF_WALK_IR
+                     const uint32_t has_o = (uint32_t)((d_osp & 0x3fu) != 0u);
+                     d_osp -= has_o;
+                     const uint32_t popped = eng->expr_ostk[sb + (d_osp & 0x3fu)];
+@@ -439,24 +476,31 @@
+                     __asm__("" : "+r"(mo));
+                     otop = popped & mo;
+ #else
+-                    if ((d_osp & 0x3fu) != 0u)
+-                    {
+-                        d_osp -= 1u;
+-                        otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
+-                    }
+-                    else
++                while (edge || otop > thresh)
++                {
++                    uint32_t op_packed = edge;
++                    if (!edge)
+                     {
+-                        otop = 0u;
++                        op_packed = otop;
++                        if ((d_osp & 0x3fu) != 0u)
++                        {
++                            d_osp -= 1u;
++                            otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
++                        }
++                        else
++                        {
++                            otop = 0u;
++                        }
+                     }
+ #endif
+                     if (BUSTER_LIKELY((op_packed & 0x180u) == 0u))
+                     {
++#if BUSTER_WF_WALK_IR
+                         if (BUSTER_UNLIKELY(vsp == 0u))
+                         {
+                             break;
+                         }
+                         vsp -= 1u;
+-#if BUSTER_WF_WALK_IR
+                         const WfB1Val lv = sink->vstk[sb + vsp];
+                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
+                         WfB1FnCtx* const fc = (WfB1FnCtx*)sink->fc_ptr;
+@@ -464,7 +508,16 @@
+                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
+                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
+ #else
+-                        const WfVal lv = eng->expr_vstk[sb + vsp];
++                        WfVal lv = left;
++                        if (!edge)
++                        {
++                            if (BUSTER_UNLIKELY(vsp == 0u))
++                            {
++                                break;
++                            }
++                            lv = eng->expr_vstk[sb + --vsp];
++                        }
++                        edge = 0u;
+                         const WfVal rv = vtop;
+                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
+                         const uint32_t lv_lo = (uint32_t)lv;

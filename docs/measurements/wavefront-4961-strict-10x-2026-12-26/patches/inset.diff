@@ -1,0 +1,192 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -886,8 +886,62 @@
+     }
+ }
+ 
++// W. Pin the relative addresses, leave residency demand-driven. The
++// window starts in the gap between the main file and headers. It holds
++// hot state, the start of the header arena, then the tile's leading
++// columns. A header can never straddle the tile. The sparse tail and
++// the reserve stay virtual until referenced. One CLI process only.
++#define BUSTER_WINDOW_START (BUSTER_WF_HUGE_PAGE - (320u << 10))
++#define BUSTER_WINDOW_SIZE (BUSTER_WF_HUGE_PAGE * 3u)
++// Same layout as the single large object. Give the driver its own
++// symbol at the header boundary so the machine can address the fields
++// directly. The first reservation holds only main-file bytes. Check
++// adjacency before selecting this process-local layout.
++_Static_assert(BUSTER_WF_VFS_ARENA_BASE == (96u << 20), "ELF prefix");
++_Static_assert(BUSTER_WF_HUGE_PAGE == (2u << 20), "ELF alignment");
++__asm__(".pushsection .lbss.wf_unit_window,\"aw\",@nobits\n"
++        ".balign 2097152\n"
++        ".Lsource_prefix:\n"
++        ".zero 100663296\n"
++        ".popsection\n");
++
++static inline uint8_t* unit_prefix(void)
++{
++    uint8_t* p;
++    __asm__("leaq .Lsource_prefix(%%rip), %0" : "=r"(p));
++    return p;
++}
++
++typedef struct UnitWindow UnitWindow;
++struct UnitWindow
++{
++    uint8_t pad[0xe00];
++    WfEngine root;
++    uint8_t primary[BUSTER_WINDOW_START - sizeof(WfEngine) - 0xe00];
++    WfTile tile;
++    uint8_t tail[BUSTER_WF_SRC_ARENA_BYTES + BUSTER_WINDOW_SIZE - BUSTER_WF_VFS_ARENA_BASE - BUSTER_WINDOW_START - sizeof(WfTile)];
++};
++_Static_assert(offsetof(UnitWindow, tile) == BUSTER_WINDOW_START, "layout");
++_Static_assert(offsetof(UnitWindow, primary) % 64u == 0u, "hot alignment");
++_Static_assert(sizeof(UnitWindow) + BUSTER_WF_VFS_ARENA_BASE == BUSTER_WF_SRC_ARENA_BYTES + BUSTER_WINDOW_SIZE, "extent");
++#pragma clang section bss=".lbss.wf_unit_window"
++static UnitWindow unit_image __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
++#pragma clang section bss=""
++
+ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
+ {
++    uint8_t* const arena = unit_prefix();
++    const bool own = eng == &unit_image.root &&
++                     (uintptr_t)arena + BUSTER_WF_VFS_ARENA_BASE == (uintptr_t)&unit_image;
++    if (own)
++    {
++        const bool dense = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++        (void)madvise(arena, BUSTER_WF_VFS_ARENA_BASE + sizeof(unit_image), MADV_NOHUGEPAGE);
++        if (dense)
++        {
++            (void)madvise(unit_image.pad, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
++        }
++    }
+     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
+     {
+         memset(eng, 0, sizeof(*eng));
+@@ -898,16 +952,17 @@
+     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
+     eng->hdr_compose = true;
+     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
+-    const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++    const bool is_medium = is_small || (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++    const bool folded = own && is_medium;
+     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
+     const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+     const bool is_batch = (init_flags & BUSTER_WF_INIT_BATCH) != 0u;
+     eng->small_unit = is_small;
+     eng->is_unity = is_unity;
+-    const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
++    const uint32_t t1s_shift = is_small ? 7u : (is_medium ? 10u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
+     const uint32_t t1s_nsets = 1u << t1s_shift;
+     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
+-    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT));
++    const uint32_t t1_shift = is_small ? 7u : (is_medium ? 10u : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT));
+     const uint32_t t1_nsets = 1u << t1_shift;
+     const uint64_t t1_bytes = (uint64_t)t1_nsets * sizeof(WfT1Set);
+     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
+@@ -924,7 +979,7 @@
+     const uint64_t unity_need_bytes = t1_total_bytes + t1l_bytes + unity_aux_bytes;
+     const uint64_t unity_hot_bytes = (unity_need_bytes + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
+     const uint64_t hot_slab_bytes = is_unity ? unity_hot_bytes : (t1_total_bytes > BUSTER_WF_HUGE_PAGE ? t1_total_bytes : BUSTER_WF_HUGE_PAGE);
+-    const bool use_work_huge = (!is_small && !is_medium) || (init_flags & BUSTER_WF_INIT_DENSE_TILE) != 0u;
++    const bool use_work_huge = !folded && ((!is_small && !is_medium) || (init_flags & BUSTER_WF_INIT_DENSE_TILE) != 0u);
+     const bool is_large_4m = (init_flags & BUSTER_WF_INIT_LARGE_4M) != 0u;
+     const bool use_dense_huge = (!is_small && !is_medium);
+     const uint64_t dense_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 5u) : (is_large_4m ? (BUSTER_WF_HUGE_PAGE * 2u) : BUSTER_WF_HUGE_PAGE);
+@@ -933,16 +988,19 @@
+     // The main file still grows only up to the 96 MiB header boundary.
+     eng->elf_out_cap = 64u << 20;
+     const uint64_t shared_bytes = (is_medium || is_batch) ? BUSTER_WF_HUGE_PAGE : 0u;
+-    eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES + shared_bytes + (is_batch ? eng->elf_out_cap : 0u);
++    eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES + (folded ? BUSTER_WINDOW_SIZE : shared_bytes) + (is_batch ? eng->elf_out_cap : 0u);
+     eng->src_arena_map_sz = eng->src_arena_cap + BUSTER_WF_HUGE_PAGE;
+-    void* const sa = mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++    void* const sa = folded ? (void*)arena : mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+     if (sa != MAP_FAILED)
+     {
+         const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+-        eng->src_arena_raw = (uint8_t*)sa;
++        eng->src_arena_raw = folded ? NULL : (uint8_t*)sa;
+         eng->src_arena = (uint8_t*)aligned;
+         eng->src_map_limit = (uint32_t)eng->src_arena_cap;
+-        (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
++        if (!folded)
++        {
++            (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
++        }
+         // A unity or large unit's header text lies in huge pages; any other's is mapped ahead of its reads where it
+         // lies in 4 KiB pages (wf_vfs_arena_alloc_cold).
+         eng->vfs_populate = !is_unity && !is_large_single;
+@@ -964,7 +1022,15 @@
+     // the borrowed slab below the scratch and make header allocations skip it.
+     // The source arena owns the mapping, including when huge pages are unavailable.
+     WfSlab vfs_slab = { 0 };
+-    if (shared_bytes != 0u && eng->src_arena != NULL)
++    if (folded)
++    {
++        vfs_slab.base = eng->src_arena + BUSTER_WF_VFS_ARENA_BASE;
++        vfs_slab.used = offsetof(UnitWindow, primary);
++        vfs_slab.size = BUSTER_WINDOW_START;
++        eng->vfs_hole_start = BUSTER_WINDOW_START;
++        eng->vfs_hole_end = (BUSTER_WINDOW_START + sizeof(WfTile) + 4095u) & ~4095u;
++    }
++    else if (shared_bytes != 0u && eng->src_arena != NULL)
+     {
+         vfs_slab.base = eng->src_arena + BUSTER_WF_VFS_ARENA_BASE;
+         vfs_slab.size = shared_bytes - (is_batch ? (256u << 10) : 0u);
+@@ -1060,14 +1126,14 @@
+         eng->t1_heap_bytes = 0u;
+         eng->id_lazy_mode = 0u;
+         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
+-        WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || is_medium) ? hs : s);
++        WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || (is_medium && !folded)) ? hs : s);
+         eng->l2_idents = (WfL2Set*)wf_slab_alloc(l2_s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
+ #if BUSTER_WF_CXX
+         eng->cxx.long_name_mask = BUSTER_WF_L2_SETS - 1u;
+ #endif
+-        eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
++        eng->members = (WfMemberSet*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
+         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
+-        eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
++        eng->label_off = (uint32_t*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
+ #if BUSTER_WF_CHECK_LABELS
+         if (eng->label_off != NULL)
+         {
+@@ -1093,7 +1159,7 @@
+         eng->cur_dir_blooms = (WfCurDirBloom*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_CUR_DIR_SLOTS * sizeof(WfCurDirBloom), 64u);
+         eng->cur_dir_paths = (char*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_CUR_DIR_SLOTS * BUSTER_WF_CUR_DIR_PATH_MAX, 64u);
+         eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(med_ws, 2048u * sizeof(WfSwitchCase), 64u);
+-        eng->tile = (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
++        eng->tile = folded ? &unit_image.tile : (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
+         if (use_work_huge)
+         {
+             eng->work_slab.persistent_end = eng->work_slab.used;
+@@ -1209,7 +1275,7 @@
+         }
+         // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it, a batch's after
+         // the ELF scratch.
+-        eng->vfs_populated = is_batch ? eng->vfs_hole_end : (uint32_t)shared_bytes;
++        eng->vfs_populated = is_batch || folded ? eng->vfs_hole_end : (uint32_t)shared_bytes;
+         eng->elf_slab_out = eng->elf_out;
+         eng->elf_map_fd = -1;
+         if (eng->elf_out != NULL && elf_huge && !direct_elf && !is_batch)
+@@ -1343,7 +1409,7 @@
+                 eng->vfs_hole_start = data_off;
+                 eng->vfs_hole_end = data_off + tsz * 4u + 704u;
+             }
+-            if (is_medium)
++            if (is_medium && !is_small)
+             {
+                 // What every unit with an include still touches in 4 KiB slab pages, mapped in one call: the first
+                 // page of each tile array and of the tables the first declaration, preprocessor work and the object
+--- a/tools/wavefront/wf_cc.c
++++ b/tools/wavefront/wf_cc.c
+@@ -10,7 +10,7 @@
+ #include "wf_cc_start.c"
+ #include "wf_cli.c"
+ 
+-static WfEngine eng;
++#define eng (unit_image.root)
+ static WfCli wf_cc_cli;
+ 
+ // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:

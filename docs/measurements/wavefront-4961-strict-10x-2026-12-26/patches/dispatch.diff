@@ -1,0 +1,160 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_PLANE_COUNT 1
++#include "dispatch.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -3345,6 +3347,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4885,6 +4888,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -747,6 +747,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -722,6 +722,7 @@
+ }
+ 
+ #include <buster/compiler/c_wavefront_token_pairs.c>
++#include "plane.h"
+ 
+ BUSTER_WF_COLD
+ static uint64_t wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, uint8_t cb, uint8_t cp, uint64_t prev_val, uint64_t pair_before)
+@@ -741,6 +742,10 @@
+         0x03030303, 0x03030303, 0x03030303, 0x03030303);
+ 
+     const __m512i vk = _mm512_load_si512((const void*)(kinds + i));
++    if (tile->alt_data && tile->alt_data != tile->data && !eng->pipe_mode && tile != eng->lazy_tile)
++    {
++        action_group(tile->alt_data + i, vk);
++    }
+     const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE));
+     const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RBRACE));
+     const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LPAREN));
+@@ -894,6 +899,10 @@
+     {
+         const uint32_t w = i >> 6;
+         const __m512i vk = _mm512_load_si512((const void*)(kinds + i));
++        if (tile->alt_data && tile->alt_data != tile->data && !eng->pipe_mode && tile != eng->lazy_tile)
++        {
++            action_group(tile->alt_data + i, vk);
++        }
+         const __mmask64 mb_l = _mm512_cmpeq_epi8_mask(vk, v_lb);
+         const __mmask64 mb_r = _mm512_cmpeq_epi8_mask(vk, v_rb);
+         const __mmask64 mp_l = _mm512_cmpeq_epi8_mask(vk, v_lp);
+@@ -31704,6 +31713,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;
+--- a/src/buster/compiler/c_wavefront_walk_expr.c
++++ b/src/buster/compiler/c_wavefront_walk_expr.c
+@@ -66,6 +66,9 @@
+         sink->expr_depth = ed + 1u;
+ #else
+     WfExprOut result;
++    const uint32_t* const row = eng->pipe_mode || eng->tile == eng->lazy_tile ||
++                                    eng->tile->data != eng->tok_data || eng->tile->alt_data == eng->tok_data
++                                ? NULL : eng->tile->alt_data;
+ 
+     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
+     {
+@@ -347,8 +350,9 @@
+                     }
+                 }
+ #else
++                uint32_t action;
+ #pragma clang loop vectorize(disable) unroll(disable)
+-                while ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
++                while ((action = read_action(kinds[p], row, p)) == 0x1f0000u)
+                 {
+                     const uint8_t pk = kinds[p];
+                     const uint8_t sv = wf_sreg[((d_osp >> 16) & 7u) + vsp];
+@@ -392,7 +396,12 @@
+                         d_osp -= 0x01000000u;
+                         p += 1u;
+                         ik = kinds[p];
++#if BUSTER_WF_WALK_IR
+                         if ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u)
++#else
++                        action = read_action(ik, row, p);
++                        if (action == 0x1f0000u)
++#endif
+                         {
+                             break;
+                         }
+@@ -400,7 +409,11 @@
+                     while (ik == WF_TOK_RPAREN && d_osp >= 0x01000000u);
+                 }
+ 
++#if BUSTER_WF_WALK_IR
+                 uint32_t push_op = wf_op_lut32[ik];
++#else
++                uint32_t push_op = action;
++#endif
+                 if (BUSTER_UNLIKELY((push_op | otop) == 0u))
+                 {
+                     done = true;

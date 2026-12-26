@@ -1,0 +1,145 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,8 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#define BUSTER_FEED_RATE 1
++#include "feedsize.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -717,6 +719,7 @@
+ #include <buster/compiler/c_wavefront_lex.c>
+ #include <buster/compiler/c_wavefront_intern.c>
+ #include <buster/compiler/c_wavefront_pp.c>
++#include "feed.h"
+ #if BUSTER_WF_CXX
+ #include <buster/compiler/cxx_source.c>
+ #include <buster/compiler/cxx_macros.c>
+@@ -3345,6 +3348,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    work_note(eng, out_path);
+     return ok;
+ }
+ 
+@@ -4661,8 +4665,43 @@
+                 break;
+             }
+ 
++            // No pending carry, replay, dependency capture or spilt replacement.
++            if (!BUSTER_WF_CXX && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
++                !eng->pp_dep_capture_on && !eng->pp_elif_resume && !eng->lex_in_raw_init &&
++                eng->hdr_replay_var == NULL && pending_exp == fill && !eng->pp_pragma_pending)
++            {
++                bool tagged = false;
++                const uint32_t cap = cur_target < fill + 2048u ? cur_target : fill + 2048u;
++                const uint32_t end = feed_stream(eng, fill, cap, &tagged);
++                if (end > fill || eng->failed)
++                {
++                    const bool final_chunk = eng->lex_pos >= (uint64_t)eng->cur_src_end && eng->inc_depth == 0u;
++                    fill = tagged && !eng->failed ? wf_pp_expand_tile(eng, fill, final_chunk) : end;
++                    if (eng->pp_deferred_macro)
++                    {
++                        pending_exp = eng->pp_deferred_pos;
++                    }
++                    else
++                    {
++                        pending_exp = fill;
++                        eng->pp_deferred_pos = fill;
++                        eng->tile->dyn_line_count = 0u;
++                    }
++                    if (fill && eng->tile->kind[fill - 1u] == WF_TOK_IDENT)
++                    {
++                        eng->tile->tok_len[fill - 1u] = 0u;
++                    }
++                    continue;
++                }
++                if (eng->lex_pos >= (uint64_t)eng->cur_src_end)
++                {
++                    continue;
++                }
++            }
++
+             const uint32_t prev_fill = fill;
+-            const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : cur_target;
++            const uint32_t upper = !eng->hdr_rec_active && !eng->lex_in_raw_init && cur_target > fill + 128u ? fill + 128u : cur_target;
++            const uint32_t lex_cap = eng->pp_deferred_macro ? defer_cap : upper;
+             const bool use_raw = (BUSTER_WF_PP_SUBTILE_CAP != 0u && eng->has_macros && !eng->pp_deferred_macro && !eng->hdr_rec_active &&
+                                   ((uint64_t)eng->cur_src_end - eng->lex_pos >= 4096u || eng->inc_depth != 0u));
+             WfTile* const ltile = eng->tile;
+@@ -4885,6 +4924,9 @@
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        work.tokens += consumed;
++        work.overlap += lower_end - consumed;
++        work.tiles++;
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+--- a/src/buster/compiler/c_wavefront_encode.c
++++ b/src/buster/compiler/c_wavefront_encode.c
+@@ -747,6 +747,7 @@
+         }
+ #endif
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ENCODE);
++        work.mops += total;
+         eng->stats.total_mops += total;
+         eng->flush_gen += 1u;
+         eng->last_mop = eng->mops[total - 1u];
+--- a/src/buster/compiler/c_wavefront_lex.c
++++ b/src/buster/compiler/c_wavefront_lex.c
+@@ -7200,6 +7200,8 @@
+                                 const uint32_t rb_idx = eng->raw_bytes_count;
+                                 eng->raw_bytes[rb_idx] = (WfRawBytes){ .offset = out_base, .length = total };
+                                 eng->raw_bytes_count = rb_idx + 1u;
++                                work.pack++;
++                                work.literals += total;
+                                 eng->raw_byte_buf_used = out_base + total;
+                                 if (comma_at != NULL)
+                                 {
+@@ -7975,6 +7977,7 @@
+     tile->count = count;
+     tile->saw_char = saw_char;
+     memset(tile->kind + count, 0, BUSTER_WF_TILE_PAD);
++    work.lexed += (count - start_count);
+     eng->stats.total_tokens += (count - start_count);
+     return count;
+ }
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -31704,6 +31704,9 @@
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
+     const uint32_t body_len = body_end - body_start;
++    work.body += body_len;
++    work.functions++;
++    work.biggest = work.biggest < body_len ? body_len : work.biggest;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+     {
+@@ -35602,7 +35605,8 @@
+                                 }
+                             }
+                             const uint32_t nt = p + 1u;
+-                            if (pd == 0u && lp > 0u && kinds[lp - 1u] == WF_TOK_IDENT && nt < idx &&
++                            if (pd == 0u && lp > 0u && nt < idx &&
++                                (kinds[lp - 1u] == WF_TOK_IDENT || kinds[lp - 1u] == WF_TOK_RPAREN) &&
+                                 (wf_can_start_type(eng, kinds[nt], datas[nt]) ||
+                                  (kinds[nt] == WF_TOK_IDENT && nt + 1u < idx &&
+                                   (kinds[nt + 1u] == WF_TOK_IDENT || kinds[nt + 1u] == WF_TOK_STAR))))
+--- a/src/buster/compiler/c_wavefront_pp.c
++++ b/src/buster/compiler/c_wavefront_pp.c
+@@ -12809,6 +12809,9 @@
+                         }
+                         if (!done)
+                         {
++                            work.headers++;
++                            work.header_bytes += got;
++                            work.mapped_bytes += mapped_inc ? got : 0u;
+                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
+                             start += bom;
+                             got -= bom;

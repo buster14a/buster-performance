@@ -1,0 +1,495 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -6,6 +6,7 @@
+ #include <sys/uio.h>
+ #include <time.h>
+ #include <buster/compiler/c_wavefront_base.h>
++#include "census.h"
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer)
+ #define BUSTER_WF_HAS_ASAN 1
+@@ -886,8 +887,63 @@
+     }
+ }
+ 
++// W. Pin the relative addresses, leave residency demand-driven. The
++// window starts in the gap between the main file and headers. It holds
++// hot state, the start of the header arena, then the tile's leading
++// columns. A header can never straddle the tile. The sparse tail and
++// the reserve stay virtual until referenced. One CLI process only.
++#define BUSTER_WINDOW_START (BUSTER_WF_HUGE_PAGE - (320u << 10))
++#define BUSTER_WINDOW_SIZE (BUSTER_WF_HUGE_PAGE * 3u)
++// Same layout as the single large object. Give the driver its own
++// symbol at the header boundary so the machine can address the fields
++// directly. The first reservation holds only main-file bytes. Check
++// adjacency before selecting this process-local layout.
++_Static_assert(BUSTER_WF_VFS_ARENA_BASE == (96u << 20), "ELF prefix");
++_Static_assert(BUSTER_WF_HUGE_PAGE == (2u << 20), "ELF alignment");
++__asm__(".pushsection .lbss.wf_unit_window,\"aw\",@nobits\n"
++        ".balign 2097152\n"
++        ".Lsource_prefix:\n"
++        ".zero 100663296\n"
++        ".popsection\n");
++
++static inline uint8_t* unit_prefix(void)
++{
++    uint8_t* p;
++    __asm__("leaq .Lsource_prefix(%%rip), %0" : "=r"(p));
++    return p;
++}
++
++typedef struct UnitWindow UnitWindow;
++struct UnitWindow
++{
++    uint8_t pad[0xe00];
++    WfEngine root;
++    uint8_t primary[BUSTER_WINDOW_START - sizeof(WfEngine) - 0xe00];
++    WfTile tile;
++    uint8_t tail[BUSTER_WF_SRC_ARENA_BYTES + BUSTER_WINDOW_SIZE - BUSTER_WF_VFS_ARENA_BASE - BUSTER_WINDOW_START - sizeof(WfTile)];
++};
++_Static_assert(offsetof(UnitWindow, tile) == BUSTER_WINDOW_START, "layout");
++_Static_assert(BUSTER_WINDOW_START + sizeof(WfTile) <= BUSTER_WF_HUGE_PAGE * 2u, "tile window");
++_Static_assert(offsetof(UnitWindow, primary) % 64u == 0u, "hot alignment");
++_Static_assert(sizeof(UnitWindow) + BUSTER_WF_VFS_ARENA_BASE == BUSTER_WF_SRC_ARENA_BYTES + BUSTER_WINDOW_SIZE, "extent");
++#pragma clang section bss=".lbss.wf_unit_window"
++static UnitWindow unit_image __attribute__((aligned(BUSTER_WF_HUGE_PAGE)));
++#pragma clang section bss=""
++
+ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
+ {
++    uint8_t* const arena = unit_prefix();
++    const bool own = eng == &unit_image.root &&
++                     (uintptr_t)arena + BUSTER_WF_VFS_ARENA_BASE == (uintptr_t)&unit_image;
++    if (own)
++    {
++        const bool dense = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++        (void)madvise(arena, BUSTER_WF_VFS_ARENA_BASE + sizeof(unit_image), MADV_NOHUGEPAGE);
++        if (dense)
++        {
++            (void)madvise(unit_image.pad, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
++        }
++    }
+     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
+     {
+         memset(eng, 0, sizeof(*eng));
+@@ -898,16 +954,18 @@
+     // Header replay is compositional by default: a recording keeps its header's includes as include points (#4961).
+     eng->hdr_compose = true;
+     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
+-    const bool is_medium = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++    const bool is_medium = is_small || (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
++    const bool folded = own && is_medium;
++    const bool joined = folded && !(init_flags & BUSTER_WF_INIT_DENSE_TILE);
+     const bool is_large_single = (init_flags & BUSTER_WF_INIT_LARGE_SINGLE) != 0u;
+     const bool is_unity = (init_flags & BUSTER_WF_INIT_UNITY) != 0u;
+     const bool is_batch = (init_flags & BUSTER_WF_INIT_BATCH) != 0u;
+     eng->small_unit = is_small;
+     eng->is_unity = is_unity;
+-    const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
++    const uint32_t t1s_shift = is_small ? 7u : (is_medium ? (joined ? 10u : 11u) : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
+     const uint32_t t1s_nsets = 1u << t1s_shift;
+     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
+-    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT));
++    const uint32_t t1_shift = is_small ? 7u : (is_medium ? (joined ? 10u : 11u) : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT));
+     const uint32_t t1_nsets = 1u << t1_shift;
+     const uint64_t t1_bytes = (uint64_t)t1_nsets * sizeof(WfT1Set);
+     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
+@@ -933,16 +991,19 @@
+     // The main file still grows only up to the 96 MiB header boundary.
+     eng->elf_out_cap = 64u << 20;
+     const uint64_t shared_bytes = (is_medium || is_batch) ? BUSTER_WF_HUGE_PAGE : 0u;
+-    eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES + shared_bytes + (is_batch ? eng->elf_out_cap : 0u);
++    eng->src_arena_cap = BUSTER_WF_SRC_ARENA_BYTES + (folded ? BUSTER_WINDOW_SIZE : shared_bytes) + (is_batch ? eng->elf_out_cap : 0u);
+     eng->src_arena_map_sz = eng->src_arena_cap + BUSTER_WF_HUGE_PAGE;
+-    void* const sa = mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++    void* const sa = folded ? (void*)arena : mmap(NULL, eng->src_arena_map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+     if (sa != MAP_FAILED)
+     {
+         const uintptr_t aligned = ((uintptr_t)sa + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+-        eng->src_arena_raw = (uint8_t*)sa;
++        eng->src_arena_raw = folded ? NULL : (uint8_t*)sa;
+         eng->src_arena = (uint8_t*)aligned;
+         eng->src_map_limit = (uint32_t)eng->src_arena_cap;
+-        (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
++        if (!folded)
++        {
++            (void)madvise(eng->src_arena, eng->src_arena_cap, MADV_NOHUGEPAGE);
++        }
+         // A unity or large unit's header text lies in huge pages; any other's is mapped ahead of its reads where it
+         // lies in 4 KiB pages (wf_vfs_arena_alloc_cold).
+         eng->vfs_populate = !is_unity && !is_large_single;
+@@ -964,7 +1025,24 @@
+     // the borrowed slab below the scratch and make header allocations skip it.
+     // The source arena owns the mapping, including when huge pages are unavailable.
+     WfSlab vfs_slab = { 0 };
+-    if (shared_bytes != 0u && eng->src_arena != NULL)
++    if (folded)
++    {
++        vfs_slab.base = eng->src_arena + BUSTER_WF_VFS_ARENA_BASE;
++        vfs_slab.used = offsetof(UnitWindow, primary);
++        vfs_slab.size = BUSTER_WINDOW_START;
++        if (joined)
++        {
++            eng->vfs_hole_start = BUSTER_WINDOW_START;
++            eng->vfs_hole_end = BUSTER_WF_HUGE_PAGE * 2u;
++        }
++        else
++        {
++            // Dense files have a separate tile. They can reuse the
++            // unused tile prefix and its tail for header storage.
++            vfs_slab.size = BUSTER_WF_HUGE_PAGE;
++        }
++    }
++    else if (shared_bytes != 0u && eng->src_arena != NULL)
+     {
+         vfs_slab.base = eng->src_arena + BUSTER_WF_VFS_ARENA_BASE;
+         vfs_slab.size = shared_bytes - (is_batch ? (256u << 10) : 0u);
+@@ -1059,15 +1137,24 @@
+         eng->t1_heap = false;
+         eng->t1_heap_bytes = 0u;
+         eng->id_lazy_mode = 0u;
++        if (folded && !is_batch)
++        {
++            eng->member_order = (uint16_t*)wf_slab_alloc(hs, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(uint16_t), 64u);
++        }
+         eng->member_l1 = (WfMemberCache*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_L1_SIZE * sizeof(WfMemberCache), 64u);
+-        WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || is_medium) ? hs : s);
++        WfSlab* const l2_s = is_batch ? &vfs_slab : ((is_unity || (is_medium && !joined)) ? hs : s);
+         eng->l2_idents = (WfL2Set*)wf_slab_alloc(l2_s, (uint64_t)BUSTER_WF_L2_SETS * sizeof(WfL2Set), 64u);
++        if (joined && !is_batch)
++        {
++            eng->long_order = (uint16_t*)wf_slab_alloc(hs, BUSTER_WF_L2_SETS * sizeof(uint16_t), 64u);
++            eng->long_prefix = (WfL2Set*)wf_slab_alloc(hs, BUSTER_LOCAL_LONG * sizeof(WfL2Set), 64u);
++        }
+ #if BUSTER_WF_CXX
+         eng->cxx.long_name_mask = BUSTER_WF_L2_SETS - 1u;
+ #endif
+-        eng->members = (WfMemberSet*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
++        eng->members = (WfMemberSet*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(WfMemberSet), 64u);
+         eng->vfs_ht = (uint16_t*)wf_slab_alloc(aux_s, (uint64_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t), 64u);
+-        eng->label_off = (uint32_t*)wf_slab_alloc(aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
++        eng->label_off = (uint32_t*)wf_slab_alloc(folded ? s : aux_s, (uint64_t)(BUSTER_WF_LABEL_OFF_CAP + 1u) * sizeof(uint32_t), 64u);
+ #if BUSTER_WF_CHECK_LABELS
+         if (eng->label_off != NULL)
+         {
+@@ -1093,7 +1180,13 @@
+         eng->cur_dir_blooms = (WfCurDirBloom*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_CUR_DIR_SLOTS * sizeof(WfCurDirBloom), 64u);
+         eng->cur_dir_paths = (char*)wf_slab_alloc(med_ws, (uint64_t)BUSTER_WF_CUR_DIR_SLOTS * BUSTER_WF_CUR_DIR_PATH_MAX, 64u);
+         eng->switch_cases = (WfSwitchCase*)wf_slab_alloc(med_ws, 2048u * sizeof(WfSwitchCase), 64u);
+-        eng->tile = (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
++        eng->tile = joined ? &unit_image.tile : (WfTile*)wf_slab_alloc(ws, sizeof(WfTile), 64u);
++        // Keep dependency order, undo and constant-expression limits.
++        // Pull the cold payloads out of every routine's common window.
++        eng->dep_seen_off = (uint32_t*)wf_slab_alloc(s, BUSTER_WF_DEP_SEEN_SLOTS * sizeof(uint32_t), 64u);
++        eng->dep_seen_gen = (uint32_t*)wf_slab_alloc(s, BUSTER_WF_DEP_SEEN_SLOTS * sizeof(uint32_t), 64u);
++        eng->dep_seen_idx = (uint32_t*)wf_slab_alloc(s, BUSTER_WF_DEP_SEEN_SLOTS * sizeof(uint32_t), 64u);
++        eng->const_stack = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES, 64u);
+         if (use_work_huge)
+         {
+             eng->work_slab.persistent_end = eng->work_slab.used;
+@@ -1209,7 +1302,7 @@
+         }
+         // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it, a batch's after
+         // the ELF scratch.
+-        eng->vfs_populated = is_batch ? eng->vfs_hole_end : (uint32_t)shared_bytes;
++        eng->vfs_populated = is_batch || joined ? eng->vfs_hole_end : (uint32_t)shared_bytes;
+         eng->elf_slab_out = eng->elf_out;
+         eng->elf_map_fd = -1;
+         if (eng->elf_out != NULL && elf_huge && !direct_elf && !is_batch)
+@@ -1247,6 +1340,11 @@
+         eng->inl_kind = eng->inl_data != NULL ? ((uint8_t*)eng->inl_data + (size_t)eng->inl_tok_cap * 4u) : NULL;
+         // All shared/medium tables are placed: header VFS bytes start after them at vfs_floor.
+         hs->persistent_end = hs->used;
++        image_init[0] = init_flags;
++        image_init[1] = image_faults();
++        image_init[2] = hs->used;
++        image_init[3] = hs->size;
++        image_init[4] = vfs_slab.used;
+         eng->vfs_floor = (uint32_t)vfs_slab.used;
+         eng->vfs_used = eng->vfs_floor;
+         // Appended after the hot tables so their addresses and cache placement are unchanged.
+@@ -1274,7 +1372,8 @@
+             }
+         }
+ 
+-        ok = eng->t1s_sets != NULL &&
++        ok = eng->dep_seen_off && eng->dep_seen_gen && eng->dep_seen_idx && eng->const_stack &&
++             (!folded || eng->member_order) && (!joined || (eng->long_order && eng->long_prefix)) && eng->t1s_sets != NULL &&
+              eng->t1_sets != NULL && eng->t1_long != NULL && eng->l2_idents != NULL &&
+              eng->member_l1 != NULL && eng->members != NULL && eng->binds != NULL && eng->tile != NULL &&
+              eng->tile->buf1_kind != NULL && eng->tile->buf1_data != NULL &&
+@@ -1343,7 +1442,7 @@
+                 eng->vfs_hole_start = data_off;
+                 eng->vfs_hole_end = data_off + tsz * 4u + 704u;
+             }
+-            if (is_medium)
++            if (is_medium && !is_small)
+             {
+                 // What every unit with an include still touches in 4 KiB slab pages, mapped in one call: the first
+                 // page of each tile array and of the tables the first declaration, preprocessor work and the object
+@@ -1390,7 +1489,10 @@
+                     BUSTER_WF_FIRST(eng->elf_out, 4096u),
+                 };
+ #undef BUSTER_WF_FIRST
+-                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
++                // The tile prefix is inside the first page which we
++                // have already touched, including all seven masks.
++                const uint32_t skip = joined ? 11u : 0u;
++                wf_map_ranges_cold(first + skip, (uint32_t)(sizeof(first) / sizeof(first[0])) - skip);
+             }
+             else if (is_unity)
+             {
+@@ -1991,7 +2093,18 @@
+             memset(eng->t1_long, 0, (size_t)(eng->t1l_mask + 1u) * sizeof(WfT1LongEntry));
+             eng->t1_gen = 1u;
+         }
+-        if (eng->l2_dirty_count <= 4096u)
++        if (eng->long_order != NULL)
++        {
++            // A logical set has one physical home. The whole prefix
++            // can be reset by two dense writes without a hash walk.
++            const uint32_t used = eng->long_used;
++            const uint32_t n = used < BUSTER_LOCAL_LONG ? used : BUSTER_LOCAL_LONG;
++            memset(eng->long_prefix, 0, n * sizeof(WfL2Set));
++            memset(eng->l2_idents, 0, (used - n) * sizeof(WfL2Set));
++            memset(eng->long_order, 0, BUSTER_WF_L2_SETS * sizeof(uint16_t));
++            eng->long_used = 0u;
++        }
++        else if (eng->l2_dirty_count <= 4096u)
+         {
+             WfL2Set* const l2 = eng->l2_idents;
+             const uint32_t nd = eng->l2_dirty_count;
+@@ -3345,6 +3458,7 @@
+         }
+     }
+     wf_perf_pop(eng, prev_stg);
++    image_note(eng, out_path);
+     return ok;
+ }
+ 
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -3490,9 +3490,9 @@
+     // The path offsets a unit's replays already added to dep_extra (#5368): an open-addressed set whose slots count
+     // only under the current dep_seen_epoch, so a unit starts empty without clearing it.
+     uint32_t dep_seen_epoch;
+-    uint32_t dep_seen_off[BUSTER_WF_DEP_SEEN_SLOTS];
+-    uint32_t dep_seen_gen[BUSTER_WF_DEP_SEEN_SLOTS];
+-    uint32_t dep_seen_idx[BUSTER_WF_DEP_SEEN_SLOTS]; // the path's entry in dep_extra
++    uint32_t* dep_seen_off;
++    uint32_t* dep_seen_gen;
++    uint32_t* dep_seen_idx; // the path's entry in dep_extra
+     // Under dep_track, for each hdr_cache entry: what of its dep_sys it holds itself (its directory, or the replayed
+     // variant's flag) and the entry of the header that included it (-1 for the main file), whose dep_sys it inherits.
+     // A recording makes each flag it keeps relative to its own includer from them (wf_hdr_rec_rel_sys), so a header
+@@ -3739,7 +3739,14 @@
+     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
+     // tail so no hot field moves.
+     uint32_t const_waiting;
+-    _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
++    uint8_t* const_stack;
++    uint16_t* member_order;
++    uint32_t member_next;
++    // Dense directory for sparsely visited long-name hash buckets.
++#define BUSTER_LOCAL_LONG 256u
++    uint16_t* long_order;
++    WfL2Set* long_prefix;
++    uint32_t long_used;
+ #if BUSTER_WF_CXX
+     CxxUnit cxx;
+ #endif
+--- a/src/buster/compiler/c_wavefront_intern.c
++++ b/src/buster/compiler/c_wavefront_intern.c
+@@ -1331,6 +1331,40 @@
+ #endif
+ 
+ // Compact 8-way AVX2 L2 probe & insert exclusively for >24B identifiers; mode: 0=raw id, 1=baked.
++// Keep the full set count, 8-way probes and equality rules. Place
++// buckets in their first insertion order, not hash order. The first
++// 256 use the root mapping. Reads of empty sets allocate nothing.
++_Static_assert(BUSTER_WF_L2_SETS < UINT16_MAX, "set ordinal width");
++static inline WfL2Set* long_home(WfEngine* e, WfL2Set* base, uint32_t logical)
++{
++    WfL2Set* entry = base + logical;
++    if (e->long_order)
++    {
++        uint16_t id = e->long_order[logical];
++        if (!id)
++        {
++            id = (uint16_t)++e->long_used;
++            e->long_order[logical] = id;
++        }
++        const uint32_t slot = id - 1u;
++        entry = slot < BUSTER_LOCAL_LONG ? e->long_prefix + slot : base + (slot - BUSTER_LOCAL_LONG);
++    }
++    return entry;
++}
++
++static inline const WfL2Set* long_read(const WfEngine* e, const WfL2Set* base, uint32_t logical)
++{
++    static const WfL2Set empty = {0};
++    const WfL2Set* entry = base + logical;
++    if (e->long_order)
++    {
++        const uint32_t id = e->long_order[logical];
++        const uint32_t slot = id - 1u;
++        entry = !id ? &empty : slot < BUSTER_LOCAL_LONG ? e->long_prefix + slot : base + (slot - BUSTER_LOCAL_LONG);
++    }
++    return entry;
++}
++
+ BUSTER_WF_WARM_FE
+ static uint64_t wf_intern_l2(WfEngine* restrict eng, const uint8_t* restrict p, uint32_t len, uint32_t hash, uint32_t mode)
+ {
+@@ -1352,7 +1386,7 @@
+ 
+     for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
+     {
+-        WfL2Set* const set = l2_base + set_idx;
++        WfL2Set* const set = long_home(eng, l2_base, set_idx);
+         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
+         uint32_t eq = (uint32_t)_mm256_cmpeq_epi32_mask(h8, vhash);
+         while (eq != 0u)
+@@ -1590,7 +1624,7 @@
+             bool already = false;
+             for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && !already; probe += 1u)
+             {
+-                WfL2Set* const set = l2_base + set_idx;
++                WfL2Set* const set = long_home(eng, l2_base, set_idx);
+                 uint32_t w = 0u;
+                 while (w < 8u && set->hash[w] != 0u)
+                 {
+@@ -1674,7 +1708,7 @@
+     uint32_t found_id = 0u;
+     for (uint32_t probe = 0u; probe < BUSTER_WF_L2_SETS && found_id == 0u; probe += 1u)
+     {
+-        const WfL2Set* const set = l2_base + set_idx;
++        const WfL2Set* const set = long_read(eng, l2_base, set_idx);
+         const __m256i h8 = _mm256_load_si256((const __m256i*)set->hash);
+         uint32_t eq = (uint32_t)_mm256_cmpeq_epi32_mask(h8, vhash);
+         while (eq != 0u)
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -1200,11 +1200,26 @@
+     bool done = false;
+     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
+     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
++    uint32_t physical = idx;
+     uint32_t ins_w = 0u;
+     bool ins_empty = false;
+     for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+     {
+-        WfMemberSet* const set = eng->members + idx;
++        physical = idx;
++        if (eng->member_order != NULL)
++        {
++            // First touch of a logical set always succeeds because every
++            // lane is empty. Each set gets one permanent physical home.
++            uint16_t slot = eng->member_order[idx];
++            if (slot == 0u)
++            {
++                slot = (uint16_t)(eng->member_next + 1u);
++                eng->member_order[idx] = slot;
++                eng->member_next += 1u;
++            }
++            physical = (uint32_t)slot - 1u;
++        }
++        WfMemberSet* const set = eng->members + physical;
+         for (uint32_t w = 0u; w < 4u; w += 1u)
+         {
+             if (set->full_key[w] == 0u || set->full_key[w] == fkey)
+@@ -1215,7 +1230,7 @@
+                 {
+                     if (eng->memb_dirty_count < 2048u)
+                     {
+-                        eng->memb_dirty_sets[eng->memb_dirty_count++] = (uint16_t)idx;
++                        eng->memb_dirty_sets[eng->memb_dirty_count++] = (uint16_t)physical;
+                     }
+                     else if (eng->memb_dirty_count < 2049u)
+                     {
+@@ -1241,7 +1256,7 @@
+     }
+     else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
+     {
+-        wf_pre_undo_memb_cold(eng, idx, ins_w, ins_empty);
++        wf_pre_undo_memb_cold(eng, physical, ins_w, ins_empty);
+     }
+     return done;
+ }
+@@ -1527,7 +1542,10 @@
+                     const WfStructField* const sf = sfs + cur;
+                     const uint32_t sf_fk = sid_bits | (sf->field_id & 0x7ffffu);
+                     const uint32_t idx = (sf_fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+-                    _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
++                    if (eng->member_order == NULL)
++                    {
++                        _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
++                    }
+                     batch_fi[nb] = cur;
+                     batch_fk[nb] = sf_fk;
+                     if (sf_fk == fkey)
+@@ -1637,7 +1655,17 @@
+ 
+         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+         {
+-            const WfMemberSet* const set = eng->members + idx;
++            uint32_t physical = idx;
++            if (eng->member_order != NULL)
++            {
++                const uint32_t slot = eng->member_order[idx];
++                if (slot == 0u)
++                {
++                    break;
++                }
++                physical = slot - 1u;
++            }
++            const WfMemberSet* const set = eng->members + physical;
+             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
+             const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
+             if (BUSTER_LIKELY(eq != 0u))
+@@ -1692,7 +1720,17 @@
+ 
+         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+         {
+-            const WfMemberSet* const set = eng->members + idx;
++            uint32_t physical = idx;
++            if (eng->member_order != NULL)
++            {
++                const uint32_t slot = eng->member_order[idx];
++                if (slot == 0u)
++                {
++                    break;
++                }
++                physical = slot - 1u;
++            }
++            const WfMemberSet* const set = eng->members + physical;
+             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
+             const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
+             if (BUSTER_LIKELY(eq != 0u))
+--- a/tools/wavefront/wf_cc.c
++++ b/tools/wavefront/wf_cc.c
+@@ -10,7 +10,7 @@
+ #include "wf_cc_start.c"
+ #include "wf_cli.c"
+ 
+-static WfEngine eng;
++#define eng (unit_image.root)
+ static WfCli wf_cc_cli;
+ 
+ // crtbegin's frame_dummy registers the static binary's .eh_frame at start-up, and libgcc then classifies every FDE:
+@@ -286,6 +286,7 @@
+             }
+             else
+             {
++                image_init[5] = image_faults();
+                 eng.elf_direct_data = true;
+                 wf_cli_apply(cli, &eng);
+                 if (manifest.any_dep)
+@@ -490,6 +491,7 @@
+             }
+             else
+             {
++                image_init[5] = image_faults();
+                 eng.elf_direct_data = true;
+                 wf_cli_apply(cli, &eng);
+                 eng.tile_target = tile_target;
