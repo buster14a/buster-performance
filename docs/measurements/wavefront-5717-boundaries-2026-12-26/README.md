@@ -60,3 +60,49 @@ gcc -std=c17 -E -P made-pop.c
   a run. The census reports zero literal and reachable uses. Both reference preprocessors give `2, 1, 1`.
   Buster diagnoses the unsupported macro-stack operator. The serial regression suite checks that a
   pasted operator also reaches that diagnostic.
+
+## Serial compiler fix
+
+[PR #6476](https://github.com/buster14a/buster/pull/6476) ends the lookahead of a function-like
+name at a directive or the end of a header. An ordinary tile cut can still be followed by the opening
+parenthesis. The [fixture](https://github.com/buster14a/buster/blob/9ecd7686695c9fce5b6a25560df8d3095ce7ab7b/tests/wavefront/values/pp_runs.c)
+distinguishes the real function from the macro and forces several ways to produce a trailing name.
+
+| driver | first five values |
+| --- | --- |
+| Buster base | 42 43 44 45 46 |
+| Clang 22, GCC 14 and patched Buster | 141 142 143 144 145 |
+
+The patch's objects for this fixture were identical at tile targets 16 through 80, 4096,
+24576 and 49152. All 14 default [gates](sweep/gates.log) passed on the Ryzen 7 9700X.
+QEMU was unavailable for the optional test of startup without AVX-512.
+
+### Placement sweep
+
+The 64 cells passed the 1% gate. The slowest ratio of head to base was **1.0097** for SQLite
+at p1056. The eight corpus means range from 0.9989 to 1.0032. No cell required a second run.
+The manifest pins `9ecd76866` and its merge base `ba27ff747`. The next PR commit changes only
+the design document.
+
+See the [report](sweep/report.md), [manifest](sweep/manifest), [raw samples](sweep/raw),
+[placements](sweep/build.log) and [run log](sweep/run.log). The benchmark measures the change
+to the serial compiler. The timings say nothing about parallel speedup. The guide's
+[standard sweep](https://github.com/buster14a/buster/blob/9ecd76866/docs/commands/wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)
+built all 16 drivers and ran 25 rounds at each placement. The tool ran directly on the 9700X with
+the shared lock for each hold. Log copies omit queue messages about other sessions and abbreviate
+the work directory to `WORK`.
+
+Commands from the Buster tree, with the frozen corpus and pinned dependencies in `INPUTS`.
+Run each build and the gate under `exclusive.sh` on the shared machine. The sweep runner takes
+the lock itself and reads the owner, title and issue link from the three lines of `owner`.
+
+```sh
+clang -O2 -Wall -Wextra -Werror tools/wavefront/wf_gates.c -o build/wf_gates
+clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm
+build/wf_gates --arch vector --inputs "$INPUTS" --tmp "$WORK/gates"
+BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220,raddbg,radbin,lnk \
+    build/wf_bench --sweep build "$WORK/sweep" "$INPUTS"
+cd "$WORK/sweep"
+printf '%s\n' codex-5717 'Macro state and directive boundaries (#5717)' https://github.com/buster14a/buster/issues/5717 >owner
+./wf_bench --sweep run .
+```
