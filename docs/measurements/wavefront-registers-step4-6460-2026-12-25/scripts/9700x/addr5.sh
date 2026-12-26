@@ -1,0 +1,9 @@
+#!/bin/bash
+# addr5.sh CORPUS COMPILES DRIVER EVENT:PERIOD...: samples by address of one corpus, as "= EVENT:PERIOD COMPILES" and then "COUNT ADDRESS"
+export LC_ALL=C; I=$(realpath ../claude-6460-sweep-4f58a2868c47d713/wavefront-inputs); c=$1; n=$2; W=$(mktemp -d /dev/shm/6460.XXXX); mkdir $W/o; cp $3 $W/drv; shift 3; Q=$I/corpus/sqlite
+rh="-isystem $(clang -print-resource-dir)/include -isystem /usr/include/x86_64-linux-gnu -isystem /usr/include -I/usr/include/freetype2 -I/usr/include/libpng16"
+rf="-c -w -mcx16 -DBUILD_DEBUG=1 -D_GNU_SOURCE -D_USE_MATH_DEFINES -Dstrdup=_strdup -Dgnu_printf=printf -DLNX_WM_ICON=1 -DBUILD_GIT_HASH=\\\"5b0d5f6\\\" -DBUILD_GIT_HASH_FULL=5b0d5f67a46af5fffa52322e95a116dabf393103 -nostdinc -I../src -I../local $rh"
+case $c in raddbg) d=$I/raddebugger/build; f="$rf ../src/raddbg/raddbg_main.c -o $W/o/x.o";; lua33) d=$W/o; f="-w -std=gnu99 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -c $(ls $I/lua/src/*.c | grep -v luac.c | tr '\n' ' ')";; sqlite3) d=$W/o; f="-w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I$Q $Q/sqlite3.c";; esac
+cd $d; for e in "$@"; do x=${e%:*}; q=${e##*:}
+perf record -q -e $x:u -c $q -o $W/p -- taskset -c 2 bash -c "for ((i = 0; i < $n; i += 1)); do $W/drv -O2 $f; done" 2>/dev/null
+echo "= $e $n"; perf script -i $W/p --comm drv -F ip 2>/dev/null | sort | uniq -c; done; rm -rf $W

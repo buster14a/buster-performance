@@ -1,0 +1,4 @@
+#!/bin/bash
+# zl5.sh CORPUS COMPILES [TREE]: samples TREE's build on the 9700X by address for one corpus, into bp/ad5-CORPUS.txt
+S=/tmp/claude-0/s/038137940478/scratchpad/step4; cd $S; [ "${KEEP:-0}" = 1 ] || { bash $S/build-optg.sh ${3:-/home/user/buster-6460} $S/opt-g 2>&1 | grep error; llvm-strip-23 -g -o opt-g.stripped opt-g; }
+timeout 100 tar czf - opt-g.stripped bp/addr5.sh | timeout 700 tailscale ssh david@benchpress "cd ~/buster-fast-bench/claude-6460-work && tar xzf - && EXCLUSIVE_OWNER=claude-6460-prof EXCLUSIVE_TITLE='Register allocation: calls have a price' EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/6460 timeout 600 ~/buster-fast-bench/exclusive.sh timeout -k 5 110 bash bp/addr5.sh $1 $2 ./opt-g.stripped cycles:${CP:-100003} instructions:${IP:-200003} branch-misses:${BP:-1009} 2>/dev/null" > bp/ad5-$1.txt; wc -l < bp/ad5-$1.txt
