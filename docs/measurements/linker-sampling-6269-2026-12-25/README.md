@@ -372,7 +372,8 @@ It doesn't replace the first run.
 | 60 s for the noisy rows, 20 s for the others | 95% | 99 min | 2.6% |
 | 60 s for all rows | 98% | 161 min | 2.6% |
 
-These are from tonight's samples. Since reality had more undecided rows than the calculation, they may be too good.
+**The numbers for all 35 rows are estimates, not measured rates.** `scripts/power.py` multiplies the rows' own chances, so it takes the rows as independent. A review pointed out that rows share holds and the state of the machine. By the samples that isn't visible: over the 432 pairs of rows
+that shared one of 72 holds, their ratios have a correlation of +0.014 ± 0.046 (`scripts/joint.py`). But the calculation expects 2 undecided rows and there were 6, so the estimates may still be too good.
 
 **What happens now is David's decision,** as section 8 says. Until then no rule changes and nothing starts over.
 
@@ -386,7 +387,7 @@ call it noisy. Limits, holds, looks and the interval are the same.
 - **These 14 rows start over,** and so do the 8 planted pairs in them: `synth_g`, `letter-synth_o`, `letter-synthcpp_g` and `shared-synth_o`, with 1.5% and 2% each. The delays are the same as before.
 - **The other 21 rows are kept,** and so are the 4 planted pairs of `hello_pie-one` and `raddbg-default`. Neither their code nor their time has changed, and all 21 are level.
 - **What has to come out** is in section 5: each of the 14 rows is level, or is a patched relink that is undecided. No delay reads "within". The pass rates of all 35 rows, from the kept and the new samples together, are below the limits with both bounds.
-- **One number more is reported,** without a limit: how often two equal builds pass all 35 rows of a pull request, by the calculation.
+- **One number more is reported,** without a limit: how often two equal builds pass all 35 rows of a pull request. It's an estimate that takes the rows as independent, and not a measured rate.
 - **By the samples so far** each of the 14 rows should come out level in 98.5% to 100% of the cases.
 
 If a row fails again, this record says so, and David decides.
