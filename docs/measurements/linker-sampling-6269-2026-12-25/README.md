@@ -376,3 +376,18 @@ These are from tonight's samples. Since reality had more undecided rows than the
 
 **What happens now is David's decision,** as section 8 says. Until then no rule changes and nothing starts over.
 
+## 12. The fifth freeze
+
+**David decided on December 26:** longer cells for the noisy rows, with the same limits.
+
+**Frozen is buster `2d6985737`.** This part was committed before the first of its runs. One thing changed since `a46620aa8`: 14 rows are timed for 60 s in a hold and not for 20. They are the 13 noisy ones of section 11, and `grown-synth_o`, which failed in the fourth qualification although the calculation doesn't
+call it noisy. Limits, holds, looks and the interval are the same.
+
+- **These 14 rows start over,** and so do the 8 planted pairs in them: `synth_g`, `letter-synth_o`, `letter-synthcpp_g` and `shared-synth_o`, with 1.5% and 2% each. The delays are the same as before.
+- **The other 21 rows are kept,** and so are the 4 planted pairs of `hello_pie-one` and `raddbg-default`. Neither their code nor their time has changed, and all 21 are level.
+- **What has to come out** is in section 5: each of the 14 rows is level, or is a patched relink that is undecided. No delay reads "within". The pass rates of all 35 rows, from the kept and the new samples together, are below the limits with both bounds.
+- **One number more is reported,** without a limit: how often two equal builds pass all 35 rows of a pull request, by the calculation.
+- **By the samples so far** each of the 14 rows should come out level in 98.5% to 100% of the cases.
+
+If a row fails again, this record says so, and David decides.
+
