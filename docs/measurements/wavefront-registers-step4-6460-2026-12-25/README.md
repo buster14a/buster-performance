@@ -59,7 +59,7 @@ The new code runs 2.3% fewer instructions there. With the other side's `ldo.o` l
 | Lua's 33 files | +0.4% | +0.6% |
 | `raddbg` | **+3.4%** | +0.5% |
 | c-testsuite | **+1.5%** | +0.5% |
-| Lines changed in the compiler | 684 added, 200 removed | 2,176 added, 395 removed |
+| Lines changed in the compiler | 684 added, 200 removed | 2,170 added, 395 removed |
 
 Compile time is user and kernel cycles at `-O2`, the mean of four placements and six rounds. #6484's own sweep covered SQLite and its shell, where it stays within 1%. Raw: [raw/against-6484](raw/against-6484), made by `scripts/9700x/match.sh`; `scripts/ps5tab.py` makes the table of compile times.
 
@@ -82,6 +82,21 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 
 **A table that moved the peak cost more than all code changes.** The first sweep with the two further rules read +1.8% for the c-testsuite on average and +2.9% at its slowest placement, before them +0.5%. The counters showed 3 to 4 page faults and 0.5 M kernel cycles more in each run. That is one more page of 2 MiB: every function got room for a table that few use, and that moved the peak from 24.3 to 26.4 MiB. `scripts/rss.py` shows it in seconds, without the 9700X. Now the table gets its room where it's made.
 
+**On top of buster#5692** step 4 cost more than on the `main` before it, since both save some of the same work: `raddbg` read +0.81% there instead of +0.52%, and +1.1% at one placement. User cycles by function on the 9700X, thousands for one compile of `raddbg` ([raw/on-5692](raw/on-5692)):
+
+| | `main` with #5692 | Step 4 | Difference |
+| --- | ---: | ---: | ---: |
+| Prices over calls (`wf_b2_soa_ra_over_calls`) | 2,118 | 5,922 | +3,804 |
+| Prices of slots, and the second table | 0 | 6,393 | +6,393 |
+| List and placing of stores and loads | 0 | 2,996 | +2,996 |
+| Loop weights of values (`wf_b2_soa_ra_ensure_weights`) | 8,197 | 68 | -8,129 |
+| K-LiveDCE's variables | 20,708 | 18,514 | -2,194 |
+| All of the compiler | 557,505 | 561,266 | +3,761 |
+
+`buster#7cd416be2` takes away part of that without changing an object: no gathers in the price passes, rows by eight words, whole vectors when a block is copied. And K-RA gives its working memory back. The code generator's peak stands on what B2 leaves, so it falls by a fifth, from 51.6 to 40.5 MiB in `raddbg`'s largest function (`main`: 50.1), and in `sqlite3.c`'s from 8.0 to 6.1 (7.5). `scripts/mkmem.sh` and `mem.py` print it by function.
+
+**Without hardware counters** `scripts/timer` times K-RA's parts over a dump of the IR, or samples them with a timer signal every 251 us. At 23 us the signals themselves were all that it measured.
+
 **The slots' prices** went through all operations with the full rule, 59 instructions for four of them, though one name in sixteen counts. First listing those names and then applying the rule to sixteen of them at a time gives the same prices.
 
 ## Checks
@@ -101,6 +116,8 @@ Compile time is user and kernel cycles at `-O2`, the mean of four placements and
 | Prices only in functions with loops | speedtest1 -2.33%, `radbin` -0.21%, and only 0.7 M cycles of `sqlite3.c`'s compile time saved |
 | Bounds before the exact prices when a register is taken | Slower than asking for the price at once |
 | Rows of several words for functions with more than 64 variables in K-LiveDCE | The same objects, but 27.6 M cycles instead of 18.6 M in `raddbg` for that pass: RAD's loops nest deeply and are settled again and again |
+| K-LiveDCE's variables in functions with more than 64 of them, in sweeps over the blocks that need a turn instead of settling each loop first | 10% fewer turns in `raddbg`, 23% more in `sqlite3.c`: a nest costs about six turns a block either way |
+| The rows of those functions padded to whole vectors, so that no store is masked and the next block can read it at once | No difference in `raddbg`: 8.48 M cycles both ways |
 | Going back to a loop's last block within a pass of the live-in sweep | `raddbg` +1.0% of the whole compile for loops of up to 16 blocks, although the blocks had 14% fewer turns, and +1.4% for any loop. [buster#6482](https://github.com/buster14a/buster/pull/6482) has the two passes that do work |
 
 ## Files
