@@ -41,6 +41,30 @@ Lua's `calls` takes about 119 M or 130 M cycles, and nothing in between. In plai
 
 The new code runs 2.3% fewer instructions there. With the other side's `ldo.o` linked in, `main` reads +5.4 ±1.4 and the new code +1.1 ±0.9, so the state follows that file's code. [raw/calls-by-function.txt](raw/calls-by-function.txt) has the cycles by function: the slow state costs 17 M in `luaV_execute` and gives 6 M back in `luaD_precall`.
 
+## Against buster#6484
+
+[buster#6484](https://github.com/buster14a/buster/pull/6484) builds the same step on its own, by the designed rules without the two further ones. Both are measured against `main` at `64f3782a4`: #6484's head `2e1f4f408` merged into it, which changes nothing in its sources, and [#6485](https://github.com/buster14a/buster/pull/6485) at `1b61f37a6`. Twelve builds of each kind, two runs of each, arms rotated within one hold.
+
+| | #6484 | #6485 |
+| --- | ---: | ---: |
+| **speedtest1,** seeded builds | -2.7% ±0.2 | **-4.3% ±0.2** |
+| speedtest1, plain | -3.2% ±0.2 | **-4.5% ±0.2** |
+| Lua, five scripts, seeded | -2.1% ±0.3 | -2.0% ±0.4 |
+| Lua, plain | +0.3% ±0.5 | **-0.9% ±0.3** |
+| Lua's `calls` alone, plain | +5.6% ±1.2 | +3.9% ±1.5 |
+| `radbin`, seeded and plain | -0.6% ±0.2, +0.3% ±0.3 | -0.9% ±0.2, **-1.0% ±0.4** |
+| `radlink`, seeded and plain | -0.2% ±0.3, -0.2% ±0.3 | -0.3% ±0.4, +0.4% ±0.4 |
+| Instructions: speedtest1, `radbin`, `radlink`, Lua | -2.4%, -1.0%, -0.7%, -1.2% | **-4.3%,** -1.1%, -0.9%, **-1.9%** |
+| **Compile time:** `sqlite3.c` | +0.5% | +0.3% |
+| Lua's 33 files | +0.4% | +0.6% |
+| `raddbg` | **+3.4%** | +0.5% |
+| c-testsuite | **+1.5%** | +0.5% |
+| Lines changed in the compiler | 684 added, 200 removed | 2,176 added, 395 removed |
+
+Compile time is user and kernel cycles at `-O2`, the mean of four placements and six rounds. #6484's own sweep covered SQLite and its shell, where it stays within 1%. Raw: [raw/against-6484](raw/against-6484), made by `scripts/9700x/match.sh`; `scripts/ps5tab.py` makes the table of compile times.
+
+**The `calls` control holds for this pair too:** the drivers of the control write the same 1,623 objects as `64f3782a4` and `1b61f37a6`.
+
 ## Compile time
 
 **The final sweep is still running** (26 December). Its table and raw samples follow here.
