@@ -415,7 +415,7 @@ bool t_init(TNames* names)
 
 enum
 {
-    TILE = 16384
+    TILE = 8192
 };
 typedef struct Batch Batch;
 struct Batch
@@ -423,6 +423,8 @@ struct Batch
     // The usual case needs only the low byte of the first position after
     // a word. A word covering an entire block also gets an absolute end.
     uint8_t end[TILE + 128];
+    uint16_t target[TILE + 128];
+    unsigned heads, used;
     struct
     {
         uint32_t ordinal, offset;
@@ -433,65 +435,86 @@ struct Batch
     bool long_word;
 };
 
-static __attribute__((noinline)) void resolve(TNames* restrict names, Tokens* restrict t, const uint8_t* restrict s, unsigned n, Batch* restrict b,
-                                              unsigned stop)
+// Keep exceptional spellings out of the dense lookup loop.
+static __attribute__((noinline)) void miss(TNames* names, Tokens* t, const uint8_t* s, unsigned n, Batch* b, unsigned w)
 {
-    uint8_t* restrict kind = t->kind;
-    uint32_t* restrict id = t->id;
-    const uint32_t* restrict off = t->off;
-    unsigned w = 0, u = 0;
-    b->wide[b->across].ordinal = UINT_MAX;
-    for (unsigned base = b->done; base < stop; base += 64)
+    unsigned i = b->done + b->target[w];
+    unsigned p = t->off[i];
+    unsigned k = t->kind[i];
+    unsigned size = (uint8_t)(b->end[w] - p);
+    uint64_t v = 0;
+    if (k >= T_CHAR)
     {
-        __m512i k = _mm512_loadu_si512(kind + base);
-        uint64_t active = _mm512_cmple_epu8_mask(k, _mm512_set1_epi8(T_STRING));
-        if (stop - base < 64)
+        size = literal(t, s, n, p, k, &v) - p;
+    }
+    else if (!size)
+    {
+        size = b->wide[b->used++].offset - p;
+    }
+    unsigned key = insert(names, t, s + p, p, size, k, v);
+    t->id[i] = key;
+    t->kind[i] = names->entry[key].kind;
+}
+
+static __attribute__((noinline)) void resolve(TNames* names, Tokens* t, const uint8_t* s, unsigned n, Batch* b, unsigned stop)
+{
+    uint8_t* kind = t->kind + b->done;
+    uint32_t* id = t->id + b->done;
+    const uint32_t* off = t->off + b->done;
+    const __m256i_u* hot = names->keys;
+    unsigned count = b->words;
+    // Mark every word with an absolute end by zero low-byte length.
+    b->used = 0;
+    for (unsigned a = 0; a < b->across; ++a)
+    {
+        unsigned w = b->wide[a].ordinal;
+        b->end[w] = (uint8_t)off[b->target[w]];
+    }
+    for (unsigned w = 0; w < count; ++w)
+    {
+        unsigned i = b->target[w];
+        unsigned p = off[i];
+        unsigned size = (uint8_t)(b->end[w] - p);
+        __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, size), s + p);
+        unsigned slot = keyhash(name) & (T_HOT - 1);
+        __m256i line = _mm256_loadu_si256(hot + slot);
+        unsigned changed = _mm256_cmpneq_epi8_mask(line, name) & 0x7ffffff;
+        if (__builtin_expect(changed | (size - 1 >= 27), 0))
         {
-            active = _bzhi_u64(active, stop - base);
+            miss(names, t, s, n, b, w);
         }
-        unsigned count = __builtin_popcountll(active);
-        _Alignas(64) uint8_t index[64];
-        static const uint8_t rank[64] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
-                                         22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
-                                         44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63};
-        _mm512_store_si512(index, _mm512_maskz_compress_epi8(active, _mm512_loadu_si512(rank)));
-        for (unsigned j = 0; j < count; ++j, ++w)
+        else
         {
-            unsigned i = base + index[j], p = off[i];
-            unsigned size = (uint8_t)(b->end[w] - p);
-            // A wrapped length can only shorten the provisional load. Wide
-            // spellings have their real end saved and always miss here.
-            __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, size), s + p);
-            unsigned slot = keyhash(name) & (T_HOT - 1);
-            __m256i line = _mm256_loadu_si256((const __m256i_u*)names->keys + slot);
-            unsigned changed = _mm256_cmpneq_epi8_mask(line, name) & 0x7ffffff;
-            unsigned key = _mm256_extract_epi32(line, 7);
-            unsigned token = _mm256_extract_epi8(line, 27);
-            if (__builtin_expect(changed | (size - 1 >= 27) | (w == b->wide[u].ordinal), 0))
-            {
-                if (w == b->wide[u].ordinal)
-                {
-                    size = b->wide[u++].offset - p;
-                }
-                uint64_t v = 0;
-                if (kind[i] >= T_CHAR)
-                {
-                    size = literal(t, s, n, p, kind[i], &v) - p;
-                }
-                key = insert(names, t, s + p, p, size, kind[i], v);
-                token = names->entry[key].kind;
-            }
-            kind[i] = token;
-            id[i] = key;
+            uint64_t meta = _mm256_extract_epi64(line, 3);
+            kind[i] = meta >> 24;
+            id[i] = meta >> 32;
         }
     }
-    if (w != b->words)
+    if (b->used != b->across)
     {
         abort();
     }
+    b->done = stop;
     b->words = 0;
     b->across = 0;
-    b->done = stop;
+    b->target[0] = 0;
+}
+
+static inline void add_targets(Batch* b, unsigned done, unsigned out, __m512i rank, uint64_t starts, uint64_t head)
+{
+    // One dense stream for an entire tile, in spelling order. The packed
+    // target is an index in the token columns relative to the tile.
+    uint64_t mask = _pext_u64(head, starts);
+    __m512i list = _mm512_maskz_compress_epi8(mask, rank);
+    __m512i add = _mm512_set1_epi16(out - done);
+    uint16_t* dst = b->target + b->heads;
+    _mm512_storeu_si512(dst, _mm512_add_epi16(add, _mm512_cvtepu8_epi16(_mm512_castsi512_si256(list))));
+    unsigned count = __builtin_popcountll(mask);
+    if (count > 32)
+    {
+        _mm512_storeu_si512(dst + 32, _mm512_add_epi16(add, _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(list, 1))));
+    }
+    b->heads += count;
 }
 
 static const uint8_t table[128] = {['\t'] = T_BLANK,       [' '] = T_BLANK,        ['\r'] = T_BLANK, ['\n'] = T_LF,         ['\''] = T_CHAR, ['"'] = T_STRING,
@@ -663,7 +686,7 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
     {
         Batch batch;
         batch.long_word = false;
-        batch.done = batch.words = batch.across = 0;
+        batch.heads = batch.done = batch.words = batch.across = 0;
         Carry c = {.blank = 1};
         __m512i lo = _mm512_loadu_si512(table), hi = _mm512_loadu_si512(table + 64);
         __m512i order = _mm512_loadu_si512(index64);
@@ -722,6 +745,7 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
             __m512i offset = _mm512_maskz_compress_epi8(starts, order);
             _mm512_storeu_si512(t->kind + out, dense);
             positions(t->off + out, offset, p, count);
+            add_targets(&batch, batch.done, out, order, starts, (word & ~old) | literal_start);
             out += count;
             if (word == UINT64_MAX)
             {
@@ -736,7 +760,13 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
             batch.words += __builtin_popcountll(end);
             if (((p + 64) & (TILE - 1)) == 0)
             {
-                resolve(names, t, s, n, &batch, out - (c.word | c.literal));
+                unsigned pending = c.word | c.literal;
+                if (batch.words + pending != batch.heads)
+                {
+                    abort();
+                }
+                resolve(names, t, s, n, &batch, out - pending);
+                batch.heads = pending;
             }
         }
         if (c.word | c.literal)
@@ -746,6 +776,10 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
                 long_end(&batch, n);
             }
             batch.end[batch.words++] = (uint8_t)n;
+        }
+        if (batch.heads != batch.words)
+        {
+            abort();
         }
         resolve(names, t, s, n, &batch, out);
         while (out && t->off[out - 1] >= t->fault)

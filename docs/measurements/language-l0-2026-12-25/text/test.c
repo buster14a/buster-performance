@@ -221,11 +221,11 @@ static void synthetic(unsigned rounds)
         fresh();
         compare(p, n, "page/raw", -1);
     }
-    for (unsigned b = 1; b <= 7; ++b)
+    for (unsigned b = 1; b <= 15; ++b)
     {
         for (int extra = -65; extra <= 65; ++extra)
         {
-            unsigned n = b * 16384 + extra;
+            unsigned n = b * 8192 + extra;
             uint8_t* p = bound - n;
             memset(p, '0', n);
             p[n - 1] = '1';
@@ -238,6 +238,16 @@ static void synthetic(unsigned rounds)
             p[n - 1] = '"';
             fresh();
             compare(p, n, "tile/quotes", TX_OK);
+            // Fill the destination stream at a higher density than one in
+            // two and end with strings, numbers and comments at every lane.
+            static const char pattern[] = "x\"\"x\"\"x\"\"; 0x123 'a' 0.3e+2 1..5 // ';\"\n";
+            for (unsigned offset = 0; offset < n; offset += sizeof(pattern) - 1)
+            {
+                unsigned length = n - offset;
+                memcpy(p + offset, pattern, length < sizeof(pattern) - 1 ? length : sizeof(pattern) - 1);
+            }
+            fresh();
+            compare(p, n, "tile/sequence", -1);
         }
     }
     report("closed-page");
