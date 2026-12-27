@@ -1,0 +1,132 @@
+--- a/src/buster/compiler/c_wavefront.c
++++ b/src/buster/compiler/c_wavefront.c
+@@ -1253,6 +1253,11 @@
+         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
+         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
+         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
++        // The last persistent allocation keeps all existing tables in place.
++        if ((is_small || is_medium) && !is_batch && (init_flags & BUSTER_WF_INIT_DENSE_TILE) == 0u)
++        {
++            eng->member_order = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MEMB_SETS * sizeof(uint16_t), 4096u);
++        }
+         if (use_dense_huge)
+         {
+             eng->dense_slab.persistent_end = eng->dense_slab.used;
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -3774,6 +3774,8 @@
+     uint64_t* in_ids; // wf_file_id of each, made when an output first has a reason to ask
+     uint32_t in_file_count;
+     uint8_t in_doubt; // BUSTER_WF_IN_* bits: 0 if their names, as far as they have been opened, tell them from any output
++    uint16_t* member_order;
++    uint32_t member_next;
+ #if BUSTER_WF_CXX
+     CxxUnit cxx;
+ #endif
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -1186,6 +1186,20 @@
+ #define BUSTER_WF_MEMB_MAX_PROBES 128u
+ #define BUSTER_WF_MEMB_SATURATED 2050u
+
++_Static_assert(BUSTER_WF_MEMB_SETS <= UINT16_MAX, "one-based physical slots");
++
++// An unassigned set is empty. Failed probes never claim a physical slot.
++static inline const WfMemberSet* wf_member_probe(const WfEngine* eng, uint32_t idx)
++{
++    const WfMemberSet* set = eng->members + idx;
++    if (eng->member_order != NULL)
++    {
++        const uint32_t slot = eng->member_order[idx];
++        set = slot == 0u ? NULL : eng->members + (slot - 1u);
++    }
++    return set;
++}
++
+ BUSTER_WF_COLD_OZ
+ static bool wf_member_hash_insert_cold(
+     WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+@@ -1193,11 +1207,26 @@
+     bool done = false;
+     const uint32_t h = fkey * UINT32_C(0x9e3779b1);
+     uint32_t idx = h >> (32u - BUSTER_WF_MEMB_SHIFT);
++    uint32_t physical = idx;
+     uint32_t ins_w = 0u;
+     bool ins_empty = false;
+     for (uint32_t p = 0u; !done && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+     {
+-        WfMemberSet* const set = eng->members + idx;
++        physical = idx;
++        if (eng->member_order != NULL)
++        {
++            // First touch of a logical set always succeeds because every
++            // lane is empty. Each set gets one permanent physical home.
++            uint16_t slot = eng->member_order[idx];
++            if (slot == 0u)
++            {
++                slot = (uint16_t)(eng->member_next + 1u);
++                eng->member_order[idx] = slot;
++                eng->member_next += 1u;
++            }
++            physical = (uint32_t)slot - 1u;
++        }
++        WfMemberSet* const set = eng->members + physical;
+         for (uint32_t w = 0u; w < 4u; w += 1u)
+         {
+             if (set->full_key[w] == 0u || set->full_key[w] == fkey)
+@@ -1208,7 +1237,7 @@
+                 {
+                     if (eng->memb_dirty_count < 2048u)
+                     {
+-                        eng->memb_dirty_sets[eng->memb_dirty_count++] = (uint16_t)idx;
++                        eng->memb_dirty_sets[eng->memb_dirty_count++] = (uint16_t)physical;
+                     }
+                     else if (eng->memb_dirty_count < 2049u)
+                     {
+@@ -1234,7 +1263,7 @@
+     }
+     else if (BUSTER_UNLIKELY(eng->last_pre_ent != NULL))
+     {
+-        wf_pre_undo_memb_cold(eng, idx, ins_w, ins_empty);
++        wf_pre_undo_memb_cold(eng, physical, ins_w, ins_empty);
+     }
+     return done;
+ }
+@@ -1520,7 +1549,10 @@
+                     const WfStructField* const sf = sfs + cur;
+                     const uint32_t sf_fk = sid_bits | (sf->field_id & 0x7ffffu);
+                     const uint32_t idx = (sf_fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+-                    _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
++                    if (eng->member_order == NULL)
++                    {
++                        _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
++                    }
+                     batch_fi[nb] = cur;
+                     batch_fk[nb] = sf_fk;
+                     if (sf_fk == fkey)
+@@ -1630,7 +1662,11 @@
+
+         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+         {
+-            const WfMemberSet* const set = eng->members + idx;
++            const WfMemberSet* const set = wf_member_probe(eng, idx);
++            if (set == NULL)
++            {
++                break;
++            }
+             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
+             const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
+             if (BUSTER_LIKELY(eq != 0u))
+@@ -1685,7 +1721,11 @@
+
+         for (uint32_t p = 0u; p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
+         {
+-            const WfMemberSet* const set = eng->members + idx;
++            const WfMemberSet* const set = wf_member_probe(eng, idx);
++            if (set == NULL)
++            {
++                break;
++            }
+             const __m128i keys = _mm_load_si128((const __m128i*)set->full_key);
+             const uint32_t eq = (uint32_t)_mm_cmpeq_epi32_mask(keys, vfk);
+             if (BUSTER_LIKELY(eq != 0u))
