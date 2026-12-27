@@ -1,0 +1,75 @@
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -1,3 +1,6 @@
++#ifndef BATCH
++#define BATCH 64u
++#endif
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+ // Wavefront Stage 5: 16-Wide Branch-Free AVX-512 x86-64 Encoder + Vectorized ELF64 Writer.
+@@ -2011,8 +2014,9 @@
+         const __m512i v_tlim = _mm512_set1_epi32((int)text_lim);
+         const __m512i idx_01 = _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 1, 5, 9, 13, 17, 21, 25, 29);
+         const __m512i idx_23 = _mm512_setr_epi32(2, 6, 10, 14, 18, 22, 26, 30, 3, 7, 11, 15, 19, 23, 27, 31);
+-        uint32_t f_off[16] __attribute__((aligned(64)));
+-        int32_t f_disp[16] __attribute__((aligned(64)));
++        uint32_t f_off[BATCH + 16] __attribute__((aligned(64)));
++        int32_t f_disp[BATCH + 16] __attribute__((aligned(64)));
++        uint32_t pending = 0u;
+
+         for (uint32_t i = 0u; i < nrel; i += 16u)
+         {
+@@ -2087,16 +2091,9 @@
+                     if (m_fold != 0u)
+                     {
+                         const uint32_t n_fold = (uint32_t)__builtin_popcount(m_fold);
+-                        _mm512_store_si512((void*)f_off, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_off));
+-                        _mm512_store_si512((void*)f_disp, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_disp));
+-                        // Keep a single scalar loop: vectorization emits 88-uop vpscatterqd and 8x unroll adds a coin-flip n_fold >= 8 branch.
+-#if defined(__clang__)
+-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+-#endif
+-                        for (uint32_t k = 0u; k < n_fold; k += 1u)
+-                        {
+-                            memcpy(text + f_off[k], &f_disp[k], 4u);
+-                        }
++                        _mm512_storeu_si512((void*)(f_off + pending), _mm512_maskz_compress_epi32((__mmask16)m_fold, v_off));
++                        _mm512_storeu_si512((void*)(f_disp + pending), _mm512_maskz_compress_epi32((__mmask16)m_fold, v_disp));
++                        pending += n_fold;
+                     }
+                 }
+             }
+@@ -2154,6 +2151,33 @@
+                     }
+                 }
+             }
++#if INPUT
++            if ((i & (BATCH - 1u)) == BATCH - 16u || rem <= 16u)
++#else
++            if (pending >= BATCH || rem <= 16u)
++#endif
++            {
++#if U8
++#pragma clang loop vectorize(disable) interleave(disable) unroll_count(8)
++#elif defined(UNROLL)
++#pragma clang loop vectorize(disable) interleave(disable) unroll_count(4)
++#elif defined(VECTOR)
++#pragma clang loop vectorize(enable) vectorize_width(16) interleave(disable) unroll(disable)
++#else
++#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
++#endif
++                for (uint32_t k = 0u; k < pending; k += 1u)
++                {
++#if PREFETCH
++                    if (k + PREFETCH < pending)
++                    {
++                        __builtin_prefetch(text + f_off[k + PREFETCH], 1, 3);
++                    }
++#endif
++                    memcpy(text + f_off[k], &f_disp[k], 4u);
++                }
++                pending = 0u;
++            }
+         }
+         eng->reloc_count = out_pos;
+     }

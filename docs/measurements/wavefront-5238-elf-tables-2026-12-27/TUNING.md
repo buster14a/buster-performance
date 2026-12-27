@@ -1,0 +1,117 @@
+# Testing the causes of the ELF_WRITE costs
+
+[Baseline and memory samples](PROFILE.md) on
+[44984253b78fc8c52df1d770e010955903999858](https://github.com/buster14a/buster/tree/44984253b78fc8c52df1d770e010955903999858)
+preceded these experiments for [#5238](https://github.com/buster14a/buster/issues/5238).
+
+## First comparison
+
+Each row changes one part of the writer. Each unit had a separate exclusive grant on
+benchpress (Ryzen 7 9700X), CPU 2. First compile the unit with stock buster-cc. Require every
+diagnostic compiler to reproduce that object byte for byte before timing. Then run all 20 builds
+40 times each, rotating the first participant every round, in fresh processes writing to the
+same tmpfs file. The baseline uses exactly the same probe at phase boundaries as the variants.
+The measurements cover user cycles within the phase. The trace driver and the full cold
+compile have different costs. See [raddbg](first-raddbg.txt) and [SQLite](first-sqlite3.txt) for every
+variant. All columns are medians in thousands. The first five numeric columns count cycles,
+the BE columns count stalled backend dispatch slots, and insns counts retired instructions for
+the whole writer. The two Rela columns are text and data. [Raw repetitions](first/) accompany the two summary tables.
+
+| Change | raddbg kcycles | SQLite kcycles | raddbg BE_STAL (k) | SQLite BE_STAL (k) |
+|---|---:|---:|---:|---:|
+| Original fold | 516.0 | 132.7 | 2098.8 | 522.5 |
+| Drain after 64 patches (`f64`) | 484.9 | 121.7 | 2036.6 | 471.0 |
+| Drain after 128 with compiler scatter (`f128v`) | 525.3 | 128.9 | 2553.8 | 576.5 |
+| Original symbols + names | 470.0 | 88.2 | 3253.0 | 339.6 |
+| Look ahead 24 only (`n24`) | 468.0 | 84.5 | 3241.6 | 310.6 |
+| Prefetch name and length, masked copy (`n24ml`) | 416.6 | 80.4 | 2869.6 | 303.7 |
+| Same prefetch, fixed-width copies at both ends (`n24g`) | 326.0 | 95.0 | 1743.3 | 154.5 |
+| Original Rela, text + data | 262.9 | 53.7 | 528.9 | 51.4 |
+| 16-wide masked gather (`rgather`) | 168.4 | 13.5 | 1002.0 | 63.2 |
+| 16 indexed loads (`rscalar`) | 168.6 | 14.6 | 935.6 | 86.9 |
+
+The Rela rows add the two column medians. A faster loop can record **more** backend stalls.
+In the gather experiment the writer retired 2.016M instructions on raddbg, down from 2.639M,
+but packing alone gained 473k stalled slots. On SQLite the copy change that gave the lowest
+stall count cost an extra 6.8k cycles. Prefetching 24 names ahead alone accounted for little
+of the raddbg win. Keep those tradeoffs in view when measuring the complete writer.
+Adding gains from isolated builds cannot establish the effect of combining them.
+
+## Second comparison
+
+Same procedure, 34 builds rotated twice on each unit. See [raddbg](second-raddbg.txt),
+[SQLite](second-sqlite3.txt), and [raw repetitions](second/). Each family again changes
+one part. The first and last bytes of a nonempty name can sit on different cache lines.
+The `g24t` experiment requests both 24 symbols ahead. This also brings the length into
+use early. For an empty name it requests the starting address twice.
+
+| Change | raddbg kcycles | SQLite kcycles | raddbg BE_STAL (k) | SQLite BE_STAL (k) |
+|---|---:|---:|---:|---:|
+| Original fold | 526.2 | 133.2 | 2172.6 | 519.7 |
+| Drain after 64 patches | 492.7 | 122.1 | 2100.5 | 470.4 |
+| Drain every 128 **input** records (`fi128`) | 489.8 | 117.3 | 2049.0 | 466.2 |
+| Direct masked scatter of 32-bit offsets (`fscatter`) | 476.6 | 103.2 | 2377.9 | 459.3 |
+| Original symbols + names | 471.9 | 91.8 | 3263.3 | 372.3 |
+| Fixed-width copies alone (`g8`) | 364.7 | 98.7 | 2020.7 | 169.1 |
+| Prefetch start and length (`n24g`) | 329.7 | 94.3 | 1772.1 | 150.7 |
+| Prefetch both ends (`g24t`) | 268.5 | 93.6 | 1280.2 | 131.1 |
+| Prefetch both ends, 48 ahead (`g48t`) | 271.7 | 93.5 | 1304.5 | 134.5 |
+| Original Rela, text + data | 265.2 | 53.1 | 544.8 | 49.5 |
+| Gather 8 (`r8`) | 183.0 | 18.5 | 916.6 | 80.3 |
+| Gather 16 (`rgather`) | 171.4 | 14.1 | 1020.1 | 68.9 |
+
+The direct scatter beats the delayed stores on cycles. It increases backend stalls on raddbg and
+the shipping ISA layer does not implement it for the v3 build. Gathering 16 indices at once
+amortizes the cost of the gather, including the masked-off lanes. Skipping it on blocks entirely
+made of section references (`rskip` and `r8s`) did not help. Packing and folding both benefit
+from fewer branchy short loops. The comparisons still leave a small SQLite cost in name copying.
+
+A supplementary IBS run on the original raddbg driver used `ldlat=128`. Of just 467 samples
+in 560 entire compiles, only three loads landed inside the ELF intervals (see [ibs128](ibs128/)).
+It cannot separate the costs of the table loads. The [unfiltered IBS results](PROFILE.md#memory-samples)
+and the interventions above give the more useful evidence.
+
+## Reproducing the comparisons
+
+Use the [baseline setup](METHOD.md), including the cross-build toolchain, inputs, stock driver
+and `probe-bin`. Start in the work directory containing `base`, `probe` and `scripts`.
+Each patch below is relative to the same instrumented baseline. Use a disposable experiment tree.
+
+```sh
+mkdir -p logs
+git -C base worktree add --detach ../experiments HEAD
+git -C experiments apply ../scripts/probe.patch
+cp scripts/elf_probe.h experiments/src/buster/compiler/
+for pair in fold:fold name:names pack:relas fold2:inputs pack8:eight name2:lengths name2:ends scatter:scatter; do
+    cp probe/src/buster/compiler/encode.c experiments/src/buster/compiler/encode.c
+    git -C experiments apply "../scripts/${pair%:*}.patch"
+    scripts/build-many "scripts/${pair#*:}.variants"
+done
+```
+
+Transfer the named driver directories and measurement scripts to the private benchpress
+work directory, with `scripts/read` built as in the baseline. Run there from the same directory.
+
+```sh
+scripts/sequence scripts/first.plan
+scripts/sequence scripts/second.plan
+scripts/compare first raddbg
+scripts/compare first sqlite3
+scripts/compare second raddbg
+scripts/compare second sqlite3
+```
+
+The [initial combined prototype](scripts/combined.patch) applies to the clean baseline. It
+shares the bounded input loads between folding and packing, with one packing helper for ordinary
+data and text. [guards.c](scripts/guards.c) exercises that interface with inaccessible pages
+following the input, output and remap tables. It also checks the signed displacement limits,
+survivor order, repeated locations, and zero to 258 bytes per name at the end of a page.
+These checks [passed](logs/guard-design.log) locally on the x86-64-v3 and Zen 5 builds before
+placing the packer next to its caller and renaming two variables. The tables above measure the
+individual experiments.
+
+```sh
+git -C base worktree add --detach ../design HEAD
+git -C design apply ../scripts/combined.patch
+scripts/guards design guard-design
+```
