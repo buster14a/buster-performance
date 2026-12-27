@@ -3,7 +3,69 @@
 For [buster#6075](https://github.com/buster14a/buster/issues/6075), 26 December 2026. A `?:`, `&&` or `||` in parentheses made a number, 1 or 0, that the branch behind it
 tested again. Now each side branches where it is. This replaces step 2 of [buster#5620](https://github.com/buster14a/buster/issues/5620).
 
-**The result is [the merged pair](#the-merged-pair)** with full hashes, compile time, run time and checks. The sections behind it are of the commits before the merge, with each part alone.
+**The result is [the head that is to be merged](#the-head-that-is-to-be-merged).** Its run times are those of [the first merged pair](#the-merged-pair), whose timed objects are the same bit for bit. The sections
+behind that are of the commits before the merge, with each part alone.
+
+## The head that is to be merged
+
+- **Head:** `ad0ee5c4aed2b81fbe676ff7840d9da377207156`. **Base:** `2d0e870dd76f07e3493006fb913e93b388fc36db`, `main` on 27 December.
+- **New in it:** `main` once more, and a compile-time saving that pays for what the change costs small files.
+
+### The saving
+
+`wf_opt_record_file_decl_cold` was the largest function in the c-testsuite's files, 6.3% of all instructions by single steps over 25 of them. 3.9% was one loop that looked for the end of a declaration token by
+token. It ran for every prototype with something behind its parameters, such as the `__attribute__` in glibc's headers. `wf_opt_decl_item_end` gets the brackets and separators of 64 tokens as masks and looks only
+at those. `wf_opt_find_matching_rparen` uses such masks too.
+
+| Instructions, single steps | `main` | Change alone | And the first walk | And the search for `)` |
+| --- | ---: | ---: | ---: | ---: |
+| c-testsuite, 13 files | 7,956,792 | +0.01% | -2.28% | **-2.61%** |
+| c-testsuite, 12 files | 4,789,444 | +0.02% | -1.86% | **-2.07%** |
+| musl, 14 files | | 13,694,564 | -0.04% | +0.46% |
+
+The musl row is against the change alone. Its headers have no attributes and short parameter lists, and the search has a fixed cost of 62 instructions. It mispredicts less, so the files don't take longer.
+
+**Three versions in one hold,** four placements with four fresh copies each ([samples](raw/compile/h1.txt), [and](raw/compile/h2.txt), [tables](raw/compile/h.table.txt)), user cycles against `main`:
+
+| | Change alone | With the saving |
+| --- | ---: | ---: |
+| c-testsuite, two holds | -0.03%, +0.17% | **-2.34%, -2.19%** |
+| c-testsuite at p2112 | -1.11%, -0.79% | **-3.31%, -2.91%** |
+| Lua | +0.13% | **-1.22%** |
+| musl | +0.82% | **+0.19%** |
+
+### Compile time
+
+`wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, four fresh copies a build, 25 rounds, in three parts ([samples, manifests and reports](sweep), `x1` to `x3`). **Every reading is within 1.01:**
+
+| Corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | Mean | Slowest | `main` again | Copies of `main` apart |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lua33 | 1.0033 | 0.9917 | 0.9913 | 0.9871 | 0.9877 | 0.9902 | 0.9874 | 0.9874 | **0.9908** | 1.0033 | 1.0011 | 0.49% |
+| ctest220 | 0.9864 | 0.9843 | 0.9797 | 0.9790 | 0.9705 | 0.9848 | 0.9791 | 0.9796 | **0.9804** | 0.9864 | 1.0007 | 1.93% |
+| musl1336 | 1.0000 | 0.9894 | 0.9923 | 0.9946 | 0.9996 | 0.9946 | 0.9916 | 0.9890 | **0.9939** | 1.0000 | 0.9987 | 1.64% |
+| sqlite3 | 0.9976 | 0.9979 | 0.9997 | 0.9964 | 0.9969 | 0.9921 | 0.9985 | 1.0005 | **0.9975** | 1.0005 | 1.0013 | 0.78% |
+| shell | 0.9951 | 0.9963 | 0.9972 | 0.9951 | 0.9919 | 0.9926 | 0.9911 | 0.9904 | **0.9937** | 0.9972 | 1.0004 | 0.73% |
+| radbin | 1.0015 | 0.9989 | 0.9976 | 0.9932 | 0.9953 | 0.9999 | 0.9955 | 0.9926 | **0.9968** | 1.0015 | 0.9995 | 0.63% |
+| raddbg | 0.9990 | 0.9960 | 1.0038 | 0.9978 | 0.9974 | 0.9961 | 0.9978 | 0.9954 | **0.9979** | 1.0038 | 0.9993 | 0.55% |
+| lnk | 0.9956 | 0.9969 | 0.9944 | 0.9925 | 0.9974 | 0.9976 | 0.9953 | 0.9932 | **0.9954** | 0.9976 | 0.9996 | 0.74% |
+
+**`-O0`:** `wf_cc.o` and `buster-wf-cc` of head and base are the same bit for bit (`c25cb66ca9570d336bbc4f1ccdf4c8dbef08dc23bb9d51643d3c14fba3732e17` and
+`a49b16aa565efc9efaa514e3ff4567927e52dea6a786a0827c5bf5ccb9d776e2`, `vector` target, flags of `tools/wavefront/drivers.flags`).
+
+### Run time
+
+**The run times of [the first merged pair](#run-time-of-the-merged-pair) are those of this one.** All 37 objects of the timed programs (Lua, SQLite with speedtest1, `radbin`, `radlink`) are the same bit for bit in both bases,
+and in both heads ([timed.sh](scripts/timed.sh)). So the two readings over #5520's limits at single placements stay as well. David granted the exception for this pull request on 27 December: its limits count over twelve builds.
+
+### Checks
+
+- **Same result as the old walks:** 6 million random token lists for the first and 8 million for the second, with brackets that don't match and lengths across blocks of 64 ([walkcmp.c](scripts/walkcmp.c), [rpcmp.c](scripts/rpcmp.c)). A build that ran old and new
+  side by side found no difference in any declaration of the c-testsuite, Lua, musl, SQLite, RAD's tools and the fixtures. All 1,866 objects are the same with and without the saving.
+- **`opt1_decl_item_end`** in `wf_opt_test`: 24 token lists with their ends worked out by hand, each stretched by up to 130 names at each place. It finds all 14 mistakes that were planted in the walks ([wfaults.py](scripts/wfaults.py)).
+- **`wf_gates` in full,** all 20 groups. `build.sh check-call-graph` finds no recursion. `wf_host_isa_test` passes, and the AVX2 version builds.
+- **Random programs on the head:** 3,600 functions of [conds.py](scripts/conds.py) and 2,400 large ones of [stress.py](scripts/stress.py) at `-O2`, Csmith's seeds 27001 to 27300 (269 right) and YARPGen's 6301 to 6600 (226 right, 8 refused for
+  too many parameters), both at `-O0` to `-O3`. None is wrong.
+
 
 ## The merged pair
 
