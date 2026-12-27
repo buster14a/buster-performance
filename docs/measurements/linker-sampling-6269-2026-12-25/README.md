@@ -392,3 +392,27 @@ call it noisy. Limits, holds, looks and the interval are the same.
 
 If a row fails again, this record says so, and David decides.
 
+## 13. The fifth qualification: everything passes
+
+**The runs ended on December 27 at 01:03 UTC,** 132 timings in 16 hours, since the machine was busy by day (`raw/fifth-qualification.txt`).
+
+- **Two equal builds:** all 14 rows are level, 9 of them after four holds and 5 after eight. With the 21 that are kept, all 35 are. That isn't one test of 35 rows: the kept ones had come out level before, and those that hadn't were timed again.
+- **Planted delays:** none reads "within". Of the 8 new pairs 5 are found. With the 4 that are kept it is 8 of 12. The other 4 are undecided after eight holds, all with 1.5%: `hello_pie-one`, `synth_g-default`, `letter-synthcpp_g` and `shared-synth_o`.
+- **`letter-synthcpp_g` with 2% reads +1.55%** (1.16 to 1.93), as it read +1.48% in the second qualification, although the whole delay arrives when it's measured alone (section 4). It's found all the same. Why the row reads less I don't know. `shared-synth_o` reads +1.10% (0.81 to 1.41) and +1.80% (1.34 to 2.31), so its 140 and 240 µs came to less than the 1.5% and 2% that section 8 expected of them.
+
+**The pass rates are inside the limits in all 35 rows,** with both bounds (`raw/fifth-rates.txt`):
+
+| The head is slower by | It passes in at most | The larger bound is at most | Allowed |
+| ---: | ---: | ---: | ---: |
+| 1% | 3.06% | 4.23% | 10% |
+| 1.5% | 0.003% | 0.095% | 1% |
+| 2% | 0% | 0.060% | 0.1% |
+
+**And the tool can clear a change that does nothing:**
+
+- **Each row** of two equal builds passes in 98.5% to 100% of the comparisons.
+- **All 35 pass in about 94%,** by the product of the rows. That is an estimate and no measured rate, as in section 11. A cell of 60 s has a hold for itself, so the noisy rows don't share one any more. With 20 s it was 10%.
+- **A 1.5% slowdown is found** in 50% to 100% of the comparisons, depending on the row, and one of 2% in 98% to 100%. What isn't found is undecided, and doesn't pass.
+- **A comparison of two equal builds takes about 100 minutes** of timing in 90 holds. How long that is on the clock depends on who else waits: these runs got 2 to 5 turns an hour by day and 34 in the best hour of the night.
+
+**`main` has changed `wf_bench` since the freeze,** in the compiler's sweep. `scripts/fnscmp.py` follows the calls from the linker's comparison. None of the 118 functions that it reaches is different after a merge with `main` at `399af41b0`. Between the fourth and the fifth freeze it names 5, those of the longer cells.
