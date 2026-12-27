@@ -1,0 +1,188 @@
+diff --git a/src/buster/compiler/opt/b2_soa.c b/src/buster/compiler/opt/b2_soa.c
+--- a/src/buster/compiler/opt/b2_soa.c
++++ b/src/buster/compiler/opt/b2_soa.c
+@@ -1084,29 +1084,86 @@
+                 writes[(size_t)b * hwords + (h >> 6)] |= UINT64_C(1) << (h & 63u);
+             }
+         }
+-        uint32_t seen = 0u;
+-        bool again = true;
+-        while (again)
+-        {
+-            again = false;
+-            if (BUSTER_UNLIKELY(phis))
+-            {
+-                wf_b2_soa_homes_behind(sf, fn, out, ctx, taken, hwords);
+-            }
+-            memset(todo, 0xFF, (size_t)todo_words * sizeof(uint64_t));
+-            todo[todo_words - 1u] >>= (0u - out->rpo_count) & 63u;
+-            for (uint32_t top_word = todo_words; top_word > 0u;)
+-            {
+-                const uint64_t left = todo[top_word - 1u];
+-                if (left == 0u)
+-                {
+-                    top_word -= 1u;
+-                    continue;
+-                }
+-                const uint32_t bit = 63u - (uint32_t)__builtin_clzll(left);
+-                todo[top_word - 1u] = left ^ UINT64_C(1) << bit;
+-                const uint32_t b = rpo_order[((top_word - 1u) << 6) + bit];
+-                const WfOptBlock* const blk = &blocks[b];
++        // Scratch experiment. 0 replays the original bitmap. 1 uses complete reverse sweeps.
++        // 2 seeds the bitmap only at reads. 3 uses one ordered pass then a dirty bitmap.
++#if !defined(BUSTER_B2_SCHEDULE) || BUSTER_B2_SCHEDULE < 0 || BUSTER_B2_SCHEDULE > 3
++#error Define BUSTER_B2_SCHEDULE in the range 0 through 3.
++#endif
++        const uint32_t policy = phis || hwords <= 1u ? 0u : BUSTER_B2_SCHEDULE;
++#ifdef BUSTER_B2_COUNT
++        size_t passes = 0u;
++        size_t visits = 0u;
++        size_t arcs = 0u;
++        size_t tests = 0u;
++        size_t wakes = 0u;
++        size_t changes = 0u;
++        size_t popped = 0u;
++#endif
++        uint32_t seen = 0u;
++        bool again = true;
++        while (again)
++        {
++            again = false;
++            if (BUSTER_UNLIKELY(phis))
++            {
++                wf_b2_soa_homes_behind(sf, fn, out, ctx, taken, hwords);
++            }
++#ifdef BUSTER_B2_COUNT
++            passes += 1u;
++#endif
++            uint32_t cursor = policy == 1u || policy == 3u ? out->rpo_count : 0u;
++            uint32_t top_word = 0u;
++            if (policy == 0u)
++            {
++                memset(todo, 0xFF, (size_t)todo_words * sizeof(uint64_t));
++                todo[todo_words - 1u] >>= (0u - out->rpo_count) & 63u;
++                top_word = todo_words;
++            }
++            else if (policy == 2u)
++            {
++                for (; seen < xacc->up_cnt; seen += 1u)
++                {
++                    const uint32_t v = (uint32_t)xacc->up_pairs[seen];
++                    if (v >= ni && v < nval)
++                    {
++                        const uint32_t at = (uint32_t)(xacc->up_pairs[seen] >> 32);
++                        const uint32_t place = rpo_num[at];
++                        reads[(size_t)at * hwords + ((v - ni) >> 6)] |= UINT64_C(1) << ((v - ni) & 63u);
++                        todo[place >> 6] |= UINT64_C(1) << (place & 63u);
++                        top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
++                    }
++                }
++            }
++            while (cursor != 0u || top_word != 0u)
++            {
++                uint32_t rank = 0u;
++                if (cursor != 0u)
++                {
++                    cursor -= 1u;
++                    rank = cursor;
++                }
++                else
++                {
++                    const uint64_t left = todo[top_word - 1u];
++                    if (left == 0u)
++                    {
++                        top_word -= 1u;
++                        continue;
++                    }
++                    const uint32_t bit = 63u - (uint32_t)__builtin_clzll(left);
++                    todo[top_word - 1u] = left ^ UINT64_C(1) << bit;
++                    rank = ((top_word - 1u) << 6) + bit;
++#ifdef BUSTER_B2_COUNT
++                    popped += 1u;
++#endif
++                }
++                const uint32_t b = rpo_order[rank];
++                const WfOptBlock* const blk = &blocks[b];
++#ifdef BUSTER_B2_COUNT
++                visits += 1u;
++                arcs += blk->succ_count;
++                tests += blk->hw_count;
++#endif
+                 const size_t row = (size_t)b * hwords;
+                 for (uint32_t w = 0u; w < hwords; w += 8u)
+                 {
+@@ -1125,7 +1182,10 @@
+                     if (hw_live[k] == 0u && (on[hw.home >> 6] >> (hw.home & 63u) & 1u) != 0u)
+                     {
+                         hw_live[k] = 1u;
+-                        again = phis;
++                        again = again || phis;
++#ifdef BUSTER_B2_COUNT
++                        wakes += 1u;
++#endif
+                         wf_b2_soa_rec_wl(out->live_bits, wl, &top, ctx->use_cnt, ctx->inst_bb, xacc, b, hw.val, ni, nval);
+                     }
+                 }
+@@ -1142,8 +1202,16 @@
+                         const uint32_t at = (uint32_t)(xacc->up_pairs[seen] >> 32);
+                         const uint32_t place = rpo_num[at];
+                         reads[(size_t)at * hwords + ((v - ni) >> 6)] |= UINT64_C(1) << ((v - ni) & 63u);
+-                        todo[place >> 6] |= at != b ? UINT64_C(1) << (place & 63u) : 0u;
+-                        top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
++                        // The current transfer sees its own reads. Lower ranks are still ahead of the cursor.
++                        if (policy == 1u)
++                        {
++                            again = again || place > rank;
++                        }
++                        else if (place >= cursor && at != b)
++                        {
++                            todo[place >> 6] |= UINT64_C(1) << (place & 63u);
++                            top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
++                        }
+                     }
+                 }
+                 uint32_t changed = 0u;
+@@ -1157,17 +1225,32 @@
+                     changed |= _mm512_cmpneq_epu64_mask(homes, _mm512_maskz_loadu_epi64(words, in + row + w));
+                     _mm512_mask_storeu_epi64(in + row + w, words, homes);
+                 }
+-                for (uint32_t k = 0u; changed != 0u && k < blk->pred_count; k += 1u)
+-                {
+-                    const uint32_t place = rpo_num[fn->preds[blk->pred_off + k]];
+-                    if (place != UINT32_MAX)
+-                    {
+-                        todo[place >> 6] |= UINT64_C(1) << (place & 63u);
+-                        top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
+-                    }
+-                }
+-            }
+-        }
++#ifdef BUSTER_B2_COUNT
++                changes += changed != 0u ? 1u : 0u;
++#endif
++                if (policy == 1u)
++                {
++                    again = again || changed != 0u;
++                }
++                else
++                {
++                    for (uint32_t k = 0u; changed != 0u && k < blk->pred_count; k += 1u)
++                    {
++                        const uint32_t place = rpo_num[fn->preds[blk->pred_off + k]];
++                        if (place != UINT32_MAX && place >= cursor)
++                        {
++                            todo[place >> 6] |= UINT64_C(1) << (place & 63u);
++                            top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
++                        }
++                    }
++                }
++            }
++        }
++#ifdef BUSTER_B2_COUNT
++        fprintf(stderr, "PULL\t%u\t%u\t%u\t%u\t%u\t%u\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
++                out->func_idx, policy, sf->home_count, nb, out->rpo_count, (unsigned)phis,
++                passes, visits, popped, arcs, tests, wakes, changes, arena->used - saved);
++#endif
+         // A dead write has no live output to kill, so the final IN also solves the transfer with only live
+         // writes. Keep it for reducible functions. The general phi/home case keeps its own solve.
+         if (ctx->loops.from != NULL && xacc->up_cnt != 0u && !phis)

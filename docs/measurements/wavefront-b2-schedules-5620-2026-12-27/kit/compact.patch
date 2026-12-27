@@ -1,0 +1,148 @@
+diff --git a/src/buster/compiler/opt/b2_soa.c b/src/buster/compiler/opt/b2_soa.c
+--- a/src/buster/compiler/opt/b2_soa.c
++++ b/src/buster/compiler/opt/b2_soa.c
+@@ -1089,19 +1089,22 @@
+             }
+         }
+     }
+-    const size_t rows = (size_t)count * hwords;
+-    const uint32_t todo_words = (count + 63u) >> 6;
+-    const uint32_t loops = retain ? ctx->loops.count : 0u;
+-    uint32_t* const lid = loops == 0u ? NULL : (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(nb + loops) * sizeof(uint32_t), 64u);
+-    const size_t summary = (size_t)loops * hwords;
+-    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (rows * 3u + summary + todo_words) * sizeof(uint64_t), 64u);
+-    if (slab != NULL && count != 0u && (loops == 0u || lid != NULL))
+-    {
+-        uint32_t* const parent = loops == 0u ? NULL : lid + nb;
+-        uint64_t* const restrict reads = slab;
+-        uint64_t* const restrict writes = slab + rows;
+-        uint64_t* const restrict needed = slab + rows * 2u;
+-        uint64_t* const restrict loop_defs = slab + rows * 3u;
++    // Pack the three transfer planes. The loop summaries stay vector-aligned.
++    const size_t rows = (size_t)count * words;
++    const size_t padded = (rows * 3u + 7u) & ~(size_t)7u;
++    const __mmask8 tail = (__mmask8)(0xFFu >> (hwords - words));
++    const uint32_t todo_words = (count + 63u) >> 6;
++    const uint32_t loops = retain ? ctx->loops.count : 0u;
++    uint32_t* const lid = loops == 0u ? NULL : (uint32_t*)wf_opt_ir_arena_alloc(arena, (size_t)(nb + loops) * sizeof(uint32_t), 64u);
++    const size_t summary = (size_t)loops * hwords;
++    uint64_t* const slab = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (padded + summary + todo_words) * sizeof(uint64_t), 64u);
++    if (slab != NULL && count != 0u && (loops == 0u || lid != NULL))
++    {
++        uint32_t* const parent = loops == 0u ? NULL : lid + nb;
++        uint64_t* const restrict reads = slab;
++        uint64_t* const restrict writes = slab + rows;
++        uint64_t* const restrict needed = slab + rows * 2u;
++        uint64_t* const restrict loop_defs = slab + padded;
+         uint64_t* const restrict todo = loop_defs + summary;
+         for (uint32_t ri = 0u; ri < count; ri += 1u)
+         {
+@@ -1110,7 +1113,7 @@
+             for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
+             {
+                 const uint32_t h = fn->home_writes[k].home;
+-                writes[(size_t)ri * hwords + (h >> 6)] |= UINT64_C(1) << (h & 63u);
++                writes[(size_t)ri * words + (h >> 6)] |= UINT64_C(1) << (h & 63u);
+             }
+         }
+         // In single-entry loops a demand sent around a back edge can only
+@@ -1129,7 +1132,7 @@
+                 const bool header = h != 0u && ctx->loops.headers[h - 1u] == b;
+                 if (header || (owner != b && blocks[b].hw_count != 0u))
+                 {
+-                    uint64_t* const row = writes + (size_t)route[b] * hwords;
++                    uint64_t* const row = writes + (size_t)route[b] * words;
+                     const uint64_t* set = row;
+                     if (header)
+                     {
+@@ -1138,7 +1141,8 @@
+                         uint64_t* const own = loop_defs + (size_t)h * hwords;
+                         for (uint32_t w = 0u; w < hwords; w += 8u)
+                         {
+-                            _mm512_store_si512(own + w, _mm512_or_si512(_mm512_load_si512(row + w), _mm512_load_si512(own + w)));
++                            const __mmask8 part = w + 8u < words ? 0xFFu : tail;
++                            _mm512_store_si512(own + w, _mm512_or_si512(_mm512_maskz_loadu_epi64(part, row + w), _mm512_load_si512(own + w)));
+                         }
+                         set = own;
+                     }
+@@ -1147,7 +1151,8 @@
+                         uint64_t* const up = loop_defs + (size_t)lid[owner] * hwords;
+                         for (uint32_t w = 0u; w < hwords; w += 8u)
+                         {
+-                            _mm512_store_si512(up + w, _mm512_or_si512(_mm512_load_si512(set + w), _mm512_load_si512(up + w)));
++                            const __mmask8 part = w + 8u < words ? 0xFFu : tail;
++                            _mm512_store_si512(up + w, _mm512_or_si512(_mm512_maskz_loadu_epi64(part, set + w), _mm512_load_si512(up + w)));
+                         }
+                     }
+                 }
+@@ -1166,7 +1171,7 @@
+                     const uint32_t dst = route[at];
+                     const uint32_t place = dst;
+                     uint64_t* const base = at == keep[dst] ? reads : needed;
+-                    base[(size_t)dst * hwords + ((v - ni) >> 6)] |= UINT64_C(1) << ((v - ni) & 63u);
++                    base[(size_t)dst * words + ((v - ni) >> 6)] |= UINT64_C(1) << ((v - ni) & 63u);
+                     todo[place >> 6] |= UINT64_C(1) << (place & 63u);
+                     top_word = (place >> 6) + 1u > top_word ? (place >> 6) + 1u : top_word;
+                 }
+@@ -1184,7 +1189,7 @@
+             const uint32_t rid = ((top_word - 1u) << 6) + bit;
+             const uint32_t b = keep[rid];
+             const WfOptBlock* const blk = &blocks[b];
+-            const size_t row = (size_t)rid * hwords;
++            const size_t row = (size_t)rid * words;
+             const uint64_t* const on = needed + row;
+             uint32_t top = 0u;
+             for (uint32_t k = blk->hw_off; k < blk->hw_off + blk->hw_count; k += 1u)
+@@ -1207,18 +1212,19 @@
+                 {
+                     const uint32_t dst = route[p];
+                     const uint32_t place = dst;
+-                    uint64_t* const to = needed + (size_t)dst * hwords;
+-                    uint32_t changed = 0u;
+-                    for (uint32_t w = 0u; w < hwords; w += 8u)
+-                    {
+-                        const __m512i read = _mm512_load_si512(reads + row + w);
+-                        const __m512i written = _mm512_load_si512(writes + row + w);
+-                        const __m512i live = _mm512_ternarylogic_epi64(read, _mm512_load_si512(on + w), written, 0xF4);
+-                        const __m512i old = _mm512_load_si512(to + w);
+-                        const __m512i send = loops != 0u && dst >= rid ? _mm512_and_si512(live, _mm512_load_si512(loop_defs + (size_t)lid[b] * hwords + w)) : live;
+-                        const __m512i homes = _mm512_or_si512(old, send);
+-                        changed |= _mm512_cmpneq_epu64_mask(homes, old);
+-                        _mm512_store_si512(to + w, homes);
++                    uint64_t* const to = needed + (size_t)dst * words;
++                    uint32_t changed = 0u;
++                    for (uint32_t w = 0u; w < words; w += 8u)
++                    {
++                        const __mmask8 part = w + 8u < words ? 0xFFu : tail;
++                        const __m512i read = _mm512_maskz_loadu_epi64(part, reads + row + w);
++                        const __m512i written = _mm512_maskz_loadu_epi64(part, writes + row + w);
++                        const __m512i live = _mm512_ternarylogic_epi64(read, _mm512_maskz_loadu_epi64(part, on + w), written, 0xF4);
++                        const __m512i old = _mm512_maskz_loadu_epi64(part, to + w);
++                        const __m512i send = loops != 0u && dst >= rid ? _mm512_and_si512(live, _mm512_load_si512(loop_defs + (size_t)lid[b] * hwords + w)) : live;
++                        const __m512i homes = _mm512_or_si512(old, send);
++                        changed |= _mm512_cmpneq_epu64_mask(homes, old);
++                        _mm512_mask_storeu_epi64(to + w, part, homes);
+                     }
+                     if (changed != 0u)
+                     {
+@@ -1234,13 +1240,13 @@
+             for (uint32_t i = 0u; i < ctx->loops.count; i += 1u)
+             {
+                 const uint32_t b = ctx->loops.headers[i];
+-                const size_t row = (size_t)route[b] * hwords;
+-                for (uint32_t w = 0u; w < words; w += 8u)
+-                {
+-                    const __m512i read = _mm512_load_si512(reads + row + w);
+-                    const __m512i written = _mm512_load_si512(writes + row + w);
+-                    const __m512i live = _mm512_ternarylogic_epi64(read, _mm512_load_si512(needed + row + w), written, 0xF4);
+-                    const __mmask8 part = w + 8u < words ? 0xFFu : (__mmask8)(0xFFu >> (hwords - words));
++                const size_t row = (size_t)route[b] * words;
++                for (uint32_t w = 0u; w < words; w += 8u)
++                {
++                    const __mmask8 part = w + 8u < words ? 0xFFu : tail;
++                    const __m512i read = _mm512_maskz_loadu_epi64(part, reads + row + w);
++                    const __m512i written = _mm512_maskz_loadu_epi64(part, writes + row + w);
++                    const __m512i live = _mm512_ternarylogic_epi64(read, _mm512_maskz_loadu_epi64(part, needed + row + w), written, 0xF4);
+                     // Restore invariant demand at nested headers for the SSA sweep.
+                     const uint32_t up = parent[i];
+                     const __m512i inherit = up == b ? _mm512_setzero_si512() :
