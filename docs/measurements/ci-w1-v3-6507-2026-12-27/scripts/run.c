@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-// Sanity check a complete single-attempt, successful candidate export.
+// Sanity check a single-attempt successful code PR or full candidate export.
 // Not a general Actions client, attempt resolver or qualification decision.
 #define _GNU_SOURCE
 #include <stdbool.h>
@@ -15,12 +15,15 @@ struct Job
     char name[256];
     time_t start;
     time_t end;
+    time_t first_step;
     unsigned host;
     unsigned steps;
     unsigned seen;
     unsigned number;
     bool allocated;
     bool compare;
+    bool checkout;
+    const char* role;
 };
 
 enum
@@ -97,6 +100,16 @@ static bool equal(const char* a, const char* b)
     return !strcmp(a, b);
 }
 
+static unsigned find_job(const char* id)
+{
+    unsigned i = 0;
+    while (i < count && !equal(id, jobs[i].id))
+    {
+        i += 1;
+    }
+    return i;
+}
+
 static bool positive_id(const char* text)
 {
     return *text && *text != '0' && strspn(text, "0123456789") == strlen(text);
@@ -160,11 +173,14 @@ int main(int argc, char** argv)
     char* run[10];
     char* row[10];
     FILE* file = open_file("run.tsv");
-    check(argc == 2 && read_row(file, context, run, 10) && !read_row(file, text, row, 10), "run");
+    const bool pr = argc == 3;
+    check((pr || argc == 2) && read_row(file, context, run, 10) && !read_row(file, text, row, 10), "run");
     check(!fclose(file), "run IO");
-    check(positive_id(run[0]) && equal(run[1], ".github/workflows/9700x.yml") && equal(run[2], "merge_group") &&
+    check(positive_id(run[0]) && equal(run[1], ".github/workflows/9700x.yml") &&
+          equal(run[2], pr ? "pull_request" : "merge_group") &&
           strlen(run[3]) == 40 && strspn(run[3], "0123456789abcdef") == 40 &&
-          equal(run[3], argv[1]) && equal(run[4], "1") &&
+          equal(run[3], pr ? argv[2] : argv[1]) && equal(run[4], "1") &&
+          strlen(argv[1]) == 40 && strspn(argv[1], "0123456789abcdef") == 40 &&
           equal(run[6], "completed") && equal(run[7], "success") && equal(run[8], "1421805693"), "scope");
     check(positive_id(run[9]) && strlen(run[9]) <= 3, "total_count");
     const unsigned expected_count = (unsigned)strtoul(run[9], NULL, 10);
@@ -182,6 +198,10 @@ int main(int argc, char** argv)
         0, common | LAYER, common, common | PROBE | AUDIT, common | PROBE | AUDIT,
         PROBE | AUDIT | FUZZ_BUILD | FUZZ | REPLAY | KEEP,
     };
+    const char* const host_roles[] = { NULL, "v3-1", "v3-2", "v3-3", "v3-4", "v3-5" };
+    const char* const draw_roles[] = { "w1", "w2", "m1", "t1" };
+    const unsigned host_count = pr ? 2 : 5;
+    const unsigned draw_count = pr ? 2 : 4;
     unsigned hosts[6] = { 0 };
     unsigned allocated = 0;
     long runner_seconds = 0;
@@ -213,13 +233,14 @@ int main(int argc, char** argv)
             check(job->end >= job->start && job->start >= created, job->name);
             runner_seconds += job->end - job->start;
             allocated += 1;
-            for (unsigned h = 1; h <= 5; h += 1)
+            for (unsigned h = 1; h <= host_count; h += 1)
             {
                 char expected[80];
                 snprintf(expected, sizeof(expected), "Other hosts / Linux x86-64 AVX2 (v3-%u)", h);
                 if (equal(expected, job->name))
                 {
                     job->host = h;
+                    job->role = host_roles[h];
                     hosts[h] += 1;
                 }
             }
@@ -227,6 +248,7 @@ int main(int argc, char** argv)
             if (equal(job->name, "Measurement storage policy"))
             {
                 policy = job->end;
+                others = maximum(others, job->end);
             }
             else if (equal(job->name, "Integration qualification"))
             {
@@ -245,7 +267,7 @@ int main(int argc, char** argv)
         }
     }
     check(!fclose(file) && policy && integration && wave, "checks and verdict");
-    for (unsigned h = 1; h <= 5; h += 1)
+    for (unsigned h = 1; h <= host_count; h += 1)
     {
         check(hosts[h] == 1, "missing or repeated host");
     }
@@ -255,11 +277,7 @@ int main(int argc, char** argv)
     time_t winner = 0;
     while (read_row(file, text, row, 7))
     {
-        unsigned i = 0;
-        while (i < count && !equal(row[0], jobs[i].id))
-        {
-            i += 1;
-        }
+        const unsigned i = find_job(row[0]);
         check(i < count && jobs[i].allocated, "unbound step");
         Job* job = &jobs[i];
         check(job->host || draw(job), "step outside the selected jobs");
@@ -275,6 +293,10 @@ int main(int argc, char** argv)
             const time_t start = stamp(row[4]);
             const time_t stop = stamp(row[5]);
             check(bit && job->start <= start && start <= stop && stop <= job->end, row[6]);
+            if (!job->first_step || start < job->first_step)
+            {
+                job->first_step = start;
+            }
             job->steps |= bit;
             if (bit == COMPARE)
             {
@@ -302,11 +324,12 @@ int main(int argc, char** argv)
         if (job->allocated && draw(job))
         {
             bool known = job->steps == 0;
-            for (unsigned item = 0; item < 4; item += 1)
+            for (unsigned item = 0; item < draw_count; item += 1)
             {
                 if (job->steps == drawn[item])
                 {
                     items[item] += 1;
+                    job->role = draw_roles[item];
                     known = true;
                 }
             }
@@ -317,12 +340,32 @@ int main(int argc, char** argv)
             }
         }
     }
-    for (unsigned item = 0; item < 4; item += 1)
+    for (unsigned item = 0; item < draw_count; item += 1)
     {
         check(items[item] == 1, "missing or repeated vector item");
     }
     check(peer > created && others > created, "competing rows");
-    printf("run %s attempt %s SHA %s\n", run[0], run[4], run[3]);
+    file = open_file("checkout.tsv");
+    while (read_row(file, text, row, 4))
+    {
+        const unsigned i = find_job(row[0]);
+        check(i < count && jobs[i].role && !jobs[i].checkout, "unbound or repeated checkout");
+        Job* job = &jobs[i];
+        const time_t checkout = stamp(row[2]);
+        check(equal(row[1], job->role) && job->start <= checkout && checkout <= job->first_step &&
+              equal(row[3], argv[1]), "checked-out revision or item");
+        job->checkout = true;
+    }
+    check(!fclose(file), "checkout IO");
+    for (unsigned i = 0; i < count; i += 1)
+    {
+        check(!jobs[i].role || jobs[i].checkout, "missing checkout");
+    }
+    printf("run %s attempt %s SHA %s\n", run[0], run[4], argv[1]);
+    if (pr)
+    {
+        printf("PR branch head %s\n", run[3]);
+    }
     printf("%u jobs, %u allocated, %u skipped, %ld runner seconds (%.3f min)\n",
            count, allocated, count - allocated, runner_seconds, runner_seconds / 60.0);
     printf("policy %ld s, integration %ld s, later check %ld s from creation\n",

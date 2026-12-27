@@ -6,7 +6,7 @@
 
 ## How to read the record
 
-| Question | Evidence before the move |
+| Question | Evidence |
 | --- | --- |
 | What did the source request? | [Names, slots, selectors and gate users](pre/targets.tsv), [inventory bindings](pre/tests.tsv), [gate coverage](pre/gates.tsv), [other steps](pre/related.tsv), [pin and tree](pre/base.txt) |
 | What did the two builds actually issue? | [w1 secondary argv](pre/second.argv.tsv), [v3-2 argv](pre/v3-2.argv.tsv), [Clang expansion](pre/effective.txt) |
@@ -14,6 +14,7 @@
 | Which work stays? | [All original slots and links](pre/baseline.tsv), [rehearsed ownership](pre/ownership.tsv), [cross-tier differences](pre/tier-overlap.tsv) |
 | Did the comparison remain intact? | [131 cases](pre/cases.tsv), [negative controls](pre/driver-controls.txt), [digest pair](pre/cases.txt), [startup](pre/startup.txt), [layer check](pre/layer.txt), [B2 isolation](pre/probes.txt) |
 | What actually failed closed? | [Existing readers](pre/readers.txt), [page replay](pre/worker.tsv), [step receipt](pre/receipt.tsv), [job and step mutations](pre/job-faults.tsv), [manifest mutations](pre/manifest-faults.tsv), [command mutations](pre/verify-faults.tsv), [attempt model](attempt.txt) |
+| Which commit was checked out? | [Nine candidate jobs](pre/checkout.tsv) and [a PR that has a different API head and tested SHA](pr/README.md) |
 | What could it cost? | [One real candidate](pre/demand.txt), [its nine build tables](pre/cpu.tsv), [timing distributions and sensitivity](timing.md) |
 | How can I check it? | [Reproduction and limitations](reproduce.md), [offline programs](scripts) |
 

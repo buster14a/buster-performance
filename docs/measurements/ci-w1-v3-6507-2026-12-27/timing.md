@@ -6,7 +6,7 @@ A trusted result has to be available when w1 makes its choice. In the later wind
 
 The windows reproduce the [December 27 handoff](https://github.com/buster14a/buster/issues/6269#issuecomment-8116738331). Use UTC creation times on 26 December 2026 from midnight to 15:20, then from 15:20 to 08:55 on 27 December. Both intervals exclude their upper endpoint. Of 143 successful workflows, seven PR workflows had no w1 comparison. They remain in [the export](history.tsv) with dashes. Each run had one attempt. Among the 136 with a comparison, all 4,240 allocated jobs succeeded. The sample selection precludes measuring failure rates or the effect of changes on qualification. Runs may be related, or from the same PR.
 
-Each pair of numbers below is p50 / p95, sorted ranks `ceil(n × p)`. Check latency is in seconds to the later required check. Runner minutes cover the whole workflow. CPU seconds cover w1's second build only. The last column takes just the 12 names that overlap at the pinned checkout.
+In the [joined observations](observed.tsv), each pair below is p50 / p95, sorted ranks `ceil(n × p)`. Check latency is in seconds to the later required check. Runner minutes cover the whole workflow. CPU seconds cover w1's second build only. The last column takes just the 12 names that overlap at the pinned checkout.
 
 | Time and event | Runs | Allocated jobs | Check latency | Runner minutes | Second build CPU | CPU for 12 names |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -29,9 +29,13 @@ Now require the v3-2 job to have finished **strictly before** the comparison ste
 | PR | 0 | 50/62 | 542 / 597 | 38 |
 | PR | 15 | 44/62 | 554 / 602 | 26 |
 | Candidate | 0 | 19/25 | 536 / 577 | 31 |
+| Candidate | 9 | 18/25 | 536 / 577 | 31 |
+| Candidate | 10 | 17/25 | 539 / 579 | 28 |
 | Candidate | 15 | 16/25 | 541 / 579 | 26 |
 | Five AVX2 jobs | 0 | 8/12 | 539 / 579 | 34 |
 | Five AVX2 jobs | 15 | 7/12 | 548 / 588 | 25 |
+
+**One run moves the candidate median across the target.** [Candidate 52027311740](https://github.com/buster14a/buster/actions/runs/52027311740) finished v3-2 at second 397 and started the comparison at 407. The step took 130 seconds with a 137-second cap. At `R = 65` and a nine-second margin this run contributes 65 seconds. At ten seconds it contributes zero. The later candidate median moves from 536 to 539 seconds. Even setting `R = 0` as an upper bound on the possible reduction leaves only 28 seconds off the median at a ten-second margin and 26 seconds at 15. With no delivery delay the central 31-second gain leaves just one second for a uniform additive increase in qualification latency. The discontinuity is sample-specific. Measure delivery, local verification and other overhead separately.
 
 The model holds everything else fixed and charges no overhead. By construction it cannot predict a regression. The margin only reduces eligibility. A job that finishes early may still lack valid evidence at the decision point. No proof was delivered, no production job changed and no trial ran. Do not apply these estimates to landings per day.
 
@@ -48,4 +52,5 @@ From this directory, compile the sensitivity calculation and check the result.
 ```sh
 cc -std=c17 -O2 -Wall -Wextra -Werror scripts/windows.c -o /tmp/windows-6507
 /tmp/windows-6507 < history.tsv | cmp - sensitivity.tsv
+/tmp/windows-6507 w1-cpu.tsv < history.tsv | cmp - observed.tsv
 ```

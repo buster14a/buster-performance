@@ -18,6 +18,8 @@ cc -std=c17 -O2 -Wall -Wextra -Werror scripts/verify.c -lcrypto -o "$out/verify"
 cmp "$out/attempt.txt" attempt.txt
 "$out/windows" < history.tsv > "$out/sensitivity.tsv"
 cmp "$out/sensitivity.tsv" sensitivity.tsv
+"$out/windows" w1-cpu.tsv < history.tsv > "$out/observed.tsv"
+cmp "$out/observed.tsv" observed.tsv
 cd "$phase"
 "$out/verify" > "$out/checked.tsv"
 cmp "$out/checked.tsv" checked.tsv
@@ -41,6 +43,9 @@ cut -f1 "$out/case-rows" | LC_ALL=C sort | sha256sum | cut -d' ' -f1 > "$out/cas
 awk '$1 == "baseline" {print $2}' driver-controls.txt | cmp - "$out/case-labels"
 "$out/run" "$(awk '$1 == "commit" {print $2}' base.txt)" > "$out/demand.txt"
 cmp "$out/demand.txt" demand.txt
+cd ../pr
+"$out/run" "$(awk '$1 == "commit" {print $2}' base.txt)" "$(awk '$1 == "parents" {print $3}' base.txt)" > "$out/pr.txt"
+cmp "$out/pr.txt" demand.txt
 ```
 
 `targets.tsv` is the selector's prediction, with all its build users. `baseline.tsv` comes from observed compiler outputs, with the three separate static links at the end. `ownership.tsv` adds the rehearsal and the designated owner of each secondary output. The assertable sets in [inventory.c](scripts/inventory.c) are independent of the runner. They reject changed membership or unequal overlapping manifests within a host tier. The vector and v3 sets are intentionally separate. [verify.c](scripts/verify.c) reconstructs the hashes from the captured arguments and file dictionary. This checks internal consistency. A new compile is needed to reproduce the reported contents. None of these tools authenticates the data source.
@@ -123,9 +128,9 @@ Run the original `wf_host_diff --zen5-dir VECTOR --v3-dir SECOND --inputs "$RUNN
 
 ## Hosted evidence and result readers
 
-`required.tsv` is a read of `rules/branches/main` when the pin was current, restricted to rule ID, source, app and required context. For each exact candidate fetch `actions/runs/RUN` and all `actions/runs/RUN/jobs?filter=all` pages. Check the repository, workflow, event, SHA, total counts, unique job IDs and attempts. `run.tsv` lists run ID, workflow, event, tested SHA, attempt, creation, status, conclusion, repository ID and API total job count. `jobs.tsv` lists job ID, run, attempt, SHA, status, conclusion, whether a runner was allocated, start, end and name. `steps.tsv` retains relevant steps from allocated Wavefront candidates and AVX2 jobs with job ID, number, status, conclusion, start, end and name. `hosted.txt` extracts the platform, gate, detector, comparison and CPU lines from matching job logs. `cpu.tsv` maps all build rows back to the checked-out names in slot order. Use the reported table totals because the individual rows are rounded separately.
+`required.tsv` is a read of `rules/branches/main` when the pin was current, restricted to rule ID, source, app and required context. For each observed PR or candidate fetch `actions/runs/RUN` and all `actions/runs/RUN/jobs?filter=all` pages. Check the repository, workflow, event, SHA, total counts, unique job IDs and attempts. `run.tsv` lists run ID, workflow, event, API head SHA, attempt, creation, status, conclusion, repository ID and API total job count. `jobs.tsv` lists job ID, run, attempt, SHA, status, conclusion, whether a runner was allocated, start, end and name. `steps.tsv` retains relevant steps from allocated Wavefront candidates and AVX2 jobs with job ID, number, status, conclusion, start, end and name. `hosted.txt` extracts the platform, gate, detector, comparison and CPU lines from matching job logs. `checkout.tsv` records job ID, role, last checkout timestamp to whole seconds and tested SHA. In each relevant job log find the result of every checkout’s `git log -1 --format=%H`. Require all to agree and order the last one before the first selected successful step, allowing ties at one-second resolution. Confirm the tested commit, tree and parents in Git independently. `cpu.tsv` maps all build rows back to the checked-out names in slot order. Use the reported table totals because the individual rows are rounded separately.
 
-[run.c](scripts/run.c) checks the selected evidence in a successful single-attempt export. It requires the five distinct host jobs, one successful step set per Wavefront item, successful required contexts and the Wavefront verdict. The real draw and coverage readers remain necessary. This extract cannot prove that the correct holder was assigned or that all other jobs, artifacts and checks were authentic. Mutate the v3-2 job only, or an individual step under an otherwise successful job, as in `job-faults.tsv`. Require refusal.
+[run.c](scripts/run.c) checks the selected evidence in a successful single-attempt export. It takes the tested commit as an argument and, for the PR, its branch head as a separate argument. It requires two distinct host jobs for the code PR or five for the full candidate, one successful step set per Wavefront item, their matching checkouts, successful required contexts and the Wavefront verdict. The real draw and coverage readers remain necessary. This extract cannot prove that the correct holder was assigned or that all other jobs, artifacts and checks were authentic. Mutate v3-2, a selected checkout, the page total or an individual step under a successful job, as in `job-faults.tsv`. Require refusal.
 
 For the production-reader comparison, compile `qualification.c` and `nightly.c` with the CI flags. Run their self-tests. Hold all other inputs successful or correctly skipped on seeded code PR and candidate fixtures while varying `HOSTS_RESULT`. Feed `nightly coverage --run RUN --auxiliary SELECTION` the job facts produced by projecting fields 2, 5, 6 and 10 of `jobs.tsv` after a leading `job` field, tab-separated. Use the auxiliary selection for the matching candidate. Compare the unmodified facts and those obtained after changing only field 3, the attempt. They are identical. This isolates an evidence limitation. It does not show that GitHub actually carried a stale job in the observed candidate.
 
