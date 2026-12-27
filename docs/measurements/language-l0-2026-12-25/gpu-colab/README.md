@@ -1,7 +1,8 @@
 # Colab as the GPU for buster#6439: set-up and smoke test
 
-**State on 2026-12-27: the smoke test passes on a Colab A100** ([output](a100-2026-12-27.txt)). David's account shows Pro+ in Colab.
-A G4 was asked for once and none was available, so the RTX PRO 6000 and its rate are untested. This is set-up only. The experiment of
+**State on 2026-12-27: the smoke test passes on a Colab A100 from the browser** ([output](a100-2026-12-27.txt)) **and on a T4 through
+`colab-gpu`.** The G4, the L4 and the A100 don't start from the CLI, see below, and the browser had no G4 the one time it was tried. So the
+RTX PRO 6000 and its rate are untested. This is set-up only. The experiment of
 [buster#6439](https://github.com/buster14a/buster/issues/6439) needs step 6's speed gate, step 8's measured eight cores
 and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/buster/issues/6430) are all open.
 
@@ -14,7 +15,8 @@ and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/b
 | `smoke.c` against a stand-in for `libcuda` that runs the kernel's C on the CPU | passes; a failed `cuInit`, a wrong byte in a copy and a wrong mask each make it fail |
 | `run.sh` against a stand-in for `colab` | releases the VM after a pass, a failed run and a failed allocation; refuses a low balance and an account with a VM up |
 | `smoke.ipynb` on a Colab A100 | **passes:** 100 MiB equal after both copies, and 0 of 1,638,400 masks wrong. 11.06 GB/s to the card, 13.17 GB/s back, one copy each. The first try failed with error 218, because its PTX was for `sm_90` |
-| A G4; `run.sh` and the CLI's sign-in on the real service | **not run** |
+| `colab-gpu` on the real service | **passes** on a T4. The first version reported a job that ended with 7 as 0, because the CLI's 0.8.0 does; the status now comes from a file |
+| A G4; `run.sh` on the real service | **not run** |
 
 ## What Google says, and what others report
 
@@ -75,10 +77,18 @@ colab --auth=adc usage     # the balance; starts nothing
 
 ## For agents: `colab-gpu` on the minipc
 
-[`colab-gpu`](colab-gpu) runs one bounded job with a sign-in that stays on the minipc. **Checked against a stand-in for `colab`
-only,** for each limit below, a lost connection and a killed job. Its first real run is still to come.
+[`colab-gpu`](colab-gpu) runs one bounded job with a sign-in that stays on the minipc. Its first version ran the smoke test on a T4 in
+14 seconds, at 1.32 units an hour: 100 MiB equal both ways, 8.72 GB/s to the card and 13.10 GB/s back, one copy each. The present version, with the
+two fixes that the real runs asked for, the limits below, a lost connection and a killed job are checked against a stand-in for `colab`.
 
-David sets it up once, in a terminal on the minipc (it needs `uv`):
+**The CLI doesn't get the faster GPUs at the moment.** One try each for G4, L4 and A100 ended in "Service Unavailable" after the CLI's
+four attempts, and left no VM and no charge. The browser had given an A100 an hour before. Users report the same in the CLI's
+issues 282, 292 and 398: Google's front end ends the request after 30 seconds, a T4 starts sooner, and the browser waits. In 398 the VM
+started all the same and went on costing units, so `colab-gpu` looks for one for a minute after such an error and releases it. A
+VM with that GPU that David opens in the browser within that minute would be released too. Until Google mends this, the browser is the way to the G4.
+
+David set it up once, in a terminal on the minipc. On Arch, the AUR's `google-colab-cli` with `python-keyring` and `python-keyrings-alt` does instead
+of the first command. 0.8.0 needs every box on Google's consent page ticked; 0.8.1 takes a part of them. With `uv`:
 
 ```sh
 uv tool install google-colab-cli==0.8.1 --with keyrings.alt
