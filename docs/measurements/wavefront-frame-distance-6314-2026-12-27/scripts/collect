@@ -1,0 +1,110 @@
+#!/bin/bash
+set -euo pipefail
+cd "$W/builds"
+out=$R/data
+anc=$W/results
+units=(radbin lnk sqlite3 lvm)
+static=(17dd6b56f replay 6d7aec422 597acf929 9fd7f4ec2 7b7c81d0a 221ff40df 8f5394519 f85c1a247 74ad17758 77a32f95a 05bdbfe16 a96b69af5 2c5c38f70 1881bf1b3 045c85cb7 26024aa7f)
+models=(replay 7b7c81d0a 221ff40df 8f5394519 74ad17758 77a32f95a a96b69af5 1881bf1b3 26024aa7f)
+echo -e 'arm\tobject_type\tobject_id\tsource_tree\tdriver_sha256\ttrace_driver_sha256' > "$out/revisions.tsv"
+: > "$out/receipts.jsonl"
+: > "$out/artifacts.sha256"
+: > "$out/runs.sha256"
+{
+  "$W/census"
+  for a in "${static[@]}"; do
+    grep -h -P "^$a\t" "$anc/"{old,static,step1}.tsv
+  done
+  for a in 05bdbfe16 a96b69af5; do
+    for u in radbin lnk; do
+      "$W/census" "$a-kit" "$u" "$a/$u.pinned.o"
+    done
+  done
+} > "$out/static.tsv"
+for a in "${static[@]}"; do
+  rev=$(cat "$a/commit")
+  sha=$(sha256sum "$a/opt" | cut -d' ' -f1)
+  t=-
+  if [ -f "$a/trace" ] && [ -s "$a/lvm.frames" ]; then t=$(sha256sum "$a/trace" | cut -d' ' -f1); fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$a" "$(git -C "$ROOT" cat-file -t "$rev")" "$rev" "$(git -C "$ROOT" rev-parse "$rev:src")" "$sha" "$t" >> "$out/revisions.tsv"
+  for u in "${units[@]}"; do
+    cmp "$a/$u.o" "$a/$u.plain.o"
+    sha256sum "$a/$u.o" "$a/$u.text" >> "$out/artifacts.sha256"
+    files=("$a/$u.jsonl")
+    if [ "$t" != - ]; then
+      cmp "$a/$u.o" "$a/$u.traced.o"
+      sha256sum "$a/$u.frames" >> "$out/artifacts.sha256"
+      files+=("$a/$u.traced.jsonl")
+    fi
+    if [ -s "$a/$u.pinned.o" ]; then
+      cmp "$a/$u.pinned.o" "$a/$u.kit-plain.o"
+      sha256sum "$a/$u.pinned.o" "$a/$u.pinned.text" >> "$out/artifacts.sha256"
+      files+=("$a/$u.kit.jsonl")
+    fi
+    for j in "${files[@]}"; do
+      grep -q '"verdict":"pass"' "$j"
+      grep -q '"fallbacks":\[\]' "$j"
+      grep -q '"object_sha256":"'$(sha256sum "$(sed -n 's/^.*"object":"\([^"]*\)".*/\1/p' "$j")" | cut -d' ' -f1)'"' "$j"
+      grep -q '"producer_sha256":"'$(sha256sum "$(sed -n 's/^.*"producer":"\([^"]*\)".*/\1/p' "$j")" | cut -d' ' -f1)'"' "$j"
+      cat "$j" >> "$out/receipts.jsonl"
+    done
+    if [ -s "$a/$u.cg" ]; then
+      cmp "$a/$u.native.sha" "$a/$u.cg.sha"
+      cmp "$a/$u.native.sha" "26024aa7f/$u.native.sha"
+      sha256sum "$a/$u" "$a/$u.cg" >> "$out/runs.sha256"
+    fi
+  done
+done
+cmp "26024aa7f/self.native.sha" "26024aa7f/self.cg.sha"
+cat 26024aa7f/{radbin,lnk,self}.native.sha > "$out/products.sha256"
+sha256sum 26024aa7f/self.cg >> "$out/runs.sha256"
+echo -e 'arm\tunit\ttext\trbp_neg\tdepth_gt128\tmiss_exact\tmiss_floor\tmiss_ceil' > "$out/legacy.tsv"
+grep -P '^(17dd6b56f|replay|6d7aec422)\t' "$anc/legacy.tsv" >> "$out/legacy.tsv"
+cat "$anc/limits.tsv" >> "$out/legacy.tsv"
+for n in 16 24 32 48 64 96; do
+  a="limit$n"
+  printf '%s\t%s\t%s\n' "$a" "$(cat "$a/inline-blob")" "$(sha256sum "$a/opt"|cut -d' ' -f1)"
+  for u in "${units[@]}"; do
+    cmp "$a/$u.o" "$a/$u.plain.o"
+    sha256sum "$a/$u.o" "$a/$u.text" >> "$out/artifacts.sha256"
+    grep '"verdict":"pass"' "$a/$u.jsonl" >> "$out/receipts.jsonl"
+  done
+done > "$out/sensitivity.tsv"
+sed -i '1iarm\tinline_blob\tdriver_sha256' "$out/sensitivity.tsv"
+ref=$(echo "$PERF"/docs/measurements/wavefront-frame-places-6292-*/revised/data/static2.tsv)
+{ head -1 "$ref"; cat "$anc/6292.pinned.tsv"; } > "$out/6292.tsv"
+diff -u <(sed 's/^main2/05bdbfe16/;s/^shared/a96b69af5/;s/\trad\t/\tradbin\t/;s/\tlink\t/\tlnk\t/' "$ref" | grep -P '\t(radbin|lnk)\t' |sort) <(sort "$anc/6292.pinned.tsv")
+for table in inventory regions bounds plans work; do
+  case $table in inventory) suffix=partition; head=1; from=2; to=2;; regions) suffix=partition; head=3; from=4; to=10;; work) suffix=examine; head=1; from=2; to=2;; *) suffix=$table; head=1; from=2; to='$';; esac
+  {
+    printf 'arm\tunit\t'
+    sed -n "${head}p" "$anc/26024aa7f-radbin-$suffix.tsv"
+    for a in "${models[@]}"; do
+      list=("${units[@]}"); if [ "$a" = 26024aa7f ] && [ "$table" != inventory ] && [ "$table" != work ]; then list+=(self); fi
+      for u in "${list[@]}"; do
+        sed -n "${from},${to}s/^/$a\t$u\t/p" "$anc/$a-$u-$suffix.tsv"
+      done
+    done
+  } > "$out/$table.tsv"
+done
+{
+  printf 'arm\tunit\t'
+  head -1 "$anc/radbin.tsv"
+  for a in "${models[@]}" 05bdbfe16; do
+    list=(radbin lnk); if [ "$a" = 26024aa7f ]; then list+=(self); fi
+    for u in "${list[@]}"; do
+      t=$anc/$a-$u.tsv; if [ "$a" = 26024aa7f ]; then t=$anc/$u.tsv; if [ "$u" = self ]; then t=$anc/$a-self-counts.tsv; fi; fi
+      tail -2 "$t" | sed "s/^/$a\t$u\t/"
+    done
+  done
+} > "$out/executed.tsv"
+for u in radbin lnk; do
+  cp "$anc/$u-detail.tsv" "$out/$u-gains.tsv"
+  cp "$anc/$u.tsv" "$out/$u-counts.tsv"
+done
+(
+ cd "$W/work"
+ sha256sum inputs/raddebugger/src/{linker/lnk.c,radbin/radbin_main.c} inputs/corpus/sqlite/{sqlite3,shell}.c inputs/lua/src/lvm.c common/debug common/radbin_c0g common/blake*unix.o coff/objs.rsp
+) > "$out/inputs.sha256"
+(cd "$W/work/coff"; sha256sum *.o | sha256sum) > "$out/coff.sha256"
+wc -l "$out/"*
