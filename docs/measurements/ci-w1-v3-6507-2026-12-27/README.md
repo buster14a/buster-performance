@@ -43,6 +43,8 @@ The [Mod 2 vector control](post/README.md#timeouts-in-the-vector-control) hit th
 
 The rehearsal is a disposable local edit only. Standalone build, workflows and required checks remain as shipped. The offline programs check facts and exercise failure cases. They cannot authenticate hosted artifacts. A late or uncertain match requires a full build. A missing, failed, untrusted or stale required result prevents qualification even after a full build. In particular, a collector that cannot see the attempt must not authorize an omission.
 
+[The documentation PR](docs-pr/README.md) passed both required checks with Wavefront and Other hosts skipped. The code-PR reader correctly refused it. A separate local run of the full w2 command on that newer test tree passed under the original timeout. Neither result counts toward the trial.
+
 ## Independent source checks
 
 Four read-only DeepSeek Flash workers mapped the [pre-move export](pre/base.txt). Their separate assignments covered required checks, compiler arguments and generated inputs, test inventories and qualification. A fifth checked the [Mod 2 export](post/base.txt) for drift. Each had one pinned export, the issue and the applicable contract. I ran them one at a time. None supplied a patch, ran a build or measured performance.
