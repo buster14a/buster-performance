@@ -1,0 +1,131 @@
+diff --git a/src/buster/compiler/opt/x86_64/emit.c b/src/buster/compiler/opt/x86_64/emit.c
+--- a/src/buster/compiler/opt/x86_64/emit.c
++++ b/src/buster/compiler/opt/x86_64/emit.c
+@@ -59,2 +59,3 @@
+     uint32_t cur_bb;
++    uint32_t returns[16];   // an emitted return block plus one, or zero
+     int32_t bias;           // bytes between rbp and B2's frame
+@@ -3079,2 +3080,46 @@
+ 
++// A whole return block, up to four allocated ops including RET, fits in one compare. Sharing its label also saves
++// the restores and leave. Stay out of functions with label addresses or computed gotos, including dispatch loops.
++static BUSTER_B2_OUTLINE bool wf_ke_same_return(WfEmit* e, const WfOptPhysMop* m, uint32_t count, uint32_t previous)
++{
++    const WfOptFunc* const fn = e->fn;
++    const WfOptB2FuncOut* const out = e->b2;
++    const uint32_t b = e->cur_bb;
++    const WfOptBlock* const block = fn->blocks + b;
++    const uint32_t indirect = BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB | BUSTER_WF_IR_FN_HAS_INDIRECT_BR;
++    const WfOptPhysMop value = m[count - 2u];
++    bool same = false;
++    // Both labels must enter at the first op we compare. A predecessor's edge moves would come before it.
++    if ((fn->flags & indirect) == 0u && fn->ind_target_count == 0u && b != out->rpo_order[0] &&
++        (block->flags & (BUSTER_WF_BB_ADDR_TAKEN | BUSTER_WF_BB_PAGE_END_GUARD | BUSTER_WF_BB_IN_CYCLE)) == 0u &&
++        e->op_count == e->out->label_op[b] && value.op != WF_MOP2_MOV_UNDEF && value.op != WF_MOP2_NOP)
++    {
++        const uint32_t index = ((uint32_t)value.disp ^ (uint32_t)value.imm32 ^ (uint32_t)value.op) & 15u;
++        uint32_t* const slot = e->returns + index;
++        if (*slot != 0u)
++        {
++            const uint32_t keep = *slot - 1u;
++            if (out->bb_pmop_cnt[keep] == count && out->loop_depth[keep] == out->loop_depth[b])
++            {
++                const WfOptPhysMop* const other = out->pmops + out->bb_pmop_off[keep];
++                const __mmask8 k = (__mmask8)((1u << (count * 2u)) - 1u);
++                const __m512i a = _mm512_maskz_loadu_epi64(k, m);
++                const __m512i c = _mm512_maskz_loadu_epi64(k, other);
++                same = _mm512_cmpneq_epi64_mask(a, c) == 0u;
++                // A branch reads the label. A fallthrough from the previous block would run whatever comes next.
++                for (uint32_t i = 0u; same && i < block->pred_count; i += 1u)
++                {
++                    same = fn->preds[block->pred_off + i] != previous;
++                }
++                if (same)
++                {
++                    e->out->label_op[b] = e->out->label_op[keep];
++                }
++            }
++        }
++        *slot = same ? *slot : b + 1u;
++    }
++    return same;
++}
++
+ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
+@@ -3085,2 +3130,3 @@
+     const uint32_t count = e->b2->bb_pmop_cnt[b];
++    const uint32_t previous = e->cur_bb;
+     e->cur_bb = b;
+@@ -3104,3 +3150,4 @@
+     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
+-    wf_ke_ops(e, m + first, count - first - (branches ? 1u : 0u));
++    const bool alias = last.op == WF_MOP2_RET && count >= 2u && count <= 4u && wf_ke_same_return(e, m, count, previous);
++    wf_ke_ops(e, m + first, alias ? 0u : count - first - (branches ? 1u : 0u));
+     if (e->refused == NULL && last.op == WF_MOP2_JMP)
+diff --git a/src/tests/compiler/opt/b2.c b/src/tests/compiler/opt/b2.c
+--- a/src/tests/compiler/opt/b2.c
++++ b/src/tests/compiler/opt/b2.c
+@@ -1125,2 +1125,58 @@
+ 
++// Only a branch reaches bb4. In this layout bb1 and bb3 must both stay, even when the return is the same (#5763).
++static bool b2_same_return(bool quiet)
++{
++    static const char ir[] =
++        "fn @same(i1, i1) -> i64 [auto] {\n"
++        "bb0:\n  %0:i1 = param 0\n  %1:i1 = param 1\n  cond_br %0, bb1, bb2\n"
++        "bb1:\n  %2:i64 = iconst 17\n  ret %2\n"
++        "bb2:\n  cond_br %1, bb3, bb4\n"
++        "bb3:\n  %3:i64 = iconst 17\n  ret %3\n"
++        "bb4:\n  %4:i64 = iconst 17\n  ret %4\n}\n";
++    B2xSuite s;
++    const WfOptB2FuncOut* const out = b2_mask_compile(&s, ir, sizeof(ir) - 1u, NULL);
++    bool ok = out != NULL && out->rpo_count == 5u && out->bb_pmop_cnt[4] == 2u;
++    if (ok)
++    {
++        uint32_t layout[] = { 0u, 1u, 2u, 3u, 4u };
++        WfOptB2FuncOut body = *out;
++        body.layout = layout;
++        WfOptPhysMop* const p = body.pmops + body.bb_pmop_off[4];
++        const WfOptPhysMop value = p[0];
++        ok = value.op == WF_MOP2_MOV_RI32 && p[1].op == WF_MOP2_RET;
++        // A different constant in the same slot, a computed goto, a label address and a move entering bb4.
++        for (uint32_t i = 0u; i < 5u && ok; i += 1u)
++        {
++            WfOptFunc fn = s.mod.funcs[0];
++            p[0].disp = i == 1u ? 33 : value.disp;
++            fn.flags |= i == 2u ? BUSTER_WF_IR_FN_HAS_INDIRECT_BR : i == 3u ? BUSTER_WF_IR_FN_HAS_ADDR_TAKEN_BB : 0u;
++            WfOptPhysMop move = value;
++            if (i == 4u)
++            {
++                const uint32_t edge = fn.blocks[2].succ_off + 1u;
++                move.dst_reg = BUSTER_WF_B2_GPR_RDX;
++                move.flags |= BUSTER_WF_PMOP_F_EDGE_MOVE;
++                body.edge_mops = &move;
++                body.edge_mop_count = 1u;
++                body.edge_mop_cnt[edge] = 1u;
++                body.edge_mop_off[edge] = 0u;
++            }
++            WfOptEmitOut emit;
++            ok = wf_opt_emit_func(&s.code.work.arena, &s.mod, &fn, &body, s.code.work.isa, false, &emit) &&
++                 emit.label_op[1] != emit.label_op[3] && emit.label_op[1] != emit.label_op[4] &&
++                 (emit.label_op[3] == emit.label_op[4]) == (i == 0u);
++        }
++    }
++    b2_mask_close(&s);
++    if (!ok)
++    {
++        fprintf(stderr, "SELF-TEST FAIL: only branches to identical returns may share a label\n");
++    }
++    else if (!quiet)
++    {
++        printf("[SELF-TEST B2-SoA] PASS: return labels, fallthroughs, hash collisions, computed gotos and incoming moves\n");
++    }
++    return ok;
++}
++
+ // Whether mask USED of eight, all of which are needed behind a loop, keeps its register in the loop, which compares under it. CONSTANT says
+@@ -2447,3 +2503,3 @@
+     {
+-        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
++        rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) && b2_same_return(quiet) &&
+               b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
