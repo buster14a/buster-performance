@@ -48,3 +48,7 @@ linked files, which were made later, and one check by hand. Its lines about `ref
 
 **A correction:** this table said that a linker that writes one byte more is found in all 30 links. That control proved nothing. The planted linker was a script that couldn't find the real one after it had been copied, so all 30 links were only refused. A linker that is built to write another ELF flag is found
 in all 30, with the harness of #6464 that gives each link an environment of its own. The harness before it called all 30 the same if `BUSTER_LD_SOCKET` named another daemon, since even a plain `buster-ld` asks that one. In the runs here no such variable was set.
+
+`scripts/linked.sh` now plants a linker that starts. It writes one byte more, and is found in the 10 links of `buster-ld` and the 10 of the fallback. The 10 through the daemon stay the same there, since its daemon is the real one.
+
+**A comparison that failed was taken for a good one.** `scripts/taken-over-daemon.sh` lets another daemon take over the sockets, so that the client still links after its own daemon has ended. The tool failed then, but its report still had 30 results that were the same and an end, and `receipt check` had no objection. With `167007128` of #6464 the report ends with `evidence void`, and the check refuses it.

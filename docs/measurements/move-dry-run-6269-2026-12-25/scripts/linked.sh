@@ -6,9 +6,14 @@ build/bench --linker outputs build/same $S/arrive2/run > $R/linked.report 2> $S/
 # planted: the head's linker writes one byte more
 rm -rf $S/e2e/planted && mkdir -p $S/e2e/planted && cp -r build/same/base.out build/same/head.out $S/e2e/planted/
 mv $S/e2e/planted/head.out/buster-ld $S/e2e/planted/head.out/real-ld
-cat > $S/e2e/planted/head.out/buster-ld <<'EOS'
+# (the harness copies it, so it names the real one by its whole path; a daemon is the real one)
+cat > $S/e2e/planted/head.out/buster-ld <<EOS
 #!/bin/bash
-"$(dirname "$0")/real-ld" "$@"; r=$?
+real=$S/e2e/planted/head.out/real-ld
+EOS
+cat >> $S/e2e/planted/head.out/buster-ld <<'EOS'
+[ "$1" = --daemon ] && exec "$real" "$@"
+"$real" "$@"; r=$?
 while [ $# -gt 0 ]; do [ "$1" = -o ] && printf x >> "$2"; shift; done
 exit $r
 EOS
