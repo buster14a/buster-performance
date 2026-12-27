@@ -1,0 +1,155 @@
+--- a/src/buster/compiler/opt/x86_64/emit.c
++++ b/src/buster/compiler/opt/x86_64/emit.c
+@@ -524,11 +524,16 @@
+     }
+ }
+
++#include <ke-census.h>
+ static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count);
+
+ // The moves of EDGE, plain operations that never branch.
+ static void wf_ke_edge_moves(WfEmit* e, uint32_t edge)
+ {
++    const uint32_t edge_ops = e->b2->edge_mop_count == 0u ? 0u : e->b2->edge_mop_cnt[edge];
++    census.edge_requests += 1u;
++    census.empty_edges += edge_ops == 0u;
++    census.edge_ops += edge_ops;
+     wf_ke_ops(e, e->b2->edge_mops + e->b2->edge_mop_off[edge], e->b2->edge_mop_cnt[edge]);
+ }
+
+@@ -566,6 +571,9 @@
+     const uint32_t no = yes + 1u;
+     const bool yes_moves = wf_ke_edge_critical(e, yes);
+     const bool no_moves = wf_ke_edge_critical(e, no);
++    census.jcc += 1u;
++    census.either_critical += yes_moves || no_moves;
++    census.both_critical += yes_moves && no_moves;
+     const bool yes_follows = yes_moves != no_moves ? yes_moves : e->fn->succs[yes] == e->next_label;
+     wf_ke_branch(e, yes_follows ? cc ^ 1u : cc, wf_ke_edge_label(e, yes_follows ? no : yes));
+     const uint32_t follows = yes_follows ? yes : no;
+@@ -673,6 +681,8 @@
+     const uint64_t moved = wide | _mm512_cmpeq_epi8_mask(v_kind, _mm512_set1_epi8(WF_KE_COPY_MOVE));
+     // A move of a register to itself is none.
+     uint64_t pending = copied & ~(moved & _mm512_cmpeq_epi8_mask(v_from, _mm512_load_si512((const void*)numbers)));
++    census.copy_groups += 1u;
++    census.pending[__builtin_popcountll(pending)] += 1u;
+     uint8_t widest = 16u;
+     for (uint64_t todo = wide; todo != 0u; todo &= todo - 1u)
+     {
+@@ -697,6 +707,7 @@
+         else
+         {
+             // Every pending target is read by another copy, so there is one that doesn't read itself.
++            census.copy_cycles += 1u;
+             uint8_t dst = 0u;
+             for (uint64_t todo = pending; todo != 0u; todo &= todo - 1u)
+             {
+@@ -769,6 +780,8 @@
+     }
+     wf_ke_copies(e, &c);
+     // Nothing left to read is in a register now.
++    census.args += 1u;
++    census.arg_rows += end - i;
+     for (uint32_t k = i; k < end; k += 1u)
+     {
+         const WfOptPhysMop a = m[k];
+@@ -2837,6 +2850,8 @@
+ // Expands op I of the COUNT at M. Returns the op after what it took.
+ static uint32_t wf_ke_one(WfEmit* e, const WfOptPhysMop* ops, uint32_t i, uint32_t count)
+ {
++    census.expand_calls += 1u;
++    census.op[ops[i].op] += 1u;
+     uint32_t next = i + 1u;
+     WfOptPhysMop m = ops[i];
+     switch (m.op)
+@@ -3028,6 +3043,9 @@
+
+ static void wf_ke_ops(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
+ {
++    census.streams += 1u;
++    census.empty_streams += count == 0u;
++    census.single_streams += count == 1u;
+     const __m512i v_lo = _mm512_load_si512((const void*)e->special);
+     const __m512i v_hi = _mm512_load_si512((const void*)(e->special + 64));
+     const __m512i v_bias = _mm512_set1_epi32(-e->bias);
+@@ -3037,6 +3055,7 @@
+         const uint32_t n = count - i < 4u ? count - i : 4u;
+         const __mmask8 lanes = (__mmask8)((1u << (2u * n)) - 1u);
+         const __m512i v = _mm512_maskz_loadu_epi64(lanes, (const void*)(m + i));
++        census.rows_loaded += n;
+         const __m512i kind = _mm512_permutex2var_epi8(v_lo, v, v_hi);
+         const __mmask16 marked = _mm512_mask_test_epi32_mask((__mmask16)0x1111u, kind, _mm512_set1_epi32(0xFF)) &
+                                  (__mmask16)((1u << (4u * n)) - 1u);
+@@ -3048,6 +3067,8 @@
+         }
+         else
+         {
++        census.vector_stores += 1u;
++        census.plain[plain] += 1u;
+             _mm512_storeu_si512((void*)(e->ops + e->op_count), _mm512_mask_add_epi32(v, (__mmask16)(framed << 2), v, v_bias));
+             e->op_count += plain;
+             i += plain;
+@@ -3066,6 +3087,7 @@
+ // the copy's address, which may go to a spill slot.
+ static uint32_t wf_ke_param_ops(const WfOptPhysMop* m, uint32_t count)
+ {
++    census.param_scans += 1u;
+     uint32_t end = 0u;
+     while (end < count && m[end].op == WF_MOP2_PARAM_IN)
+     {
+@@ -3091,8 +3113,12 @@
+         const WfOptBlock* const pred = &fn->blocks[fn->preds[blk->pred_off]];
+         for (uint32_t s = pred->succ_off; s < pred->succ_off + pred->succ_count && pred->succ_count > 1u; s += 1u)
+         {
++            census.walked += 1u;
++            census.walked_to_phi += blk->phi_count != 0u;
+             if (fn->succs[s] == b)
+             {
++                census.matches += 1u;
++                census.matches_with_moves += e->b2->edge_mop_cnt[s] != 0u;
+                 wf_ke_edge_moves(e, s);
+             }
+         }
+@@ -3437,6 +3463,7 @@
+     for (uint32_t i = 0u; i < fn->inst_count && why == NULL; i += 1u)
+     {
+         const WfOptInst* const ins = &fn->insts[i];
++        census.checked_rows += 1u;
+         if (ins->op == WF_IR_OP_ALLOCA && ins->op0 == BUSTER_WF_IR_VAL_NONE && wf_ir_aux_hi(fn->aux[i].imm_u64) > 16u)
+         {
+             why = "a local aligned to more than 16 bytes";
+@@ -3479,6 +3506,8 @@
+         // A conversion from long double to __int128 passes its operand on the stack.
+         const uint32_t end = size != 0u ? wf_b2_frame_add((uint32_t)m->disp, size, 1u) : m->op == WF_MOP2_WIDE ? 16u : 0u;
+         const bool several = m->op == WF_MOP2_WIDE || m->op == WF_MOP2_VA_ARG || m->op == WF_MOP2_COPY || m->op == WF_MOP2_FILL;
++        census.sizing_groups += 1u;
++        census.stack_lanes += 1u;
+         expansions += wf_ke_special[m->op & 127u] + (several ? 2u : 0u);
+         outgoing = end > outgoing ? end : outgoing;
+         va_starts = va_starts || m->op == WF_MOP2_VA_START;
+@@ -3562,6 +3591,7 @@
+         for (uint32_t ri = 0u; ri < b2->rpo_count; ri += 1u)
+         {
+             const WfOptBlock* const blk = &fn->blocks[b2->layout[ri]];
++            census.indirect_rows += 1u;
+             const bool jumps = fn->insts[blk->inst_off + blk->inst_count - 1u].op == WF_IR_OP_INDIRECT_BR;
+             for (uint32_t s = blk->succ_off; jumps && s < blk->succ_off + blk->succ_count; s += 1u)
+             {
+@@ -3596,6 +3626,7 @@
+     out->block_label = e.block_label;
+     out->label_count = e.label_count;
+     out->refused = e.refused;
++    census_function(&e, wf_ke_special);
+     return e.refused == NULL;
+ }
+
+--- a/src/buster/app/opt.c
++++ b/src/buster/app/opt.c
+@@ -388,6 +388,7 @@
+ #if __has_feature(address_sanitizer)
+                     result = 0;
+ #else
++                    census_end();
+                     _exit(0);
+ #endif
+                 }
