@@ -43,11 +43,11 @@ done
 cmp "$K/base.o" "$K/head.o"
 ```
 
-`checks/inputs.sha256` includes the exact binaries, sections and SQLite objects. Debug paths can change the hashes of `bg` and `profile`. The important cross-check is byte equality of each release `.text` with the one used for its line numbers. GNU `cmp -l` found only seven bytes of alignment NOPs different between each unpadded section and its sweep pad 0.
+`checks/inputs.sha256` includes the exact binaries, sections and SQLite objects. Debug paths can change the hashes of `bg` and `profile`. The important cross-check is byte equality of each release `.text` with the one used for its line numbers. `checks/unpadded.txt` gives `cmp -l` from each unpadded section to its sweep pad 0. Both differ only in seven bytes of alignment NOPs before the driver entry.
 
 ## Gates and comparisons
 
-The default vector gate used QEMU, the host RAD headers and both parent drivers. The first run stopped at RAD because the system had `libX11.so.6` but lacked the development link `libX11.so`. After making the development links available, the second run re-entered the mandatory build gate and continued with RAD, skip, objcheck, opt, san, cxx and calls. The two sets of verdicts are in `checks/gate-summary.txt`. To run all 14 together on an equipped host use the first invocation below.
+The default vector gate used QEMU, the host RAD headers and both parent drivers. The first run stopped at RAD because the system had `libX11.so.6` but lacked the development link `libX11.so`. After making the development links available, the second run re-entered the mandatory build gate and continued with RAD, skip, objcheck, opt, san, cxx and calls. See `checks/gates-1.log` and `checks/gates-2.log`. To run all 14 together on an equipped host use the first invocation below.
 
 ```bash
 export UBSAN_OPTIONS=halt_on_error=1
@@ -72,7 +72,7 @@ cmp "$K/exercise-base.out" "$K/exercise-head.out"
 cmp "$K/exercise-base.out" "$K/exercise-headv3.out"
 ```
 
-This build machine used temporary bind mounts for the normal Debian 13 development headers, X11 library symlinks, Clang's resource directory and QEMU.
+On this build machine the dependency setup for the gates was `bash "$R/kit/localgate" ...`, then `bash "$R/kit/localgate.final" ...`. These are local bind mounts for a Debian host without the development packages on its normal search paths. The streams tests used the first setup. `checks/debian-packages.txt` and `checks/debs.sha256` identify the extracted packages. Their files were unpacked under `$K/root`. `$K/headers` contained `/usr/include` plus those headers. The second setup also mounted a copy of `/usr/lib/x86_64-linux-gnu` with the packages' `lib*.so` symlinks added under `$K/syslib`. The QEMU binary was on the wrapper's path. With the headers, libraries, QEMU and Clang resource directory installed in the usual locations the wrappers are unnecessary.
 
 ## Separate untimed builds
 
@@ -92,7 +92,7 @@ for arm in base head; do
     clang "${zen5[@]}" "${optc[@]}" -O1 -I"$dst/src" -I"$R/kit" -I"$src/src" "$dst/$T" -o "$dst/count" "${optl[@]}"
     "$dst/count" "${sqargs[@]}" --opt-strict -o "$dst/sqlite.o" 2>"$K/census-$arm.tsv"
     cmp "$K/base.o" "$dst/sqlite.o"
-    awk -v col="$([ "$arm" = base ] && echo 2 || echo 3)" 'NR==FNR{value[$1]=$2;next} $1!="counter" && (!($1 in value) || value[$1]!=$col) {exit 1}' "$K/census-$arm.tsv" "$R/profile/selected-census.tsv"
+    cmp "$K/census-$arm.tsv" "$R/profile/census-$arm.tsv"
 
     dst="$K/dump-$arm"
     mkdir -p "$dst/$(dirname "$S")"
@@ -120,30 +120,62 @@ for suffix in '' ver; do
 done
 ```
 
-The stream harness uses the project's `corpora.h`, a constant date and time, and the same host headers on both sides. One stream and a per-unit offset file per corpus preserve boundaries. For each function, `kit/ke-stream.h` defines a fixed header, arena use and the arrays through their respective counts, or the refusal text. Unused capacity is outside the result. Certificate allocation affects arena use, so compare like modes. See `checks/comparisons` for the SHA-256 of each list.
+The stream harness uses the project's `corpora.h`, a constant date and time, and the same host headers on both sides. One stream and a per-unit offset file per corpus preserve boundaries. For each function, `kit/ke-stream.h` defines a fixed header, arena use and the arrays through their respective counts, or the refusal text. Unused capacity is outside the result. Certificate allocation affects arena use, so compare like modes. See `checks/comparisons`, `checks/objects.sha256`, `checks/streams.sha256` and `checks/verified-streams.sha256`.
 
-For the additional target checks apply `kit/march.patch` in a scratch copy of `kit` and compile the modified `streams.c` as above. It logs and continues after driver exit 1 so that rejected units can be compared. Append `-march=ARCH --opt-verify` for each of `x86-64-v3`, `x86-64-v4` and `znver5`, using new output directories. Compare both output trees, stdout and stderr. `checks/march.tsv` gives the target, revision, SHA-256 of `objects`, SHA-256 of `sums` and number of objects. The first unmodified run stopped at musl's `fma.c` on the base.
+For the additional target checks apply `kit/march.patch` in a scratch copy of `kit` and compile the modified `streams.c` as above. It logs and continues after driver exit 1 so that rejected units can be compared. Append `-march=ARCH --opt-verify` for each of `x86-64-v3`, `x86-64-v4` and `znver5`, using new output directories. Compare both output trees, stdout and stderr. `checks/march.tsv` gives the target, revision, SHA-256 of `objects`, SHA-256 of `sums` and number of objects. The files named for each target give the counts and the five failed inputs. The first unmodified run stopped at musl's `fma.c` on the base.
 
-## How to get the part estimates
+## Profiling on the 9700X
 
-[These receipts](profile/README.md) give the recording command and raw symbol totals. For each event, capture the IP rows in `.ips` with that command. The columns are arm, hex IP without `0x`, enclosing symbol and hit count. Two additional fields can carry the debug location and source function. The reducer ignores both. In a scratch copy of `profile`, put each event's `.syms` under `EVENT.syms` and the IP rows under `EVENT.tsv` with `- -` in the last two fields if the build has no debug lines. Use `llvm-symbolizer --obj=DRIVER --no-inlines --functions=none --output-style=GNU` with `0x` prefixed addresses for lines on the matching debug build.
-
-`windows.tsv` lists the selected ranges for the original executables by part, arm, start (inclusive) and end (exclusive) in hex. Recheck boundaries with `objdump -d -Mintel --no-show-raw-insn -l --disassemble=SYMBOL` on the debug twin if placement changes. Each build's `wf_opt_emit_func` starts at `5076c0`. The base sizes from `50786f` to `507bb2` and the head from `50782b` to `507b33`. The head's two qword permutations feed `vpermt2d` at `5079d9` and `vpermt2b` at `5079e5`. `vptestmd` at `507a09` selects stack work. In `wf_ke_ops`, the branch at `52bad1` reaches the masked copy only for a plain leading op. Otherwise it goes directly to dispatch after retaining the capacity check.
+Only the two release executables, named `base` and `head`, ran in these measurements. Use a private directory on the 9700X. The pinned machine copy of `sqlite3.c` has SHA-256 `0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d`. Run each comparison through the project's `exclusive.sh` with owner, title and link, `timeout -k 5 115 taskset -c 2 bash -euo pipefail`. The processor's online list, governor, kernel and perf version are in `profile/stat.log`. All processes start fresh, one at a time. The page cache can stay warm. Compiler output goes to a private per-arm path in `/dev/shm`. Use an unused prefix of your own.
 
 ```bash
-clang -std=c17 -O2 -Wall -Wextra -Werror "$R/kit/parts.c" -o "$K/parts"
-# In the copy with .syms, .tsv, windows.tsv and events.tsv
-"$K/parts" > parts.tsv
+sq=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite
+args=(-w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "-I$sq" "$sq/sqlite3.c" -O2)
 ```
 
-Each hit contributes `period/runs`. The sums use instruction addresses for the selected ranges. Other addresses are assigned by enclosing symbol. `wf_ke_ops` includes `wf_ke_one`. The reducer checks the nine bins against the symbol hits before reporting each total.
-
-## Whole-process counts
-
-The following paired comparison used the same args as the samples, also pinned to CPU 2 in a hold. Its [receipt](profile/stat.log) includes the hash after all 744 rows and the objects, with load and process observations. A redundant status command following the completed capture in the surrounding shell had an extra separator and exited 2. The recorded data passed the count, order, hash and 100% scheduling checks, and all 93 object comparisons completed.
+For the fixed-period samples, use each `event period runs` row of `profile/events.tsv` in turn. Cycles, instructions and mispredictions each had their own paired comparison. The three cache counters ran sequentially in a separate paired cache comparison. The following is the command inside the hold for one row, with the input named `$event`. The logs keep the file hashes and observations before and after each run. The file names on the host start with `measure-base-head-`. The records omit that prefix.
 
 ```bash
-sq=/var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite; args=(-w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION "-I$sq" "$sq/sqlite3.c" -O2); id=measure-base-head-stat
+id=measure-base-head-$event
+perf record --no-buildid -e "$event:u" -c "$period" -o "$id.data" -- bash -ec '
+    runs=$1
+    shift
+    for ((i=0;i<runs;i++)); do
+        if ((i%2)); then arms=(head base); else arms=(base head); fi
+        for arm in "${arms[@]}"; do
+            ./"$arm" "$@" -o /dev/shm/k-emit-6b317451-"$arm".o
+        done
+    done
+' loop "$runs" "${args[@]}"
+sha256sum /dev/shm/k-emit-6b317451-{base,head}.o "$id.data"
+perf script -i "$id.data" -F ip,sym,comm | awk -v id="$id" '
+    $1=="base" || $1=="head" {
+        by[$1" "$3]++
+        if ($3 ~ /^wf_ke_|^wf_opt_emit_func/) hist[$1" "$2" "$3]++
+    }
+    END {
+        for(i in hist) print i,hist[i] > id".ips"
+        for(i in by) print i,by[i]
+    }
+' | sort -k1,1 -k3rn > "$id.syms"
+```
+
+The first four columns of `profile/EVENT.tsv` retain the stage samples in `.ips` (arm, hexadecimal IP, enclosing symbol, count). The last two columns give the debug line and the containing source function where identifiable. Line zero or `-` is unknown. Use `llvm-symbolizer --obj=DRIVER --no-inlines --functions=none --output-style=GNU` with `0x` prefixed addresses, plus the corresponding `emit.c`. The reducer uses IPs, not the debug line. `.syms` contains the two drivers' totals by symbol including unknowns. No launcher or child with another command name is counted.
+
+`profile/windows.tsv` lists the selected ranges for these exact binaries, with columns for part, arm, start (inclusive) and end (exclusive) in hex. `base.asm` and `head.asm` list the code there, with GNU objdump's source locations. Use `nm -nS` and `objdump -d -Mintel --no-show-raw-insn -l --disassemble=SYMBOL` on the matching debug build. Recheck the ranges if a rebuild changes code placement.
+
+- `support` covers the parameter/alloca predicate, `size` the physical-op loop and `indirect` the computed-goto scan or its guard.
+- `incoming` covers the one-predecessor search including inlined edge setup.
+- `batches` covers entry, capacity check, classification, stores, loop control and exit of `wf_ke_ops`. Expansion shares that symbol, so the remaining IPs are `other-ops`.
+- `other-func` contains the rest of `wf_opt_emit_func`. `copies` is the separate `wf_ke_copies` symbol. `helpers` includes the other `wf_ke_*` symbols. The sum of the nine disjoint rows must equal all K-Emit symbol hits.
+- `K-Match-symbol` is `wf_b2_soa_match`, the function where the alignment check now runs. The driver total includes all driver symbols. Separately compiled functions such as `memset` remain outside both stage totals.
+
+### Independent counts
+
+Whole-process `perf stat` used the same compiler arguments. The command below ran 31 pairs in each of three sets, checking the two object files after each pair. The first column is a zero-based round. Columns 2–8 are arm, event set, event, count, unit, time running and percent scheduled. The receipt includes all 744 rows and their hash. An extra status command **after** `head -24` in the surrounding shell had a stray separator and returned 2. That was after the pairs, comparisons, end observations and hash had completed. The reducer checks order, all counts, both arms and 100% scheduling.
+
+```bash
+id=measure-base-head-stat
 log="$id.tsv"
 : >"$log"
 {
@@ -174,9 +206,29 @@ log="$id.tsv"
 head -24 "$log"
 ```
 
-Counters are in the order round, arm, event set, event, count, unit, time running and percent scheduled, tab separated. Use `kit/whole.c` for the medians, including L2 data accesses less hits **within** each observation. The recorded medians are in `profile/medians.tsv`.
+To reproduce the published reductions locally use the preserved inputs.
 
 ```bash
-clang -std=c17 -O2 -Wall -Wextra -Werror "$R/kit/whole.c" -o "$K/whole"
-"$K/whole" < measure-base-head-stat.tsv
+cd "$R/profile"
+clang -std=c17 -O2 -Wall -Wextra -Werror ../kit/parts.c -o "$K/parts"
+clang -std=c17 -O2 -Wall -Wextra -Werror ../kit/whole.c -o "$K/whole"
+"$K/parts" | cmp parts.tsv -
+"$K/whole" < stat.tsv | cmp medians.tsv -
 ```
+
+## Whole-driver placement check
+
+Use the [timing guide](https://github.com/buster14a/buster/blob/c33ce43333341ccb471ef68c267d802968b35ec0/docs/commands/wavefront-timing.md) with a fresh build directory. Use your own session identifier in place of `OWNER`. The original owner was `codex-5993-6b317451`. The base here is the merge base of the recorded PR head. Providing the two revisions explicitly selects this pair even after main moves.
+
+```bash
+clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
+export BUSTER_SWEEP_DRIVER=buster-opt
+export BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220,raddbg,radbin,lnk
+export BUSTER_SWEEP_BASE=44984253b78fc8c52df1d770e010955903999858
+d=build/ke-sweep-c33ce4333
+build/wf_bench --sweep build "$d" "$K/inputs" c33ce43333341ccb471ef68c267d802968b35ec0
+build/wf_bench --sweep --clocks send "$d" OWNER "K-Emit costs and object identity (#5993)" https://github.com/buster14a/buster/issues/5993
+build/wf_bench --sweep report "$d"
+```
+
+The manifest identifies the tool, inputs and drivers. Each round measures main, head, head and main in fresh processes. First passes have four copies per build and 13 to 25 rounds. A first pass above 1.01 requires a 25-round retest with eight copies. For each corpus the slowest placement after these retests decides the gate. The report checks all receipts and the bounds on early finishes.
