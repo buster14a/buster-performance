@@ -145,12 +145,17 @@ Cycles over today's, mean of four code placements (`e.tsv`, `g.tsv`). Every buil
 ## What came of it
 
 - **Frames:** [buster#6537](https://github.com/buster14a/buster/pull/6537). The compile takes as long as before: means of 0.9986 to 1.0012 over eight
-  corpora, slowest placement 1.0061. `frames/sweep-cc` and `frames/sweep-opt` have the tables, manifests, logs and raw samples. They ran on
+  corpora, slowest placement 1.0061. `frames/sweep-cc` and `frames/sweep-opt` have the tables, manifests and logs; `ARCHIVED.tsv` says where the raw samples are. They ran on
   `806b49d3e82f4967447a92c54b7ee06c75f4af82`; the pull request's `f96361ffa80e5e671ebb320afb50ec10116f2b32` has the same tree,
   `a2aadd77e55be641bdcfb80362f40259434c5ebf`.
-- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532). `outputs-6532/cost` times the obvious way. To ask who every
-  input is, as soon as a batch writes over a file, takes 3.3% on c-testsuite's 220 files, 3.0% on musl's 1,336 and 0.35% on Lua's 33 (four copies of
-  each executable, 25 rounds). The change asks only where what is known already leaves it open.
+- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532). It asks who an input is only where what is known already
+  leaves that open. To ask every input always, once a batch writes over a file, costs (four copies of each executable, 25 rounds):
+
+  | | c-testsuite, 220 files | musl, 1,336 | Lua, 33 |
+  | --- | ---: | ---: | ---: |
+  | `stat` with the whole path (`outputs-6532/cost`) | 3.3% | 3.0% | 0.35% |
+  | relative to the directory, which is open already (`outputs-6532/cost-relative`) | 2.4% | | 0.04% |
+
 - **Tail calls:** [buster#6538](https://github.com/buster14a/buster/issues/6538).
 - **An error's line:** [buster#6533](https://github.com/buster14a/buster/issues/6533), from the
   [comparison with ftlc](../ftlc-comparison-2026-12-26) of the same day.
