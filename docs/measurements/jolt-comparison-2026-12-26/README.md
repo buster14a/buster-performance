@@ -148,11 +148,11 @@ Cycles over today's, mean of four code placements (`e.tsv`, `g.tsv`). Every buil
   corpora, slowest placement 1.0061. `frames/sweep-cc` and `frames/sweep-opt` have the tables, manifests and logs; `ARCHIVED.tsv` says where the raw samples are. They ran on
   `806b49d3e82f4967447a92c54b7ee06c75f4af82`; the pull request's `f96361ffa80e5e671ebb320afb50ec10116f2b32` has the same tree,
   `a2aadd77e55be641bdcfb80362f40259434c5ebf`.
-- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532), open. It asks who an input is only where what is
+- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532), merged as `9dbbb6926`. It asks who an input is only where what is
   known already leaves that open. That takes 40 instructions a file and no system call (`outputs-6532/steps`: `step.c` runs a batch of 300 files one
   instruction at a time). `outputs-6532/sweep-cc` and `sweep-opt` have the timings of its last change to the compiler,
   `332d4d833a2682c89f6b69ffd213a651116618ce`, over `399af41b09b315dfcfdcac909a9df4cd3392794b`.
-  One case is left, [buster#6541](https://github.com/buster14a/buster/issues/6541). To close it by asking every input always, once a batch writes over a
+  David decided to merge it with one case left, [buster#6541](https://github.com/buster14a/buster/issues/6541). To close that by asking every input always, once a batch writes over a
   file, costs (four copies of each executable, 25 rounds):
 
   | | c-testsuite, 220 files | musl, 1,336 | Lua, 33 |
