@@ -40,9 +40,11 @@ linked files, which were made later, and one check by hand. Its lines about `ref
 | Machine code of the five programs, against the renamed parent | The same, with no exception allowed |
 | Hot functions, against the unchanged parent | 21 stay. The 8 of `buster-ld` start 64 bytes earlier, and 2 of `buster-cc` 16 bytes: `wf_handle_directive` and `wf_warp_inactive_if` |
 | Objects of the eight corpora, at `-O0` and at `-O2` | The same |
-| Linked files, ten inputs in three ways | The same 30. A linker that writes one byte more is found in all of them |
+| Linked files, ten inputs in three ways | The same 30 |
 | C++'s tokens and declarations | The same for each fixture |
 | Builds, daemon and clients, 14 gates, 40 fixtures, the vector layer's test, and the Zen 5 version against the AVX2 one | All pass |
 
 **Why `buster-cc` moves:** `wf_cc_exec_opt_cold` puts the file name of the optimizer together. `buster-opt` is shorter, so the function is 7 bytes smaller, and what follows it starts 16 bytes earlier. In the first dry run that had vanished in the padding. So Mod 2 needs the sweep of `buster-cc` too, besides the 35 rows of `buster-ld`.
 
+**A correction:** this table said that a linker that writes one byte more is found in all 30 links. That control proved nothing. The planted linker was a script that couldn't find the real one after it had been copied, so all 30 links were only refused. A linker that is built to write another ELF flag is found
+in all 30, with the harness of #6464 that gives each link an environment of its own. The harness before it called all 30 the same if `BUSTER_LD_SOCKET` named another daemon, since even a plain `buster-ld` asks that one. In the runs here no such variable was set.
