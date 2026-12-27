@@ -180,6 +180,78 @@ static void read_costs(const char* path)
     check(rows == used + 1 && !ferror(file) && !fclose(file));
 }
 
+static bool member(const Sample* s, unsigned period, bool candidate)
+{
+    const bool include = period == 0 ? !s->later : period == 1 ? s->later : s->later && s->hosts == 5;
+    return include && s->candidate == candidate;
+}
+
+static const char* window(unsigned period)
+{
+    return period == 0 ? "initial" : period == 1 ? "later" : "five-host";
+}
+
+// For the new median to be at most T, at least ceil(n/2) latencies must
+// be at most T. A run above T needs d seconds off and therefore allows
+// at most step - d seconds left, provided both slacks also cover d.
+static void bound(unsigned period, bool candidate, int margin)
+{
+    int observed[BUSTER_LIMIT];
+    int allowed[BUSTER_LIMIT];
+    unsigned n = 0;
+    unsigned ready = 0;
+    long cpu = 0;
+    for (unsigned i = 0; i < used; i += 1)
+    {
+        const Sample* s = &sample[i];
+        if (member(s, period, candidate))
+        {
+            observed[n++] = s->seconds;
+            if (s->lead > margin)
+            {
+                ready += 1;
+                cpu += s->overlap;
+            }
+        }
+    }
+    if (n)
+    {
+        const int cutoff = quantile(observed, n, 50) - 30;
+        unsigned within = 0;
+        unsigned possible = 0;
+        for (unsigned i = 0; i < used; i += 1)
+        {
+            const Sample* s = &sample[i];
+            if (member(s, period, candidate))
+            {
+                const int d = s->seconds - cutoff;
+                if (d <= 0)
+                {
+                    within += 1;
+                }
+                else if (s->lead > margin && s->cap >= d && s->step >= d)
+                {
+                    allowed[possible++] = s->step - d;
+                }
+            }
+        }
+        check(within < (n + 1) / 2);
+        const unsigned needed = (n + 1) / 2 - within;
+        printf("%s\t%s\t%d\t%u\t%u\t%.2f\t%d\t%u\t%u\t%u\t", window(period),
+               candidate ? "merge_group" : "pull_request", margin, n, ready, cpu / 100.0,
+               cutoff, within, needed, possible);
+        if (possible >= needed)
+        {
+            qsort(allowed, possible, sizeof(*allowed), compare);
+            printf("%d\n", allowed[possible - needed]);
+        }
+        else
+        {
+            puts("-");
+        }
+    }
+}
+
 static void estimate(unsigned period, bool candidate, int residual, int margin)
 {
     int qualification[BUSTER_LIMIT];
@@ -198,8 +270,7 @@ static void estimate(unsigned period, bool candidate, int residual, int margin)
     for (unsigned i = 0; i < used; i += 1)
     {
         const Sample* s = &sample[i];
-        const bool include = period == 0 ? !s->later : period == 1 ? s->later : s->hosts == 5;
-        if (include && s->candidate == candidate)
+        if (member(s, period, candidate))
         {
             const bool available = s->lead > margin;
             const int saving = available ? minimum(s->cap, maximum(0, s->step - residual)) : 0;
@@ -220,7 +291,7 @@ static void estimate(unsigned period, bool candidate, int residual, int margin)
     }
     if (n)
     {
-        const char* group = period == 0 ? "initial" : period == 1 ? "later" : "five-host";
+        const char* group = window(period);
         const int median = quantile(qualification, n, 50);
         if (cpu[0])
         {
@@ -245,9 +316,15 @@ static void estimate(unsigned period, bool candidate, int residual, int margin)
 
 int main(int argc, char** argv)
 {
-    check(argc == 1 || argc == 2);
+    const bool bounds = argc == 3 && !strcmp(argv[1], "--bounds");
+    check(argc == 1 || argc == 2 || bounds);
     read_samples();
-    if (argc == 2)
+    if (bounds)
+    {
+        read_costs(argv[2]);
+        puts("window\tevent\tmargin_s\tn\tready\tready_overlap_cpu_s\ttarget_s\talready_within\tneeded\tpossible\tmax_residual_s");
+    }
+    else if (argc == 2)
     {
         read_costs(argv[1]);
         puts("window\tevent\tn\tallocated\tcheck_p50_s\tcheck_p95_s\trunner_p50_min\trunner_p95_min\tsecond_p50_cpu_s\tsecond_p95_cpu_s\toverlap_p50_cpu_s\toverlap_p95_cpu_s\toverlap_sum_cpu_s");
@@ -260,7 +337,18 @@ int main(int argc, char** argv)
     {
         for (unsigned group = 0; group < 2; group += 1)
         {
-            estimate(period, group != 0, 65, 0);
+            if (bounds)
+            {
+                const int margins[] = { 0, 5, 9, 10, 15 };
+                for (unsigned i = 0; i < sizeof(margins) / sizeof(margins[0]); i += 1)
+                {
+                    bound(period, group != 0, margins[i]);
+                }
+            }
+            else
+            {
+                estimate(period, group != 0, 65, 0);
+            }
             if (argc == 1)
             {
                 estimate(period, group != 0, 65, 5);
@@ -277,5 +365,5 @@ int main(int argc, char** argv)
             }
         }
     }
-    return 0;
+    return ferror(stdout) || fflush(stdout) != 0;
 }

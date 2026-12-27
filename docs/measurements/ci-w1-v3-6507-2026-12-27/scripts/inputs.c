@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-// Run immediately after a successful local trace, in its isolated export.
+// Run after a complete local build trace, in its isolated export.
+// A compile fingerprint cannot establish that the gate's tests passed.
 // This executes local compiler arguments. Never feed it a downloaded trace.
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <limits.h>
 #include <openssl/evp.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,11 +53,17 @@ static void file_hash(const char* path, char hex[65])
     FILE* file = fopen(path, "rb");
     check(file != NULL, path);
     size_t read_size;
-    while ((read_size = fread(buffer, 1, sizeof(buffer), file)) > 0)
+    do
     {
-        check(EVP_DigestUpdate(hash, buffer, read_size) == 1, path);
+        read_size = fread(buffer, 1, sizeof(buffer), file);
+        if (read_size)
+        {
+            check(EVP_DigestUpdate(hash, buffer, read_size) == 1, path);
+        }
     }
-    check(!ferror(file) && !fclose(file), path);
+    while (read_size == sizeof(buffer));
+    const bool complete = feof(file) && !ferror(file);
+    check(fclose(file) == 0 && complete, path);
     finish(hash, hex);
 }
 
