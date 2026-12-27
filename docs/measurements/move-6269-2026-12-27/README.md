@@ -6,9 +6,9 @@ December 27, 2026, for [buster#6543](https://github.com/buster14a/buster/pull/65
 | --- | --- |
 | Base | `26024aa7ff434c8013c06b9e750b89f694c0c2c9` |
 | The candidate's tree | `eb5b8a3b545f670b59199ae527c2a2f4c2eac2d0` |
-| The renamed parent | The base with `receipt/names.patch`, which `scripts/names.sh` makes by rule: the programs' new names in 20 lines of five files |
+| The renamed parent | The base with `names.patch`, which `scripts/names.sh` makes by rule: the programs' new names in 20 lines of five files |
 
-`receipt/` has the reports and `receipt.txt`, which `receipt check` reads. `check.txt` is what it said.
+`receipt.txt` and the reports beside it are what `receipt check` reads. `check.txt` is what it said.
 
 | Evidence | Result |
 | --- | --- |
@@ -17,7 +17,7 @@ December 27, 2026, for [buster#6543](https://github.com/buster14a/buster/pull/65
 | Objects of the eight corpora, at `-O0` and `-O2` | The same |
 | Linked files, ten inputs in three ways | The same 30 |
 | C++'s tokens and declarations | The same 38 |
-| The module check | 0 problems, and no new circle or hook. It compares programs by name, so the parent's table got the three new names first (`receipt/parents-modules-renamed.txt`). A circle and a hook that were taken out of that table are found |
+| The module check | 0 problems, and no new circle or hook. It compares programs by name, so the parent's table got the three new names first (`parents-modules-renamed.txt`). A circle and a hook that were taken out of that table are found |
 | `buster-cc`'s eight corpora on the 9700X | All within 1% at each of eight placements, the slowest at +0.55% |
 | Build times on the 9700X | All six pass. The wall time of the clean Release build stays open after 15 rounds, so its CPU time decides, as the rule says |
 
