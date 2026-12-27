@@ -84,3 +84,18 @@ What to do about the clean builds' wall time was David's decision (section 4).
 **The samples of section 3 pass by it,** all six builds, two of them with an open wall time. But the rule was made after them, so they prove little. The same two equal trees run once more with the tool of buster `9f6d07e9b`. This was committed before the first of these builds. What has to come out: no build is slower or
 undecided. An open wall time of a clean build is a result, and by the table it is the usual one.
 
+## 5. The third run: both trees pass in every build
+
+The run ended on December 27 at 03:07 UTC (`raw/third-report.txt`, `raw/third.txt`). It has what section 4 asked of it: no build is slower or undecided.
+
+| Build | Wall time | CPU time | Rounds | |
+| --- | ---: | ---: | ---: | --- |
+| Clean, Release | +0.05% (−1.63 to +1.73) | +0.16% (−0.13 to +0.46) | 15 | passes, wall time open |
+| Clean, Develop | +0.76% (−0.01 to +1.53) | −0.15% (−0.47 to +0.17) | 15 | passes, wall time open |
+| A declaration in the shared header | −0.05% (−0.45 to +0.35) | −0.01% (−0.19 to +0.17) | 5 | passes |
+| A declaration beside the arena's | −0.03% (−0.34 to +0.29) | +0.08% (−0.26 to +0.43) | 5 | passes |
+| A function of the linker | +0.01% (−0.34 to +0.35) | +0.01% (−0.16 to +0.19) | 5 | passes |
+| A function of the C compiler | −0.03% (−0.22 to +0.15) | +0.02% (−0.19 to +0.23) | 5 | passes |
+
+- **Both clean builds ended with an open wall time,** as section 4 expected for most comparisons. Neither ratio of the second run came back: Release read +1.79% there and Develop +0.03%.
+- **The edits and all CPU times** passed in this run and in the second one. All the edits needed only five rounds, in both.
