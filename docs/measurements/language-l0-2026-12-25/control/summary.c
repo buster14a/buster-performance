@@ -52,6 +52,26 @@ static double median(const double* v, unsigned n)
 {
     return (v[n / 2] + v[(n - 1) / 2]) * 0.5;
 }
+// Number of order statistics on each side inside 2.5% binomial
+// tails with p=1/2. Under independent draws the included interval
+// covers the median with probability at least 95%. Zero means unbounded.
+static unsigned covered(unsigned n)
+{
+    double weight = 1;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        weight *= 0.5;
+    }
+    double tail = 0;
+    unsigned included = 0;
+    while (included < n && tail + weight <= 0.025)
+    {
+        tail += weight;
+        weight *= ((double)n - included) / (included + 1);
+        ++included;
+    }
+    return included;
+}
 int main(int argc, char** argv)
 {
     require(argc == 3);
@@ -90,7 +110,8 @@ int main(int argc, char** argv)
     }
     require(!ferror(stdin) && rounds && used == expected);
     qsort(cells, used, sizeof(Cell), keys);
-    puts("variant\tstate\tpad\tn\tunits\tcycles\tq1\tq3\tns\tinstructions\tbranches\tmisses\tcycles_per_ns");
+    puts("variant\tstate\tpad\tn\tunits\tcycles\tq1\tq3\tns\tinstructions\tbranches\tmisses\tcycles_per_ns\tcycles_lo95\tcycles_hi95\tipc");
+    unsigned k = covered(rounds);
     for (unsigned i = 0; i < used; ++i)
     {
         Cell* c = cells + i;
@@ -105,7 +126,15 @@ int main(int argc, char** argv)
         {
             printf("\t%.5f", median(c->row[j], rounds));
         }
-        putchar('\n');
+        if (k)
+        {
+            printf("\t%.5f\t%.5f", c->row[0][k - 1], c->row[0][rounds - k]);
+        }
+        else
+        {
+            printf("\tNA\tNA");
+        }
+        printf("\t%.5f\n", median(c->row[2], rounds) / median(c->row[0], rounds));
     }
     return ferror(stdout) != 0;
 }

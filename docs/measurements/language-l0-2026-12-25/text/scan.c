@@ -483,7 +483,6 @@ static __attribute__((noinline)) void miss(TNames* names, Tokens* t, const uint8
     t->kind[i] = names->entry[key].kind;
 }
 
-static const uint8_t table[128];
 static __attribute__((noinline)) void resolve(TNames* names, Tokens* t, const uint8_t* s, unsigned n, Batch* b, unsigned stop)
 {
     uint8_t* kind = t->kind + b->done;
@@ -498,40 +497,24 @@ static __attribute__((noinline)) void resolve(TNames* names, Tokens* t, const ui
         unsigned w = b->wide[a].ordinal;
         b->end[w] = (uint8_t)off[b->target[w]];
     }
-    // The full table and the IDs of all hits are immutable during each
-    // batch. Repair misses in order before probing the next one.
-    enum
+    for (unsigned w = 0; w < count; ++w)
     {
-        BLOCK = 128
-    };
-    for (unsigned base = 0; base < count; base += BLOCK)
-    {
-        unsigned length = count - base < BLOCK ? count - base : BLOCK;
-        uint16_t repairs[BLOCK];
-        unsigned failed = 0;
-        for (unsigned j = 0; j < length; ++j)
+        unsigned i = b->target[w];
+        unsigned p = off[i];
+        unsigned size = (uint8_t)(b->end[w] - p);
+        __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, size), s + p);
+        unsigned slot = keyhash(name) & (T_HOT - 1);
+        __m256i line = _mm256_loadu_si256(hot + slot);
+        unsigned changed = _mm256_cmpneq_epi8_mask(line, name) & 0x7ffffff;
+        if (__builtin_expect(changed | (size - 1 >= 27), 0))
         {
-            unsigned w = base + j;
-            unsigned i = b->target[w];
-            unsigned p = off[i];
-            unsigned size = (uint8_t)(b->end[w] - p);
-            __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, size), s + p);
-            unsigned slot = keyhash(name) & (T_HOT - 1);
-            __m256i line = _mm256_loadu_si256(hot + slot);
-            unsigned changed = _mm256_cmpneq_epi8_mask(line, name) & 0x7ffffff;
-            unsigned fault = (changed != 0) | (size - 1 >= 27);
+            miss(names, t, s, n, b, w);
+        }
+        else
+        {
             uint64_t meta = _mm256_extract_epi64(line, 3);
-            repairs[failed] = w;
-            failed += fault;
             kind[i] = meta >> 24;
             id[i] = meta >> 32;
-        }
-        for (unsigned j = 0; j < failed; ++j)
-        {
-            unsigned w = repairs[j];
-            unsigned i = b->target[w];
-            kind[i] = table[s[off[i]]];
-            miss(names, t, s, n, b, w);
         }
     }
     if (b->used != b->across)
