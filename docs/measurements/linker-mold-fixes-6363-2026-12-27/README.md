@@ -9,8 +9,9 @@ through the daemon. A row passes if the upper end of its interval is at most 1.0
 | Pull request | Head over base | Links, default lanes | Links, one lane | Relinks | Result | Report |
 | --- | --- | ---: | ---: | ---: | --- | --- |
 | [#6412](https://github.com/buster14a/buster/pull/6412), fixes that the suite showed | `c027263cb` over `4f7314b1d` | 0.999 | 1.000 | 1.000 | All 35 rows within 1% | [6412.md](6412.md) |
+| [#6411](https://github.com/buster14a/buster/pull/6411), objects with CREL and with clang's profile | `5827fcec9` over `85c57e1a8` | 1.000 | 1.001 | 1.001 | All 35 rows within 1% | [6411.md](6411.md) |
 
-The three numbers are geometric means of head over base. #6411, #6462, #6413 and #6446 follow in the same way.
+The three numbers are geometric means of head over base. #6462, #6413, #6446 and #6545 follow in the same way.
 
 ## #6412
 
@@ -18,6 +19,14 @@ The three numbers are geometric means of head over base. #6411, #6462, #6413 and
   its own of `synthcpp_g`.
 - **Highest upper end:** 1.010 for the smallest program on one lane, 1.002 [0.994, 1.010]. All 20 links write the same file with both builds.
 - **What was timed is what merges:** with `main` at `993597bed` merged in, `buster-ld` is byte for byte the same at all four places.
+
+## #6411
+
+- **What was timed:** `5827fcec9` is #6411's `0d1870c26` merged into `main` at `85c57e1a8`, which has #6412.
+- **152 timings in 95 holds,** 102 minutes in all. 32 rows were decided after four, and three after eight: the 128 C++ objects at `-O2` on the default lanes,
+  and the function's byte and the string of its own of `synthcpp_g`.
+- **Highest upper end:** 1.010 for the unwind record of `synth_o`, 0.999 [0.989, 1.010]. All 20 links write the same file with both builds.
+- **What was timed is what merges:** with #6414 in `main` as well, which changes tests alone, `buster-ld` is byte for byte the same at all four places.
 
 ## Files
 
