@@ -1,0 +1,4 @@
+X=/tmp/claude-0/s/038137940478/scratchpad; T=$X/c75; cd $T/sweep; clang -O2 tools/wavefront/wf_bench.c -o build/wf_bench -lm; export BUSTER_SWEEP_DRIVER=buster-wf-opt BUSTER_SWEEP_BASE=$(cat $T/old)
+i=0; for c in lua33,ctest220,musl1336 sqlite3,shell,radbin raddbg,lnk; do i=$((i+1)); export BUSTER_SWEEP_CORPORA=$c; echo "== part $i $c $(date -u +%H:%M:%S)"
+build/wf_bench --sweep build build/y$i $X/wf-inputs $(cat $T/with) 2>&1 | tail -3 && grep -q "$(cat $T/old)" build/y$i/revisions && grep -q "$(cat $T/with)" build/y$i/revisions && build/wf_bench --sweep send build/y$i claude-5620-y$i "Register design: all steps" https://github.com/buster14a/buster/issues/5620 2>&1 | tail -2; done; echo "all sent $(date -u +%H:%M:%S)"
+for i in 1 2 3; do until build/wf_bench --sweep report build/y$i > $T/y$i.rep 2>&1; r=$?; [ $r != 3 ]; do sleep 120; done; echo "part $i: exit $r $(date -u +%H:%M:%S)"; done
