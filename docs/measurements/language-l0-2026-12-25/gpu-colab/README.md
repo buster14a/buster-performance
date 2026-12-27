@@ -9,8 +9,8 @@ and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/b
 
 | Check | Result |
 | --- | --- |
-| `kernel.c` to PTX with buster's clang 23.1.8, for `sm_90` and `sm_120` (Blackwell) | compiles |
-| NVIDIA's `ptxas` 13.5.79 on both, and on the `sm_90` PTX for `sm_120` | accepts all three |
+| `kernel.c` to PTX with buster's clang 23.1.8, for `sm_75` (every GPU of Colab) and `sm_120` (Blackwell) | compiles |
+| NVIDIA's `ptxas` 13.5.79 on the `sm_75` PTX for the T4, A100, L4, H100 and G4, and on the `sm_120` PTX | accepts all |
 | `smoke.c` against a stand-in for `libcuda` that runs the kernel's C on the CPU | passes; a failed `cuInit`, a wrong byte in a copy and a wrong mask each make it fail |
 | `run.sh` against a stand-in for `colab` | releases the VM after a pass, a failed run and a failed allocation; refuses a low balance and an account with a VM up |
 | A real GPU, real copies, `smoke.ipynb` in Colab | **not run** |
