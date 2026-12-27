@@ -124,11 +124,43 @@ static unsigned* initialv;
 static void fresh(void)
 {
     memcpy(nv.slots, initialv, 65536 * sizeof(unsigned));
+    memset(nv.keys, 0, T_HOT * 32);
     t_release(&nr);
     check(plain_init(&nr), "plain restart");
     nv.count = T_LIMIT;
 }
-static void synthetic(void)
+// Keep both inputs alive. Exercise growth, identical long prefixes and
+// ID stability on the same names in a different order in the next file.
+static void resize_test(void)
+{
+    char* files[2];
+    check(t_init(&nv) && plain_init(&nr), "resize init");
+    enum
+    {
+        NAMES = 120000
+    };
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        files[i] = malloc(NAMES * 64);
+        check(files[i] != NULL, "resize");
+        unsigned n = 0;
+        for (unsigned j = 0; j < NAMES; ++j)
+        {
+            unsigned k = i ? NAMES - 1 - j : j;
+            int length = snprintf(files[i] + n, 64, (k % 3) ? "n_%u " : "common_prefix_for_long_names_abcdefgh_%u\n", k);
+            check(length > 0 && length < 64, "name");
+            n += length;
+        }
+        compare((const uint8_t*)files[i], n, "grow", TX_OK);
+        check(nv.count == T_LIMIT + NAMES, "reordered");
+    }
+    report("resize");
+    t_release(&nv);
+    t_release(&nr);
+    free(files[0]);
+    free(files[1]);
+}
+static void synthetic(unsigned rounds)
 {
     check(t_init(&nv) && plain_init(&nr), "tables");
     initialv = malloc(65536 * sizeof(unsigned));
@@ -151,6 +183,21 @@ static void synthetic(void)
         }
     }
     report("faults-and-controls");
+    for (unsigned i = T_OPEN; i < T_CODE; ++i)
+    {
+        for (unsigned j = T_OPEN; j < T_CODE; ++j)
+        {
+            unsigned n = strlen(t_label[i]) + strlen(t_label[j]) + 64;
+            uint8_t* p = bound - n;
+            memset(p, ' ', 63);
+            memcpy(p + 63, t_label[i], strlen(t_label[i]));
+            memcpy(p + 63 + strlen(t_label[i]), t_label[j], strlen(t_label[j]));
+            p[n - 1] = '\n';
+            fresh();
+            compare(p, n, "adjacent", -1);
+        }
+    }
+    report("punctuation");
     for (unsigned n = 0; n <= page + 128; ++n)
     {
         uint8_t* p = bound - n;
@@ -195,7 +242,7 @@ static void synthetic(void)
     }
     report("closed-page");
     static const char alphabet[] = "0123456789abE_xou012345 +-*=>.<&/(){}[];!%:|^~@ \r\n\t\"'\\\n  ";
-    for (unsigned k = 0; k < 60000; ++k)
+    for (unsigned k = 0; k < rounds; ++k)
     {
         unsigned n = random32() % 1025;
         uint8_t* p = (k & 1) ? bound - n : region + page;
@@ -231,9 +278,24 @@ static void synthetic(void)
 
 int main(int argc, char** argv)
 {
-    if (argc == 1)
+    if (argc == 3 && !strcmp(argv[1], "--two"))
     {
-        synthetic();
+        Source src = load(argv[2]);
+        check(t_init(&nv) && plain_init(&nr), "init");
+        compare(src.bytes, src.length, argv[2], TX_SEMI);
+        report("rejected");
+        t_release(&nv);
+        t_release(&nr);
+        free(src.bytes);
+    }
+    else if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--extra")))
+    {
+        if (argc == 2)
+        {
+            state = 0x8cf321902343dea3ull;
+        }
+        synthetic(argc == 2 ? 600000 : 60000);
+        resize_test();
     }
     else
     {

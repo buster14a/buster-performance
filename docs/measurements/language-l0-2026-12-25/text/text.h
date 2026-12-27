@@ -50,6 +50,7 @@ enum TError
     TX_SPACE
 };
 
+enum { T_HOT = 16384 };
 typedef struct TEntry TEntry;
 struct TEntry
 {

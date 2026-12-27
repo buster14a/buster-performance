@@ -292,10 +292,20 @@ static inline uint32_t keyhash(__m256i key)
     return (uint32_t)_mm_cvtsi128_si32(_mm_aesenc_si128(x, _mm_setzero_si128()));
 }
 
+static uint32_t spelling_hash(__m256i key, const uint8_t* spelling, unsigned n)
+{
+    uint32_t h = keyhash(key);
+    if (n > 32)
+    {
+        h = h * 0x9e3779b9u + keyhash(_mm256_loadu_si256((const __m256i_u*)(spelling + n - 32)));
+    }
+    return h;
+}
+
 static bool allocate(TNames* names, unsigned slots)
 {
     uint32_t* ids = calloc(slots, sizeof(*ids));
-    __m256i* keys = aligned_alloc(32, (size_t)slots * sizeof(*keys));
+    void* keys = names->keys;
     TEntry* items = calloc(slots, sizeof(*items));
     bool ok = ids && keys && items;
     if (ok)
@@ -308,29 +318,29 @@ static bool allocate(TNames* names, unsigned slots)
         {
             TEntry* e = &items[id];
             __m256i key = key32(e->spelling, e->length);
-            unsigned p = keyhash(key) & (slots - 1);
+            unsigned p = spelling_hash(key, e->spelling, e->length) & (slots - 1);
             while (ids[p])
             {
                 p = (p + 1) & (slots - 1);
             }
             ids[p] = id;
-            keys[p] = key;
         }
         unsigned count = names->count;
-        t_release(names);
+        free(names->entry);
+        free(names->slots);
         *names = (TNames){items, count, slots, ids, keys, slots - 1};
     }
     else
     {
         free(ids);
-        free(keys);
         free(items);
     }
     return ok;
 }
 
-// Only the first occurrence parses a number. The probe key is a filter,
-// including on 32-byte names. Longer spellings compare every remaining byte.
+// A direct-mapped cache for nonempty words up to 27 bytes. They cannot
+// contain NUL, so the zero-padded spelling is an exact key. Store kind
+// and 32-bit ID in the remaining five bytes. Only misses do a full probe.
 static __attribute__((noinline)) unsigned insert(TNames* names, Tokens* t, const uint8_t* s, unsigned at, unsigned len, unsigned kind, uint64_t value)
 {
     int error = TX_OK;
@@ -346,12 +356,12 @@ static __attribute__((noinline)) unsigned insert(TNames* names, Tokens* t, const
     else
     {
         __m256i key = key32(s, len);
-        unsigned p = keyhash(key) & names->mask;
-        __m256i* keys = names->keys;
+        unsigned hash = spelling_hash(key, s, len);
+        unsigned p = hash & names->mask;
         while (names->slots[p])
         {
             TEntry* e = names->entry + names->slots[p];
-            if (len == e->length && _mm256_cmpeq_epi8_mask(keys[p], key) == UINT32_MAX && (len <= 32 || !memcmp(e->spelling + 32, s + 32, len - 32)))
+            if (len == e->length && !memcmp(e->spelling, s, len))
             {
                 result = names->slots[p];
                 break;
@@ -370,8 +380,13 @@ static __attribute__((noinline)) unsigned insert(TNames* names, Tokens* t, const
                 result = names->count++;
                 names->entry[result] = e;
                 names->slots[p] = result;
-                keys[p] = key;
             }
+        }
+        if (result && len <= 27 && kind != T_STRING && kind != T_CHAR)
+        {
+            key = _mm256_insert_epi8(key, names->entry[result].kind, 27);
+            key = _mm256_insert_epi32(key, result, 7);
+            _mm256_storeu_si256((__m256i_u*)names->keys + (hash & (T_HOT - 1)), key);
         }
     }
     if (error)
@@ -384,6 +399,7 @@ static __attribute__((noinline)) unsigned insert(TNames* names, Tokens* t, const
 bool t_init(TNames* names)
 {
     *names = (TNames){0};
+    names->keys = calloc(T_HOT, 32);
     bool ok = allocate(names, 65536);
     if (ok)
     {
@@ -443,28 +459,29 @@ static __attribute__((noinline)) void resolve(TNames* restrict names, Tokens* re
         {
             unsigned i = base + index[j], p = off[i];
             unsigned size = (uint8_t)(b->end[w] - p);
-            if (w == b->wide[u].ordinal)
+            // A wrapped length can only shorten the provisional load. Wide
+            // spellings have their real end saved and always miss here.
+            __m256i name = _mm256_maskz_loadu_epi8(_bzhi_u32(UINT32_MAX, size), s + p);
+            unsigned slot = keyhash(name) & (T_HOT - 1);
+            __m256i line = _mm256_loadu_si256((const __m256i_u*)names->keys + slot);
+            unsigned changed = _mm256_cmpneq_epi8_mask(line, name) & 0x7ffffff;
+            unsigned key = _mm256_extract_epi32(line, 7);
+            unsigned token = _mm256_extract_epi8(line, 27);
+            if (__builtin_expect(changed | (size - 1 >= 27) | (w == b->wide[u].ordinal), 0))
             {
-                size = b->wide[u++].offset - p;
-            }
-            unsigned key = 0;
-            if (kind[i] >= T_CHAR)
-            {
-                uint64_t v = 0;
-                unsigned last = literal(t, s, n, p, kind[i], &v);
-                key = insert(names, t, s + p, p, last - p, kind[i], v);
-            }
-            else
-            {
-                __m256i name = key32(s + p, size);
-                unsigned slot = keyhash(name) & names->mask;
-                key = names->slots[slot];
-                if (!key || size > 32 || names->entry[key].length != size || _mm256_cmpeq_epi8_mask(((__m256i*)names->keys)[slot], name) != UINT32_MAX)
+                if (w == b->wide[u].ordinal)
                 {
-                    key = insert(names, t, s + p, p, size, kind[i], 0);
+                    size = b->wide[u++].offset - p;
                 }
+                uint64_t v = 0;
+                if (kind[i] >= T_CHAR)
+                {
+                    size = literal(t, s, n, p, kind[i], &v) - p;
+                }
+                key = insert(names, t, s + p, p, size, kind[i], v);
+                token = names->entry[key].kind;
             }
-            kind[i] = names->entry[key].kind;
+            kind[i] = token;
             id[i] = key;
         }
     }
