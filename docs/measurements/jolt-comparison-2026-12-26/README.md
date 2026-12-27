@@ -148,13 +148,23 @@ Cycles over today's, mean of four code placements (`e.tsv`, `g.tsv`). Every buil
   corpora, slowest placement 1.0061. `frames/sweep-cc` and `frames/sweep-opt` have the tables, manifests and logs; `ARCHIVED.tsv` says where the raw samples are. They ran on
   `806b49d3e82f4967447a92c54b7ee06c75f4af82`; the pull request's `f96361ffa80e5e671ebb320afb50ec10116f2b32` has the same tree,
   `a2aadd77e55be641bdcfb80362f40259434c5ebf`.
-- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532). It asks who an input is only where what is known already
-  leaves that open. To ask every input always, once a batch writes over a file, costs (four copies of each executable, 25 rounds):
+- **No output over an input:** [buster#6532](https://github.com/buster14a/buster/pull/6532), open. It asks who an input is only where what is
+  known already leaves that open. That takes 40 instructions a file and no system call (`outputs-6532/steps`: `step.c` runs a batch of 300 files one
+  instruction at a time). `outputs-6532/sweep-cc` and `sweep-opt` have the timings of its last change to the compiler,
+  `332d4d833a2682c89f6b69ffd213a651116618ce`, over `399af41b09b315dfcfdcac909a9df4cd3392794b`.
+  One case is left, [buster#6541](https://github.com/buster14a/buster/issues/6541). To close it by asking every input always, once a batch writes over a
+  file, costs (four copies of each executable, 25 rounds):
 
   | | c-testsuite, 220 files | musl, 1,336 | Lua, 33 |
   | --- | ---: | ---: | ---: |
   | `stat` with the whole path (`outputs-6532/cost`) | 3.3% | 3.0% | 0.35% |
   | relative to the directory, which is open already (`outputs-6532/cost-relative`) | 2.4% | | 0.04% |
+
+  **Two earlier heads were over the gate because of where rare functions stood** (`outputs-6532/earlier`). `df497fd37` and `797a6a0cd` took 172 and
+  42 instructions more a file and moved hot functions by 1.5 to 4 KiB. c-testsuite with `buster-wf-opt` read 1.0147 and 1.0107 at one of eight
+  placements, with means of 1.0011 and 0.9999, and musl with `buster-wf-cc` 1.0047 and 1.0043 on average. In the last head the hot functions are at
+  `main`'s addresses, or two cache lines further (`steps/addresses.txt`). It reads 1.0027 at the slowest for c-testsuite there, and 1.0025 on average
+  for musl.
 
 - **Tail calls:** [buster#6538](https://github.com/buster14a/buster/issues/6538).
 - **An error's line:** [buster#6533](https://github.com/buster14a/buster/issues/6533), from the
