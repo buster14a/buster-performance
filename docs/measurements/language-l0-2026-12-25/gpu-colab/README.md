@@ -78,8 +78,9 @@ colab --auth=adc usage     # the balance; starts nothing
 ## For agents: `colab-gpu` on the minipc
 
 [`colab-gpu`](colab-gpu) runs one bounded job with a sign-in that stays on the minipc. Its first version ran the smoke test on a T4 in
-14 seconds, at 1.32 units an hour: 100 MiB equal both ways, 8.72 GB/s to the card and 13.10 GB/s back, one copy each. The present version, with the
-two fixes that the real runs asked for, the limits below, a lost connection and a killed job are checked against a stand-in for `colab`.
+14 seconds, at 1.32 units an hour: 100 MiB equal both ways, 8.72 GB/s to the card and 13.10 GB/s back, one copy each. The present version
+passed it again on a T4 and reported a job that ended with 7 as 7. The release of a VM that starts after an error, the limits below, a
+lost connection and a killed job are checked against a stand-in for `colab` only.
 
 **The CLI doesn't get the faster GPUs at the moment.** One try each for G4, L4 and A100 ended in "Service Unavailable" after the CLI's
 four attempts, and left no VM and no charge. The browser had given an A100 an hour before. Users report the same in the CLI's
