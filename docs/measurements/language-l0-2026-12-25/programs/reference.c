@@ -12,6 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "inputs.h"
+#include "native.h"
+
+static FILE* cases;
+
+static bool boundary;
 
 enum
 {
@@ -58,6 +64,7 @@ struct Record
     unsigned start;
     unsigned end;
     unsigned size;
+    unsigned alignment;
 };
 typedef struct Binding Binding;
 struct Binding
@@ -98,16 +105,20 @@ struct Step
     int dest;
 };
 static const char* const primitive[] = {"", "u8", "s8", "u16", "s16", "u32", "s32", "u64", "s64", "f32", "f64", "bool"};
-static Token tokens[TOKEN_LIMIT];
+static Token top_tokens[TOKEN_LIMIT];
+static Token* tokens = top_tokens;
 static int at, begin, end, node_count, step_count, parameters, variables, result_type;
 static unsigned depth, nfield, nrecord, nimport;
 static unsigned char heap[HEAP];
-static Binding names[MAX_NAMES];
+static Binding top_names[MAX_NAMES];
+static Binding* names = top_names;
 static Record records[32768];
 static Field fields[MAX_FIELDS];
 static Import imports[32768];
-static Value nodes[MAX_NODES];
-static Step tape[TOKEN_LIMIT];
+static Value top_nodes[MAX_NODES];
+static Value* nodes = top_nodes;
+static Step top_tape[TOKEN_LIMIT];
+static Step* tape = top_tape;
 static char current[64];
 static jmp_buf handler;
 static unsigned trap, fuel;
@@ -909,6 +920,7 @@ static void statement(int loop)
         need(")");
         need("{");
         int tail = -1;
+        int first_case = step_count;
         bool fallback = false;
         while (!take("}"))
         {
@@ -923,6 +935,13 @@ static void statement(int loop)
                     int cond = parse_value(1, 1);
                     typed(cond, t);
                     require(literal(nodes[cond].token), at, "case literal");
+                    for (int j = first_case; j < step_count; ++j)
+                    {
+                        if (tape[j].where == i && tape[j].left)
+                        {
+                            require(nodes[tape[j].right].bits != nodes[cond].bits, nodes[cond].token, "duplicate case");
+                        }
+                    }
                     entry = instruction(i, test, cond, entry);
                 } while (take(","));
                 branch = instruction(i, 0, 0, 0);
@@ -1006,6 +1025,11 @@ static void statement(int loop)
             require(names[resolve(i)].writable, i, "read only");
             int t = nodes[lhs].type;
             require(t && t < RECORD && !(is(nodes[lhs].token, ".") && nodes[lhs].extra == -1), i, "not writable");
+            if (len > 1)
+            {
+                require(!real(t) || strchr("+-*/", word(op)[0]), op, "float operator");
+                require(t != BOOL || strchr("&|^", word(op)[0]), op, "bool operator");
+            }
             int rhs = parse_value(1, 1);
             typed(rhs, t);
             instruction(op, lhs, rhs, 0);
@@ -1064,6 +1088,93 @@ static uint64_t read_value(void* location, int t)
     require(t > 0 && t < RECORD, at, "scalar expected");
     memcpy(&v, location, size_of(t));
     return v;
+}
+// Save only the tape and scalar bindings for callable definitions. No
+// recursion: the module can only call a function defined earlier.
+typedef struct Frame Frame;
+struct Frame
+{
+    Token* words;
+    Binding* values;
+    Value* expressions;
+    Step* program;
+    int start;
+    int limit;
+    int steps;
+    int slots;
+};
+static Frame saved[32768];
+static unsigned level_count;
+
+static Frame active(void)
+{
+    Frame frame = {tokens, names, nodes, tape, begin, end, step_count, variables};
+    return frame;
+}
+static void enter(Frame f)
+{
+    tokens = f.words;
+    names = f.values;
+    nodes = f.expressions;
+    tape = f.program;
+    begin = f.start;
+    end = f.limit;
+    step_count = f.steps;
+    variables = f.slots;
+}
+static void* duplicate(const void* ptr, size_t bytes)
+{
+    void* copy = malloc(bytes + 1);
+    require(copy != NULL, at, "saved program");
+    memcpy(copy, ptr, bytes);
+    return copy;
+}
+static void remember(void)
+{
+    bool scalar = result_type && result_type < RECORD;
+    for (int j = 0; j < variables; ++j)
+    {
+        scalar &= names[j].type < RECORD;
+    }
+    if (scalar)
+    {
+        require(nimport < 32768, at, "functions");
+        Import* signature = &imports[nimport];
+        strcpy(signature->name, current);
+        signature->result = result_type;
+        signature->count = (unsigned)parameters;
+        for (int j = 0; j < parameters; ++j)
+        {
+            signature->args[j] = names[j].type;
+        }
+        Frame* f = &saved[nimport++];
+        *f = active();
+        f->words = duplicate(tokens, sizeof(*tokens) * (end + 1));
+        f->expressions = duplicate(nodes, sizeof(*nodes) * (node_count + 1));
+        f->values = duplicate(names, sizeof(*names) * variables);
+        f->program = duplicate(tape, sizeof(*tape) * step_count);
+    }
+}
+static uint64_t interpret(void);
+static uint64_t invoke(Value* v)
+{
+    Frame f = saved[v->extra];
+    Frame outer = active();
+    require(level_count < 64, v->token, "call depth");
+    ++level_count;
+    Binding locals[MAX_NAMES];
+    memcpy(locals, f.values, (size_t)f.slots * sizeof(*locals));
+    f.values = locals;
+    int param = 0;
+    for (int j = v->lhs; j; j = nodes[j].link)
+    {
+        locals[param++].value = evaluate(j);
+    }
+    enter(f);
+    uint64_t value = interpret();
+    enter(outer);
+    --level_count;
+    return value;
 }
 static uint64_t evaluate(int n)
 {
@@ -1125,6 +1236,36 @@ static uint64_t evaluate(int n)
         {
             a = convert(evaluate(v->lhs), nodes[v->lhs].type, v->type);
         }
+        else if (saved[v->extra].words)
+        {
+            a = invoke(v);
+        }
+        else if (!strncmp(word(i), "bits_", 5))
+        {
+            const char* op = word(i) + 5;
+            unsigned width = strstr(op, "64") ? 64 : 32;
+            uint64_t x = evaluate(v->lhs);
+            if (!strncmp(op, "low", 3))
+            {
+                unsigned k = evaluate(nodes[v->lhs].link) & 255u;
+                a = k >= width ? x : x & ((UINT64_C(1) << k) - 1);
+            }
+            else
+            {
+                bool pop = !strncmp(op, "pop", 3);
+                bool leading = !strncmp(op, "clz", 3);
+                a = 0;
+                for (unsigned j = 0; j < width; ++j)
+                {
+                    bool set = (x >> (leading ? width - 1 - j : j)) & 1;
+                    if (set && !pop)
+                    {
+                        break;
+                    }
+                    a += pop ? set : 1;
+                }
+            }
+        }
         else
         {
             uint32_t acc = 2166136261u;
@@ -1148,6 +1289,8 @@ static uint64_t evaluate(int n)
 static uint64_t interpret(void)
 {
     int pc = 0;
+    int previous = -1;
+    uint64_t test = 0;
     uint64_t value = 0;
     while (pc < step_count)
     {
@@ -1167,9 +1310,18 @@ static uint64_t interpret(void)
         }
         else if (is(i, "switch"))
         {
-            if (!s.left || evaluate(s.left) == evaluate(s.right))
+            if (s.left && i != previous)
+            {
+                test = evaluate(s.left);
+            }
+            if (!s.left || test == evaluate(s.right))
             {
                 pc = s.dest;
+                previous = -1;
+            }
+            else
+            {
+                previous = i;
             }
         }
         else if (is(i, "break"))
@@ -1254,16 +1406,36 @@ static unsigned prepare(unsigned seed)
                 v->length = 1;
             }
             size_t width = size_of(v->type & KIND);
+            int t = v->type & KIND;
+            Record* r = t >= RECORD ? &records[t - RECORD] : NULL;
+            unsigned alignment = r ? r->alignment : (unsigned)width;
+            while (used % alignment && used < HEAP)
+            {
+                heap[used++] = 0;
+            }
             size_t bytes = width * v->length;
             require(bytes <= HEAP - used, at, "test memory");
             v->value = used;
             if (i < parameters)
             {
-                unsigned step = width > 8 || (v->type & KIND) >= RECORD ? 4 : (unsigned)width;
+                unsigned step = r ? (width % 2 ? 1 : width % 4 ? 2 : 4) : (unsigned)width;
                 for (unsigned j = 0; j < bytes; j += step)
                 {
                     uint64_t x = sample(seed, 16 + (used + j) / step);
                     memcpy(heap + used + j, &x, step);
+                }
+                if (r)
+                {
+                    for (unsigned k = r->start; k < r->end; ++k)
+                    {
+                        if (fields[k].type == BOOL)
+                        {
+                            for (unsigned j = 0; j < v->length; ++j)
+                            {
+                                heap[used + width * j + fields[k].offset] &= 1;
+                            }
+                        }
+                    }
                 }
                 input_bytes = used + (unsigned)bytes;
             }
@@ -1272,7 +1444,11 @@ static unsigned prepare(unsigned seed)
         else
         {
             uint64_t v0 = sample(seed, (unsigned)i);
-            if (real(v->type))
+            if (boundary && i < parameters)
+            {
+                v->value = input[v->type == F32 ? 4 : v->type == F64 ? 5 : (v->type - U8) / 2][i ? seed % EDGE : seed / EDGE];
+            }
+            else if (real(v->type))
             {
                 v->value = packed((double)(int32_t)v0 / 1024.0, v->type);
             }
@@ -1287,13 +1463,28 @@ static unsigned prepare(unsigned seed)
 static void run_case(unsigned seed)
 {
     unsigned bytes = prepare(seed);
+    Native record = {.seed = seed, .size = bytes};
+    static unsigned char snapshot[HEAP];
+    if (cases)
+    {
+        strcpy(record.name, current);
+        for (int i = 0; i < parameters; ++i)
+        {
+            record.args[i] = names[i].value;
+            record.length[i] = names[i].length;
+        }
+        memcpy(snapshot, heap, bytes);
+    }
     trap = 0;
-    fuel = 256;
+    fuel = 2048;
     uint64_t out = 0;
+    Frame root = active();
+    level_count = 0;
     if (!setjmp(handler))
     {
         out = interpret();
     }
+    enter(root);
     uint64_t hash = 0;
     if (!trap)
     {
@@ -1301,6 +1492,12 @@ static void run_case(unsigned seed)
         {
             hash = hash * 131 + heap[j];
         }
+    }
+    if (!trap && cases)
+    {
+        record.result = out;
+        record.hash = hash;
+        require(fwrite(&record, 1, sizeof(record), cases) == sizeof(record) && fwrite(snapshot, 1, bytes, cases) == bytes, at, "write inputs");
     }
     printf("%s %u %u %016" PRIx64 " %016" PRIx64 "\n", current, seed, trap, out, hash);
 }
@@ -1366,19 +1563,30 @@ static void declaration(unsigned runs)
         need("{");
         r->start = nfield;
         r->size = 0;
+        r->alignment = 1;
         while (!take("}"))
         {
             require(nfield < MAX_FIELDS, at, "fields");
+            for (unsigned j = r->start; j < nfield; ++j)
+            {
+                require(!is(at, fields[j].name), at, "duplicate field");
+            }
             Field* f = &fields[nfield++];
             strcpy(f->name, word(at++));
             need(":");
             f->type = parse_type(NULL);
-            require(f->type == U32, at, "projected field type");
-            f->offset = r->size;
-            r->size += 4;
+            require(f->type >= U8 && f->type <= BOOL, at, "scalar field type");
+            unsigned bytes = size_of(f->type);
+            if (bytes > r->alignment)
+            {
+                r->alignment = bytes;
+            }
+            f->offset = (r->size + bytes - 1) & -bytes;
+            r->size = f->offset + bytes;
             need(",");
         }
         r->end = nfield;
+        r->size = (r->size + r->alignment - 1) & -r->alignment;
     }
     else
     {
@@ -1428,6 +1636,7 @@ static void declaration(unsigned runs)
             begin = at + 1;
             check_limits();
             block(-1);
+            remember();
             for (unsigned j = 0; j < runs; ++j)
             {
                 run_case(j);
@@ -1501,9 +1710,9 @@ static void process(FILE* in, unsigned runs)
 }
 int main(int argc, char** argv)
 {
-    if (argc != 3)
+    if (argc < 3 || argc > 4)
     {
-        fprintf(stderr, "usage: reference program.bbb cases\n");
+        fprintf(stderr, "usage: reference program.bbb cases|edges [normal.bin]\n");
         exit(2);
     }
     source_name = argv[1];
@@ -1513,7 +1722,24 @@ int main(int argc, char** argv)
         perror(source_name);
         exit(2);
     }
-    process(in, (unsigned)strtoul(argv[2], NULL, 10));
+    if (argc == 4)
+    {
+        cases = fopen(argv[3], "wb");
+        require(cases != NULL, 0, "native cases");
+    }
+    boundary = !strcmp(argv[2], "edges");
+    process(in, boundary ? EDGE * EDGE : (unsigned)strtoul(argv[2], NULL, 10));
+    for (unsigned i = 0; i < nimport; ++i)
+    {
+        free(saved[i].words);
+        free(saved[i].values);
+        free(saved[i].program);
+        free(saved[i].expressions);
+    }
+    if (cases)
+    {
+        require(!fclose(cases), 0, "native cases");
+    }
     fclose(in);
     return 0;
 }

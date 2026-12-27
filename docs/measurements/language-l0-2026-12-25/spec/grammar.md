@@ -150,3 +150,36 @@ per retained function, and relocations for external references. All three
 Buster arms must emit identical bytes. Compare function sets and unwind
 coverage across languages. Never count source-to-IR alone as compilation
 to object. All quantities for the gates refer to the full retained set.
+
+## Step 2 executable profile
+
+The corpus and arithmetic suite use the following closed part of the
+grammar. This is the scope of the initial interpreter and the C printer.
+
+* One file contains pure imported function signatures, earlier typed
+  integer functions, flat struct declarations with number fields and
+  function definitions. Parameters are numbers, bools, records or slices
+  of numbers or records. A record argument is a reference. A slice is an
+  address followed by a u64 length. Storage uses the natural size and
+  alignment of each number. Struct fields stay in order, and struct size
+  rounds up to maximum field alignment. Bool uses one byte, 0 or 1.
+* The generated sources use decimal magnitudes, true and false, single
+  local declarations, `zero` with an explicit type, single results or void,
+  assignments including compound updates, direct calls, if/else, loops,
+  switch with literal cases, break and continue. Test code observes exact
+  return bits, plus a checksum of the final
+  writable and input bytes on success. A zero divisor identifies the
+  operator, an invalid index identifies the opening bracket. In the test
+  transcript the location is one plus the token offset from the first
+  body token. On failure there is no memory comparison. Shared loop fuel
+  allows 2,048 entered iterations and reports 4294967295 on exhaustion.
+* The `bits_` imports count leading or trailing zeros (width for zero),
+  count set bits or retain the low n bits. Other structural imports
+  (`ext` followed by arity and a name) take and return u32. Their test
+  implementations in the C driver and interpreter depend only on the name
+  and arguments. These implementations do not enter any compiler input.
+* Range syntax, foreach, vectors, target selection, aggregate declarations
+  beyond those above, multi-result procedures and effect inference require
+  separate tests. The arithmetic and differential counts here say nothing
+  about their implementation. Lexical coverage beyond the generated text
+  is checked separately in the text stage.
