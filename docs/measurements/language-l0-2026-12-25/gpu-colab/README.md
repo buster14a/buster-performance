@@ -1,7 +1,8 @@
 # Colab as the GPU for buster#6439: set-up and smoke test
 
-**State on 2026-12-27: ready to run, not yet run on a GPU.** Nobody has signed in to Google from a session yet, so the
-account's balance, its GPUs and its hourly rate are not measured. This is set-up only. The experiment of
+**State on 2026-12-27: no pass on a GPU yet.** David's account shows Pro+ in Colab. A G4 was asked for, none was available, and Colab
+gave an A100 instead. The first run there failed, because the VM had the first `kernel.ptx`, for `sm_90`, which an A100 can't
+load. The `sm_75` file that replaced it hasn't run on a card yet. This is set-up only. The experiment of
 [buster#6439](https://github.com/buster14a/buster/issues/6439) needs step 6's speed gate, step 8's measured eight cores
 and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/buster/issues/6430) are all open.
 
@@ -13,7 +14,7 @@ and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/b
 | NVIDIA's `ptxas` 13.5.79 on the `sm_75` PTX for the T4, A100, L4, H100 and G4, and on the `sm_120` PTX | accepts all |
 | `smoke.c` against a stand-in for `libcuda` that runs the kernel's C on the CPU | passes; a failed `cuInit`, a wrong byte in a copy and a wrong mask each make it fail |
 | `run.sh` against a stand-in for `colab` | releases the VM after a pass, a failed run and a failed allocation; refuses a low balance and an account with a VM up |
-| A real GPU, real copies, `smoke.ipynb` in Colab | **not run** |
+| `smoke.ipynb` on a Colab A100 | the VM, the driver and the C compiler work; `cuModuleLoad` failed with error 218 on the old PTX. **No copy has been tested on a card** |
 
 ## What Google says, and what others report
 
@@ -30,6 +31,16 @@ and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/b
 **Hours that 2,000 units would cover on a G4** (the RTX PRO 6000 Blackwell), from the reported rates: **about 160 at 12.35 units
 an hour, 180 at 11.2, 225 at 8.9.** Plan with 160. The real figure is the balance divided by the rate that `run.sh` prints. A smoke
 test of 5 minutes costs about 1 unit.
+
+**Measured on the account,** 2026-12-27, from *View resources* with one session up:
+
+| | |
+| --- | --- |
+| Balance | 2,538.29 units |
+| Rate with the A100 up | about 9.59 units an hour |
+| A100 hours | about 265 from the balance, 208 from a month's 2,000 units |
+| G4 hours from the balance, at the reported rates | about 205 at 12.35, 285 at 8.9. **Its rate on this account isn't measured** |
+| The VM | A100-SXM4-40GB, MIG disabled, 400 W, PCIe 4.0 x16, driver 580.82.07, 12 CPUs, 83 GiB, glibc 2.39, nvcc 13.0.88 |
 
 ## The smoke test
 
@@ -56,7 +67,8 @@ colab --auth=adc usage     # the balance; starts nothing
 - **`run.sh G4 oauth2`** uses the CLI's own sign-in instead. That needs a system keyring; without one it asks on every command.
 - **The VM costs units until it is released,** idle or not. `run.sh` releases it on every way out but `kill -9` or a lost machine.
   After one of those: `colab sessions`, then `colab stop -s buster-smoke`.
-- **No fallback to another GPU.** If no G4 is free, the script fails and the VM isn't made. `./run.sh L4` tests the toolchain
+- **The browser falls back to another GPU** if no G4 is free, with only a notice in the corner, and that VM costs units too. The CLI is
+  expected to refuse instead (from its source, not tried). Check the card's name in the output either way. `./run.sh L4` tests the toolchain
   for less.
 - **A full card** shows about 96 GB and MIG disabled or not available in the first lines of the output. Less memory, or a MIG
   device in `nvidia-smi -L`, is a slice.
