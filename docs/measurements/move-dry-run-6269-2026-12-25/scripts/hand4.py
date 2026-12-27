@@ -33,6 +33,7 @@ static size_t style_root_length(const char* bytes, size_t length)
         ".github/",
         ".githooks/",
         ".claude/",
+        ".agents/",
     };
 ''','''// The length of the directory that starts the bytes, or 0: one of the root's, or one below src/buster/ or src/, which a text may
 // leave out (style_is_there).
@@ -46,6 +47,7 @@ static size_t style_root_length(const char* bytes, size_t length)
         ".github/",
         ".githooks/",
         ".claude/",
+        ".agents/",
         "app/",
         "compiler/",
         "linker/",

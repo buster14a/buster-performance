@@ -24,3 +24,25 @@ linked files, which were made later, and one check by hand. Its lines about `ref
 - `redo.sh BASE` moves BASE: `restructure.c` with `restructure.map`, and then `hand1.py` to `hand7.py`.
 - `names.patch` makes the renamed parent: 20 lines in five files.
 - `code.sh`, `rest.sh` and `linked.sh` make the reports. `all.sh` runs the builds, the tests, the gates and CI's fixtures.
+
+## Again on December 27
+
+`main` as of `2d0e870dd`, with #6463 and #6464, the only two that are still open (`reports/second/`). `main` had grown by some 360 commits. The tool moved 1,360 files and changed the texts of 486.
+
+**It found five things,** which the scripts here have now:
+
+- **A mistake of the tool.** `wf_gates.c` writes a probe program with an `#include <buster/...>` in a string. The tool took that for the file's own style and wrote includes that need `-Isrc`, so neither the guide's command nor CI's built the gates. It counts only real `#include` lines now, and its self-test has the case.
+- **Three new files had no place:** `wf_host_isa_test.c` becomes `src/tests/isa.c`, `wf_host_diff.c` becomes `src/tests/compiler/host_diff.c`, and `wf_scratch.h` stands beside `corpora.h` in `src/buster/tools/dev/`.
+- **The first of them looks for the compiler's sources by their old names.** It scans the four new directories and `os.h` now (`hand8.py`), 75 files where it was 73. A planted unknown operation in `os.h` and a missing directory are both found.
+
+| | Result |
+| --- | --- |
+| Machine code of the five programs, against the renamed parent | The same, with no exception allowed |
+| Hot functions, against the unchanged parent | 21 stay. The 8 of `buster-ld` start 64 bytes earlier, and 2 of `buster-cc` 16 bytes: `wf_handle_directive` and `wf_warp_inactive_if` |
+| Objects of the eight corpora, at `-O0` and at `-O2` | The same |
+| Linked files, ten inputs in three ways | The same 30. A linker that writes one byte more is found in all of them |
+| C++'s tokens and declarations | The same for each fixture |
+| Builds, daemon and clients, 14 gates, 40 fixtures, the vector layer's test, and the Zen 5 version against the AVX2 one | All pass |
+
+**Why `buster-cc` moves:** `wf_cc_exec_opt_cold` puts the file name of the optimizer together. `buster-opt` is shorter, so the function is 7 bytes smaller, and what follows it starts 16 bytes earlier. In the first dry run that had vanished in the padding. So Mod 2 needs the sweep of `buster-cc` too, besides the 35 rows of `buster-ld`.
+

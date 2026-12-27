@@ -1051,7 +1051,8 @@ static Lines lines_wrapped(const Lines* lines, Prose prose)
 // The whole text of a file by the map; false where it stays as it is.
 static bool rewrite_text(Rewrite* rewrite, Slice text, Text* output)
 {
-    rewrite->brackets = memmem(text.bytes, text.length, "#include <buster/", 17u) != NULL;
+    // At the start of a line: in a string it says nothing about this file.
+    rewrite->brackets = slice_starts(text, slice_of("#include <buster/")) || memmem(text.bytes, text.length, "\n#include <buster/", 18u) != NULL;
     Lines lines = { 0 };
     bool changed = false;
     const bool last = text.length != 0u && text.bytes[text.length - 1u] == '\n';
@@ -1303,6 +1304,7 @@ static const Sample test_before[] = {
       "// foreign.c resolves. See foreign_gc.c, lane.c and docs/a.md.\n#include <buster/compiler/lane.c>\n#include \"foreign_gc.c\"\n#include <stdio.h>\n\nint a; // foreign_gc.c\n" },
     { "src/buster/compiler/foreign_gc.c", "#include \"lane.c\"\n" },
     { "src/buster/compiler/foreign_gc_test.c", "#include <buster/compiler/foreign.c>\n#include \"foreign_gc.c\"\n" },
+    { "src/buster/compiler/foreign_say_test.c", "#include \"lane.c\"\nconst char* probe = \"#include <buster/compiler/foreign.c>\\n\";\n" },
     { "src/buster/compiler/lane.c", "int lane;\n" },
     { "src/buster/compiler/lex.c", "// Stays, beside foreign.c.\n" },
     { "tools/ci/a.c", "#include \"../performance/core.c\"\n#include \"b.h\"\nconst char* path = \"%s/tools/ci/b.h\";\nconst char* directory = \"tools/ci\";\nputs(\"\\ntools/ci/b.h\\tbuster-wf-cc\\n\");\nprintf(\"%.*sbuster-wf-cc %sb.h\", 1, a, b);\n" },
@@ -1333,6 +1335,7 @@ static const Sample test_after[] = {
       "// linker/resolve.c resolves. See linker/gc.c, lane.c and docs/a.md.\n#include <buster/lane.c>\n#include \"gc.c\"\n#include <stdio.h>\n\nint a; // linker/gc.c\n" },
     { "src/buster/linker/gc.c", "#include \"../lane.c\"\n" },
     { "src/tests/linker/gc.c", "#include <buster/linker/resolve.c>\n#include <buster/linker/gc.c>\n" },
+    { "src/tests/linker/say.c", "#include \"../../buster/lane.c\"\nconst char* probe = \"#include <buster/linker/resolve.c>\\n\";\n" },
     { "src/buster/lane.c", "int lane;\n" },
     { "src/buster/compiler/lex.c", "// Stays, beside linker/resolve.c.\n" },
     { "src/buster/tools/ci/a.c",
