@@ -17,12 +17,13 @@ These are **uncompiled research controls** for [`4f3f37c27`](https://github.com/
 | W8 | [release W8](https://github.com/buster14a/buster-performance/tree/645bc9de619d04e06a13c9684cd747c4760b471a/docs/measurements/wavefront-opt-5520-handoff-2026-12-26/kit/w8.patch) | Add per-retained-row loop filters to W6 |
 | W9 | [release W9](https://github.com/buster14a/buster-performance/tree/645bc9de619d04e06a13c9684cd747c4760b471a/docs/measurements/wavefront-opt-5520-handoff-2026-12-26/kit/w9.patch) | Store one summary per loop |
 | P | W9 then [compact.patch](kit/compact.patch) | Pack the three frequently used arrays. Preserve aligned summaries and routing |
+| U | W9 then [reuse.patch](kit/reuse.patch) | Compute the first transfer vector once per pop. Keep the original padded storage |
 | K5 | [release K5](https://github.com/buster14a/buster-performance/tree/645bc9de619d04e06a13c9684cd747c4760b471a/docs/measurements/wavefront-opt-5520-handoff-2026-12-26/kit/k5.patch) | Shorten discovery and renaming without changing move choices |
 | WK | W9 and K5 | Check for interaction with the same timing boundary |
 
 D, S and H hold row width, pull direction, masked tail, write activation and operand draining fixed. The same `0xF4` ternary truth table computes `reads | (out & ~writes)`. All three defer to A0 when a phi directly takes a home. D carries a late read in an already passed rank into the next sweep. S loads the initial reads before the first pop. In H, a self-predecessor needs a revisit even though a read in the current block can be used immediately. A lower rank still ahead of the dense cursor needs no queue entry. The existing ≤64-home dispatch is outside this patch.
 
-Compare D/S/H to both A and A0. Compare W6/W8/W9 to A separately. P changes the stride and load/store masks and rounds the end of the three arrays up to a line before the loop summaries. It keeps `ceil(homes/512)` vectors per operation. Inspect generated code for masked stores, dependent reloads, unaligned line splits and a larger hot loop. Do not select P by bytes alone.
+Compare D/S/H to both A and A0. Compare W6/W8/W9 to A separately. P changes the stride and load/store masks and rounds the end of the three arrays up to a line before the loop summaries. It keeps `ceil(homes/512)` vectors per operation. Inspect generated code for masked stores, dependent reloads, unaligned line splits and a larger hot loop. Do not select P by bytes alone. For U use [the source cost model](LIMITS.md#reuse-one-vector-across-predecessors). Check whether the released W9 code already hoists the loads, then count the extra branches, line footprint and any spills. In particular test a routed self-loop followed by another predecessor and a value above 512.
 
 ## Build and identity
 
@@ -48,7 +49,7 @@ git apply --check "$OUT/$ARM-$edit.diff"
 git apply "$OUT/$ARM-$edit.diff"
 ```
 
-For P apply `git apply "$R/kit/compact.patch"` after W9. For A0/D/S/H apply `git apply "$R/kit/schedule.patch"` to a clean base and set `MODE` to 0/1/2/3 respectively. Unset `MODE` for A, W and K. The checker includes the pinned test unity unit to access both pre-allocation boundaries. Compile it separately from the timed binary.
+For P apply `git apply "$R/kit/compact.patch"` after W9. For U start again with W9 and apply `git apply "$R/kit/reuse.patch"`. For A0/D/S/H apply `git apply "$R/kit/schedule.patch"` to a clean base and set `MODE` to 0/1/2/3 respectively. Unset `MODE` for A, W and K. The checker includes the pinned test unity unit to access both pre-allocation boundaries. Compile it separately from the timed binary.
 
 ```sh
 BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags >"$OUT/$ARM.flags"
@@ -99,6 +100,7 @@ Use a second source copy. Build only [state.c](kit/state.c) with the counting ch
 
 * For A0/D/S/H compile with `-DBUSTER_B2_COUNT` as well as the schedule number.
 * For W6, W8 and W9 apply [count-w6](kit/count-w6.patch), [count-w8](kit/count-w8.patch) or [count-w9](kit/count-w9.patch) respectively on top of the corresponding release patch.
+* For P and U apply [count-compact](kit/count-compact.patch) and [count-reuse](kit/count-reuse.patch) respectively on the completed arm. Compare the PUSH records with W9. Expect identical work counts. Only scratch size may change on P.
 * For the original matcher or K5 use [count-base](kit/count-base.patch) on A or [count-k5](kit/count-k5.patch) on K5. The extra argument carries the function ID only in this counting build.
 
 Read these tab-separated records in emission order. Join by corpus and function, and by block for `SCAN`. Any missing eligible function needs an explicit fallback explanation.
@@ -161,4 +163,4 @@ Use the usual `buster-cc` control on SQLite and shell. Follow the [standard comp
 
 ## Provenance
 
-The one-off C tools and patches derive from the [pinned Buster source](https://github.com/buster14a/buster/commit/4f3f37c276507f7566ebd900566d800da129f75e) and the [released B2 kit](https://github.com/buster14a/buster-performance/tree/645bc9de619d04e06a13c9684cd747c4760b471a/docs/measurements/wavefront-opt-5520-handoff-2026-12-26/kit/b2kit), including its `livecheck.c` and high/low repetition method. The schedule and compact-row patches are new experimental modifications. The count patches add instrumentation exclusively to research builds. Retain [Buster’s license](https://github.com/buster14a/buster/blob/4f3f37c276507f7566ebd900566d800da129f75e/LICENSE) and notices with the source. Store new performance receipts in this repository within the size limits. Keep dumps, binaries and full profiles out of Git.
+The one-off C tools and patches derive from the [pinned Buster source](https://github.com/buster14a/buster/commit/4f3f37c276507f7566ebd900566d800da129f75e) and the [released B2 kit](https://github.com/buster14a/buster-performance/tree/645bc9de619d04e06a13c9684cd747c4760b471a/docs/measurements/wavefront-opt-5520-handoff-2026-12-26/kit/b2kit), including its `livecheck.c` and high/low repetition method. The schedule, compact-row and reuse patches are new experimental modifications. The count patches add instrumentation exclusively to research builds. Retain [Buster’s license](https://github.com/buster14a/buster/blob/4f3f37c276507f7566ebd900566d800da129f75e/LICENSE) and notices with the source. Store new performance receipts in this repository within the size limits. Keep dumps, binaries and full profiles out of Git.

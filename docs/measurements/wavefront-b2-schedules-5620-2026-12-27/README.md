@@ -1,6 +1,6 @@
 # Reducing B2 compile time after #6521
 
-[Compile-time item 3 of Buster #5620](https://github.com/buster14a/buster/issues/5620) · 27 December 2026 · [replay and evidence](EVIDENCE.md) · [experiment kit](RUN.md)
+[Compile-time item 3 of Buster #5620](https://github.com/buster14a/buster/issues/5620) · 27 December 2026 · [replay and evidence](EVIDENCE.md) · [schedule bounds and copy checks](LIMITS.md) · [experiment kit](RUN.md)
 
 **Try K5 first. Test W9 separately on the expensive wide functions, with a specific check on SQLite.** Keep the landed [16-row conversion](https://github.com/buster14a/buster/pull/6521), two-pass SSA solver and narrow-home path. A larger reduction across projects needs work in the main matching and dead-code loops as well.
 
@@ -56,7 +56,11 @@ K5 saved more cycles than the absolute paired copy difference in all 27 corpus, 
 
 W9 won all 27 against the primary baseline, 26 against both copies and 25 by more than copy variation. On SQLite its savings at pads 0, 512 and 1024 were 43k, 215k and 668k cycles. Against the other file containing identical code those become **56k, 132k and 138k**. Branch misses increased in all nine SQLite pairs, eight beyond the matching copy spread. The median extra misses represent 64–88k cycles of exposure. W6 and W8 retired 0.520 M and 0.579 M fewer SQLite instructions yet lost time at the median. Count reductions alone are a poor gate here.
 
+The [wider reference check](LIMITS.md#same-executable-at-the-same-pad) compared K5 with six matching baseline medians at each placement and W9 with thirteen. K5 beat the fastest median by more than the entire reference range at all nine corpus and placement combinations. W9 did so at six. Its three SQLite margins were only 17k, 74k and 101k cycles.
+
 ## Work and locality
+
+The [bound on changing the initial queue](LIMITS.md#a-ceiling-on-changing-the-seed) leaves at least **84,961 of RAD’s 103,931 avoided visits** beyond what seeding alone could remove. SQLite shows the cost of padded pushes. Even with 63.35% fewer visits, the W8 loop names 56.15% more destination bytes than the original. Check packing and [reusing the first vector across predecessors](LIMITS.md#reuse-one-vector-across-predecessors) separately on W9.
 
 Only 20 of the 6,031 functions had more than 64 homes in the wide census. The old live checker calls 61 functions “wide” by **cross-block value count**. That is a different test. Here are the actual [W8 census counts](tables/wide.tsv) against the bitmap baseline. The handoff did not count W9 visits separately.
 
@@ -100,7 +104,7 @@ The [launch-history check](tables/driver.tsv) gives a second view. At #6521 an o
 
 1. **K5 on its own.** Change only [`wf_b2_soa_match_block_homes`](https://github.com/buster14a/buster/blob/4f3f37c276507f7566ebd900566d800da129f75e/src/buster/compiler/opt/b2_soa.c#L3794-L4040). For one write, scan the terminator, then walk back to a definition, conflicting read or call. Compare the four contiguous operand slots together. Retain the existing tie, snapshot and move rules. Rename only a necessary suffix. Keep the ordered multiwrite checks. Compare visits to operand slots, suffix rows, fallback counts and branch misses. K4/K6 use a less direct reader test and show no consistent lead across corpora. Prefer explicit readers until equivalence is proved.
 
-2. **W9 on its own, first on the expensive functions.** Hold the [current transfer](https://github.com/buster14a/buster/blob/4f3f37c276507f7566ebd900566d800da129f75e/src/buster/compiler/opt/b2_soa.c#L1042-L1181) fixed while comparing full reverse SIMD sweeps, a demand-seeded bitmap and a dense first pass followed by dirty work. Then compare routed W6 and W9. Preserve narrow dispatch. A home-taking phi uses the reference path. Require a certified loop tree for filtering. Benchmark compact rows as a separate variable. Localize the SQLite branch cost before deciding whether to gate the change. Use [the prior failed variations](https://github.com/buster14a/buster-performance/tree/9055ab00b10cfc114bc81ad50b4589c64f540ced/docs/measurements/wavefront-registers-step4-6460-2026-12-25#what-didnt-work) to avoid treating another padding-only change or a different loop visitation order as a win.
+2. **W9 on its own, first on the expensive functions.** Hold the [current transfer](https://github.com/buster14a/buster/blob/4f3f37c276507f7566ebd900566d800da129f75e/src/buster/compiler/opt/b2_soa.c#L1042-L1181) fixed while comparing full reverse SIMD sweeps, a demand-seeded bitmap and a dense first pass followed by dirty work. Then compare routed W6 and W9. Preserve narrow dispatch. A home-taking phi uses the reference path. Require a certified loop tree for filtering. Test compact rows and reuse of the first vector independently against W9. Localize the SQLite branch cost before deciding whether to gate the change. Use [the prior failed variations](https://github.com/buster14a/buster-performance/tree/9055ab00b10cfc114bc81ad50b4589c64f540ced/docs/measurements/wavefront-registers-step4-6460-2026-12-25#what-didnt-work) to avoid treating another padding-only change or a different loop visitation order as a win.
 
 3. **Measure the interaction.** Run base, K5, W9 and both with the same `--kernel match` boundary, then with full B2. Price the incremental effect of W9 on K5 and K5 on W9. Require the residual gain to survive new copies, added text and the full driver. If only one change travels, ship it alone. Repeat the eventual winner over eight corpora and eight placements with the normal 1% gate and all object checks.
 
