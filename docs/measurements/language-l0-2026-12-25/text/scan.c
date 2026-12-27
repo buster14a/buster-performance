@@ -561,11 +561,19 @@ struct Carry
     unsigned punct;
     unsigned word;
     unsigned literal;
-    unsigned blank;
+    unsigned cold;
+    unsigned exponent;
 };
 
-static __attribute__((noinline)) uint64_t quoted(Tokens* t, const uint8_t* s, unsigned n, unsigned p, Carry* c, __m512i k, uint64_t comment, uint64_t* opening)
+static __attribute__((noinline)) uint64_t quoted(Tokens* t, const uint8_t* s, unsigned n, unsigned p, Carry* c, __m512i k, uint64_t dslash, uint64_t* opening)
 {
+    uint64_t lf = same(k, T_LF);
+    uint64_t space = lf | same(k, T_BLANK);
+    uint8_t before = p ? s[p - 1] : ' ';
+    unsigned blank = before == ' ' || before == '\n' || before == '\t' || before == '\r';
+    uint64_t open = ((space << 1) | blank) & dslash;
+    uint64_t comment = (through(open, lf, c->comment) | open) & ~lf;
+    c->comment = comment >> 63;
     uint64_t quotes = same(k, T_STRING) & ~comment;
     uint64_t inside = prefix(quotes) ^ -(uint64_t)c->string;
     c->string = inside >> 63;
@@ -587,7 +595,13 @@ static __attribute__((noinline)) uint64_t quoted(Tokens* t, const uint8_t* s, un
         a &= ~mask;
     }
     *opening = strings | chars;
-    return mask;
+    uint64_t bad = same(k, 0) & ~mask;
+    if (bad)
+    {
+        problem(t, TX_BYTE, p + __builtin_ctzll(bad));
+    }
+    c->cold = c->string | c->comment | (c->apostrophe > p + 64);
+    return mask | bad;
 }
 
 static bool decimal_prefix(const uint8_t* s, unsigned end)
@@ -609,7 +623,7 @@ static __attribute__((noinline)) uint64_t glue(const uint8_t* s, unsigned p, uin
     while (dots)
     {
         unsigned i = __builtin_ctzll(dots);
-        if (decimal_prefix(s, p + i))
+        if (p + i && (unsigned)(s[p + i - 1] - '0') <= 9 && decimal_prefix(s, p + i))
         {
             joins |= 1ull << i;
         }
@@ -687,7 +701,7 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
         Batch batch;
         batch.long_word = false;
         batch.heads = batch.done = batch.words = batch.across = 0;
-        Carry c = {.blank = 1};
+        Carry c = {0};
         __m512i lo = _mm512_loadu_si512(table), hi = _mm512_loadu_si512(table + 64);
         __m512i order = _mm512_loadu_si512(index64);
         unsigned out = 0;
@@ -695,26 +709,18 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
         {
             unsigned left = n - p;
             uint64_t live = below(left);
-            __m512i raw = _mm512_maskz_loadu_epi8(live, s + p);
+            __m512i raw = _mm512_mask_loadu_epi8(_mm512_set1_epi8(' '), live, s + p);
             __m512i next = _mm512_maskz_loadu_epi8(below(left - 1), s + p + 1);
             __m512i k = _mm512_permutex2var_epi8(lo, raw, hi);
             k = _mm512_maskz_mov_epi8(~_mm512_movepi8_mask(raw), k);
             uint64_t lf = same(k, T_LF);
-            uint64_t space = lf | same(k, T_BLANK);
-            uint64_t open = ((space << 1) | c.blank) & same(k, T_DIV) & same(next, '/');
-            c.blank = space >> 63;
-            uint64_t comment = (through(open, lf, c.comment) | open) & ~lf;
-            c.comment = comment >> 63;
-            uint64_t skip = comment, literal_start = 0;
-            uint64_t special = same(k, T_STRING) | same(k, T_CHAR);
-            if (special || c.string || c.apostrophe > p)
+            uint64_t space = _mm512_cmpge_epu8_mask(k, _mm512_set1_epi8(T_LF));
+            uint64_t slash = same(k, T_DIV) & same(next, '/');
+            uint64_t special = same(k, T_CHAR) | same(k, T_STRING) | same(k, 0) | slash;
+            uint64_t skip = 0, literal_start = 0;
+            if (__builtin_expect(special || c.cold, 0))
             {
-                skip = quoted(t, s, n, p, &c, k, comment, &literal_start);
-            }
-            uint64_t bad = same(k, 0) & live & ~skip;
-            if (bad)
-            {
-                problem(t, TX_BYTE, p + __builtin_ctzll(bad));
+                skip = quoted(t, s, n, p, &c, k, slash, &literal_start);
             }
             uint64_t semi = same(k, T_SEMI) & ~skip;
             uint64_t past = through(semi, lf, c.semi);
@@ -724,10 +730,10 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
             }
             c.semi = ((past | semi) & ~lf) >> 63;
             uint64_t digit = same(k, T_NUM);
-            uint8_t before = p ? s[p - 1] : 0;
-            uint64_t dots = same(k, T_DOT) & ((digit << 1) | ((unsigned)(before - '0') <= 9)) &
-                            _mm512_cmple_epu8_mask(_mm512_sub_epi8(next, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
-            uint64_t signs = (same(k, T_ADD) | same(k, T_SUB)) & (((same(raw, 'e') | same(raw, 'E')) << 1) | ((before | 32) == 'e'));
+            uint64_t dots = same(k, T_DOT) & _mm512_cmple_epu8_mask(_mm512_sub_epi8(next, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
+            uint64_t exponent = same(_mm512_or_si512(raw, _mm512_set1_epi8(32)), 'e');
+            uint64_t signs = (same(k, T_ADD) | same(k, T_SUB)) & ((exponent << 1) | c.exponent);
+            c.exponent = exponent >> 63;
             uint64_t word = (digit | same(k, T_NAME)) & ~skip;
             if (dots | signs)
             {
@@ -736,7 +742,7 @@ bool t_scan(TNames* names, Tokens* t, const uint8_t* s, unsigned n)
             }
             uint64_t old = (word << 1) | c.word;
             uint64_t end = (old & ~word) | (literal_start << 1) | c.literal;
-            uint64_t starts = ((~(space | skip | bad | (word & old))) | literal_start) & live;
+            uint64_t starts = ~(space | skip | (word & old)) | literal_start;
             c.word = word >> 63;
             c.literal = literal_start >> 63;
             k = operators(k, next, left > 65 ? s[p + 65] : 0, &c, &starts);
