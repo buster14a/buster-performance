@@ -84,6 +84,8 @@ The empty interval was 38 TSC ticks. The shortest intervals are near the counter
 
 The timings use [the S2 implementation at 67e5a3d05](https://github.com/buster14a/buster/commit/67e5a3d0505f0f263858110b31a19dada78c30a9). After changes to source checks and wraparound handling, I rebuilt the loops with the release driver from [85fb55d88](https://github.com/buster14a/buster/commit/85fb55d88688c2d8a9d30f345a36851a6fca1f09). All eight objects, eight executables and six width reports matched. The release driver used clang 23.1.4 and the repository's `vector` host flags. Its SHA-256 was `796e822b604bab723facc17fc050e9312feb814388076f55d1cea4067a3df5a6`. The release `buster-cc` executable at that revision and at [the base](https://github.com/buster14a/buster/commit/cf909682887d535949ffbbbdb3a165c6acef3acd) had the same SHA-256, `afa490c98260d26ffcb02f3cb7920a5fa7ee4eb2137977506bc03c3e7b55132a`.
 
+After the [review fixes at 85f0398ba](https://github.com/buster14a/buster/commit/85f0398ba1c646fdfa660b9a126b6be389900428), I rebuilt the release drivers from the committed tree with the same clang and host flags. The `buster-opt` SHA-256 was `f84850896a3e10c4f1d8d3a57cf297e5e42869b843316ac293b6c214a1f01aba`. All 22 entries in [the loop hashes](results/sha256.txt) still matched. `cmp` found no difference in any of the eight objects or eight linked binaries against the files used for timing, or in `buster-cc` against the base. The [tree, fold and index checks](#extra-native-checks) on this revision reproduced [the original output](results/qualification.txt) byte for byte.
+
 Check the files created by the commands above from the output directory, using the absolute path of this record for `RECORD`.
 
 ```sh
@@ -103,3 +105,50 @@ sha256sum -c "$RECORD/results/probe-sha256.txt"
 ```sh
 BUSTER="$BUSTER" bash qualify.sh "$OUT/check" "$BUSTER_REPO"
 ```
+
+### Floating-point operation audit
+
+[The check](src/fenv_rows.c) enumerates the IR instructions and compares the classification against a list of names, independently of opcode ranges. It finds 13 scalar operations in 95 opcode slots, three x86 operations in 25 and 46 vector operations in 220. The scalar x86 cases are square root and the two conversions to integer that use the rounding mode. Loads, shuffles, moves between register classes and bitcasts don't perform arithmetic. A floating comparison that produces a mask does.
+
+[All 150 examples passed](results/fenv_rows.txt). The check covers a scalar row for each of the 16 scalar or x86 operations and all legal vector lengths for each of the 46 vector operations. `cmpps` and `cmppd` return 128-bit vectors. Wider comparisons return masks and are checked separately. For each example the test writes marked IR, reads back the version 6 binary, checks both marks and requires the verifier to accept it. Clearing only the operation's mark must fail at that row with a floating-point flag error. Clearing the function mark as well must restore acceptance.
+
+Run from the Buster checkout with the same clang and host flags as the release build.
+
+```sh
+mapfile -d '' -t flags < <(BUSTER_HOST_ARCH=vector ./build.sh print-host-flags)
+clang "${flags[@]}" -Isrc -O1 -g0 -Wall -Wextra -Werror -Wno-unused-function \
+    "$RECORD/src/fenv_rows.c" -lm -o "$OUT/fenv-rows"
+"$OUT/fenv-rows"
+```
+
+### Conversions, masks and the floating-point environment
+
+[Three more loops](src/mixed.c) compare all outputs, including untouched bytes, with a UBSan-checked serial copy. The first converts unsigned 64-bit input to double, divides under a mask, then converts back. The second uses all six comparisons on inputs including both signs of zero, infinities and NaNs. The third uses nested branches, a continue and multiple updates to the same sums and last value. Each run covers lengths 0 to 335 for six sets of inputs. All [423,360 comparisons](results/mixed.txt) passed. Every compilation reported the requested width for all three loops.
+
+[The operations fixture](https://github.com/buster14a/buster/blob/85f0398ba1c646fdfa660b9a126b6be389900428/src/samples/compiler/opt/spmd/ops.c) includes a store between the loads of a potential min/max and a tail-recursive function that uses the two halves of a union. [The oracle](https://github.com/buster14a/buster/blob/85f0398ba1c646fdfa660b9a126b6be389900428/src/samples/compiler/opt/spmd/ops_check.c) checks the results at lengths 0 through 131. Each of the [14 configurations](results/ops.txt) reported nine vector loops. Two more functions use `FENV_ACCESS ON`. In all four rounding modes, ordinary integer division preserved the incoming status flags, including pre-raised invalid and underflow. The explicit vectors raised divide-by-zero and inexact and rounded the additions as requested.
+
+Run with absolute paths for the release driver and Buster checkout, from this directory on a native AVX-512 host.
+
+```sh
+BUSTER="$BUSTER" bash mixed.sh "$OUT/mixed"
+BUSTER="$BUSTER" bash ops.sh "$OUT/ops" "$BUSTER_REPO"
+```
+
+### Release and integration builds
+
+[Gate excerpts and hashes](results/builds.txt) use the default vector host on x86-64 Linux. The full run uses the ordinary 14 gates with the pinned inputs, Clang 23.1.4 and QEMU. The parent drivers were built at `cf909682887d535949ffbbbdb3a165c6acef3acd`. The two inventory comparisons covered 1,837 objects each. The SPMD fixture ran separately against the ASan/UBSan optimizing driver with leak detection and against an AVX2 host build.
+
+```sh
+clang -O2 -Wall -Wextra -Werror src/tests/compiler/gates.c -lm -o build/wf_gates
+build/wf_gates --arch vector --require-qemu --inputs "$INPUTS" \
+    --parent-cc "$BASE/bin/buster-cc" --parent-opt "$BASE/bin/buster-opt" \
+    --tmp "$OUT/gate" --keep-tmp
+```
+
+I also compiled these local merge trees of S2 (`85f0398ba`) with main (`560d650c9f636f49f7e87ac10687f62c8c5779d1`) and [#6525](https://github.com/buster14a/buster/pull/6525) (`a53284bb0384bb388ecc1e658fa6601bd51ae163`). These are separate compatibility checks. All three builds used the optimizing driver's flags with host optimization reduced to `-O0` for the checks, and passed the SPMD fixture. The release `buster-cc` built on main matched the one built on main plus S2. Both used the ordinary host optimization flags.
+
+| Merge | Tree |
+| --- | --- |
+| S2 with main | `621d176bb7c576e4795bc6a3f877f1e2595f150b` |
+| S2 with #6525 | `167596b373a9b76d7ca4f93c82d0b2f86e1c5c59` |
+| All three, either merge order | `9609c85a7841db6f711f461394848587454a7612` |
