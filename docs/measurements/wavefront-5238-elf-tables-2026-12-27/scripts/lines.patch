@@ -1,0 +1,136 @@
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -2160,6 +2160,12 @@
+
+             if ((i + 16u) % BUSTER_WF_PATCH_BATCH == 0u || rem <= 16u)
+             {
++#if PATCH_LINES
++                for (uint32_t k = 0u; k < pending; k += PATCH_LINES)
++                {
++                    __builtin_prefetch(text + f_off[k], 1, 3);
++                }
++#endif
+                 // Clang's vpscatterqd and unrolling both cost more on Zen 5.
+ #if defined(__clang__)
+ #pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+@@ -3262,6 +3268,18 @@
+     }
+ }
+
++static inline void store_line(uint8_t* dst, __m512i v)
++{
++#if STREAM_WIDTH == 512
++    _mm512_stream_si512((__m512i*)dst, v);
++#elif STREAM_WIDTH == 256
++    _mm256_stream_si256((__m256i*)dst, _mm512_castsi512_si256(v));
++    _mm256_stream_si256((__m256i*)(dst + 32u), _mm512_extracti64x4_epi64(v, 1));
++#else
++    _mm512_storeu_si512(dst, v);
++#endif
++}
++
+ // Eight Rela records occupy three vectors. In 32-bit words each record is
+ // [offset, 0, type, ELF symbol, addend, sign]. Each permute gets four input records
+ // (0..3, 2..5 or 4..7) and the same [8 ELF symbols, 8 addend signs] in lanes 16..31.
+@@ -3277,9 +3295,9 @@
+     const __m512i r = _mm512_maskz_mov_epi32(0xf7dfu, _mm512_permutex2var_epi32(b, z, sym_sign));
+     if (BUSTER_LIKELY(left >= 8u))
+     {
+-        _mm512_storeu_si512(dst, p);
+-        _mm512_storeu_si512(dst + 64u, q);
+-        _mm512_storeu_si512(dst + 128u, r);
++        store_line(dst, p);
++        store_line(dst + 64u, q);
++        store_line(dst + 128u, r);
+     }
+     else
+     {
+@@ -3307,9 +3325,36 @@
+     _Static_assert(BUSTER_WF_MAX_SYMS <= INT32_MAX, "symbol indices fit below the section tag");
+     const __m512i idx = _mm512_setr_epi32(1, 5, 9, 13, 17, 21, 25, 29, 2, 6, 10, 14, 18, 22, 26, 30);
+     const __m512i end = _mm512_set1_epi32((int)sym_end);
++#if LINE_ALIGN
++    // Each entry occupies 3 of 8 qwords in a line. 3 is its own inverse mod 8.
++    const uint32_t first = (0u - ((uintptr_t)dst >> 3) * 3u) & 7u;
++    uint32_t left = (first != 0u && first < count) ? first : count;
++    for (uint32_t i = 0u; i < count;)
++    {
++#else
+     for (uint32_t i = 0u; i < count; i += 16u)
+     {
+         const uint32_t left = count - i;
++#endif
++#if OUT_DISTANCE
++        if (left >= OUT_DISTANCE + 16u)
++        {
++            uint8_t* const next = dst + (size_t)(i + OUT_DISTANCE) * sizeof(Elf64_Rela);
++            for (unsigned j = 0; j < 6; j++)
++            {
++                __builtin_prefetch(next + j * 64u, 1, 3);
++            }
++        }
++#endif
++#if IN_DISTANCE
++        if (left >= IN_DISTANCE + 16u)
++        {
++            for (unsigned j = 0; j < 4; j++)
++            {
++                __builtin_prefetch(in + i + IN_DISTANCE + j * 4u, 0, 3);
++            }
++        }
++#endif
+         __m512i r0;
+         __m512i r1;
+         __m512i r2;
+@@ -3330,7 +3375,14 @@
+         {
+             wf_store_relas_8(out + 8u * sizeof(Elf64_Rela), r2, r3, _mm512_shuffle_i32x4(ids, _mm512_srai_epi32(hi, 31), 0xee), left - 8u);
+         }
++#if LINE_ALIGN
++        i += left >= 16u ? 16u : left;
++        left = count - i;
++#endif
+     }
++#if STREAM_WIDTH
++    _mm_sfence();
++#endif
+ }
+
+ // An identifier can end at the last byte of the source. Copy exactly len bytes, then add the
+@@ -3656,6 +3708,18 @@
+             // Prefetch both ends of a name. Even a short source slice can cross a cache line.
+             for (uint32_t i = 1u; i < sym_end; i += 1u)
+             {
++#if ID_DISTANCE
++                if (i + ID_DISTANCE < sym_end)
++                {
++                    const uint32_t key = eng->syms[i + ID_DISTANCE].name_off;
++                    if ((key & BUSTER_WF_IDENT_SRC_BIT) != 0u)
++                    {
++                        const uint32_t id = key & ~BUSTER_WF_IDENT_SRC_BIT;
++                        __builtin_prefetch(eng->ident_str_off + id, 0, 3);
++                        __builtin_prefetch(eng->ident_str_len + id, 0, 3);
++                    }
++                }
++#endif
+                 if (BUSTER_LIKELY(i + 24u < sym_end))
+                 {
+                     const uint32_t pnoff = eng->syms[i + 24u].name_off;
+@@ -3675,6 +3739,17 @@
+                     continue;
+                 }
+                 const uint32_t dst_idx = (s->bind == STB_LOCAL) ? lpos++ : gpos++;
++#if SYM_DISTANCE
++                if (dst_idx + SYM_DISTANCE < total_syms)
++                {
++                    __builtin_prefetch(esyms + dst_idx + SYM_DISTANCE, 1, 3);
++                }
++                const uint32_t ahead = strtab_w + 16u * SYM_DISTANCE;
++                if (ahead < strtab_max && strtab_off + ahead < map_lim)
++                {
++                    __builtin_prefetch(strtab_dst + ahead, 1, 3);
++                }
++#endif
+                 remap[i] = dst_idx;
+                 uint32_t st_name = 0u;
+                 const uint32_t noff = s->name_off;

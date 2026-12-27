@@ -1,0 +1,94 @@
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -2038,7 +2038,11 @@
+         // full-width stores for the last group fit. Only the compressed prefix is read.
+         enum
+         {
++#if WINDOW
++            BUSTER_WF_PATCH_BATCH = WINDOW
++#else
+             BUSTER_WF_PATCH_BATCH = 128
++#endif
+         };
+         _Static_assert(BUSTER_WF_PATCH_BATCH % 16u == 0u, "whole groups of relocations");
+         uint32_t f_off[BUSTER_WF_PATCH_BATCH] __attribute__((aligned(64)));
+@@ -2054,6 +2058,20 @@
+             __m512i r2;
+             __m512i r3;
+             const __mmask16 m_valid = full ? 0xffffu : (__mmask16)((1u << rem) - 1u);
++#if STRIDE
++            if (rem >= LOOK + 16u)
++            {
++#pragma clang loop unroll(full)
++                for (uint32_t j = 0u; j < 16u; j += STRIDE)
++                {
++                    const uint32_t off = relocs[i + LOOK + j].offset;
++                    if (BUSTER_LIKELY(off <= text_lim))
++                    {
++                        __builtin_prefetch(text + off, 1, 3);
++                    }
++                }
++            }
++#endif
+             wf_load_relocs_16(relocs + i, rem, &r0, &r1, &r2, &r3);
+
+             const __m512i t01 = _mm512_permutex2var_epi32(r0, idx_01, r1);
+@@ -2112,14 +2130,50 @@
+             else if (m_keep != 0u)
+             {
+                 const uint32_t k32 = _pdep_u32(m_keep, UINT32_C(0x55555555)) * 3u;
++#if PREFIX
++                const uint32_t c0 = (uint32_t)__builtin_popcount(m_keep & 0xfu);
++                const uint32_t c1 = (uint32_t)__builtin_popcount(m_keep & 0xffu);
++                const uint32_t c2 = (uint32_t)__builtin_popcount(m_keep & 0xfffu);
++                const uint32_t c3 = (uint32_t)__builtin_popcount(m_keep);
++#else
+                 const uint32_t c0 = (uint32_t)__builtin_popcount(m_keep & 0xfu);
+                 const uint32_t c1 = (uint32_t)__builtin_popcount((m_keep >> 4) & 0xfu);
+                 const uint32_t c2 = (uint32_t)__builtin_popcount((m_keep >> 8) & 0xfu);
+                 const uint32_t c3 = (uint32_t)__builtin_popcount(m_keep >> 12);
++#endif
+                 const __m512i z0 = _mm512_maskz_compress_epi64((__mmask8)k32, r0);
+                 const __m512i z1 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 8), r1);
+                 const __m512i z2 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 16), r2);
+                 const __m512i z3 = _mm512_maskz_compress_epi64((__mmask8)(k32 >> 24), r3);
++#if PREFIX
++                if (BUSTER_LIKELY(full))
++                {
++                    _mm512_storeu_si512(relocs + out_pos, z0);
++                    _mm512_storeu_si512(relocs + out_pos + c0, z1);
++                    _mm512_storeu_si512(relocs + out_pos + c1, z2);
++                    _mm512_storeu_si512(relocs + out_pos + c2, z3);
++                }
++                else
++                {
++                    if (c0 != 0u)
++                    {
++                        _mm512_mask_storeu_epi64(relocs + out_pos, (__mmask8)((1u << (c0 * 2u)) - 1u), z0);
++                    }
++                    if (c1 != c0)
++                    {
++                        _mm512_mask_storeu_epi64(relocs + out_pos + c0, (__mmask8)((1u << ((c1 - c0) * 2u)) - 1u), z1);
++                    }
++                    if (c2 != c1)
++                    {
++                        _mm512_mask_storeu_epi64(relocs + out_pos + c1, (__mmask8)((1u << ((c2 - c1) * 2u)) - 1u), z2);
++                    }
++                    if (c3 != c2)
++                    {
++                        _mm512_mask_storeu_epi64(relocs + out_pos + c2, (__mmask8)((1u << ((c3 - c2) * 2u)) - 1u), z3);
++                    }
++                }
++                out_pos += c3;
++#else
+                 if (BUSTER_LIKELY(full))
+                 {
+                     // Because out_pos <= i and each quarter keeps <= 4 entries, p3 + 4 <= i + 16 <= nrel.
+@@ -2156,6 +2210,7 @@
+                         out_pos += c3;
+                     }
+                 }
++#endif
+             }
+
+             if ((i + 16u) % BUSTER_WF_PATCH_BATCH == 0u || rem <= 16u)

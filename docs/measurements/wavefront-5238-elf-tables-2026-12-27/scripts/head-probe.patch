@@ -1,0 +1,158 @@
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -3362,6 +3362,7 @@
+     dst[len] = 0;
+ }
+
++#include <buster/compiler/elf_probe.h>
+ // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
+ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+ {
+@@ -3381,6 +3382,7 @@
+     if (ok)
+     {
+         const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
++        PROBE_BEGIN();
+         eng->stats.total_text_bytes = eng->text_used;
+
+         static const char shstrtab[] =
+@@ -3452,24 +3454,30 @@
+         {
+             wf_check_fn_aligns_cold(eng);
+         }
++        MEASURE(P_TESTS);
+         if (BUSTER_UNLIKELY(eng->null_tests != 0u))
+         {
+             wf_settle_null_tests(eng);
+         }
++        MEASURE(P_FOLD);
+         if (eng->reloc_count != 0u && eng->local_sym_count != 0u && eng->sym_count > 1u && eng->text_used >= 4u)
+         {
+             wf_fold_local_text_relocs(eng);
+         }
++        MEASURE(P_GOT);
+         if (BUSTER_UNLIKELY((eng->outside_fns | eng->attr_weak_count | eng->pragma_weak_count) != 0u))
+         {
+             wf_outside_addresses_cold(eng);
+         }
++        MEASURE(P_TLS);
+         if (BUSTER_UNLIKELY(eng->tls_reloc_count != 0u))
+         {
+             wf_append_tls_relocs_cold(eng);
+         }
++        MEASURE(P_UNNAMED);
+         uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u]; // the symbols that the object doesn't have, if there are any
+         const uint32_t left_out_count = wf_find_unnamed_symbols(eng, left_out);
++        MEASURE(P_MEASURE);
+         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
+         {
+             wf_eh_mark_aliases(eng);
+@@ -3491,6 +3499,7 @@
+             eh_layout.fdes = measured_fdes;
+         }
+
++        MEASURE(P_LAYOUT);
+         // Sym 0 = NULL; Sym 1..4 = section symbols (.text, .rodata, .data, .bss).
+         // eng->syms[0] is reserved so valid sym_idx is always >= 1 (never colliding with ident_sym_idx == 0!).
+         const uint32_t sym_end = eng->sym_count;
+@@ -3573,6 +3582,7 @@
+             eh->e_shnum = (uint16_t)sh_count;
+             eh->e_shstrndx = BUSTER_WF_SH_SHSTRTAB;
+
++            MEASURE(P_COPY);
+             if (eng->text_used != 0u && eng->text != out + text_off)
+             {
+                 memcpy(out + text_off, eng->text, eng->text_used);
+@@ -3606,6 +3616,7 @@
+             {
+                 memset(out + tdata_off + eng->tdata_used, 0, rela_off - (tdata_off + eng->tdata_used));
+             }
++            MEASURE(P_UNWIND);
+             if (eh_layout.fdes != 0u)
+             {
+                 ok = wf_eh_frame_write(eng, out + eh_layout.frame_off, (Elf64_Rela*)(out + eh_layout.rela_off),
+@@ -3617,6 +3628,7 @@
+                 }
+             }
+
++            MEASURE(P_SYMBOLS);
+             // Single-pass .symtab scatter + compact .strtab emission + remap population (all STB_LOCAL precede STB_GLOBAL!).
+             uint32_t* const remap = eng->sym_remap;
+             Elf64_Sym* const esyms = (Elf64_Sym*)(out + symtab_off);
+@@ -3736,18 +3748,22 @@
+                 {
+                     eh->e_shoff = shdr_off;
+
++                    MEASURE(P_TEXT);
+                     wf_emit_relas(out + rela_off, eng->relocs, eng->reloc_count, remap, sym_end);
++                    MEASURE(P_DATA);
+                     if (has_drel && xl == NULL)
+                     {
+                         wf_emit_relas(out + data_rela_off, eng->data_relocs, eng->data_reloc_count, remap, sym_end);
+                     }
+
++                    MEASURE(P_TDATA);
+                     if (BUSTER_UNLIKELY(has_trel))
+                     {
+                         wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
+                         memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
+                     }
+
++                    MEASURE(P_TAIL);
+                     if (eh_layout.fdes != 0u)
+                     {
+                         const uint32_t shstrtab_base = (uint32_t)sizeof(shstrtab) - 1u;
+@@ -3840,6 +3856,7 @@
+         {
+             wf_fail_cold(eng, eng->elf_map != NULL ? "elf output map write failed" : "elf output buffer overflow");
+         }
++        PROBE_END();
+         wf_perf_pop(eng, prev_stg);
+     }
+     return ok && !eng->failed;
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index e501149c1..aeb6510ae 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -6199,7 +6199,7 @@ typedef enum WfStageId
+     WF_STG_FUNC_BODY = 6,
+     WF_STG_ENCODE = 7,
+     WF_STG_ELF_WRITE = 8,
+-    WF_STG_COUNT = 9,
++    WF_STG_COUNT = 26,
+ } WfStageId;
+
+ #define BUSTER_WF_PERF_MAX_EVENTS 4u
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index c65954c9d..e519bc40c 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -3293,6 +3293,7 @@ BUSTER_WF_COLD
+ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+ {
+     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_ELF_WRITE);
++    MEASURE(P_WRITE);
+     bool ok = false;
+     bool done = false;
+     if (eng->elf_map != NULL && eng->elf_map_built && eng->elf_map_path != NULL && out_path != NULL &&
+@@ -3467,6 +3468,7 @@ static bool wf_write_elf_file(WfEngine* eng, const char* out_path)
+             }
+         }
+     }
++    PROBE_FINISH();
+     wf_perf_pop(eng, prev_stg);
+     return ok;
+ }
+diff --git a/src/tests/compiler/driver.c b/src/tests/compiler/driver.c
+index d9e69e044..fdd24534c 100644
+--- a/src/tests/compiler/driver.c
++++ b/src/tests/compiler/driver.c
+@@ -3306,6 +3306,8 @@ static const char* const g_wf_ev_names[WF_REV_COUNT] = {
+ };
+ static const char* const g_wf_stage_names[WF_STG_COUNT] = {
+     "READ", "LEX", "INTERN", "PP", "STRUCT", "FILE_SCOPE", "FUNC_BODY", "ENCODE", "ELF_WRITE",
++    "PREP", "TESTS", "FOLD", "GOT", "TLS", "UNNAMED", "MEASURE", "LAYOUT", "COPY", "UNWIND",
++    "SYMBOLS", "TEXT", "DATA", "TDATA", "TAIL", "END", "WRITE",
+ };
+
+ static void wf_print_census_report(const WfCensus* c)

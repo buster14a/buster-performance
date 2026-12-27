@@ -156,3 +156,56 @@ git -C base worktree add --detach ../design HEAD
 git -C design apply ../scripts/combined.patch
 scripts/guards design guard-design
 ```
+
+## Testing the first candidate
+
+The [first production comparison](RESULTS.md) on `7c257cc58` found a clear cycle saving
+but a small, variable warm stall saving. I compared that revision directly with the
+unmodified source and 12 more builds. Every build uses the same boundary measurements.
+The [fourth plan](scripts/fourth.plan) runs 42 rotating cold rounds per unit and three
+warm passes per build of seven repetitions each, rotating the starting build by five.
+Each unit had a separate exclusive grant. Require byte parity on the two units before
+timing, as in the earlier trials. [Reproduction](REPRODUCE.md#additional-alignment-and-prefetch-trials)
+covers the extra builds.
+
+Cold cycle counts (thousands) below are sums of the two Rela column medians in
+[raddbg](fourth-raddbg.txt) and [SQLite](fourth-sqlite3.txt). Warm cycle counts are medians
+of sums from the [raddbg](warm-raddbg.tsv) and [SQLite](warm-sqlite3.tsv) reports.
+See [raw data](fourth/) and the [variant flags](scripts/lines.variants).
+
+| Rela stores | Cold raddbg | Warm raddbg | Cold SQLite | Warm SQLite |
+|---|---:|---:|---:|---:|
+| Original | 262.8 | 262 | 53.5 | 51 |
+| First candidate | 173.8 | 169 | 14.1 | 11 |
+| Align within each section (za) | 172.6 | 167 | 14.4 | 12 |
+| Aligned 512-bit streaming stores (zan) | 245.6 | 248 | 22.9 | 22 |
+| Two 256-bit streaming stores (zan2) | 246.7 | 250 | 23.1 | 22 |
+| Aligned plus write prefetch 256 ahead (zap) | 169.0 | 157 | 15.4 | 12 |
+| Also prefetch input 128 ahead (zapi) | 169.9 | 160 | 13.6 | 12 |
+
+Aligning the body consumes zero to seven leading records with the same bounded packer.
+Both streaming versions include the store fence. Streaming raises the cost on both
+inputs. The small benefit of alignment with write prefetch depends on the unit.
+Prefetching the text locations as the patch array drains costs cycles on both units.
+
+### Prefetching the metadata first
+
+There are two dependent accesses before a source name can be copied. First the ID
+stored in the symbol selects an entry in each of two tables. Only then are the
+locations of the first and last bytes known. The earlier `g48f` trial brought in
+both tables, but it prefetched only the first byte of the name. The new `zid` test
+adds the table lookups 64 symbols ahead while keeping **both** name addresses 24
+ahead and the four bounded word copies of `7c257cc58`.
+
+| Symbols and names (thousands) | Cold cycles | Cold BE_STAL | Warm cycles | Warm BE_STAL |
+|---|---:|---:|---:|---:|
+| raddbg first candidate | 256.5 | 1,365.1 | 189 | 773 |
+| raddbg with ID prefetch | 148.2 | 449.2 | 136 | 368 |
+| SQLite first candidate | 76.1 | 183.5 | 73 | 144 |
+| SQLite with ID prefetch | 77.2 | 152.7 | 74 | 128 |
+
+The full cold raddbg writer dropped from 1,690.0k to 1,579.4k cycles and from
+9.473M to 8.558M stalled slots, despite 61.7k additional instructions. SQLite's
+writer went from 274.1k to 275.1k cycles. Prefetching the output symbols and string
+table too (zboth) cost 3.1k cycles more on SQLite's names for no further gain on
+raddbg. I kept the metadata prefetch for a comparison of distances.
