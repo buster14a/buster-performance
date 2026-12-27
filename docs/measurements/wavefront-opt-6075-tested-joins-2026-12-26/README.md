@@ -3,6 +3,110 @@
 For [buster#6075](https://github.com/buster14a/buster/issues/6075), 26 December 2026. A `?:`, `&&` or `||` in parentheses made a number, 1 or 0, that the branch behind it
 tested again. Now each side branches where it is. This replaces step 2 of [buster#5620](https://github.com/buster14a/buster/issues/5620).
 
+**The result is [the merged pair](#the-merged-pair)** with full hashes, compile time, run time and checks. The sections behind it are of the commits before the merge, with each part alone.
+
+## The merged pair
+
+- **Head:** `28f29cf9605fbfa5dccf79047cb3f7268fee0cec`, with `main` merged. The commit behind it, `0f5ff57b4`, changes a document only.
+- **Base:** `8ce35e5c6d68b77114af33c8c161b360173c8e02`, `main` of that evening.
+
+New since `c716debfa`: nested joins are walked with an explicit stack instead of recursion, which writes the same objects for 260 units (Lua, the c-testsuite, SQLite with shell and speedtest1, RAD's three tools),
+and `main` brought [#6531](https://github.com/buster14a/buster/pull/6531), which changes generated code, and #6527.
+
+### Compile time of the merged pair
+
+`wf_bench --sweep`, `buster-wf-opt -O2`, eight placements, four fresh copies a build, 25 rounds, in three parts ([samples, manifests and reports](sweep), `w1` to `w3`):
+
+| Corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | Mean | Slowest | `main` again | Copies of `main` apart |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| lua33 | 0.9968 | 1.0029 | 0.9985 | 0.9999 | 1.0002 | 0.9963 | 0.9980 | 0.9955 | **0.9985** | 1.0029 | 1.0002 | 0.86% |
+| ctest220 | 1.0038 | 1.0060 | 0.9944 | 0.9994 | 1.0145 (first 1.0128) | 1.0008 | 0.9998 | 1.0054 | **1.0030** | 1.0145 | 1.0006 | 1.17% |
+| musl1336 | 0.9968 | 1.0011 | 1.0035 | 1.0030 | 0.9956 | 1.0001 | 1.0014 | 1.0014 | **1.0004** | 1.0035 | 1.0020 | 1.36% |
+| sqlite3 | 0.9985 | 1.0024 | 0.9998 | 1.0016 | 1.0005 | 1.0013 | 1.0041 | 0.9978 | **1.0008** | 1.0041 | 1.0000 | 0.63% |
+| shell | 0.9972 | 0.9967 | 0.9985 | 0.9990 | 0.9996 | 0.9942 | 1.0004 | 0.9993 | **0.9981** | 1.0004 | 1.0000 | 0.77% |
+| radbin | 0.9949 | 0.9937 | 0.9981 | 1.0021 | 0.9999 | 0.9915 | 1.0000 | 1.0030 | **0.9979** | 1.0030 | 1.0002 | 0.66% |
+| raddbg | 0.9998 | 0.9992 | 0.9994 | 1.0039 | 1.0015 | 0.9980 | 1.0014 | 1.0018 | **1.0006** | 1.0039 | 0.9998 | 0.50% |
+| lnk | 0.9998 | 0.9953 | 0.9997 | 1.0019 | 1.0007 | 0.9964 | 0.9992 | 1.0024 | **0.9994** | 1.0024 | 0.9983 | 0.81% |
+
+**One reading is over 1.01: the c-testsuite at p2112, 1.0145, timed twice (first 1.0128).** The sweep before the merge had 1.0118 at p528 and 1.0128 at p2112.
+
+**A small part of that is real, and it isn't explained.** In one hold with the sweep's own binaries, 16 fresh copies each ([table](raw/compile/g1.table.txt), [samples](raw/compile/g1.txt)), the head
+takes 0.74% more user cycles and 1.0% more kernel cycles on average over p0, p528, p2112 and p3696; at p2112 1.8% of both. Single copies of one binary differ by up to 3.7%. The two sweeps' means over eight
+placements say 1.0016 and 1.0030. What was looked at:
+
+- **Instructions:** +0.08% by the processor's counter, +0.01% and +0.02% by single steps over 25 files ([exact counts](raw/compile/exact.txt)).
+- **Code touched:** 0.1% to 0.2% more lines of 64 bytes and 0.3% more pages, by the addresses of an exact count of the version before.
+- **Page faults** are the same within 3 of 1,100, and so are the system calls but for 4 `ftruncate`, since four objects are shorter now.
+- **Micro-op cache misses** go from -1.9% to +5.1% by placement, on average +1.4%.
+
+### Run time of the merged pair
+
+Six holds, arms in turn, no run failed. All outputs are the same but for the order in which RAD's linker prints its "File ... written" lines, which changes with `main`'s build too.
+
+**Twelve builds of each kind,** six runs each, mean with its standard error. Seeded ([samples](raw/merged/seeded.txt)):
+
+| User cycles, 12 seeds | Today, M | With the change |
+| --- | ---: | ---: |
+| arithmetic | 213 | -7.5 ±0.6 |
+| calls | 125 | -0.7 ±1.3 |
+| closures | 382 | -3.6 ±0.7 |
+| strings | 251 | -0.7 ±0.4 |
+| tables | 299 | -2.8 ±0.3 |
+| **Lua, all five** | 1271 | -3.2 ±0.3 |
+| **speedtest1** | 1500 | -0.4 ±0.1 |
+| `radbin` | 214 | -0.3 ±0.2 |
+| `radlink` | 2317 | -0.8 ±0.4 |
+
+Plain ([samples](raw/merged/plain.txt), the holds with twelve seeds):
+
+| User cycles, 12 seeds | Today, M | With the change |
+| --- | ---: | ---: |
+| arithmetic | 216 | -9.0 ±0.5 |
+| calls | 128 | -8.0 ±1.3 |
+| closures | 374 | -3.6 ±0.5 |
+| strings | 249 | +1.3 ±0.9 |
+| tables | 297 | -3.9 ±0.9 |
+| **Lua, all five** | 1263 | -4.1 ±0.3 |
+| **speedtest1** | 1490 | -0.5 ±0.2 |
+| `radbin` | 212 | -0.8 ±0.3 |
+| `radlink` | 2310 | -1.1 ±0.3 |
+
+Instructions: Lua -3.8%, speedtest1 -0.8%, `radbin` -1.7%, `radlink` -1.6%.
+
+**The rule of [buster#5520](https://github.com/buster14a/buster/issues/5520):** medians of 26 interleaved pairs at each of three placements ([guard.py](scripts/guard.py)). The last column is the mean over all twelve plain builds.
+
+| | Limit | Placement 1 | 2 | 3 | Geometric mean of the three | Twelve builds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| speedtest1 | 1.01 | **1.0152** | 0.9881 | 0.9942 | 0.9991 | 0.9952 ±0.0026 |
+| `radbin` | 1.01 | 0.9975 | 0.9696 | 1.0045 | 0.9904 | 0.9937 ±0.0029 |
+| `arithmetic` | 1.02 | 0.8849 | 0.9122 | 0.9029 | 0.8999 | 0.9087 ±0.0054 |
+| `calls` | 1.02 | 0.8886 | 0.8821 | 0.8990 | 0.8899 | 0.9200 ±0.0126 |
+| `closures` | 1.02 | 0.9798 | 0.9959 | 0.9748 | 0.9834 | 0.9684 ±0.0070 |
+| `strings` | 1.02 | 1.0009 | **1.0521** | 1.0007 | 1.0176 | 1.0127 ±0.0088 |
+| `tables` | 1.02 | 0.9731 | 0.9729 | 0.9753 | 0.9738 | 0.9663 ±0.0027 |
+| `radlink` | 1.01 | 0.9648 | 0.9924 | 0.9886 | 0.9819 | 0.9893 ±0.0029 |
+
+**Two of the 24 readings are over their limits:**
+
+- **speedtest1 at placement 1** is one build of twelve. The other eleven with the change lie between -1.3% and -0.3% of `main`'s mean.
+- **`strings` at placement 2** isn't alone. Five of the twelve plain builds with the change take 2.4% to 4.0% more than `main`'s mean, the others between -2.8% and +1.2%. `main`'s own go from -2.1% to +1.8%.
+  Over seeded builds, which also vary the number of stores, the script is 0.7% ±0.4 faster. So its two states depend on where the code lies, and in plain builds the change meets the slow one more often.
+
+Over twelve builds all programs are within the limits.
+
+### Checks of the merged pair
+
+- **`wf_gates` in full:** `build`, `opt`, `san`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`, `skip`, `objcheck`, `cxx`, `calls`, `msan`, `equiv`, `tsan`, `csmith`, `number` and `gen`. `build.sh check-call-graph` finds no recursion.
+- **The list of blocks with direct phis,** which the review asked about. B1 lists up to 64 of them, and a join that is taken back takes its entry out. If one was missing or there twice, a join that stays would have its values exchanged.
+  [stress.py](scripts/stress.py) makes large functions in which joins that stay alternate with ones that go, each with another value on each way, up to 190 such blocks. 5,520 of them agree with clang, in a
+  build that also compares the list with the blocks at the end of each function ([dphi.patch.py](scripts/dphi.patch.py)). That build compiled SQLite, Lua and RAD's tools as well.
+- **Three mistakes planted in that bookkeeping** ([lists.sh](scripts/lists.sh)): an entry too many goes, the entry stays, a list that overflowed counts as whole again. 60, 1 and 20 of 60 random programs show them, all through the
+  check of the IR. The new family `many_joins` catches each.
+- **Random conditions** on the merged head: 14,400 functions at `-O2` and 3,000 at `-O0` give clang's answers. 8,400 and 1,800 of them come from [conds.py](scripts/conds.py), the others from [stress.py](scripts/stress.py).
+- **Planted faults** ([faults.py](scripts/faults.py), [result](raw/faults.merged.txt)): 30 of 33 are caught, 26 of them by the families. Four of the 33 are in the new walk. The three that aren't caught can't change what a program does, for the reasons given below.
+
+# Before the merge
+
 Compared: `T` is `main` at `9ef886cfb`. `P` adds [the finished change of `codex/wf-pred-20261226`](../wavefront-opt-6075-predicate-values-2026-12-26), which uses a
 comparison directly that was made into an `int` and is tested right away (`91af11429`). `Q` also takes such joins back.
 

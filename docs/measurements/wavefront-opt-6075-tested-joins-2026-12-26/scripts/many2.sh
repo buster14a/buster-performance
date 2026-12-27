@@ -1,0 +1,3 @@
+# exact instructions of base and head at p2112 over 25 files of the c-testsuite, in two halves; the random programs wait meanwhile
+X=/tmp/claude-0/s/038137940478/scratchpad; T=$X/c75; C=$X/wf-inputs/c-testsuite/tests/single-exec; F=($(ls $C/*.c | awk 'NR%9==4')); rm -f $T/st/n.*
+for g in 0 1; do for a in M2 H; do f=(); for ((i=g;i<${#F[@]};i+=2)); do f+=(${F[i]}); done; (mkdir -p /dev/shm/so/$a$g; cd /dev/shm/so/$a$g; $T/step $T/st/$a.n$g.cnt $T/opt-$a -O2 -w -c "${f[@]}" > $T/st/$a.n$g.log 2>&1) & done; done; wait; cat $T/st/*.n?.log; for g in 0 1; do python3 $T/sum.py M2.n$g H.n$g | grep -v ' +0$'; done
