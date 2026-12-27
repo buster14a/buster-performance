@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+key=$1
+runs=$2
+where=$ROOT/stock
+mkdir -p "$where"
+out=$(mktemp -d /dev/shm/w5238.record.XXXXXX)
+trap 'find "$out" -maxdepth 1 -type f -delete; rmdir "$out"' EXIT
+source "$ROOT/scripts/inputs" "$key"
+exe=("$ROOT/base-bin/buster-cc" "${flags[@]}" "$unit" -o "$out/$key.o")
+taskset -c 2 "${exe[@]}"
+sampler=(taskset -c 2 perf record -q -m 4096 -e cycles:u -c 121007)
+if "${sampler[@]}" -g --call-graph lbr -o "$out/test.data" -- "${exe[@]}" >"$where/$key.lbr" 2>&1; then
+    mode=lbr
+else
+    mode=dwarf,512
+fi
+printf 'mode=%s runs=%s\n' "$mode" "$runs"
+"${sampler[@]}" --call-graph "$mode" -o "$out/cycles.data" -- bash -ec 'n=$1; shift; for ((r=0;r<n;r++)); do "$@"; done' record "$runs" "${exe[@]}"
+perf report --stats -i "$out/cycles.data" > "$where/$key.stats" 2>&1
+perf report -i "$out/cycles.data" --stdio --no-children --comms buster-cc --call-graph none -n --percent-limit 0.01 > "$where/$key.flat"
+perf report -i "$out/cycles.data" --stdio --no-children --comms buster-cc -S memmove,memcpy -g graph,0.1,callee -n --max-stack 2 > "$where/$key.callers"
+perf script -i "$out/cycles.data" --comms buster-cc -F period,ip,sym --max-stack 2 | awk '/^[^[:space:]]|^[[:space:]]*[0-9]+[[:space:]]*$/ {n=0} NF>=2 && $1~/^[[:xdigit:]]+$/ {if(n==0){ip=$1; sym=$2; if(sym=="wf_build_elf") print "body",ip} else if(n==1 && (sym=="memmove"||sym=="memcpy")){print "copy", $2, $1}; n++} NF==0 {n=0}' | LC_ALL=C sort | uniq -c | sort -rn > "$where/$key.pcs"
+grep -E 'wf_build_elf|wf_.*reloc|wf_eh_frame|wf_find_unnamed|memmove|memcpy|wf_outside_addresses' "$where/$key.flat" || :
+head -22 "$where/$key.callers"
+head -8 "$where/$key.pcs"
