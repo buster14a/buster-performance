@@ -1,0 +1,3621 @@
+diff --git a/src/buster/compiler/c_wavefront_always_inline.c b/src/buster/compiler/c_wavefront_always_inline.c
+index f936069..5eb3582 100644
+--- a/src/buster/compiler/c_wavefront_always_inline.c
++++ b/src/buster/compiler/c_wavefront_always_inline.c
+@@ -842,7 +842,7 @@ static void wf_ai_statements(WfEngine* eng, uint32_t s, uint32_t e)
+     eng->stmt_p = UINT32_MAX;
+     eng->no_return_p = 0u;
+     eng->walk_base = 1u;
+-    wf_lower_function_body_fast(eng, eng->tile, s, e);
++    wf_lower_function_body_cold(eng, eng->tile, s, e);
+     eng->fn_body_end = saved_body_end;
+     eng->stmt_p = saved_stmt;
+     eng->no_return_p = saved_no_return;
+@@ -1119,7 +1119,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
+             wf_materialize_fn_proto_cold(eng, id);
+             bv = eng->binds[id];
+         }
+-        result = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
++        (void)lbase;
++        result = wf_expr_call_slow_cold(eng, p + 1u, eng->expr_end, id, bv, (save_mask << 8) | call_dst);
+     }
+     return result;
+ }
+diff --git a/src/buster/compiler/c_wavefront_base.h b/src/buster/compiler/c_wavefront_base.h
+index afe136e..9a579d4 100644
+--- a/src/buster/compiler/c_wavefront_base.h
++++ b/src/buster/compiler/c_wavefront_base.h
+@@ -2958,6 +2958,33 @@ struct WfDeadMark
+     uint8_t fn_peak_callee;
+ };
+ 
++// Hot shunting-yard delimiter stack tags and yield sentinels (#6504: flat 0-SCC lowering core).
++#define BUSTER_WF_NEST_PAREN 0u
++#define BUSTER_WF_NEST_TERN 1u
++#define BUSTER_WF_NEST_SUB 2u
++#define BUSTER_WF_NEST_CALL 3u
++#define BUSTER_WF_VAL_CALL_YIELD UINT64_MAX
++#define BUSTER_WF_VAL_SUB_YIELD (UINT64_MAX - UINT64_C(1))
++#define BUSTER_WF_ITER_CALL_CAP 16u
++
++typedef struct WfIterCallFrame WfIterCallFrame;
++struct WfIterCallFrame
++{
++    WfBind bv;
++    uint32_t id;
++    uint32_t save_mask;
++    uint32_t lbase;
++    uint32_t leaf_mask;
++    uint32_t narrow_mask;
++    uint64_t slot_mask;
++    uint16_t na;
++    uint8_t call_dst;
++    uint8_t narrow;
++    uint8_t no_return;
++    uint8_t multi;
++    uint16_t pad_;
++};
++
+ // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
+ typedef struct WfEngine WfEngine;
+ struct WfEngine
+@@ -3762,6 +3789,11 @@ struct WfEngine
+     // no hot field moves.
+     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
+     uint32_t inl_prefix_gen;
++    // Flat shunting-yard delimiter tags and iterative direct-call frames (#6504). At the tail so no hot field moves.
++    uint8_t expr_nest[256];
++    uint32_t iter_call_depth;
++    WfIterCallFrame iter_calls[BUSTER_WF_ITER_CALL_CAP];
++    int32_t iter_call_slots[BUSTER_WF_ITER_CALL_CAP][BUSTER_WF_MAX_PARAMS];
+ #if BUSTER_WF_CXX
+     CxxUnit cxx;
+ #endif
+diff --git a/src/buster/compiler/c_wavefront_c17_cold.c b/src/buster/compiler/c_wavefront_c17_cold.c
+index 63aa778..da3b0cd 100644
+--- a/src/buster/compiler/c_wavefront_c17_cold.c
++++ b/src/buster/compiler/c_wavefront_c17_cold.c
+@@ -19,7 +19,7 @@ static bool wf_parse_type_flat(WfEngine* eng, uint32_t* pos_io, uint32_t limit,
+ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+ BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+ BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
+-BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
++BUSTER_WF_END_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
+ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
+ static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
+ BUSTER_WF_COLD_OZ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
+@@ -28,7 +28,7 @@ BUSTER_WF_UNLIKELY_OZ static void wf_call_restore_regs_cold(WfEngine* eng, uint3
+ BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
+ BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+ BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, uint32_t* out_ty);
+-BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
++BUSTER_WF_END_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
+ BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty);
+ BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg);
+ BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
+@@ -4827,7 +4827,7 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
+     else if (gives_one)
+     {
+         // The functions that are waiting call it without one.
+-        wf_flush_queued_fns(eng);
++        wf_flush_queued_fns_cold(eng);
+     }
+     return keeps;
+ }
+diff --git a/src/buster/compiler/c_wavefront_dead_code.c b/src/buster/compiler/c_wavefront_dead_code.c
+index baf8a50..293e000 100644
+--- a/src/buster/compiler/c_wavefront_dead_code.c
++++ b/src/buster/compiler/c_wavefront_dead_code.c
+@@ -297,7 +297,7 @@ static void wf_dead_statements_cold(WfEngine* eng, uint32_t s, uint32_t e, uint3
+         eng->walk_base = ctrl_sp + 1u;
+         eng->ctrl[ctrl_sp].target_bdepth = 0u;
+         eng->ctrl[ctrl_sp].kind = 0u;
+-        wf_lower_function_body_fast(eng, eng->tile, s, e);
++        wf_lower_function_body_cold(eng, eng->tile, s, e);
+         eng->fn_body_end = body_end;
+         eng->walk_base = base;
+         wf_dead_end_cold(eng, outermost, declares);
+@@ -926,6 +926,10 @@ static bool wf_cond_push_known_cold(WfEngine* eng)
+         const uint64_t meta = BUSTER_WF_COND_KNOWN | (holds ? BUSTER_WF_COND_HOLDS : wf_dead_begin_cold(eng) ? BUSTER_WF_COND_OUTERMOST : 0u);
+         wf_push_known(eng, meta, wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0));
+         eng->expr_io[2] = (uint32_t)eng->expr_io[2] + 0x01000000u;
++        if (eng->expr_stk_top == 0u)
++        {
++            eng->expr_nest[(uint32_t)eng->expr_io[2] >> 24] = BUSTER_WF_NEST_TERN;
++        }
+     }
+     return done;
+ }
+diff --git a/src/buster/compiler/c_wavefront_decl_phrase.c b/src/buster/compiler/c_wavefront_decl_phrase.c
+index 14e8fad..8919275 100644
+--- a/src/buster/compiler/c_wavefront_decl_phrase.c
++++ b/src/buster/compiler/c_wavefront_decl_phrase.c
+@@ -349,7 +349,7 @@ static const WfPhraseMemo wf_fs_refused = {
+ // Reads the kinds in key, a declaration's tokens up to its first `(`, `[` or `;` without the attribute lists among them,
+ // and remembers in e what they say of the declared name. That depends on nothing but the key and what is bound to the
+ // first name from there on, which is the type's, or the declared name itself behind keywords and then new.
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, uint16_t first_ex, WfPhraseMemo* e)
+ {
+     const WfPhraseMemo* result = &wf_fs_refused;
+@@ -587,7 +587,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const W
+ 
+ // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the
+ // declaration, or 0 to leave it to wf_lower_tile.
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, uint32_t q, uint32_t count, uint32_t vis)
+ {
+     const uint8_t* const kinds = eng->tile->kind;
+@@ -697,7 +697,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+ // name, and returns the token after it. 0 leaves it to wf_lower_tile. An inline function's body is kept back until
+ // something names it, as wf_try_defer_inline_lazy_cold does. When out_prefix is non-NULL and a plain-name `static
+ // inline` definition with a <= 32-token prefix is stored, records its prefix stamped with gen for wf_fs_inline_run.
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfFsInlPrefix* out_prefix, uint32_t gen)
+ {
+     const WfTile* const tile = eng->tile;
+@@ -834,7 +834,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
+ // Binds a streak of `static inline` definitions from *io_p on up to limit, reusing prefixes stamped with gen in
+ // eng->inl_prefixes. Returns true if *io_p reached limit or a non-`static inline` declaration so wf_fs_phrase_run
+ // should continue; false if *io_p stopped on a `static inline` declaration that wf_lower_tile must read.
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint32_t count, uint32_t gen)
+ {
+     const WfTile* const tile = eng->tile;
+@@ -909,7 +909,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
+ 
+ // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
+ // token of one left to wf_lower_tile, or a position from limit on.
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t count)
+ {
+     const WfTile* const tile = eng->tile;
+diff --git a/src/buster/compiler/c_wavefront_lower.c b/src/buster/compiler/c_wavefront_lower.c
+index 7519fdb..7708529 100644
+--- a/src/buster/compiler/c_wavefront_lower.c
++++ b/src/buster/compiler/c_wavefront_lower.c
+@@ -1802,7 +1802,7 @@ static inline uint32_t wf_val_arrow_struct_id(const WfEngine* eng, WfVal v)
+     return result;
+ }
+ 
+-BUSTER_WF_WARM_OZ
++BUSTER_WF_END_OZ
+ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t)
+ {
+     uint32_t result;
+@@ -3844,6 +3844,7 @@ static uint32_t wf_static_assert_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+ }
+ 
+ static void wf_flush_queued_fns(WfEngine* eng);
++BUSTER_WF_END_OZ static void wf_flush_queued_fns_cold(WfEngine* eng);
+ 
+ static inline uint64_t wf_enum_bind_bits(const WfEngine* eng, WfBind b)
+ {
+@@ -4040,7 +4041,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+                 {
+                     if (BUSTER_UNLIKELY(eng->qfn_count != 0u && eng->binds[eid] != 0u))
+                     {
+-                        wf_flush_queued_fns(eng);
++                        wf_flush_queued_fns_cold(eng);
+                     }
+                     wf_set_bind(eng, eid, pb);
+                 }
+@@ -4396,7 +4397,7 @@ static void wf_note_fn_align_cold(WfEngine* eng, uint32_t name_id, uint32_t want
+     {
+         if (eng->qfn_count != 0u)
+         {
+-            wf_flush_queued_fns(eng);
++            wf_flush_queued_fns_cold(eng);
+         }
+         if (eng->fn_align_count < BUSTER_WF_MAX_FN_ALIGNS)
+         {
+@@ -5724,7 +5725,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
+         if (BUSTER_UNLIKELY(eng->local_scope_depth == 0u && eng->undo_count == 0u && eng->qfn_count != 0u &&
+                              tag_existed && (eng->structs[sid].complete || eng->structs[sid].has_lazy)))
+         {
+-            wf_flush_queued_fns(eng);
++            wf_flush_queued_fns_cold(eng);
+         }
+         // M2.5b: Defer file-scope struct/union body parsing until first field/size/align use!
+         if (BUSTER_LIKELY(eng->local_scope_depth == 0u && eng->undo_count == 0u && tile != eng->lazy_tile &&
+@@ -7461,6 +7462,9 @@ __asm__(
+     ".pushsection .text.wf_cold,\"ax\",@progbits\n"
+     ".popsection\n"
+     ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
++#if (BUSTER_WF_HOT_PAD_BYTES) == 0
++    ".balign 4096\n"
++#endif
+     ".popsection\n"
+     ".pushsection .text.wf_hot_enc,\"ax\",@progbits\n"
+     ".popsection\n"
+@@ -8068,6 +8072,59 @@ static WfVal wf_emit_ldouble_literal_cold(WfEngine* eng, uint32_t fid, uint8_t s
+     return wf_val_pack(scratch_reg, BUSTER_WF_VAL_LVAL, is_f128 ? wf_ty_float128() : wf_ty_ldouble(), 0);
+ }
+ 
++BUSTER_WF_END_OZ
++static WfVal wf_emit_str_lit_slow_cold(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
++{
++    WfVal result;
++    const uint32_t d = eng->tile->data[tok_i];
++    if (wf_str_maybe_wide(eng->src[d - 1u]) && wf_str_lit_char_width(eng, d) > 1u)
++    {
++        uint32_t sp = tok_i;
++        result = wf_emit_wide_str_cold(eng, &sp, tok_i + 1u, scratch_reg);
++    }
++    else
++    {
++        const uint32_t soff = d + 1u;
++        const uint32_t roff = eng->rodata_used;
++        const uint8_t* const sp = eng->src + soff;
++        uint8_t* const dp = eng->rodata + roff;
++        bool fast_done = false;
++        if (BUSTER_LIKELY((uint64_t)soff + 64u <= (uint64_t)eng->src_arena_cap && roff + 64u <= eng->rodata_cap))
++        {
++            const __m512i v = _mm512_loadu_si512((const void*)sp);
++            const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
++            const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
++            if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
++            {
++                const uint32_t slen = (uint32_t)__builtin_ctzll(qm);
++                _mm512_storeu_si512((void*)dp, v);
++                dp[slen] = 0;
++                eng->rodata_used = roff + slen + 1u;
++                fast_done = true;
++            }
++        }
++        if (BUSTER_UNLIKELY(!fast_done))
++        {
++            const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
++            const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
++            if (roff + slen + 1u <= eng->rodata_cap)
++            {
++                const uint32_t ulen = wf_unescape_str_cold(eng, sp, slen, dp);
++                dp[ulen] = 0;
++                eng->rodata_used = roff + ulen + 1u;
++            }
++            else
++            {
++                wf_fail_cold(eng, "rodata buffer capacity exceeded");
++            }
++        }
++        // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
++        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
++        result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
++    }
++    return result;
++}
++
+ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
+ {
+@@ -8241,51 +8298,9 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
+                 }
+             }
+         }
+-        else if (k == WF_TOK_STR && wf_str_maybe_wide(eng->src[d - 1u]) && wf_str_lit_char_width(eng, d) > 1u)
+-        {
+-            uint32_t sp = tok_i;
+-            result = wf_emit_wide_str_cold(eng, &sp, tok_i + 1u, scratch_reg);
+-            done = true;
+-        }
+         else if (k == WF_TOK_STR)
+         {
+-            const uint32_t soff = d + 1u;
+-            const uint32_t roff = eng->rodata_used;
+-            const uint8_t* const sp = eng->src + soff;
+-            uint8_t* const dp = eng->rodata + roff;
+-            bool fast_done = false;
+-            if (BUSTER_LIKELY((uint64_t)soff + 64u <= (uint64_t)eng->src_arena_cap && roff + 64u <= eng->rodata_cap))
+-            {
+-                const __m512i v = _mm512_loadu_si512((const void*)sp);
+-                const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
+-                const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
+-                if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
+-                {
+-                    const uint32_t slen = (uint32_t)__builtin_ctzll(qm);
+-                    _mm512_storeu_si512((void*)dp, v);
+-                    dp[slen] = 0;
+-                    eng->rodata_used = roff + slen + 1u;
+-                    fast_done = true;
+-                }
+-            }
+-            if (BUSTER_UNLIKELY(!fast_done))
+-            {
+-                const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
+-                const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
+-                if (roff + slen + 1u <= eng->rodata_cap)
+-                {
+-                    const uint32_t ulen = wf_unescape_str_cold(eng, sp, slen, dp);
+-                    dp[ulen] = 0;
+-                    eng->rodata_used = roff + ulen + 1u;
+-                }
+-                else
+-                {
+-                    wf_fail_cold(eng, "rodata buffer capacity exceeded");
+-                }
+-            }
+-            // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
+-            result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
++            result = wf_emit_str_lit_slow_cold(eng, tok_i, scratch_reg);
+             done = true;
+         }
+         if (!done)
+@@ -10996,11 +11011,15 @@ struct WfExprOut
+ BUSTER_WF_HOT_BE_PM
+ #endif
+ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp);
++#if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
++BUSTER_WF_END_OZ
++#endif
++static WfExprOut wf_eval_expr_cold(WfEngine* eng, uint32_t p, uint32_t d_osp);
+ 
+ // The tokens START to END as an expression. OUTER_LIVE has the registers whose values wait outside of it, or is BUSTER_WF_LIVE_UNUSED for an
+ // expression whose value nobody uses.
+ #define BUSTER_WF_LIVE_UNUSED (UINT32_C(1) << 31)
+-BUSTER_WF_WARM_OZ
++BUSTER_WF_END_OZ
+ static WfVal wf_lower_expr_slice_ex(
+     WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live)
+ {
+@@ -11027,7 +11046,7 @@ static WfVal wf_lower_expr_slice_ex(
+             const uint32_t m = ((outer_live >> 8) & 7u) | (((outer_live >> 6) & 3u) << 3) | (((outer_live >> 2) & 1u) << 5) | (((outer_live >> 1) & 1u) << 6);
+             d_osp |= 0x80u | ((m != 0u ? (32u - (uint32_t)__builtin_clz(m)) : 0u) << 16);
+         }
+-        const WfExprOut er = wf_eval_expr(eng, start, d_osp);
++        const WfExprOut er = wf_eval_expr_cold(eng, start, d_osp);
+         eng->expr_outer_live = saved_ol;
+         tile->kind[end] = saved_k;
+         eng->expr_end = saved_end;
+@@ -11043,7 +11062,7 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine*
+ }
+ 
+ // An expression of a `for` whose value nobody uses.
+-BUSTER_WF_WARM_OZ
++BUSTER_WF_END_OZ
+ static void wf_lower_expr_unused(WfEngine* eng, uint32_t start, uint32_t end)
+ {
+     const WfVal v = wf_lower_expr_slice_ex(eng, start, end, WF_REG_RAX, BUSTER_WF_LIVE_UNUSED);
+@@ -11515,7 +11534,7 @@ BUSTER_WF_COLD_OZ
+ static uint32_t wf_call_reg_extra_arg_cold(WfEngine* eng, uint32_t q, uint32_t end)
+ {
+     const uint32_t before = q;
+-    const WfExprOut extra = wf_eval_expr(eng, q, 0u);
++    const WfExprOut extra = wf_eval_expr_cold(eng, q, 0u);
+     q = extra.next_p;
+ #if BUSTER_WF_ENABLE_TRACE
+     if (q < end && eng->tile->kind[q] != WF_TOK_COMMA && q == before)
+@@ -11645,7 +11664,7 @@ static uint32_t wf_call_reg_eval_nl_cold(
+     const uint32_t pk = pa & 15u;
+     const uint32_t before = q;
+     const uint8_t eval_dst = (pk == 13u && !*io_multi_nl) ? wf_arg_regs[(pa >> 4) & 7u] : WF_REG_RAX;
+-    const WfExprOut ar = wf_eval_expr(eng, q, (uint32_t)eval_dst << 8);
++    const WfExprOut ar = wf_eval_expr_cold(eng, q, (uint32_t)eval_dst << 8);
+     q = ar.next_p;
+     const bool at_rparen = (q < end && kinds[q] == WF_TOK_RPAREN);
+ #if BUSTER_WF_ENABLE_TRACE
+@@ -11714,7 +11733,7 @@ static int32_t wf_call_reg_alloc_ret_slot_cold(WfEngine* eng, uint32_t ret_st_sz
+ }
+ 
+ // Compact warm (.text.wf_warm_be, -Oz, <= 1.8 KB) direct call lowerer using cached WfFnSig SysV ABI plan (#5486 / M#13).
+-BUSTER_WF_WARM_OZ
++BUSTER_WF_END_OZ
+ static WfExprOut wf_eval_call_reg_warm(
+     WfEngine* eng, uint32_t lparen, uint32_t end, uint32_t fid, WfBind fb0, uint32_t dst_live)
+ {
+@@ -12072,11 +12091,7 @@ static uint32_t wf_take_no_return_cold(WfEngine* eng)
+ 
+ // Warm escape for direct <=6 GP / <=16B struct / <=8 SSE calls, variadic GP leaf calls, and cold fallback.
+ // Keep `cold` + `preserve_most` on the entry so callers in .text.wf_hot_be keep identical branch layout (+0 B!).
+-#if defined(__clang__)
+-__attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_warm_be")))
+-#else
+-__attribute__((noinline, cold, section(".text.wf_warm_be")))
+-#endif
++BUSTER_WF_PRESERVE_END_COLD_OZ
+ static WfExprOut wf_expr_call_slow_cold(
+     WfEngine* eng, uint32_t lparen, uint32_t end, uint32_t fid, WfBind fb0, uint32_t dst_live)
+ {
+@@ -12178,7 +12193,7 @@ static WfVal wf_emit_str_lit_val_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst
+     WfVal result = wf_val_pack(dst, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
+     if (BUSTER_UNLIKELY(wf_str_maybe_wide(eng->src[eng->tile->data[tok_p] - 1u])) || !wf_emit_str_lit_fast(eng, tok_p, dst))
+     {
+-        result = wf_leaf_slow(eng, tok_p, dst);
++        result = wf_emit_str_lit_slow_cold(eng, tok_p, dst);
+     }
+     return result;
+ }
+@@ -12281,159 +12296,356 @@ static void wf_call_arg_load_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32
+     }
+ }
+ 
+-// Warm handler when a fast direct call hits a 2nd non-leaf arg or >6 args (right in .text.wf_warm_be!).
+-BUSTER_WF_WARM_OZ
+-static uint32_t wf_eval_call_multi_cold(
+-    WfEngine* eng, uint32_t p, uint32_t end, uint32_t fid, uint32_t sig_p64, uint32_t na_nl_lmask, uint32_t lbase)
++// Pure-leaf inline direct-call argument coercion/load helper (#6504).
++static inline __attribute__((always_inline)) void wf_call_load_arg_impl(
++    WfEngine* eng, WfVal av, uint32_t na, uint32_t sig_idx, uint32_t p64_mask, uint32_t narrow_mask, uint8_t dst_reg)
+ {
+-    const WfTile* const tile = eng->tile;
+-    const uint8_t* const kinds = tile->kind;
+-    const uint32_t sig_idx = sig_p64 >> 8;
+-    const uint32_t p64_mask = sig_p64 & 0xffu;
+-    uint32_t na = na_nl_lmask & 0xffu;
+-    const uint32_t nl_idx = (na_nl_lmask >> 8) & 0xffu;
+-    const uint32_t leaf_mask = (na_nl_lmask >> 16) & 0x3fu;
+-    const uint32_t narrow_mask = (na_nl_lmask >> 24) & 0x3fu;
+-    const WfVal* const lvals = eng->call_leaf_vals + lbase;
+-
+-    int32_t slots[BUSTER_WF_MAX_PARAMS];
+-    uint64_t slot_mask = 0u;
+-    if (nl_idx != 0xffu)
++    const uint32_t aty = wf_val_type(av);
++    const bool need_w6 = (na < 6u) ? (((p64_mask >> na) & 1u) != 0u)
++                                   : (sig_idx != 0u && sig_idx <= eng->fn_sig_count && na < eng->fn_sigs[sig_idx].nparams &&
++                                      wf_ty_size_log2(wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], na)) == 3u);
++    const bool rare_t = (aty & ~7u) != 0u && ((aty & BUSTER_WF_TY_PTR_MASK) == 0u || (aty & BUSTER_WF_TY_ARRAY) != 0u);
++    const bool narrow_a = na < 6u && ((narrow_mask >> na) & 1u) != 0u;
++    if (BUSTER_UNLIKELY(rare_t))
+     {
+-        eng->fn_next_slot -= 8;
+-        slots[nl_idx] = eng->fn_next_slot;
+-        slot_mask |= UINT64_C(1) << nl_idx;
+-        wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), wf_arg_regs[nl_idx], WF_REG_RBP, slots[nl_idx]);
++        wf_emit_call_arg_coerce_cold(eng, av, na, sig_idx, p64_mask, dst_reg);
++        if (narrow_a)
++        {
++            wf_call_arg_narrow_cold(eng, sig_idx, na, av, dst_reg);
++        }
+     }
++    else if (BUSTER_UNLIKELY(narrow_a))
++    {
++        wf_call_arg_load_narrow_cold(eng, sig_idx, na, av, dst_reg);
++    }
++    else
++    {
++        wf_load_widen_warm(eng, av, dst_reg, need_w6);
++    }
++}
++
++BUSTER_WF_PRESERVE_UNLIKELY
++static void wf_mark_no_return_cold(WfEngine* eng, uint32_t p);
++BUSTER_WF_PRESERVE_COLD
++static WfVal wf_call_ret_struct_warm(WfEngine* eng, uint32_t rty);
+ 
+-    while (p < end && kinds[p] != WF_TOK_RPAREN)
++#define BUSTER_WF_EXPR_OSP_LIMIT 62u
++
++// Pure-leaf yield entry when wf_direct_call_body hits a non-leaf argument or >6 args (#6504).
++// Also pushes the CALL barrier onto expr_ostk/expr_nest and writes updated d_osp/otop to expr_io[2]/expr_io[4]
++// so hot wf_eval_expr keeps zero ostk/nest live-range pressure.
++BUSTER_WF_WARM_OZ
++static WfExprOut wf_call_yield_start_warm(
++    WfEngine* eng, uint32_t id, WfBind bv, uint32_t save_mask, uint8_t call_dst, uint32_t lbase,
++    uint32_t leaf_mask, uint32_t narrow_mask, uint32_t na, uint32_t nl_idx, bool narrow, uint32_t p)
++{
++    WfExprOut result;
++    uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    if (BUSTER_UNLIKELY((d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT || (d_osp >> 24) >= 250u))
++    {
++        wf_fail_cold(eng, "expression stack capacity exceeded");
++        eng->call_leaf_top = lbase;
++        result = (WfExprOut){ .v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0), .next_p = p, .cc = 0u };
++    }
++    else
+     {
+-        const uint32_t before = p;
+-        const WfExprOut ar = wf_eval_expr(eng, p, 0u);
+-        p = ar.next_p;
+-        const uint32_t aty = wf_val_type(ar.v);
+-        const bool need_w6 = (na < 6u) ? (((p64_mask >> na) & 1u) != 0u)
+-                                       : (sig_idx != 0u && sig_idx <= eng->fn_sig_count && na < eng->fn_sigs[sig_idx].nparams &&
+-                                          wf_ty_size_log2(wf_fn_sig_param_type(eng, &eng->fn_sigs[sig_idx], na)) == 3u);
+-        const bool rare_t = (aty & ~7u) != 0u && ((aty & BUSTER_WF_TY_PTR_MASK) == 0u || (aty & BUSTER_WF_TY_ARRAY) != 0u);
+-        const bool narrow_a = na < 6u && ((narrow_mask >> na) & 1u) != 0u;
+-        if (BUSTER_UNLIKELY(rare_t))
++        const uint32_t depth = eng->iter_call_depth;
++        WfIterCallFrame* const fr = &eng->iter_calls[depth];
++        fr->bv = bv;
++        fr->id = id;
++        fr->save_mask = save_mask;
++        fr->lbase = lbase;
++        fr->leaf_mask = leaf_mask;
++        fr->narrow_mask = narrow_mask;
++        fr->slot_mask = 0u;
++        fr->na = (uint16_t)na;
++        fr->call_dst = call_dst;
++        fr->narrow = narrow ? 1u : 0u;
++        fr->no_return = (bv & BUSTER_WF_FUNC_NORETURN_BIT) != 0u ? 1u : 0u;
++        fr->multi = 0u;
++        if (nl_idx != 0xffu)
+         {
+-            wf_emit_call_arg_coerce_cold(eng, ar.v, na, sig_idx, p64_mask, WF_REG_RAX);
+-            if (narrow_a)
+-            {
+-                wf_call_arg_narrow_cold(eng, sig_idx, na, ar.v, WF_REG_RAX);
+-            }
++            eng->fn_next_slot -= 8;
++            eng->iter_call_slots[depth][nl_idx] = eng->fn_next_slot;
++            fr->slot_mask = UINT64_C(1) << nl_idx;
++            fr->multi = 1u;
++            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), wf_arg_regs[nl_idx], WF_REG_RBP, eng->iter_call_slots[depth][nl_idx]);
+         }
+-        else if (BUSTER_UNLIKELY(narrow_a))
++        eng->iter_call_depth = depth + 1u;
++
++        const uint32_t otop = (uint32_t)eng->expr_io[4];
++        if (otop != 0u)
+         {
+-            wf_call_arg_load_narrow_cold(eng, sig_idx, na, ar.v, WF_REG_RAX);
++            eng->expr_ostk[d_osp & 0x3fu] = otop;
++            d_osp += 1u;
+         }
+-        else
+-        {
+-            wf_load_widen_warm(eng, ar.v, WF_REG_RAX, need_w6);
++        const uint32_t barrier = (d_osp & 0xff000000u) | 0x87u;
++        d_osp += 0x01000000u;
++        eng->expr_nest[d_osp >> 24] = BUSTER_WF_NEST_CALL;
++        eng->expr_io[2] = (uint64_t)d_osp;
++        eng->expr_io[4] = (uint64_t)barrier;
++        result = (WfExprOut){ .v = BUSTER_WF_VAL_CALL_YIELD, .next_p = p, .cc = 0u };
++    }
++    return result;
++}
++
++// Single merged, tail-callable pure-leaf handler for `,` / `)` in an iterative direct call (#6504).
++// Returns 0 = error, 1 = continue to atom loop (more non-leaf args), 2 = finished call (vtop in expr_io[4], continue to postfix).
++BUSTER_WF_WARM_OZ
++static uint32_t wf_call_arg_step_io_warm(WfEngine* eng)
++{
++    uint32_t rc = 0u;
++    const uint32_t p_after_sep = (uint32_t)eng->expr_io[0];
++    uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    uint32_t otop = (uint32_t)eng->expr_io[3];
++    const WfVal vtop = eng->expr_io[4];
++    if (BUSTER_UNLIKELY((otop & 0x87u) != 0x87u || eng->iter_call_depth == 0u))
++    {
++        wf_expect(eng, false, p_after_sep - 1u);
++    }
++    else
++    {
++        const uint32_t depth = eng->iter_call_depth - 1u;
++        WfIterCallFrame* const fr = &eng->iter_calls[depth];
++        int32_t* const slots = eng->iter_call_slots[depth];
++        const WfTile* const tile = eng->tile;
++        const uint8_t* const kinds = tile->kind;
++        const uint32_t* const datas = tile->data;
++        const WfBind* const binds = eng->binds;
++        const uint32_t end = eng->expr_end;
++        const bool is_rparen = kinds[p_after_sep - 1u] == WF_TOK_RPAREN;
++        const uint32_t na = fr->na;
++        const uint32_t sig_idx = wf_bind_fn_sig(fr->bv);
++        const uint32_t p64_mask = wf_bind_fn_p64_mask(fr->bv);
++        const uint32_t narrow_mask = fr->narrow_mask;
++        WfVal* const lvals = eng->call_leaf_vals + fr->lbase;
++
++        uint32_t q = p_after_sep;
++        uint32_t scan_na = na + 1u;
++        uint32_t scan_lmask = fr->leaf_mask;
++        bool reaches_rparen = is_rparen;
++        if (!is_rparen)
++        {
++            if (BUSTER_UNLIKELY(q < end && kinds[q] == WF_TOK_RPAREN))
++            {
++                wf_expect(eng, false, q);
++                q += 1u;
++                reaches_rparen = true;
++            }
++            else
++            {
++                while (q < end)
++                {
++                    if (kinds[q] == WF_TOK_RPAREN)
++                    {
++                        q += 1u;
++                        reaches_rparen = true;
++                        break;
++                    }
++                    if (scan_na < 6u)
++                    {
++                        const uint8_t ak = kinds[q];
++                        const uint8_t ak1 = kinds[q + 1u];
++                        if (((uint32_t)(ak1 - WF_TOK_RPAREN) * (uint32_t)(ak1 - WF_TOK_COMMA)) == 0u)
++                        {
++                            WfVal lv = 0u;
++                            bool is_lf = false;
++                            if (ak == WF_TOK_IDENT)
++                            {
++                                lv = binds[datas[q]];
++                                const uint32_t aty = wf_val_type(lv);
++                                const uint32_t rm = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
++                                is_lf = wf_bind_is_fast(lv) && (aty & rm) == 0u;
++                            }
++                            else if ((uint32_t)(ak - WF_TOK_INT) <= 2u)
++                            {
++                                const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[q]);
++                                const WfVal str_v = ((uint64_t)q << 32) | (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
++                                lv = (ak == WF_TOK_STR) ? str_v : imm_v;
++                                is_lf = true;
++                            }
++                            if (is_lf)
++                            {
++                                lvals[scan_na] = lv;
++                                scan_lmask |= UINT32_C(1) << scan_na;
++                                scan_na += 1u;
++                                q += 2u;
++                                if (ak1 == WF_TOK_RPAREN)
++                                {
++                                    reaches_rparen = true;
++                                    break;
++                                }
++                                continue;
++                            }
++                        }
++                    }
++                    break;
++                }
++            }
+         }
+-        if (na < BUSTER_WF_MAX_PARAMS)
++
++        const bool direct_1nl = fr->multi == 0u && reaches_rparen && na < 6u;
++        if (BUSTER_LIKELY(direct_1nl))
+         {
+-            eng->fn_next_slot -= 8;
+-            slots[na] = eng->fn_next_slot;
+-            slot_mask |= UINT64_C(1) << na;
+-            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slots[na]);
+-            na += 1u;
++            wf_call_load_arg_impl(eng, vtop, na, sig_idx, p64_mask, narrow_mask, wf_arg_regs[na]);
+         }
+         else
+         {
+-            wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
+-        }
+-        if (p < end && kinds[p] == WF_TOK_COMMA)
+-        {
+-            p += 1u;
+-        }
+-        else if (BUSTER_UNLIKELY(p >= end || kinds[p] != WF_TOK_RPAREN))
+-        {
+-#if BUSTER_WF_ENABLE_TRACE
+-            if (p == before)
++            fr->multi = 1u;
++            wf_call_load_arg_impl(eng, vtop, na, sig_idx, p64_mask, narrow_mask, WF_REG_RAX);
++            if (BUSTER_LIKELY(na < BUSTER_WF_MAX_PARAMS))
+             {
+-                wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
++                eng->fn_next_slot -= 8;
++                slots[na] = eng->fn_next_slot;
++                fr->slot_mask |= UINT64_C(1) << na;
++                wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slots[na]);
++            }
++            else
++            {
++                wf_fail_cold(eng, "call argument count exceeds BUSTER_WF_MAX_PARAMS");
+             }
+-#endif
+-            wf_expect(eng, false, p);
+-            p += p == before ? 1u : 0u;
+         }
+-    }
+-    if (p < end && kinds[p] == WF_TOK_RPAREN)
+-    {
+-        p += 1u;
+-    }
++        fr->na = (uint16_t)scan_na;
++        fr->leaf_mask = scan_lmask;
++        eng->expr_io[0] = (uint64_t)q;
+ 
+-    wf_call_count_check_cold(eng, eng->binds[fid], na);
+-    const uint32_t stack_bytes = BUSTER_UNLIKELY(na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, na) : 0u;
+-    const uint32_t nreg = na < 6u ? na : 6u;
+-    for (uint32_t a = 0u; a < nreg; a += 1u)
+-    {
+-        const uint8_t areg = wf_arg_regs[a];
+-        if (((slot_mask >> a) & 1u) != 0u)
++        if (!reaches_rparen)
+         {
+-            wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), areg, WF_REG_RBP, slots[a]);
++            rc = 1u;
+         }
+-        else if (((leaf_mask >> a) & 1u) != 0u)
++        else
+         {
+-            const WfVal av = lvals[a];
+-            if (BUSTER_UNLIKELY(((narrow_mask >> a) & 1u) != 0u))
++            eng->iter_call_depth = depth;
++            if (BUSTER_UNLIKELY(scan_na != (wf_bind_fn_has_plain_sig(fr->bv) ? wf_bind_fn_plain_nparams(fr->bv) : 0u)))
+             {
+-                wf_call_arg_load_narrow_cold(eng, sig_idx, a, av, areg);
++                wf_call_count_check_cold(eng, fr->bv, scan_na);
+             }
+-            else if ((av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM))
++            const uint32_t stack_bytes = BUSTER_UNLIKELY(scan_na > 6u) ? wf_emit_call_stack_args_cold(eng, slots, scan_na) : 0u;
++            // Bit-scan loops eliminate per-arg branch mispredicts!
++            for (uint32_t sm = (uint32_t)(fr->slot_mask & 0x3fu); sm != 0u; sm &= sm - 1u)
+             {
+-                wf_emit_str_lit_warm(eng, (uint32_t)(av >> 32), areg);
++                const uint32_t a = (uint32_t)__builtin_ctz(sm);
++                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), wf_arg_regs[a], WF_REG_RBP, slots[a]);
+             }
+-            else if (wf_val_is_imm(av) && ((p64_mask >> a) & 1u) != 0u)
++            uint32_t mc = eng->mop_count;
++            for (uint32_t lm = scan_lmask; lm != 0u; lm &= lm - 1u)
+             {
+-                wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), areg, 0u, wf_val_disp(av));
++                const uint32_t a = (uint32_t)__builtin_ctz(lm);
++                const uint8_t areg = wf_arg_regs[a];
++                const WfVal av = lvals[a];
++                const uint32_t ab_lo = (uint32_t)av;
++                if (BUSTER_UNLIKELY(((narrow_mask >> a) & 1u) != 0u))
++                {
++                    eng->mop_count = mc;
++                    wf_call_arg_load_narrow_cold(eng, sig_idx, a, av, areg);
++                    mc = eng->mop_count;
++                    continue;
++                }
++                if (BUSTER_UNLIKELY((ab_lo & 0x30u) == 0x30u))
++                {
++                    eng->mop_count = mc;
++                    wf_emit_str_lit_warm(eng, (uint32_t)(av >> 32), areg);
++                    mc = eng->mop_count;
++                    continue;
++                }
++                const uint32_t aty = ab_lo >> 8;
++                const uint32_t tcls = (aty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (aty & 7u);
++                const uint32_t p64 = (p64_mask >> a) & 1u;
++                const uint32_t lut_op = wf_load_mop_lut[(((ab_lo >> 4) & 3u) << 3) | tcls];
++                const uint32_t ld_op = (p64 != 0u && (ab_lo & BUSTER_WF_VAL_IMM) != 0u)
++                                           ? (WF_MOP_MOV_RI32 | (3u << 6))
++                                           : lut_op;
++                wf_store_mop32(eng, mc, ld_op | ((uint32_t)areg << 8) | ((ab_lo & 15u) << 12), (uint32_t)(av >> 32));
++                mc += (uint32_t)((ab_lo & 0x3fu) != (uint32_t)areg);
++                if (BUSTER_UNLIKELY(p64 != 0u && (ab_lo & BUSTER_WF_VAL_IMM) == 0u && (aty & BUSTER_WF_TY_PTR_MASK) == 0u && (aty & 3u) < 3u))
++                {
++                    eng->mop_count = mc;
++                    wf_emit_widen32_warm(eng, aty, areg);
++                    mc = eng->mop_count;
++                }
++            }
++            uint32_t sym_idx = eng->ident_sym_idx[fr->id];
++            if (BUSTER_UNLIKELY(sym_idx == 0u))
++            {
++                eng->mop_count = mc;
++                sym_idx = wf_intern_undef_sym_cold(eng, fr->id);
++                mc = eng->mop_count;
++            }
++            wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
++            eng->mop_count = mc;
++            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
++            if (BUSTER_UNLIKELY(stack_bytes != 0u))
++            {
++                wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
++            }
++            eng->call_leaf_top = fr->lbase;
++
++            const uint32_t rty = wf_val_type(fr->bv);
++            WfVal ret_v;
++            if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
++            {
++                ret_v = wf_call_ret_struct_warm(eng, rty);
++            }
++            else if (BUSTER_UNLIKELY(fr->narrow != 0u && wf_ty_is_narrow_int(rty)))
++            {
++                wf_emit_call_ret_narrow_cold(eng, rty, fr->call_dst);
++                ret_v = wf_val_pack(fr->call_dst, 0u, rty, 0);
+             }
+             else
+             {
+-                wf_load_widen_warm(eng, av, areg, ((p64_mask >> a) & 1u) != 0u);
++                if (fr->call_dst != WF_REG_RAX)
++                {
++                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, fr->call_dst, WF_REG_RAX, 0u, 0u, 0));
++                }
++                ret_v = wf_val_pack(fr->call_dst, 0u, rty, 0);
++            }
++            if (BUSTER_UNLIKELY(fr->save_mask != 0u))
++            {
++                wf_call_restore_regs_cold(eng, fr->save_mask);
++            }
++            if (BUSTER_UNLIKELY(fr->no_return != 0u))
++            {
++                wf_mark_no_return_cold(eng, q);
+             }
++
++            d_osp -= 0x01000000u;
++            if ((d_osp & 0x3fu) != 0u)
++            {
++                d_osp -= 1u;
++                otop = eng->expr_ostk[d_osp & 0x3fu];
++            }
++            else
++            {
++                otop = 0u;
++            }
++            eng->expr_io[2] = (uint64_t)d_osp;
++            eng->expr_io[3] = (uint64_t)otop;
++            eng->expr_io[4] = ret_v;
++            rc = 2u;
+         }
+     }
+-    uint32_t sym_idx = eng->ident_sym_idx[fid];
+-    if (BUSTER_UNLIKELY(sym_idx == 0u))
+-    {
+-        sym_idx = wf_intern_undef_sym_cold(eng, fid);
+-    }
+-    wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+-    BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+-    if (stack_bytes != 0u)
+-    {
+-        wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
+-    }
+-    return p;
++    return rc;
+ }
+ 
+ // Depth-indexed scratch register stack padded with WF_REG_RAX (0) -> zero bounds branch!
+ // The index is reg_base (at most 7) plus vsp. Every push of the value stack is paired with an operator
+ // whose stack fails the compile at BUSTER_WF_EXPR_OSP_LIMIT, so vsp is at most 63 and the index at most
+ // 71, with `[i]`'s second register (#5437).
+-#define BUSTER_WF_EXPR_OSP_LIMIT 62u
+ #define BUSTER_WF_SREG_COUNT 128u
+ static const uint8_t wf_sreg[BUSTER_WF_SREG_COUNT] __attribute__((aligned(64))) = {
+     WF_REG_R8, WF_REG_R9, WF_REG_R10, WF_REG_RSI, WF_REG_RDI, WF_REG_RDX, WF_REG_RCX, WF_REG_RAX,
+ };
+ 
+-// The single non-leaf argument of a direct call (wf_eval_call_1nl_pm), and with narrow that of a char or short
+-// parameter (wf_eval_call_1nl_narrow_cold), which it converts (#5557, #5747).
+-static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
+-    WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na, const bool narrow)
++// Pure-leaf `p->field` single non-leaf arg fast path inside wf_direct_call_body (~2,100 hits on sqlite3.c; #6504).
++// Returns next token position (> 0) if matched and emitted into wf_arg_regs[na], else 0.
++BUSTER_WF_WARM_OZ
++static uint32_t wf_try_call_1nl_arrow_warm(
++    WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na, bool narrow)
+ {
+-    uint32_t result;
+-    bool done = false;
++    uint32_t result = 0u;
+     const WfTile* const tile = eng->tile;
+     const uint8_t* const kinds = tile->kind;
+     const uint32_t* const datas = tile->data;
+-    const uint8_t areg = wf_arg_regs[na];
+-    const uint32_t p64_mask = sig_p64 & 0xffu;
+-    // Ultra-fast `p->field` call arg without calling wf_eval_expr (~3,500 hits on sqlite3.c)!
+     if (p + 3u < end && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT &&
+         ((uint32_t)(kinds[p + 3u] - WF_TOK_RPAREN) * (uint32_t)(kinds[p + 3u] - WF_TOK_COMMA)) == 0u)
+     {
+@@ -12447,6 +12659,7 @@ static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
+             const uint32_t rm = (mty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+             if ((mty & rm) == 0u)
+             {
++                const uint8_t areg = wf_arg_regs[na];
+                 uint8_t br = wf_val_reg(pb);
+                 if ((pb & BUSTER_WF_VAL_LVAL) != 0u)
+                 {
+@@ -12459,70 +12672,15 @@ static inline __attribute__((always_inline)) uint32_t wf_eval_call_1nl_body(
+                 }
+                 else
+                 {
+-                    wf_load_widen_warm(eng, mf | (uint64_t)br, areg, ((p64_mask >> na) & 1u) != 0u);
++                    wf_load_widen_warm(eng, mf | (uint64_t)br, areg, (((sig_p64 & 0xffu) >> na) & 1u) != 0u);
+                 }
+                 result = p + 3u + (uint32_t)(kinds[p + 3u] == WF_TOK_COMMA);
+-                done = true;
+-            }
+-        }
+-    }
+-    if (!done)
+-    {
+-        const uint32_t before = p;
+-        const WfExprOut ar = wf_eval_expr(eng, p, (uint32_t)areg << 8);
+-        p = ar.next_p;
+-        const uint32_t aty = wf_val_type(ar.v);
+-        const bool rare_t = (aty & ~7u) != 0u && ((aty & BUSTER_WF_TY_PTR_MASK) == 0u || (aty & BUSTER_WF_TY_ARRAY) != 0u);
+-        if (BUSTER_UNLIKELY(rare_t))
+-        {
+-            wf_emit_call_arg_coerce_cold(eng, ar.v, na, sig_p64 >> 8, p64_mask, areg);
+-            if (narrow)
+-            {
+-                wf_call_arg_narrow_cold(eng, sig_p64 >> 8, na, ar.v, areg);
+-            }
+-        }
+-        else if (narrow)
+-        {
+-            wf_call_arg_load_narrow_cold(eng, sig_p64 >> 8, na, ar.v, areg);
+-        }
+-        else
+-        {
+-            wf_load_widen_warm(eng, ar.v, areg, ((p64_mask >> na) & 1u) != 0u);
+-        }
+-        if (p < end && kinds[p] == WF_TOK_COMMA)
+-        {
+-            p += 1u;
+-        }
+-        else if (BUSTER_UNLIKELY(p >= end || kinds[p] != WF_TOK_RPAREN))
+-        {
+-#if BUSTER_WF_ENABLE_TRACE
+-            if (p == before)
+-            {
+-                wf_census_skip(eng, WF_CSKIP_CALL_ARG_STALL, 1u);
+             }
+-#endif
+-            wf_expect(eng, false, p);
+-            p += p == before ? 1u : 0u;
+         }
+-        result = p;
+     }
+     return result;
+ }
+ 
+-// Warm bridge for the single non-leaf arg inside wf_eval_direct_call_hot:
+-// lives in .text.wf_warm_be right next to .text.wf_hot_be!
+-BUSTER_WF_WARM_OZ
+-static uint32_t wf_eval_call_1nl_pm(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na)
+-{
+-    return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, false);
+-}
+-
+-BUSTER_WF_PRESERVE_END_COLD_OZ
+-static uint32_t wf_eval_call_1nl_narrow_cold(WfEngine* eng, uint32_t p, uint32_t end, uint32_t sig_p64, uint32_t na)
+-{
+-    return wf_eval_call_1nl_body(eng, p, end, sig_p64, na, true);
+-}
+-
+ BUSTER_WF_WARM_OZ
+ static uint32_t wf_vstk_live_mask_warm(const WfEngine* eng, uint32_t d_osp, uint32_t vsp)
+ {
+@@ -12568,7 +12726,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+     const WfBind* restrict binds, uint32_t end, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase,
+     const bool narrow)
+ {
+-    WfVal ret_v;
++    WfExprOut result;
+     const uint32_t p64_mask = wf_bind_fn_p64_mask(bv);
+     const uint32_t sig_p64 = (wf_bind_fn_sig(bv) << 8) | p64_mask;
+     const uint32_t narrow_mask = narrow ? wf_bind_fn_narrow_mask(bv) : 0u;
+@@ -12581,7 +12739,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+     uint32_t na = 0u;
+     uint32_t leaf_mask = 0u;
+     uint32_t nl_idx = 0xffu;
+-    bool multi = false;
++    bool yielded = false;
+     p += 2u;
+ #pragma clang loop vectorize(disable) unroll(disable)
+     while (p < end)
+@@ -12626,27 +12784,23 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+                     continue;
+                 }
+             }
+-            if (nl_idx == 0xffu)
++            if (nl_idx == 0xffu && ak == WF_TOK_IDENT && ak1 == WF_TOK_ARROW)
+             {
+-                nl_idx = na;
+-                if (narrow && ((narrow_mask >> na) & 1u) != 0u)
++                const uint32_t next_p = wf_try_call_1nl_arrow_warm(eng, p, end, sig_p64, na, narrow && ((narrow_mask >> na) & 1u) != 0u);
++                if (next_p != 0u)
+                 {
+-                    p = wf_eval_call_1nl_narrow_cold(eng, p, end, sig_p64, na);
+-                }
+-                else
+-                {
+-                    p = wf_eval_call_1nl_pm(eng, p, end, sig_p64, na);
++                    nl_idx = na;
++                    na += 1u;
++                    p = next_p;
++                    continue;
+                 }
+-                na += 1u;
+-                continue;
+             }
+         }
+-        multi = true;
+-        p = wf_eval_call_multi_cold(eng, p, end, id, sig_p64, (narrow_mask << 24) | (leaf_mask << 16) | (nl_idx << 8) | na,
+-                                    lbase);
++        yielded = true;
++        result = wf_call_yield_start_warm(eng, id, bv, save_mask, call_dst, lbase, leaf_mask, narrow_mask, na, nl_idx, narrow, p);
+         break;
+     }
+-    if (BUSTER_LIKELY(!multi))
++    if (BUSTER_LIKELY(!yielded))
+     {
+         if (BUSTER_UNLIKELY(na != (wf_bind_fn_has_plain_sig(bv) ? wf_bind_fn_plain_nparams(bv) : 0u)))
+         {
+@@ -12700,35 +12854,37 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+         wf_mop_put(eng, mc++, wf_mop_pack(WF_MOP_CALL_REL32, 3u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)sym_idx));
+         eng->mop_count = mc;
+         BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+-    }
+-    eng->call_leaf_top = lbase;
+-    const uint32_t rty = wf_val_type(bv);
+-    if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+-    {
+-        ret_v = wf_call_ret_struct_warm(eng, rty);
+-    }
+-    else if (narrow && wf_ty_is_narrow_int(rty))
+-    {
+-        wf_emit_call_ret_narrow_cold(eng, rty, call_dst);
+-        ret_v = wf_val_pack(call_dst, 0u, rty, 0);
+-    }
+-    else
+-    {
+-        if (call_dst != WF_REG_RAX)
++        eng->call_leaf_top = lbase;
++        const uint32_t rty = wf_val_type(bv);
++        WfVal ret_v;
++        if (BUSTER_UNLIKELY((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT))
+         {
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
++            ret_v = wf_call_ret_struct_warm(eng, rty);
+         }
+-        ret_v = wf_val_pack(call_dst, 0u, rty, 0);
+-    }
+-    if (BUSTER_UNLIKELY(save_mask != 0u))
+-    {
+-        wf_call_restore_regs_cold(eng, save_mask);
++        else if (narrow && wf_ty_is_narrow_int(rty))
++        {
++            wf_emit_call_ret_narrow_cold(eng, rty, call_dst);
++            ret_v = wf_val_pack(call_dst, 0u, rty, 0);
++        }
++        else
++        {
++            if (call_dst != WF_REG_RAX)
++            {
++                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, call_dst, WF_REG_RAX, 0u, 0u, 0));
++            }
++            ret_v = wf_val_pack(call_dst, 0u, rty, 0);
++        }
++        if (BUSTER_UNLIKELY(save_mask != 0u))
++        {
++            wf_call_restore_regs_cold(eng, save_mask);
++        }
++        result = (WfExprOut){
++            .v = ret_v,
++            .next_p = p,
++            .cc = 0u,
++        };
+     }
+-    return (WfExprOut){
+-        .v = ret_v,
+-        .next_p = p,
+-        .cc = 0u,
+-    };
++    return result;
+ }
+ 
+ // In .text.wf_cold_end with its two helpers, past the hot sections, so the warm code keeps its place (#5747).
+@@ -12748,13 +12904,15 @@ static WfExprOut wf_eval_direct_call_after_materialize_cold(
+     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
+ {
+     WfExprOut result;
+-    if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT)) == 0u && lbase + 6u <= 128u)
++    if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT)) == 0u &&
++        lbase + 6u <= 128u && eng->iter_call_depth < BUSTER_WF_ITER_CALL_CAP)
+     {
+         const WfTile* const tile = eng->tile;
+         result = wf_direct_call_body(eng, id, bv, tile->kind, tile->data, eng->binds, eng->expr_end, p, save_mask, call_dst, lbase,
+                                      false);
+     }
+-    else if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u)
++    else if (wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u &&
++             lbase + 6u <= 128u && eng->iter_call_depth < BUSTER_WF_ITER_CALL_CAP)
+     {
+         result = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+     }
+@@ -12791,8 +12949,6 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
+     const uint32_t d_osp = (uint32_t)eng->expr_io[2];
+     const uint32_t vsp = (uint32_t)eng->expr_io[3];
+ 
+-    const uint32_t sb = eng->expr_stk_top;
+-    const uint32_t cb = eng->expr_cast_top;
+     uint32_t save_mask = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
+     if (BUSTER_UNLIKELY(vsp != 0u))
+     {
+@@ -12800,58 +12956,115 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
+     }
+     const uint32_t rb = (d_osp >> 16) & 7u;
+     const uint8_t call_dst = (vsp == 0u && save_mask == 0u) ? WF_REG_RAX : ((rb + vsp < 7u) ? wf_sreg[rb + vsp] : WF_REG_R11);
+-    const uint32_t osp = d_osp & 0x3fu;
+-    eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
+-    eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
+ 
+     WfBind bv = binds[id];
+     // The call itself is as any other; only what is behind it differs (#6319).
+     const bool no_return = wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & BUSTER_WF_FUNC_NORETURN_BIT) != 0u;
+     WfVal ret_v;
+     const uint32_t lbase = eng->call_leaf_top;
++    const bool iter_ok = lbase + 6u <= 128u && eng->iter_call_depth < BUSTER_WF_ITER_CALL_CAP;
+     if (BUSTER_LIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+                       (bv & ((UINT64_C(1) << 32) | BUSTER_WF_FUNC_NARROW_BIT | BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)) == 0u &&
+-                      lbase + 6u <= 128u))
++                      iter_ok))
+     {
+         const WfExprOut cr = wf_direct_call_body(eng, id, bv, kinds, datas, binds, end, p, save_mask, call_dst, lbase, false);
+         ret_v = cr.v;
+         p = cr.next_p;
+     }
+-    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+-                             (bv & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_VAL_FAST_LOCAL)) == BUSTER_WF_FUNC_ALWAYS_INLINE_BIT))
++    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u &&
++                             (bv & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) == 0u && iter_ok))
+     {
+-        const WfExprOut cr = wf_eval_always_inline_call_cold(eng, id, bv, p, save_mask, call_dst, lbase);
++        const WfExprOut cr = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+         ret_v = cr.v;
+         p = cr.next_p;
+     }
+-    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
++    else
+     {
+-        wf_materialize_fn_proto_cold(eng, id);
+-        bv = binds[id];
+-        const WfExprOut cr = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
++        const uint32_t osp = d_osp & 0x3fu;
++        eng->expr_stk_top = (uint16_t)((vsp > osp ? vsp : osp) + 1u);
++        eng->expr_cast_top = (uint16_t)((d_osp >> 20) & 15u);
++        WfExprOut cr;
++        if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
++                            (bv & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_VAL_FAST_LOCAL)) == BUSTER_WF_FUNC_ALWAYS_INLINE_BIT))
++        {
++            cr = wf_eval_always_inline_call_cold(eng, id, bv, p, save_mask, call_dst, lbase);
++        }
++        else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
++        {
++            const uint64_t saved_io2 = eng->expr_io[2];
++            const uint64_t saved_io4 = eng->expr_io[4];
++            wf_materialize_fn_proto_cold(eng, id);
++            eng->expr_io[2] = saved_io2;
++            eng->expr_io[4] = saved_io4;
++            bv = binds[id];
++            cr = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
++        }
++        else
++        {
++            cr = wf_expr_call_slow_cold(eng, p + 1u, end, id, bv, (save_mask << 8) | call_dst);
++        }
++        eng->expr_stk_top = 0u;
++        eng->expr_cast_top = 0u;
+         ret_v = cr.v;
+         p = cr.next_p;
+     }
+-    else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) == 0u && lbase + 6u <= 128u))
++    if (BUSTER_UNLIKELY(no_return && ret_v != BUSTER_WF_VAL_CALL_YIELD))
+     {
+-        const WfExprOut cr = wf_eval_direct_call_narrow_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+-        ret_v = cr.v;
+-        p = cr.next_p;
++        wf_mark_no_return_cold(eng, p);
++    }
++    eng->expr_io[0] = (uint64_t)p;
++    return ret_v;
++}
++
++// Nested direct call inside wf_eval_expr_cold (.text.wf_cold_end): routes through wf_expr_call_slow_cold so
++// hot/warm direct-call functions (wf_eval_direct_call_hot, wf_eval_call_1nl_pm, wf_eval_call_multi_cold) stay 0-SCC (#6504).
++BUSTER_WF_END_OZ
++static WfVal wf_eval_direct_call_cold(WfEngine* eng, uint32_t id)
++{
++    uint32_t p = (uint32_t)eng->expr_io[0];
++    const uint32_t end = eng->expr_end;
++    const uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    const uint32_t vsp = (uint32_t)eng->expr_io[3];
++
++    const uint32_t sb = eng->expr_stk_top;
++    const uint32_t cb = eng->expr_cast_top;
++    uint32_t save_mask = (d_osp & 0x80u) != 0u ? eng->expr_outer_live : 0u;
++    if (BUSTER_UNLIKELY(vsp != 0u))
++    {
++        save_mask = wf_vstk_live_mask_warm(eng, d_osp, vsp);
++    }
++    const uint32_t rb = (d_osp >> 16) & 7u;
++    const uint8_t call_dst = (vsp == 0u && save_mask == 0u) ? WF_REG_RAX : ((rb + vsp < 7u) ? wf_sreg[rb + vsp] : WF_REG_R11);
++    const uint32_t osp = d_osp & 0x3fu;
++    eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
++    eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
++
++    WfBind bv = eng->binds[id];
++    const bool no_return = wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & BUSTER_WF_FUNC_NORETURN_BIT) != 0u;
++    const uint32_t lbase = eng->call_leaf_top;
++    WfExprOut cr;
++    if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
++                        (bv & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_VAL_FAST_LOCAL)) == BUSTER_WF_FUNC_ALWAYS_INLINE_BIT))
++    {
++        cr = wf_eval_always_inline_call_cold(eng, id, bv, p, save_mask, call_dst, lbase);
+     }
+     else
+     {
+-        const WfExprOut cr = wf_expr_call_slow_cold(eng, p + 1u, end, id, bv, (save_mask << 8) | call_dst);
+-        ret_v = cr.v;
+-        p = cr.next_p;
++        if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
++        {
++            wf_materialize_fn_proto_cold(eng, id);
++            bv = eng->binds[id];
++        }
++        cr = wf_expr_call_slow_cold(eng, p + 1u, end, id, bv, (save_mask << 8) | call_dst);
+     }
+     if (BUSTER_UNLIKELY(no_return))
+     {
+-        wf_mark_no_return_cold(eng, p);
++        wf_mark_no_return_cold(eng, cr.next_p);
+     }
+     eng->expr_stk_top = (uint16_t)sb;
+     eng->expr_cast_top = (uint16_t)cb;
+-    eng->expr_io[0] = (uint64_t)p;
+-    return ret_v;
++    eng->expr_io[0] = (uint64_t)cr.next_p;
++    return cr.v;
+ }
+ 
+ // No other value has these three flags together. Such a left operand of an operator is an address that waits in the
+@@ -12883,6 +13096,8 @@ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfVal wf_expr_deep_binop_cold(WfEngine* eng);
+ BUSTER_WF_WARM_OZ
+ static WfVal wf_expr_binop_io_cold(WfEngine* eng);
++BUSTER_WF_END_OZ
++static WfVal wf_expr_binop_cold(WfEngine* eng);
+ 
+ // Cold spill helper when expression stack depth >= 5: spills volatile scratch-reg operands to an rbp slot so
+ // deeper subexpressions (divisions clobbering RDX, shifts clobbering RCX, or depth >= 7 reusing RAX) never clobber LHS!
+@@ -13274,52 +13489,12 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
+     return result;
+ }
+ 
+-// Compact out-of-line complex `[expr]` array indexing helper (preserve_all -> zero caller spills!).
+-BUSTER_WF_PRESERVE_COLD_OZ
+-static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, uint32_t idx_e, uint8_t breg, uint8_t ireg, uint32_t outer_live)
++// Pure-leaf general subscript combiner for (base_v, idx_v): handles pointers, arrays, vectors, wide elements, VLAs and `i[p]` (#6504).
++BUSTER_WF_PRESERVE_END_COLD_OZ
++static WfVal wf_emit_index_pair_cold(WfEngine* eng, WfVal base_v, WfVal idx_v, uint8_t breg, uint8_t ireg)
+ {
+     WfVal result;
+-    // From slot 5 on breg is rdx, rcx or rax, which the index's code writes: the base, or the address of a vector, waits in
+-    // the frame (#5852).
+-    const bool deep = breg == WF_REG_RDX || breg == WF_REG_RCX || breg == WF_REG_RAX;
+-    int32_t vec_slot = 0;
+-    if (BUSTER_UNLIKELY(deep))
+-    {
+-        base_v = wf_spill_vtop_cold(eng, base_v);
+-        ireg = WF_REG_R11;
+-        if ((base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u)
+-        {
+-            eng->fn_next_slot -= 8;
+-            vec_slot = eng->fn_next_slot;
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(base_v), WF_REG_RBP, 0u, 0u, vec_slot));
+-        }
+-    }
+     uint32_t bty = wf_val_type(base_v);
+-    // A call leaves its result in rax, which the code of the second operand is free to use, a call there above all: of the
+-    // caller-saved registers only breg is kept across it.
+-    const bool in_scratch = !deep && (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
+-                            ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u;
+-    const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
+-    if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
+-    {
+-        const uint64_t mop = is_lval ? wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, wf_val_reg(base_v), 0u, 0u, wf_val_disp(base_v))
+-                                     : wf_mop_pack(WF_MOP_MOV_RR, 3u, breg, wf_val_reg(base_v), 0u, 0u, 0);
+-        wf_emit_mop_fast(eng, mop);
+-        base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
+-    }
+-    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, deep ? outer_live : (outer_live | (UINT32_C(1) << breg)));
+-    if (BUSTER_UNLIKELY(deep))
+-    {
+-        if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == breg)
+-        {
+-            idx_v = wf_spill_vtop_cold(eng, idx_v);
+-        }
+-        if (vec_slot != 0)
+-        {
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, breg, WF_REG_RBP, 0u, 0u, vec_slot));
+-            base_v = (base_v & ~UINT64_C(15)) | (uint64_t)breg;
+-        }
+-    }
+     const bool index_first = (bty & BUSTER_WF_TY_PTR_MASK) == 0u && (wf_val_type(idx_v) & BUSTER_WF_TY_PTR_MASK) != 0u;
+     const bool in_breg = (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) == breg;
+     if (index_first && !in_breg)
+@@ -13482,6 +13657,50 @@ static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s,
+     return result;
+ }
+ 
++// Compact out-of-line complex `[expr]` array indexing helper for cold-path callers.
++BUSTER_WF_PRESERVE_COLD_OZ
++static WfVal wf_emit_index_complex(WfEngine* eng, WfVal base_v, uint32_t idx_s, uint32_t idx_e, uint8_t breg, uint8_t ireg, uint32_t outer_live)
++{
++    const bool deep = breg == WF_REG_RDX || breg == WF_REG_RCX || breg == WF_REG_RAX;
++    int32_t vec_slot = 0;
++    if (BUSTER_UNLIKELY(deep))
++    {
++        base_v = wf_spill_vtop_cold(eng, base_v);
++        ireg = WF_REG_R11;
++        if ((base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u)
++        {
++            eng->fn_next_slot -= 8;
++            vec_slot = eng->fn_next_slot;
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, wf_val_reg(base_v), WF_REG_RBP, 0u, 0u, vec_slot));
++        }
++    }
++    const uint32_t bty = wf_val_type(base_v);
++    const bool in_scratch = !deep && (base_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(base_v) != breg &&
++                            ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(base_v)) & 1u) != 0u;
++    const bool is_lval = (base_v & BUSTER_WF_VAL_LVAL) != 0u;
++    if (in_scratch && (is_lval || (bty & BUSTER_WF_TY_PTR_MASK) != 0u || (bty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128)) == 0u))
++    {
++        const uint64_t mop = is_lval ? wf_mop_pack(WF_MOP_LEA_DISP, 3u, breg, wf_val_reg(base_v), 0u, 0u, wf_val_disp(base_v))
++                                     : wf_mop_pack(WF_MOP_MOV_RR, 3u, breg, wf_val_reg(base_v), 0u, 0u, 0);
++        wf_emit_mop_fast(eng, mop);
++        base_v = wf_val_pack(breg, is_lval ? BUSTER_WF_VAL_LVAL : 0u, bty, 0);
++    }
++    WfVal idx_v = wf_lower_expr_slice_ex(eng, idx_s, idx_e, ireg, deep ? outer_live : (outer_live | (UINT32_C(1) << breg)));
++    if (BUSTER_UNLIKELY(deep))
++    {
++        if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == breg)
++        {
++            idx_v = wf_spill_vtop_cold(eng, idx_v);
++        }
++        if (vec_slot != 0)
++        {
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, breg, WF_REG_RBP, 0u, 0u, vec_slot));
++            base_v = (base_v & ~UINT64_C(15)) | (uint64_t)breg;
++        }
++    }
++    return wf_emit_index_pair_cold(eng, base_v, idx_v, breg, ireg);
++}
++
+ // Cold index helper for non-leaf subscripts, struct/16B arrays, or inverted `i[a]` indexing.
+ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint32_t end, uint32_t slot_info, uint32_t outer_live)
+@@ -13513,6 +13732,8 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
+ BUSTER_WF_HOT_BE
+ #endif
+ static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
++BUSTER_WF_END_OZ
++static void wf_lower_function_body_cold(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
+ 
+ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst_reg, uint32_t live_mask, uint32_t* out_next)
+@@ -13606,7 +13827,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
+         {
+             eng->fn_body_end = last_s;
+             eng->stmt_p = UINT32_MAX;
+-            wf_lower_function_body_fast(eng, tile, blk_s, last_s);
++            wf_lower_function_body_cold(eng, tile, blk_s, last_s);
+         }
+         eng->fn_body_end = blk_end;
+         res = wf_lower_expr_slice(eng, last_s, last_semi, dst_reg);
+@@ -13626,7 +13847,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
+     {
+         eng->fn_body_end = blk_end;
+         eng->stmt_p = UINT32_MAX;
+-        wf_lower_function_body_fast(eng, tile, blk_s, blk_end);
++        wf_lower_function_body_cold(eng, tile, blk_s, blk_end);
+     }
+ 
+     if (BUSTER_UNLIKELY(eng->cleanup_count > saved_cleanups))
+@@ -14389,82 +14610,165 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
+ }
+ 
+ BUSTER_WF_COLD_OZ
+-static uint32_t wf_postfix_eval_idx_expr_cold(
+-    WfEngine* eng, WfVal vtop, uint32_t p, uint32_t end, uint32_t d_osp, uint32_t vsp, uint32_t base_op,
+-    int32_t* out_spill, bool* out_imm, uint64_t* out_imm_val)
++static void wf_postfix_stride_add_cold(WfEngine* eng, uint8_t sreg_v, uint8_t br, uint32_t stride)
+ {
+-    const WfTile* const tile = eng->tile;
+-    const uint8_t* const kinds = tile->kind;
+-    const uint32_t sb = eng->expr_stk_top;
+-    const uint32_t cb = eng->expr_cast_top;
+-    const uint32_t osp = d_osp & 0x3fu;
+-    uint32_t live = wf_vstk_live_mask_warm(eng, d_osp, vsp);
+-    uint8_t br0 = wf_val_reg(vtop);
+-    int32_t spill_slot = 0;
+-    if (!wf_val_is_stack(vtop) && br0 != WF_REG_RBX && br0 < WF_REG_R12)
++    if (stride > 1u && (stride & (stride - 1u)) == 0u)
+     {
+-        if ((vtop & BUSTER_WF_VAL_LVAL) == 0u && br0 >= WF_REG_R8 && br0 <= WF_REG_R10)
+-        {
+-            live |= UINT32_C(1) << br0;
+-        }
+-        else
++        wf_em_d(eng, WF_MOP_SHL_RI | (3u << 6), WF_REG_R11, 0u, (int32_t)__builtin_ctz(stride));
++    }
++    else
++    {
++        wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), WF_REG_R11, WF_REG_R11, (int32_t)stride);
++    }
++    if (br != sreg_v)
++    {
++        wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), sreg_v, br);
++    }
++    wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), sreg_v, WF_REG_R11);
++}
++
++// Pure-leaf fast pointer/array subscript emitter (idx already in imm_val or widened in WF_REG_R11; #6504).
++static inline __attribute__((always_inline)) WfVal wf_postfix_index_fast_impl(
++    WfEngine* eng, WfVal base_v, uint32_t bty, uint32_t stride, bool idx_imm, uint64_t imm_val, uint8_t sreg_v)
++{
++    WfVal result;
++    const uint32_t elem_ty = wf_ty_deref_ext(eng, bty);
++    if (idx_imm)
++    {
++        uint8_t br = wf_val_reg(base_v);
++        uint32_t fl = BUSTER_WF_VAL_LVAL;
++        uint64_t disp = imm_val * (uint64_t)stride;
++        if ((base_v & BUSTER_WF_VAL_LVAL) != 0u)
+         {
+-            eng->fn_next_slot -= 8;
+-            spill_slot = eng->fn_next_slot;
+-            if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
++            if ((bty & BUSTER_WF_TY_ARRAY) != 0u)
+             {
+-                wf_em_d(eng, base_op, WF_REG_R11, br0, wf_val_disp(vtop));
+-                br0 = WF_REG_R11;
++                fl |= wf_val_is_stack(base_v) ? BUSTER_WF_VAL_STACK : 0u;
++                disp += (uint64_t)(int64_t)wf_val_disp(base_v);
++            }
++            else
++            {
++                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, br, wf_val_disp(base_v));
++                br = sreg_v;
+             }
+-            wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), br0, WF_REG_RBP, spill_slot);
+         }
+-    }
+-    eng->expr_stk_top = (uint16_t)(sb + (vsp > osp ? vsp : osp) + 1u);
+-    eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
+-    const uint32_t saved_ol = eng->expr_outer_live;
+-    eng->expr_outer_live = live;
+-    const uint32_t m = ((live >> 8) & 7u) | (((live >> 6) & 3u) << 3) | (((live >> 2) & 1u) << 5) | (((live >> 1) & 1u) << 6);
+-    const uint32_t id_osp = 0xc0u | ((m != 0u ? (32u - (uint32_t)__builtin_clz(m)) : 0u) << 16);
+-    const WfExprOut ie = wf_eval_expr(eng, p + 1u, id_osp);
+-    eng->expr_outer_live = saved_ol;
+-    eng->expr_stk_top = (uint16_t)sb;
+-    eng->expr_cast_top = (uint16_t)cb;
+-    const uint32_t ity = wf_val_type(ie.v);
+-    if (wf_val_is_imm(ie.v) && ((ity & ~7u) == 0u || wf_ty_is_bool(ity)))
+-    {
+-        *out_imm_val = wf_imm_to_u64(ie.v, ity);
+-        *out_imm = true;
++        if (!wf_disp_fits32(disp) || !wf_disp_fits32(disp + (uint64_t)stride))
++        {
++            wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
++            br = sreg_v;
++            fl = BUSTER_WF_VAL_LVAL;
++            disp = 0u;
++        }
++        result = wf_val_pack(br, fl, elem_ty, (int32_t)disp);
+     }
+     else
+     {
+-        wf_load_widen_warm(eng, ie.v, WF_REG_R11, true);
+-        *out_imm = false;
++        const uint32_t base_op = ((bty & BUSTER_WF_TY_ARRAY) != 0u ? WF_MOP_LEA_DISP : WF_MOP_LOAD_DISP) | (3u << 6);
++        uint8_t br = wf_val_reg(base_v);
++        if ((base_v & BUSTER_WF_VAL_LVAL) != 0u)
++        {
++            wf_em_d(eng, base_op, sreg_v, br, wf_val_disp(base_v));
++            br = sreg_v;
++        }
++        if ((stride - 1u) < 8u && (stride & (stride - 1u)) == 0u)
++        {
++            wf_em_raw(eng, WF_MOP_LEA_SIB | ((uint32_t)__builtin_ctz(stride) << 6) | ((uint32_t)sreg_v << 8) | ((uint32_t)br << 12) | ((uint32_t)WF_REG_R11 << 16), 0u);
++        }
++        else
++        {
++            wf_postfix_stride_add_cold(eng, sreg_v, br, stride);
++        }
++        result = wf_val_pack(sreg_v, BUSTER_WF_VAL_LVAL, elem_ty, 0);
+     }
+-    *out_spill = spill_slot;
+-    const bool closed = ie.next_p < end && kinds[ie.next_p] == WF_TOK_RBRACKET;
+-    wf_expect(eng, closed, ie.next_p);
+-    return closed ? ie.next_p + 1u : ie.next_p;
++    return result;
+ }
+ 
+-BUSTER_WF_COLD_OZ
+-static void wf_postfix_stride_add_cold(WfEngine* eng, uint8_t sreg_v, uint8_t br, uint32_t stride)
++// Tail-callable pure-leaf iterative `[expr]` reducer called on `]` from wf_expr_sc_push_io_cold (#6504).
++// Returns 0 = error, 2 = finished subscript (vtop in expr_io[4], continue to postfix).
++BUSTER_WF_WARM_OZ
++static uint32_t wf_expr_sub_reduce_io_warm(WfEngine* eng)
+ {
+-    if (stride > 1u && (stride & (stride - 1u)) == 0u)
++    uint32_t rc = 0u;
++    uint32_t vsp = (uint32_t)eng->expr_io[1];
++    uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    uint32_t otop = (uint32_t)eng->expr_io[3];
++    WfVal idx_v = eng->expr_io[4];
++    if (BUSTER_UNLIKELY((otop & 0x87u) != 0x86u || vsp == 0u))
+     {
+-        wf_em_d(eng, WF_MOP_SHL_RI | (3u << 6), WF_REG_R11, 0u, (int32_t)__builtin_ctz(stride));
++        wf_expect(eng, false, (uint32_t)eng->expr_io[0] - 1u);
+     }
+     else
+     {
+-        wf_em_d(eng, WF_MOP_IMUL_RI | (3u << 6), WF_REG_R11, WF_REG_R11, (int32_t)stride);
+-    }
+-    if (br != sreg_v)
+-    {
+-        wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), sreg_v, br);
++        vsp -= 1u;
++        WfVal base_v = eng->expr_vstk[vsp];
++        d_osp -= 0x01000000u;
++        if ((d_osp & 0x3fu) != 0u)
++        {
++            d_osp -= 1u;
++            otop = eng->expr_ostk[d_osp & 0x3fu];
++        }
++        else
++        {
++            otop = 0u;
++        }
++        const uint8_t sreg_v = wf_sreg[((d_osp >> 16) & 7u) + vsp];
++        WfVal result;
++        if (BUSTER_UNLIKELY((base_v & BUSTER_WF_VAL_ADDR_WAITS) == BUSTER_WF_VAL_ADDR_WAITS))
++        {
++            if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == sreg_v)
++            {
++                idx_v = wf_spill_vtop_cold(eng, idx_v);
++            }
++            const uint32_t idx = (wf_val_type(base_v) & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
++            const uint64_t meta = eng->expr_sc_meta[idx];
++            eng->expr_waits = (uint16_t)(BUSTER_WF_EXPR_STACK_CAP - 1u - idx);
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sreg_v, WF_REG_RBP, 0u, 0u, wf_val_disp(base_v)));
++            base_v = wf_val_pack(sreg_v, BUSTER_WF_VAL_LVAL, (uint32_t)meta & BUSTER_WF_TY_MASK, (int32_t)(uint32_t)(meta >> 32));
++        }
++        const uint32_t bty = wf_val_type(base_v);
++        const bool ok_ptr = !wf_val_is_imm(base_v) && (bty & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_ptr_wide(bty) &&
++                            ((bty & BUSTER_WF_TY_VOID) == 0u || wf_ty_arr_id(bty) != 0u);
++        const uint32_t stride = ok_ptr ? wf_ptr_stride_warm(eng, bty) : 0u;
++        if (BUSTER_LIKELY(stride != 0u))
++        {
++            const uint32_t ity = wf_val_type(idx_v);
++            const bool idx_imm = wf_val_is_imm(idx_v) && ((ity & ~7u) == 0u || wf_ty_is_bool(ity));
++            uint64_t imm_val = 0u;
++            if (idx_imm)
++            {
++                imm_val = wf_imm_to_u64(idx_v, ity);
++            }
++            else
++            {
++                wf_load_widen_warm(eng, idx_v, WF_REG_R11, true);
++            }
++            result = wf_postfix_index_fast_impl(eng, base_v, bty, stride, idx_imm, imm_val, sreg_v);
++        }
++        else
++        {
++            if ((idx_v & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && wf_val_reg(idx_v) == sreg_v)
++            {
++                idx_v = wf_spill_vtop_cold(eng, idx_v);
++            }
++            result = wf_emit_index_pair_cold(eng, base_v, idx_v, sreg_v, WF_REG_R11);
++        }
++        eng->expr_io[1] = (uint64_t)vsp;
++        eng->expr_io[2] = (uint64_t)d_osp;
++        eng->expr_io[3] = (uint64_t)otop;
++        eng->expr_io[4] = result;
++        rc = 2u;
+     }
+-    wf_em_rr(eng, WF_MOP_ADD_RR | (3u << 6), sreg_v, WF_REG_R11);
++    return rc;
+ }
+ 
+-// Unified warm postfix handler: compact [C]/[i] fast paths in .text.wf_warm_be; recursive [expr] outlined (#5486).
++// Bit r: a value in register r, or an address in it, moves before it waits on the value stack. An immediate has bit 5 of
++// the index set, which no bit here has, and a stack value's register is rbp.
++#define BUSTER_WF_PUSH_MOVE_REGS                                                                                      \
++    ((UINT64_C(1) << WF_REG_RAX) | (UINT64_C(1) << WF_REG_RCX) | (UINT64_C(1) << WF_REG_RDX) | (UINT64_C(1) << WF_REG_R11))
++
++BUSTER_WF_PRESERVE_COLD_OZ
++static WfVal wf_expr_spill_vtop_io_cold(WfEngine* eng);
++
++// Unified warm postfix handler: compact 1-token `[C]`/`[i]` fast path in .text.wf_warm_be; non-leaf `[expr]` yields to wf_eval_expr (#6504).
+ BUSTER_WF_WARM_OZ
+ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
+ {
+@@ -14476,29 +14780,24 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
+     const WfVal vtop = eng->expr_io[0];
+     const uint32_t p = (uint32_t)eng->expr_io[1];
+     const uint32_t end = eng->expr_end;
+-    const uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    uint32_t d_osp = (uint32_t)eng->expr_io[2];
+     const uint32_t vsp = (uint32_t)eng->expr_io[3];
+     const uint8_t sreg_v = wf_sreg[((d_osp >> 16) & 7u) + vsp];
+     const uint8_t pk = kinds[p];
+ 
+-    if (pk == WF_TOK_LBRACKET && p + 2u < end && !wf_val_is_imm(vtop))
++    if (pk == WF_TOK_LBRACKET)
+     {
+-        const uint32_t bty = wf_val_type(vtop);
+-        const bool ok_ptr = (bty & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_ptr_wide(bty) &&
+-                            ((bty & BUSTER_WF_TY_VOID) == 0u || wf_ty_arr_id(bty) != 0u);
+-        // Elements of a variable size, whose stride is 0 here, take the general subscript below.
+-        const uint32_t stride = ok_ptr ? wf_ptr_stride_warm(eng, bty) : 0u;
+-        if (BUSTER_LIKELY(stride != 0u))
++        if (p + 2u < end && kinds[p + 2u] == WF_TOK_RBRACKET && !wf_val_is_imm(vtop))
+         {
+-            const uint32_t elem_ty = wf_ty_deref_ext(eng, bty);
+-            const uint32_t base_op = ((bty & BUSTER_WF_TY_ARRAY) != 0u ? WF_MOP_LEA_DISP : WF_MOP_LOAD_DISP) | (3u << 6);
+-            int32_t spill_slot = 0;
+-            uint32_t next_p = p + 3u;
+-            bool idx_done = false;
+-            bool idx_imm = false;
+-            uint64_t imm_val = 0u;
+-            if (kinds[p + 2u] == WF_TOK_RBRACKET)
++            const uint32_t bty = wf_val_type(vtop);
++            const bool ok_ptr = (bty & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_ptr_wide(bty) &&
++                                ((bty & BUSTER_WF_TY_VOID) == 0u || wf_ty_arr_id(bty) != 0u);
++            const uint32_t stride = ok_ptr ? wf_ptr_stride_warm(eng, bty) : 0u;
++            if (BUSTER_LIKELY(stride != 0u))
+             {
++                bool idx_done = false;
++                bool idx_imm = false;
++                uint64_t imm_val = 0u;
+                 const uint8_t k1 = kinds[p + 1u];
+                 if (k1 == WF_TOK_INT || k1 == WF_TOK_CHAR)
+                 {
+@@ -14525,70 +14824,56 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
+                         }
+                     }
+                 }
+-            }
+-            if (!idx_done)
+-            {
+-                next_p = wf_postfix_eval_idx_expr_cold(eng, vtop, p, end, d_osp, vsp, base_op, &spill_slot, &idx_imm, &imm_val);
+-            }
+-            if (idx_imm)
+-            {
+-                uint8_t br = wf_val_reg(vtop);
+-                uint32_t fl = BUSTER_WF_VAL_LVAL;
+-                uint64_t disp = imm_val * (uint64_t)stride;
+-                if (spill_slot != 0)
+-                {
+-                    wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, WF_REG_RBP, spill_slot);
+-                    br = sreg_v;
+-                }
+-                else if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
+-                {
+-                    if ((bty & BUSTER_WF_TY_ARRAY) != 0u)
+-                    {
+-                        fl |= wf_val_is_stack(vtop) ? BUSTER_WF_VAL_STACK : 0u;
+-                        disp += (uint64_t)(int64_t)wf_val_disp(vtop);
+-                    }
+-                    else
+-                    {
+-                        wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, br, wf_val_disp(vtop));
+-                        br = sreg_v;
+-                    }
+-                }
+-                if (!wf_disp_fits32(disp) || !wf_disp_fits32(disp + (uint64_t)stride))
++                if (idx_done)
+                 {
+-                    wf_emit_wide_addr_cold(eng, sreg_v, br, disp);
+-                    br = sreg_v;
+-                    fl = BUSTER_WF_VAL_LVAL;
+-                    disp = 0u;
++                    eng->expr_io[1] = (uint64_t)(p + 3u);
++                    result = wf_postfix_index_fast_impl(eng, vtop, bty, stride, idx_imm, imm_val, sreg_v);
++                    done = true;
+                 }
+-                eng->expr_io[1] = (uint64_t)next_p;
+-                result = wf_val_pack(br, fl, elem_ty, (int32_t)disp);
+-                done = true;
++            }
++        }
++        if (!done)
++        {
++            if (BUSTER_UNLIKELY(vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
++                                (d_osp >> 24) >= 250u))
++            {
++                wf_fail_cold(eng, "expression stack capacity exceeded");
++                eng->expr_io[1] = (uint64_t)(p + 1u);
++                result = vtop;
+             }
+             else
+             {
+-                uint8_t br = wf_val_reg(vtop);
+-                if (spill_slot != 0)
+-                {
+-                    wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, WF_REG_RBP, spill_slot);
+-                    br = sreg_v;
+-                }
+-                else if ((vtop & BUSTER_WF_VAL_LVAL) != 0u)
++                const uint32_t otop = (uint32_t)eng->expr_io[4];
++                WfVal base_v = vtop;
++                const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
++                if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)base_v & 0x2fu)) & 1u) != 0u && rslot < 5u))
+                 {
+-                    wf_em_d(eng, base_op, sreg_v, br, wf_val_disp(vtop));
+-                    br = sreg_v;
++                    const uint8_t nr = wf_sreg[rslot];
++                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, nr, wf_val_reg(base_v), 0u, 0u, 0));
++                    base_v = (base_v & ~UINT64_C(15)) | (uint64_t)nr;
+                 }
+-                if ((stride - 1u) < 8u && (stride & (stride - 1u)) == 0u)
++                else if (BUSTER_UNLIKELY(rslot >= 5u))
+                 {
+-                    wf_em_raw(eng, WF_MOP_LEA_SIB | ((uint32_t)__builtin_ctz(stride) << 6) | ((uint32_t)sreg_v << 8) | ((uint32_t)br << 12) | ((uint32_t)WF_REG_R11 << 16), 0u);
++                    eng->expr_io[0] = base_v;
++                    eng->expr_io[1] = 0x86u;
++                    base_v = wf_expr_spill_vtop_io_cold(eng);
+                 }
+-                else
++                eng->expr_vstk[vsp] = base_v;
++                if (otop != 0u)
+                 {
+-                    wf_postfix_stride_add_cold(eng, sreg_v, br, stride);
++                    eng->expr_ostk[d_osp & 0x3fu] = otop;
++                    d_osp += 1u;
+                 }
+-                eng->expr_io[1] = (uint64_t)next_p;
+-                result = wf_val_pack(sreg_v, BUSTER_WF_VAL_LVAL, elem_ty, 0);
+-                done = true;
++                const uint32_t barrier = (d_osp & 0xff000000u) | 0x86u;
++                d_osp += 0x01000000u;
++                eng->expr_nest[d_osp >> 24] = BUSTER_WF_NEST_SUB;
++                eng->expr_io[1] = (uint64_t)(p + 1u);
++                eng->expr_io[2] = (uint64_t)d_osp;
++                eng->expr_io[3] = (uint64_t)(vsp + 1u);
++                eng->expr_io[4] = (uint64_t)barrier;
++                result = BUSTER_WF_VAL_SUB_YIELD;
+             }
++            done = true;
+         }
+     }
+     if (!done)
+@@ -15028,7 +15313,7 @@ static WfVal wf_expr_deep_binop_cold(WfEngine* eng)
+     eng->expr_io[0] = lv;
+     eng->expr_io[1] = (uint64_t)(info & 0xffu) | ((uint64_t)WF_REG_RSI << 8);
+     eng->expr_io[2] = rv;
+-    WfVal result = wf_expr_binop_io_cold(eng);
++    WfVal result = wf_expr_binop_cold(eng);
+     if ((result & (BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == 0u && ((BUSTER_WF_VOLATILE_REGS >> wf_val_reg(result)) & 1u) != 0u && wf_val_reg(result) != dst)
+     {
+         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, dst, wf_val_reg(result), 0u, 0u, 0));
+@@ -15054,9 +15339,9 @@ BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_cond_push_known_cold(WfEngine* eng
+ BUSTER_WF_PRESERVE_END_COLD_OZ static uint64_t wf_cond_colon_known_cold(WfEngine* eng, uint64_t saved, WfVal v, WfVal* waits, uint8_t treg);
+ BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_cond_reduce_known_cold(WfEngine* eng, uint64_t saved, WfVal waits, WfVal v);
+ 
+-// Shared warm short-circuit test+branch emitter (used by BOTH sc_push and sc_reduce -> eliminates duplicate branch code!)
+-BUSTER_WF_WARM_OZ
+-static void wf_emit_sc_branch_warm(WfEngine* eng, WfVal vtop, uint32_t vtop_cc, uint8_t treg, bool jump_true, uint32_t lbl)
++// Shared short-circuit test+branch emitter: instantiated warm (.text.wf_warm_be, 0 SCC) and cold (.text.wf_cold_end).
++static inline __attribute__((always_inline)) void wf_emit_sc_branch_impl(
++    WfEngine* eng, WfVal vtop, uint32_t vtop_cc, uint8_t treg, bool jump_true, uint32_t lbl)
+ {
+     if (vtop_cc != 0u && eng->mop_count > 0u)
+     {
+@@ -15089,6 +15374,18 @@ static void wf_emit_sc_branch_warm(WfEngine* eng, WfVal vtop, uint32_t vtop_cc,
+     }
+ }
+ 
++BUSTER_WF_WARM_OZ
++static void wf_emit_sc_branch_warm(WfEngine* eng, WfVal vtop, uint32_t vtop_cc, uint8_t treg, bool jump_true, uint32_t lbl)
++{
++    wf_emit_sc_branch_impl(eng, vtop, vtop_cc, treg, jump_true, lbl);
++}
++
++BUSTER_WF_END_OZ
++static void wf_emit_sc_branch_cold(WfEngine* eng, WfVal vtop, uint32_t vtop_cc, uint8_t treg, bool jump_true, uint32_t lbl)
++{
++    wf_emit_sc_branch_impl(eng, vtop, vtop_cc, treg, jump_true, lbl);
++}
++
+ BUSTER_WF_PRESERVE_COLD_OZ
+ static WfVal wf_expr_tern_reduce_cold(WfEngine* eng, uint64_t saved, WfVal vtop)
+ {
+@@ -15178,7 +15475,7 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
+         {
+             const uint32_t lbl_sc = eng->label_count++;
+             const uint32_t lbl_end = eng->label_count++;
+-            wf_emit_sc_branch_warm(eng, vtop, (d_osp >> 12) & 15u, sreg[vsp], false, lbl_sc);
++            wf_emit_sc_branch_cold(eng, vtop, (d_osp >> 12) & 15u, sreg[vsp], false, lbl_sc);
+             sc_meta[vsp] = ((uint64_t)lbl_end << 32) | (uint64_t)lbl_sc;
+             vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+             if (otop != 0u)
+@@ -15187,6 +15484,10 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
+                 d_osp += 1u;
+             }
+             d_osp += 0x01000000u;
++            if (eng->expr_stk_top == 0u)
++            {
++                eng->expr_nest[d_osp >> 24] = BUSTER_WF_NEST_TERN;
++            }
+             eng->expr_io[1] = vsp;
+             eng->expr_io[2] = d_osp;
+             eng->expr_io[3] = push_op & ~UINT32_C(0x8000);
+@@ -15275,6 +15576,19 @@ static WfVal wf_expr_sc_val_reduce_cold(WfEngine* eng, WfVal vtop, uint8_t targe
+     return wf_val_pack(target_reg, 0u, wf_ty_scalar(2u, false), 0);
+ }
+ 
++static inline __attribute__((always_inline)) void wf_expr_sc_patch_and_jumps(
++    WfEngine* eng, uint64_t saved, uint32_t lbl_sc, uint32_t flbl)
++{
++    const uint32_t mc = eng->mop_count;
++    for (uint32_t k = (uint32_t)(saved >> 32) & 0xffffu; k < mc; k += 1u)
++    {
++        if ((eng->mops[k] & 0x3fu) == WF_MOP_JCC_REL32 && (uint32_t)(eng->mops[k] >> 32) == lbl_sc)
++        {
++            eng->mops[k] = (eng->mops[k] & UINT64_C(0xffffffff)) | ((uint64_t)flbl << 32);
++        }
++    }
++}
++
+ BUSTER_WF_WARM_OZ
+ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
+ {
+@@ -15290,7 +15604,7 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
+     eng->expr_io[3] = 0u;
+     const uint32_t sc = op_packed & 7u;
+     uint64_t* const sc_meta = eng->expr_sc_meta + eng->expr_stk_top;
+-    const uint64_t saved = vsp > 0u ? sc_meta[--vsp] : 0u;
++    const uint64_t saved = (sc != 7u && vsp > 0u) ? sc_meta[--vsp] : 0u;
+     WfVal res = vtop;
+     if (sc == 1u || sc == 2u)
+     {
+@@ -15305,15 +15619,91 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
+             const uint32_t flbl = eng->expr_cond_false_lbl;
+             if (sc == 1u)
+             {
+-                const uint32_t mc = eng->mop_count;
+-                for (uint32_t k = (uint32_t)(saved >> 32) & 0xffffu; k < mc; k += 1u)
++                wf_expr_sc_patch_and_jumps(eng, saved, lbl_sc, flbl);
++            }
++            if (vtop_cc == 0u && wf_val_is_imm(vtop))
++            {
++                if (wf_val_disp(vtop) == 0)
+                 {
+-                    if ((eng->mops[k] & 0x3fu) == WF_MOP_JCC_REL32 && (uint32_t)(eng->mops[k] >> 32) == lbl_sc)
+-                    {
+-                        eng->mops[k] = (eng->mops[k] & UINT64_C(0xffffffff)) | ((uint64_t)flbl << 32);
+-                    }
++                    wf_em_raw(eng, WF_MOP_JMP_REL32 | (2u << 6) | (BUSTER_WF_MOP_FLAG_BRANCH << 20), flbl);
+                 }
+             }
++            else
++            {
++                wf_emit_sc_branch_warm(eng, vtop, vtop_cc, target_reg, false, flbl);
++            }
++            if (sc == 2u)
++            {
++                wf_em_raw(eng, WF_MOP_LABEL | (BUSTER_WF_MOP_FLAG_LABEL << 20), lbl_sc);
++            }
++            eng->expr_io[2] = (uint64_t)vsp;
++            eng->expr_io[3] = 1u;
++            result = wf_val_pack(target_reg, 0u, 2u, 0);
++            done = true;
++        }
++        else
++        {
++            res = wf_expr_sc_val_reduce_cold(eng, vtop, target_reg, lbl_sc, sc);
++        }
++    }
++    else if (sc == 4u)
++    {
++        res = BUSTER_UNLIKELY((saved & BUSTER_WF_COND_KNOWN) != 0u) ? wf_cond_reduce_known_cold(eng, saved, eng->expr_vstk[eng->expr_stk_top + vsp], vtop)
++                                                                   : wf_expr_tern_reduce_cold(eng, saved, vtop);
++    }
++    else if (sc == 6u || sc == 7u)
++    {
++        if (sc == 7u && eng->iter_call_depth > 0u)
++        {
++            eng->iter_call_depth -= 1u;
++            eng->call_leaf_top = eng->iter_calls[eng->iter_call_depth].lbase;
++        }
++        wf_fail_cold(eng, sc == 6u ? "expected ']' to close subscript" : "expected ')' to close call");
++    }
++    else if (wf_checks_on(eng))
++    {
++        wf_fail_cold(eng, "expected ':' after the second operand of '?'");
++    }
++    if (!done)
++    {
++        eng->expr_io[2] = (uint64_t)vsp;
++        result = res;
++    }
++    return result;
++}
++
++BUSTER_WF_END_OZ
++static WfVal wf_expr_sc_reduce_cold(WfEngine* eng)
++{
++    WfVal result;
++    bool done = false;
++    const uint32_t op_packed = (uint32_t)eng->expr_io[0];
++    const WfVal vtop = eng->expr_io[1];
++    uint32_t vsp = (uint32_t)eng->expr_io[2];
++    const uint32_t info3 = (uint32_t)eng->expr_io[3];
++    const uint8_t target_reg = (uint8_t)(info3 & 15u);
++    const uint32_t vtop_cc = (info3 >> 8) & 15u;
++    const bool is_cond = (info3 & 0x1000u) != 0u;
++    eng->expr_io[3] = 0u;
++    const uint32_t sc = op_packed & 7u;
++    uint64_t* const sc_meta = eng->expr_sc_meta + eng->expr_stk_top;
++    const uint64_t saved = vsp > 0u ? sc_meta[--vsp] : 0u;
++    WfVal res = vtop;
++    if (sc == 1u || sc == 2u)
++    {
++        const uint32_t lbl_sc = (uint32_t)saved & BUSTER_WF_SC_LABEL_MASK;
++        if (BUSTER_UNLIKELY(wf_val_is_imm(vtop) || (saved & BUSTER_WF_SC_DECIDED) != 0u) && wf_sc_reduce_known_cold(eng, saved, sc, vtop, vtop_cc))
++        {
++            res = eng->expr_io[1];
++        }
++        else if (is_cond && (sc == 2u || ((eng->flush_gen & 0xffffu) == (uint32_t)(saved >> 48) &&
++                                     ((uint32_t)(saved >> 32) & 0xffffu) < eng->mop_count)))
++        {
++            const uint32_t flbl = eng->expr_cond_false_lbl;
++            if (sc == 1u)
++            {
++                wf_expr_sc_patch_and_jumps(eng, saved, lbl_sc, flbl);
++            }
+             if (vtop_cc == 0u && wf_val_is_imm(vtop))
+             {
+                 if (wf_val_disp(vtop) == 0)
+@@ -15323,7 +15713,7 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
+             }
+             else
+             {
+-                wf_emit_sc_branch_warm(eng, vtop, vtop_cc, target_reg, false, flbl);
++                wf_emit_sc_branch_cold(eng, vtop, vtop_cc, target_reg, false, flbl);
+             }
+             if (sc == 2u)
+             {
+@@ -15377,8 +15767,94 @@ static void wf_expr_sc_test_rare_cold(WfEngine* eng, WfVal vtop, uint8_t treg)
+     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_TEST_RR, 2u, treg, treg, 0u, 0u, 0));
+ }
+ 
++static inline __attribute__((always_inline)) void wf_expr_sc_push_record(
++    WfEngine* eng, uint32_t stk_base, uint32_t vsp, uint32_t d_osp, uint32_t otop, uint32_t push_op,
++    bool chain, uint64_t entry, uint32_t lbl_sc)
++{
++    WfVal* const vstk = eng->expr_vstk + stk_base;
++    uint32_t* const ostk = eng->expr_ostk + stk_base;
++    uint64_t* const sc_meta = eng->expr_sc_meta + stk_base;
++    if (chain)
++    {
++        if (BUSTER_UNLIKELY((entry & BUSTER_WF_SC_BRANCHES) == 0u))
++        {
++            sc_meta[vsp - 1u] = entry | BUSTER_WF_SC_BRANCHES;
++        }
++    }
++    else
++    {
++        const uint32_t jcc_idx = eng->mop_count - 1u;
++        sc_meta[vsp] = ((uint64_t)(eng->flush_gen & 0xffffu) << 48) | ((uint64_t)(jcc_idx & 0xffffu) << 32) | BUSTER_WF_SC_BRANCHES | (uint64_t)lbl_sc;
++        vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
++        if (otop != 0u)
++        {
++            ostk[d_osp & 0x3fu] = otop;
++            d_osp += 1u;
++        }
++        eng->expr_io[1] = vsp;
++        eng->expr_io[2] = d_osp;
++        eng->expr_io[3] = push_op & ~UINT32_C(0x8000);
++    }
++}
++
+ BUSTER_WF_WARM_OZ
+-static bool wf_expr_sc_push_io_cold(WfEngine* eng)
++static uint32_t wf_expr_sc_push_logic_warm(WfEngine* eng)
++{
++    uint32_t rc = 1u;
++    const uint32_t push_op = (uint32_t)eng->expr_io[5];
++    const uint32_t sc_kind = push_op & 7u;
++    const uint32_t stk_base = eng->expr_stk_top;
++    const uint32_t vsp = (uint32_t)eng->expr_io[1];
++    const uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    const uint32_t otop = (uint32_t)eng->expr_io[3];
++    const WfVal vtop = eng->expr_io[4];
++    const uint8_t treg = wf_sreg[((d_osp >> 16) & 7u) + vsp];
++    const bool chain = vsp > 0u && otop == (push_op & ~UINT32_C(0x8000));
++    if (BUSTER_UNLIKELY(wf_val_is_imm(vtop)) && wf_sc_push_known_cold(eng))
++    {
++        // The left operand is known.
++    }
++    else if (!chain && !wf_expr_push_room(eng, vsp, d_osp))
++    {
++        rc = 0u;
++    }
++    else
++    {
++        const uint64_t entry = chain ? eng->expr_sc_meta[stk_base + vsp - 1u] : 0u;
++        const uint32_t lbl_sc = chain ? (uint32_t)entry & BUSTER_WF_SC_LABEL_MASK : eng->label_count++;
++        wf_emit_sc_branch_warm(eng, vtop, (d_osp >> 12) & 15u, treg, sc_kind == 2u, lbl_sc);
++        wf_expr_sc_push_record(eng, stk_base, vsp, d_osp, otop, push_op, chain, entry, lbl_sc);
++    }
++    return rc;
++}
++
++// Returns 0 = stop/error, 1 = continue to atom loop, 2 = reload vtop from expr_io[4] and continue to postfix loop (#6504).
++BUSTER_WF_WARM_OZ
++static uint32_t wf_expr_sc_push_io_cold(WfEngine* eng)
++{
++    uint32_t rc;
++    const uint32_t sc_kind = (uint32_t)eng->expr_io[5] & 7u;
++    if (sc_kind == 7u)
++    {
++        rc = wf_call_arg_step_io_warm(eng);
++    }
++    else if (sc_kind == 6u)
++    {
++        rc = wf_expr_sub_reduce_io_warm(eng);
++    }
++    else if (BUSTER_UNLIKELY(sc_kind > 2u))
++    {
++        rc = wf_expr_tern_push_cold(eng) ? 1u : 0u;
++    }
++    else
++    {
++        rc = wf_expr_sc_push_logic_warm(eng);
++    }
++    return rc;
++}
++
++BUSTER_WF_END_OZ
++static uint32_t wf_expr_sc_push_cold(WfEngine* eng)
+ {
+     bool pushed = true;
+     const uint32_t push_op = (uint32_t)eng->expr_io[5];
+@@ -15390,11 +15866,8 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
+     else
+     {
+         const uint32_t stk_base = eng->expr_stk_top;
+-        WfVal* const vstk = eng->expr_vstk + stk_base;
+-        uint32_t* const ostk = eng->expr_ostk + stk_base;
+-        uint64_t* const sc_meta = eng->expr_sc_meta + stk_base;
+-        uint32_t vsp = (uint32_t)eng->expr_io[1];
+-        uint32_t d_osp = (uint32_t)eng->expr_io[2];
++        const uint32_t vsp = (uint32_t)eng->expr_io[1];
++        const uint32_t d_osp = (uint32_t)eng->expr_io[2];
+         const uint32_t otop = (uint32_t)eng->expr_io[3];
+         const WfVal vtop = eng->expr_io[4];
+         const uint8_t treg = wf_sreg[((d_osp >> 16) & 7u) + vsp];
+@@ -15409,35 +15882,13 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
+         }
+         else
+         {
+-            const uint64_t entry = chain ? sc_meta[vsp - 1u] : 0u;
++            const uint64_t entry = chain ? eng->expr_sc_meta[stk_base + vsp - 1u] : 0u;
+             const uint32_t lbl_sc = chain ? (uint32_t)entry & BUSTER_WF_SC_LABEL_MASK : eng->label_count++;
+-            wf_emit_sc_branch_warm(eng, vtop, (d_osp >> 12) & 15u, treg, sc_kind == 2u, lbl_sc);
+-            if (chain)
+-            {
+-                // It has the bit already unless all operands so far were constants. Setting it each time stores one byte, and the
+-                // reduce step's load of the whole entry has to wait for that.
+-                if (BUSTER_UNLIKELY((entry & BUSTER_WF_SC_BRANCHES) == 0u))
+-                {
+-                    sc_meta[vsp - 1u] = entry | BUSTER_WF_SC_BRANCHES;
+-                }
+-            }
+-            else
+-            {
+-                const uint32_t jcc_idx = eng->mop_count - 1u;
+-                sc_meta[vsp] = ((uint64_t)(eng->flush_gen & 0xffffu) << 48) | ((uint64_t)(jcc_idx & 0xffffu) << 32) | BUSTER_WF_SC_BRANCHES | (uint64_t)lbl_sc;
+-                vstk[vsp++] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, 0);
+-                if (otop != 0u)
+-                {
+-                    ostk[d_osp & 0x3fu] = otop;
+-                    d_osp += 1u;
+-                }
+-                eng->expr_io[1] = vsp;
+-                eng->expr_io[2] = d_osp;
+-                eng->expr_io[3] = push_op & ~UINT32_C(0x8000);
+-            }
++            wf_emit_sc_branch_cold(eng, vtop, (d_osp >> 12) & 15u, treg, sc_kind == 2u, lbl_sc);
++            wf_expr_sc_push_record(eng, stk_base, vsp, d_osp, otop, push_op, chain, entry, lbl_sc);
+         }
+     }
+-    return pushed;
++    return pushed ? 1u : 0u;
+ }
+ 
+ BUSTER_WF_PRESERVE_COLD_OZ
+@@ -15603,6 +16054,131 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
+     return rc;
+ }
+ 
++BUSTER_WF_END_OZ
++static uint32_t wf_expr_lparen_type_cold(WfEngine* eng)
++{
++    const uint32_t p = (uint32_t)eng->expr_io[0];
++    const uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    const uint32_t vsp = (uint32_t)eng->expr_io[3];
++    const uint32_t rc = wf_expr_lparen_rare_cold(eng, p, eng->expr_end, d_osp, vsp);
++    if (rc == 1u)
++    {
++        const uint32_t cidx = (d_osp >> 20) & 15u;
++        const uint32_t cur_otop = (uint32_t)eng->expr_io[4];
++        if (BUSTER_LIKELY(cidx < 15u && eng->expr_cast_top + cidx < BUSTER_WF_CAST_STACK_CAP &&
++                          (cur_otop == 0u || (d_osp & 0x3fu) < BUSTER_WF_EXPR_OSP_LIMIT)))
++        {
++            const uint32_t cty = (uint32_t)eng->expr_io[1];
++            const uint32_t first = (uint32_t)eng->expr_io[0];
++            const bool to_void_pointer = wf_ty_is_void_pointer(cty & ~BUSTER_WF_CAST_QUALIFIED);
++            eng->expr_cast_tys[eng->expr_cast_top + cidx] = cty == BUSTER_WF_TY_VOID ? (BUSTER_WF_CAST_VOID | first)
++                                                            : to_void_pointer        ? (BUSTER_WF_CAST_TO_VOID_POINTER | (cty & BUSTER_WF_CAST_QUALIFIED) | first)
++                                                                                     : cty;
++            uint32_t nd = d_osp + 0x100000u;
++            if (cur_otop != 0u)
++            {
++                eng->expr_ostk[eng->expr_stk_top + (nd & 0x3fu)] = cur_otop;
++                nd += 1u;
++            }
++            eng->expr_io[2] = (uint64_t)nd;
++            eng->expr_io[4] = (uint64_t)((nd & 0xff000000u) | 0xe0100u | 0xfeu);
++        }
++        else
++        {
++            wf_fail_cold(eng, "expression stack capacity exceeded");
++        }
++    }
++    return rc;
++}
++
++BUSTER_WF_END_OZ
++static WfVal wf_expr_postfix_slow_cold(WfEngine* eng)
++{
++    WfVal result;
++    const WfVal vtop = eng->expr_io[0];
++    const uint32_t p = (uint32_t)eng->expr_io[1];
++    const uint32_t d_osp = (uint32_t)eng->expr_io[2];
++    const uint32_t vsp = (uint32_t)eng->expr_io[3];
++    const uint8_t pk = eng->tile->kind[p];
++    if (pk == WF_TOK_INC || pk == WF_TOK_DEC)
++    {
++        const uint8_t sreg_v = wf_sreg[((d_osp >> 16) & 7u) + vsp];
++        eng->expr_io[1] = (uint64_t)(p + 1u);
++        result = wf_emit_post_incdec_cold(eng, vtop, pk == WF_TOK_INC, sreg_v);
++    }
++    else
++    {
++        result = wf_expr_postfix_rare_cold(eng, vtop, p, eng->expr_end, d_osp, vsp);
++    }
++    return result;
++}
++
++BUSTER_WF_END_OZ
++static WfVal wf_expr_binop_cold(WfEngine* eng)
++{
++    WfVal result;
++    const WfVal lv = eng->expr_io[0];
++    const uint32_t info = (uint32_t)eng->expr_io[1];
++    const WfVal rv = eng->expr_io[2];
++    eng->expr_io[3] = 0u;
++    const uint8_t tok = (uint8_t)(info & 0xffu);
++    const uint8_t dst = (uint8_t)(info >> 8);
++    if (BUSTER_UNLIKELY(wf_expr_op_is_deep(lv, rv, dst)))
++    {
++        result = wf_expr_deep_binop_cold(eng);
++    }
++    else if (tok == WF_TOK_ASSIGN)
++    {
++        result = wf_emit_assign_op(eng, WF_TOK_ASSIGN, lv, rv, dst);
++    }
++    else
++    {
++        result = wf_emit_binop_slow(eng, tok, lv, rv, dst);
++    }
++    return result;
++}
++
++BUSTER_WF_END_OZ
++static WfVal wf_expr_unary_cold(WfEngine* eng)
++{
++    WfVal result;
++    const WfVal vtop = eng->expr_io[0];
++    const uint64_t info = eng->expr_io[1];
++    eng->expr_io[3] = 0u;
++    const uint8_t uop = (uint8_t)(info & 0xffu);
++    const uint8_t dst = (uint8_t)((info >> 8) & 15u);
++    if (uop == WF_TOK_KW_REAL || uop == WF_TOK_KW_IMAG)
++    {
++        result = wf_emit_cx_part_cold(eng, uop == WF_TOK_KW_IMAG, vtop);
++    }
++    else if (uop == 0xfeu)
++    {
++        const uint32_t entry = (uint32_t)(info >> 16);
++        const uint32_t cty = (entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u ? wf_ty_ptr(wf_ty_void(), 0u) : entry;
++        if ((entry & BUSTER_WF_CAST_VOID) != 0u)
++        {
++            if (BUSTER_UNLIKELY(wf_val_is_lval(vtop)))
++            {
++                wf_discard_cast_cold(eng, vtop, entry & ~BUSTER_WF_CAST_VOID, dst);
++            }
++            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, BUSTER_WF_TY_VOID, 0);
++        }
++        else
++        {
++            result = wf_emit_cast_cold(eng, vtop, cty, dst);
++            if ((entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u && (wf_val_type(vtop) & ~7u) == 0u)
++            {
++                result = wf_integer_to_void_pointer_cold(eng, result, entry);
++            }
++        }
++    }
++    else
++    {
++        result = wf_emit_unary_op(eng, uop, vtop, dst);
++    }
++    return result;
++}
++
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+ // The walk over an expression, making the optimizer's IR: wf_sink_walk_expr.
+ #define BUSTER_WF_WALK_IR 1
+@@ -15610,21 +16186,17 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
+ #undef BUSTER_WF_WALK_IR
+ #endif
+ 
+-// Bit r: a value in register r, or an address in it, moves before it waits on the value stack. An immediate has bit 5 of
+-// the index set, which no bit here has, and a stack value's register is rbp.
+-#define BUSTER_WF_PUSH_MOVE_REGS                                                                                      \
+-    ((UINT64_C(1) << WF_REG_RAX) | (UINT64_C(1) << WF_REG_RCX) | (UINT64_C(1) << WF_REG_RDX) | (UINT64_C(1) << WF_REG_R11))
+-
+-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+-#define wf_eval_expr wf_eval_expr_base
+-#endif
+-// The same walk, making -O0's micro-ops: wf_eval_expr.
++// The same walk, making -O0's micro-ops: hot top-level evaluator (wf_eval_expr, sb=0, 0 SCC) and cold nested evaluator (wf_eval_expr_cold).
+ #define BUSTER_WF_WALK_IR 0
++#define BUSTER_WF_EXPR_COLD 0
+ #include <buster/compiler/c_wavefront_walk_expr.c>
++#undef BUSTER_WF_EXPR_COLD
++#define BUSTER_WF_EXPR_COLD 1
++#include <buster/compiler/c_wavefront_walk_expr.c>
++#undef BUSTER_WF_EXPR_COLD
+ #undef BUSTER_WF_WALK_IR
+ 
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+-#undef wf_eval_expr
+ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ {
+     WfExprOut out;
+@@ -15639,6 +16211,21 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+     }
+     return out;
+ }
++
++static WfExprOut wf_eval_expr_cold(WfEngine* eng, uint32_t p, uint32_t d_osp)
++{
++    WfExprOut out;
++    if (eng->opt != NULL && eng->opt->b1_sink != NULL)
++    {
++        (void)wf_sink_walk_expr(eng, p, d_osp);
++        out = (WfExprOut){ .v = 0u, .next_p = ((WfB1SinkCtx*)eng->opt->b1_sink)->expr_next_p, .cc = 0u };
++    }
++    else
++    {
++        out = wf_eval_expr_cold_base(eng, p, d_osp);
++    }
++    return out;
++}
+ #endif
+ 
+ BUSTER_WF_PRESERVE_COLD_OZ
+@@ -15698,17 +16285,11 @@ static void wf_emit_cond_slow_cold(WfEngine* eng, WfVal cv, uint32_t false_label
+ #define BUSTER_WF_COND_NEVER 1u
+ #define BUSTER_WF_COND_ALWAYS 2u
+ 
+-// Single shared warm branch-on-false helper (used by if/while/for -> zero HOT_BE duplication!). Returns where the condition ends,
+-// and from bit 32 on what it is known to be: then there is no branch. In code that is taken back nothing is known.
+-BUSTER_WF_WARM_OZ
+-static uint64_t wf_emit_cond(
+-    WfEngine* eng, uint32_t p, uint32_t false_label)
++// Shared condition branch tail: called after hot wf_eval_expr (wf_emit_cond) or cold wf_eval_expr_cold (wf_emit_cond_cold).
++static inline __attribute__((always_inline)) uint64_t wf_emit_cond_finish_impl(
++    WfEngine* eng, WfExprOut r, uint32_t false_label)
+ {
+     uint64_t result;
+-    const uint32_t prev_cfl = eng->expr_cond_false_lbl;
+-    eng->expr_cond_false_lbl = false_label;
+-    const WfExprOut r = wf_eval_expr(eng, p, 0x80040u);
+-    eng->expr_cond_false_lbl = prev_cfl;
+     if (BUSTER_LIKELY(r.cc != 0u && eng->mop_count > 0u))
+     {
+         if (BUSTER_LIKELY(r.cc != 1u))
+@@ -15766,10 +16347,29 @@ static uint64_t wf_emit_cond(
+     return result;
+ }
+ 
++BUSTER_WF_WARM_OZ
++static uint64_t wf_emit_cond(WfEngine* eng, uint32_t p, uint32_t false_label)
++{
++    const uint32_t prev_cfl = eng->expr_cond_false_lbl;
++    eng->expr_cond_false_lbl = false_label;
++    const WfExprOut r = wf_eval_expr(eng, p, 0x80040u);
++    eng->expr_cond_false_lbl = prev_cfl;
++    return wf_emit_cond_finish_impl(eng, r, false_label);
++}
++
++BUSTER_WF_END_OZ
++static uint64_t wf_emit_cond_cold(WfEngine* eng, uint32_t p, uint32_t false_label)
++{
++    const uint32_t prev_cfl = eng->expr_cond_false_lbl;
++    eng->expr_cond_false_lbl = false_label;
++    const WfExprOut r = wf_eval_expr_cold(eng, p, 0x80040u);
++    eng->expr_cond_false_lbl = prev_cfl;
++    return wf_emit_cond_finish_impl(eng, r, false_label);
++}
++
+ // The condition [start, end). Returns what it is known to be, as wf_emit_cond does.
+ BUSTER_WF_WARM_OZ
+-static uint32_t wf_emit_branch_if_false(
+-    WfEngine* eng, uint32_t start, uint32_t end, uint32_t false_label)
++static uint32_t wf_emit_branch_if_false(WfEngine* eng, uint32_t start, uint32_t end, uint32_t false_label)
+ {
+     uint32_t known = 0u;
+     if (!BUSTER_UNLIKELY(start >= end))
+@@ -15791,6 +16391,53 @@ static uint32_t wf_emit_branch_if_false(
+     return known;
+ }
+ 
++BUSTER_WF_END_OZ
++static uint32_t wf_emit_branch_if_false_cold(WfEngine* eng, uint32_t start, uint32_t end, uint32_t false_label)
++{
++    uint32_t known = 0u;
++    if (!BUSTER_UNLIKELY(start >= end))
++    {
++        WfTile* const tile = eng->tile;
++        eng->tok_kind = tile->kind;
++        eng->tok_data = tile->data;
++        const uint8_t saved_k = tile->kind[end];
++        const uint32_t saved_end = eng->expr_end;
++        tile->kind[end] = WF_TOK_EOF;
++        eng->expr_end = end;
++        const uint64_t cond = wf_emit_cond_cold(eng, start, false_label);
++        const uint32_t next_p = (uint32_t)cond;
++        known = (uint32_t)(cond >> 32);
++        tile->kind[end] = saved_k;
++        eng->expr_end = saved_end;
++        wf_expect(eng, next_p == end, next_p);
++    }
++    return known;
++}
++
++// Hot-routed unused slice expression for `for` init/step in wf_stmt_ctrl_warm / wf_close_brace_for_warm (#6504).
++BUSTER_WF_WARM_OZ
++static void wf_for_expr_unused_warm(WfEngine* eng, uint32_t start, uint32_t end)
++{
++    if (BUSTER_LIKELY(start < end))
++    {
++        WfTile* const tile = eng->tile;
++        eng->tok_kind = tile->kind;
++        eng->tok_data = tile->data;
++        const uint8_t saved_k = tile->kind[end];
++        const uint32_t saved_end = eng->expr_end;
++        tile->kind[end] = WF_TOK_EOF;
++        eng->expr_end = end;
++        const WfExprOut er = wf_eval_expr(eng, start, BUSTER_WF_EXPR_UNUSED);
++        tile->kind[end] = saved_k;
++        eng->expr_end = saved_end;
++        wf_expect(eng, er.next_p == end, er.next_p);
++        if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)))
++        {
++            wf_discard_rare(eng, er.v, start, end, WF_REG_RAX);
++        }
++    }
++}
++
+ // Binds ident_id to nb, a type with extras ex, until wf_bind_pop_to takes both back.
+ static inline __attribute__((always_inline)) void wf_bind_push(WfEngine* eng, uint32_t ident_id, WfBind nb, WfTypeCode code)
+ {
+@@ -29376,7 +30023,7 @@ static uint32_t wf_finish_do_while_cold(WfEngine* eng, uint32_t p, uint32_t body
+                 // Without a way to the condition it isn't evaluated.
+                 const bool unreached = wf_unreached(eng);
+                 const bool outermost = unreached && wf_dead_begin_cold(eng);
+-                const uint32_t known = wf_emit_branch_if_false(eng, cs, ce, lbl_end);
++                const uint32_t known = wf_emit_branch_if_false_cold(eng, cs, ce, lbl_end);
+                 if (known != BUSTER_WF_COND_NEVER)
+                 {
+                     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_head));
+@@ -29909,7 +30556,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
+             const uint32_t lbl_cont = eng->label_count++;
+             const uint32_t lbl_end = eng->label_count++;
+             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_head));
+-            const uint32_t known = cond_s < cond_e ? wf_emit_branch_if_false(eng, cond_s, cond_e, lbl_end) : BUSTER_WF_COND_ALWAYS;
++            const uint32_t known = cond_s < cond_e ? wf_emit_branch_if_false_cold(eng, cond_s, cond_e, lbl_end) : BUSTER_WF_COND_ALWAYS;
+             uint8_t top_bd = 255u;
+             if (BUSTER_UNLIKELY(ctrl_sp >= BUSTER_WF_MAX_CONTROL))
+             {
+@@ -30261,7 +30908,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
+                                         {
+                                             const uint32_t before = p;
+                                             eng->stmt_p = p;
+-                                            const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
++                                            const WfExprOut er = wf_eval_expr_cold(eng, p, BUSTER_WF_EXPR_UNUSED);
+                                             p = er.next_p;
+                                             if (wf_val_is_lval(er.v))
+                                             {
+@@ -30476,7 +31123,7 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
+             }
+             else
+             {
+-                wf_lower_expr_unused(eng, init_s, init_e);
++                wf_for_expr_unused_warm(eng, init_s, init_e);
+             }
+         }
+         const uint32_t cond_s = p;
+@@ -30574,7 +31221,7 @@ static uint64_t wf_close_brace_for_warm(WfEngine* eng, uint32_t p, uint32_t body
+         const uint32_t step_start = wf_ctrl_step_start(&fr);
+         if (step_start < fr.step_end)
+         {
+-            wf_lower_expr_unused(eng, step_start, fr.step_end);
++            wf_for_expr_unused_warm(eng, step_start, fr.step_end);
+         }
+         if (fr.undo_mark < eng->undo_count)
+         {
+@@ -31173,9 +31820,14 @@ static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_
+ #undef BUSTER_WF_WALK_IR
+ #endif
+ 
+-// The same walk, making -O0's micro-ops: wf_lower_function_body_impl.
++// The same walk, making -O0's micro-ops: hot (wf_lower_function_body_impl) and cold (wf_lower_function_body_cold_impl).
+ #define BUSTER_WF_WALK_IR 0
++#define BUSTER_WF_BODY_COLD 0
+ #include <buster/compiler/c_wavefront_walk_body.c>
++#undef BUSTER_WF_BODY_COLD
++#define BUSTER_WF_BODY_COLD 1
++#include <buster/compiler/c_wavefront_walk_body.c>
++#undef BUSTER_WF_BODY_COLD
+ #undef BUSTER_WF_WALK_IR
+ 
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+@@ -31202,6 +31854,12 @@ static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint3
+ }
+ #endif
+ 
++BUSTER_WF_END_OZ
++static void wf_lower_function_body_cold(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
++{
++    wf_lower_function_body_cold_impl(eng, tile, p, body_end, true, false);
++}
++
+ #if BUSTER_WF_ENABLE_TRACE
+ BUSTER_WF_COLD
+ static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+@@ -31693,17 +32351,30 @@ static void wf_scan_addr_taken_check_warm(WfEngine* eng, const WfTile* tile, uin
+ 
+ BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type);
+ 
+-BUSTER_WF_HOT_BE_HEAD
+-static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+-                              uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
++typedef struct WfFnPrologInfo WfFnPrologInfo;
++struct WfFnPrologInfo
++{
++    uint64_t mops_before;
++    uint32_t prev_stg;
++    uint32_t fn_start_lbl;
++    uint32_t epilogue_label;
++    uint32_t fn_gen;
++    uint32_t sub_rsp_idx;
++    int32_t initial_stack;
++};
++
++static inline __attribute__((always_inline)) WfFnPrologInfo wf_lower_function_prolog_impl(
++    WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
++    uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
+ {
+     const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
+-    const bool is_static = (flags_nparams & 1u) != 0u;
+     const bool has_special_params = (flags_nparams & 2u) != 0u;
+     const uint32_t nparams = (flags_nparams >> 2) & 0xffu;
+     const WfTile* const tile = eng->tile;
+     eng->tok_kind = tile->kind;
+     eng->tok_data = tile->data;
++    eng->iter_call_depth = 0u;
++    eng->expr_nest[0] = 0u;
+     const uint32_t body_len = body_end - body_start;
+ 
+     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
+@@ -31833,32 +32504,23 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     {
+         wf_enter_vm_params_cold(eng, (flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT) - 1u, nparams, ret_type);
+     }
+-#if BUSTER_WF_ENABLE_TRACE
+-    if (BUSTER_UNLIKELY(eng->trace_on != 0u))
+-    {
+-        eng->cur_fn_body_start = body_start + 1u;
+-        if (eng->census != NULL)
+-        {
+-            eng->census->cur_fn_explicit_calls = 0u;
+-            eng->census->cur_fn_implicit_calls = 0u;
+-            eng->census->cfg_ev_count = 0u;
+-            eng->census->cfg_mop_cursor = eng->mop_count;
+-            eng->census->cfg_in_func = 1u;
+-            eng->census->cfg_had_non_label = 0u;
+-            eng->census->cfg_oom = 0u;
+-        }
+-        if (eng->rec != NULL)
+-        {
+-            wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
+-                                   eng->cur_param_ids, eng->cur_param_types, eng->fn_is_variadic, eng->fn_sret_size != 0u);
+-        }
+-        wf_lower_function_body_trace_cold(eng, tile, body_start + 1u, body_end);
+-    }
+-    else
+-#endif
+-    {
+-        wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
+-    }
++    return (WfFnPrologInfo){
++        .mops_before = mops_before,
++        .prev_stg = prev_stg,
++        .fn_start_lbl = fn_start_lbl,
++        .epilogue_label = epilogue_label,
++        .fn_gen = fn_gen,
++        .sub_rsp_idx = sub_rsp_idx,
++        .initial_stack = initial_stack,
++    };
++}
++
++static inline __attribute__((always_inline)) void wf_lower_function_epilog_impl(
++    WfEngine* eng, uint32_t fn_id, uint32_t ret_type, uint32_t flags_nparams,
++    uint32_t body_start, uint32_t body_end, WfFnPrologInfo pi)
++{
++    const bool is_static = (flags_nparams & 1u) != 0u;
++    const uint32_t nparams = (flags_nparams >> 2) & 0xffu;
+     if (BUSTER_UNLIKELY(eng->cleanup_fn_active))
+     {
+         wf_cleanup_fn_end_cold(eng);
+@@ -31877,7 +32539,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     }
+     const int32_t total_below_rbp = (((-eng->fn_next_slot) + 15) & ~15);
+     uint32_t ep_callee = ep_used_callee;
+-    if (BUSTER_LIKELY(eng->flush_gen == fn_gen && sub_rsp_idx < eng->mop_count))
++    if (BUSTER_LIKELY(eng->flush_gen == pi.fn_gen && pi.sub_rsp_idx < eng->mop_count))
+     {
+         // Trim unused tail callee-saved pushes to WF_MOP_NOP (0 B) (#5302), and give the frame what the body used and no more:
+         // a recursion goes as deep as the stack divided by the frame, and frames that lie close share cache lines. An empty
+@@ -31886,24 +32548,24 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+         // ever assigned in the body is saved/restored. A function long enough for a flush in its middle may have its prologue
+         // encoded already, so all of those keep what the prologue is written with: the choice must depend on the function
+         // alone, not on where --tile-target puts a flush.
+-        const uint32_t fn_mops = eng->mop_count - (sub_rsp_idx - 3u - ep_used_callee) + eng->fn_dead_mops;
++        const uint32_t fn_mops = eng->mop_count - (pi.sub_rsp_idx - 3u - ep_used_callee) + eng->fn_dead_mops;
+         const bool whole = fn_mops < BUSTER_WF_PROLOG_TRIM_MAX_MOPS;
+         const uint32_t raw_assigned = eng->fn_peak_callee <= ep_used_callee ? (uint32_t)eng->fn_peak_callee : ep_used_callee;
+         const uint32_t assigned = whole ? raw_assigned : ep_used_callee;
+-        const int32_t least = whole ? 0 : initial_stack + (int32_t)(ep_used_callee * 8u);
++        const int32_t least = whole ? 0 : pi.initial_stack + (int32_t)(ep_used_callee * 8u);
+         const int32_t frame_end = total_below_rbp > least ? total_below_rbp : least;
+         const int32_t patched_sub = frame_end - (int32_t)(assigned * 8u);
+         const __mmask8 drop_mask = (__mmask8)((1u << ep_used_callee) - (1u << assigned));
+-        eng->mops[sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
+-        _mm512_mask_storeu_epi64((void*)(eng->mops + (sub_rsp_idx - ep_used_callee)), drop_mask, _mm512_setzero_si512());
++        eng->mops[pi.sub_rsp_idx] = wf_prolog_mops[0][3] | ((uint64_t)(uint32_t)patched_sub << 32);
++        _mm512_mask_storeu_epi64((void*)(eng->mops + (pi.sub_rsp_idx - ep_used_callee)), drop_mask, _mm512_setzero_si512());
+         ep_callee = assigned;
+     }
+     else
+     {
+         const int32_t needed = total_below_rbp - (int32_t)(ep_used_callee * 8u);
+-        if (needed > initial_stack)
++        if (needed > pi.initial_stack)
+         {
+-            const uint32_t patch_off = eng->label_off[fn_start_lbl] + 8u + 2u * ep_used_callee;
++            const uint32_t patch_off = eng->label_off[pi.fn_start_lbl] + 8u + 2u * ep_used_callee;
+             if (patch_off + 4u <= eng->text_used)
+             {
+                 const uint32_t n32 = (uint32_t)needed;
+@@ -31911,7 +32573,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+ #if BUSTER_WF_ENABLE_TRACE
+                 if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->mop_sink != NULL))
+                 {
+-                    eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_FRAME, fn_start_lbl, n32);
++                    eng->census->mop_sink(eng, BUSTER_WF_MOP_SINK_FRAME, pi.fn_start_lbl, n32);
+                 }
+ #endif
+             }
+@@ -31930,20 +32592,20 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+     _mm_storeu_si128((__m128i*)(eng->mops + emc + 2u), _mm_load_si128((const __m128i*)(emops + 2u)));
+     _mm_storeu_si128((__m128i*)(eng->mops + emc + 4u), _mm_load_si128((const __m128i*)(emops + 4u)));
+     _mm_storeu_si128((__m128i*)(eng->mops + emc + 6u), _mm_load_si128((const __m128i*)(emops + 6u)));
+-    eng->mops[emc] |= ((uint64_t)epilogue_label << 32);
++    eng->mops[emc] |= ((uint64_t)pi.epilogue_label << 32);
+     eng->mops[emc + 2u + ep_callee] |= ((uint64_t)fn_end_lbl << 32);
+     eng->mop_count = emc + 3u + ep_callee;
+     if (BUSTER_UNLIKELY(eng->fn_local_align != 0u))
+     {
+-        const uint32_t prolog_sub = (eng->flush_gen == fn_gen && sub_rsp_idx < emc) ? sub_rsp_idx : UINT32_MAX;
+-        wf_realign_frame_cold(eng, emc, prolog_sub, fn_start_lbl, fn_end_lbl, ep_callee);
++        const uint32_t prolog_sub = (eng->flush_gen == pi.fn_gen && pi.sub_rsp_idx < emc) ? pi.sub_rsp_idx : UINT32_MAX;
++        wf_realign_frame_cold(eng, emc, prolog_sub, pi.fn_start_lbl, fn_end_lbl, ep_callee);
+     }
+ 
+ #if BUSTER_WF_ENABLE_TRACE
+     if (BUSTER_UNLIKELY(eng->trace_on != 0u))
+     {
+         const uint32_t nloc = eng->undo_count > nparams ? (eng->undo_count - nparams) : 0u;
+-        const uint32_t mop_delta = (uint32_t)((eng->stats.total_mops + (uint64_t)eng->mop_count) - mops_before);
++        const uint32_t mop_delta = (uint32_t)((eng->stats.total_mops + (uint64_t)eng->mop_count) - pi.mops_before);
+         if (eng->rec != NULL)
+         {
+             wf_rec_func_end_cold(eng, nloc, (uint32_t)total_below_rbp, mop_delta);
+@@ -31956,7 +32618,10 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+         }
+     }
+ #else
+-    BUSTER_UNUSED(mops_before);
++    BUSTER_UNUSED(body_start);
++    BUSTER_UNUSED(body_end);
++    BUSTER_UNUSED(nparams);
++    BUSTER_UNUSED(pi.mops_before);
+ #endif
+ 
+     if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+@@ -31964,8 +32629,74 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
+         wf_tag_pop_to(eng, 0u);
+     }
+     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+-    wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
+-    wf_perf_pop(eng, prev_stg);
++    wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, pi.fn_start_lbl, fn_end_lbl);
++    wf_perf_pop(eng, pi.prev_stg);
++}
++
++BUSTER_WF_HOT_BE
++static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
++                              uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
++{
++    const WfFnPrologInfo pi = wf_lower_function_prolog_impl(eng, fn_id, ret_type, flags_nparams, body_start, body_end);
++#if BUSTER_WF_ENABLE_TRACE
++    if (BUSTER_UNLIKELY(eng->trace_on != 0u))
++    {
++        const uint32_t nparams = (flags_nparams >> 2) & 0xffu;
++        eng->cur_fn_body_start = body_start + 1u;
++        if (eng->census != NULL)
++        {
++            eng->census->cur_fn_explicit_calls = 0u;
++            eng->census->cur_fn_implicit_calls = 0u;
++            eng->census->cfg_ev_count = 0u;
++            eng->census->cfg_mop_cursor = eng->mop_count;
++            eng->census->cfg_in_func = 1u;
++            eng->census->cfg_had_non_label = 0u;
++            eng->census->cfg_oom = 0u;
++        }
++        if (eng->rec != NULL)
++        {
++            wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
++                                   eng->cur_param_ids, eng->cur_param_types, eng->fn_is_variadic, eng->fn_sret_size != 0u);
++        }
++        wf_lower_function_body_trace_cold(eng, eng->tile, body_start + 1u, body_end);
++    }
++    else
++#endif
++    {
++        wf_lower_function_body_fast(eng, eng->tile, body_start + 1u, body_end);
++    }
++    wf_lower_function_epilog_impl(eng, fn_id, ret_type, flags_nparams, body_start, body_end, pi);
++}
++
++BUSTER_WF_END_OZ
++static void wf_lower_function_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
++                                   uint32_t flags_nparams, uint32_t body_start, uint32_t body_end)
++{
++    const WfFnPrologInfo pi = wf_lower_function_prolog_impl(eng, fn_id, ret_type, flags_nparams, body_start, body_end);
++#if BUSTER_WF_ENABLE_TRACE
++    if (BUSTER_UNLIKELY(eng->trace_on != 0u))
++    {
++        const uint32_t nparams = (flags_nparams >> 2) & 0xffu;
++        eng->cur_fn_body_start = body_start + 1u;
++        if (eng->census != NULL)
++        {
++            eng->census->cur_fn_explicit_calls = 0u;
++            eng->census->cur_fn_implicit_calls = 0u;
++            eng->census->cfg_ev_count = 0u;
++            eng->census->cfg_mop_cursor = eng->mop_count;
++            eng->census->cfg_in_func = 1u;
++            eng->census->cfg_had_non_label = 0u;
++            eng->census->cfg_oom = 0u;
++        }
++        if (eng->rec != NULL)
++        {
++            wf_rec_func_begin_cold(eng, fn_id, ret_type, body_start + 1u, body_end, nparams,
++                                   eng->cur_param_ids, eng->cur_param_types, eng->fn_is_variadic, eng->fn_sret_size != 0u);
++        }
++    }
++#endif
++    wf_lower_function_body_cold(eng, eng->tile, body_start + 1u, body_end);
++    wf_lower_function_epilog_impl(eng, fn_id, ret_type, flags_nparams, body_start, body_end, pi);
+ }
+ 
+ // One parsed file-scope declarator (#5609): its declarator grammar is read iteratively so that every declarator in a
+@@ -33472,7 +34203,7 @@ static void wf_inl_expand_data_cold(
+     memset(dst_d + tc, 0, 16u);
+ }
+ 
+-BUSTER_WF_WARM
++BUSTER_WF_WARM_FE
+ static uint32_t wf_inl_store_body_packed_cold(
+     WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
+ {
+@@ -35462,6 +36193,114 @@ static uint64_t wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, const uint3
+     return mask;
+ }
+ 
++typedef struct WfFlushSaved WfFlushSaved;
++struct WfFlushSaved
++{
++    uint32_t alias;
++    uint32_t vec;
++    uint32_t align;
++    uint32_t req;
++    WfTypeCode extra;
++    uint32_t section;
++    uint32_t ctor;
++    uint32_t dtor;
++    uint32_t ifunc;
++    uint32_t prev_stg;
++    uint8_t link;
++    uint8_t vis;
++    uint8_t mode;
++    bool weak;
++    bool inl;
++    bool gnu_inl;
++    bool keep;
++    bool tls;
++    bool packed;
++    bool var;
++};
++
++static inline __attribute__((always_inline)) WfFlushSaved wf_flush_queued_begin(WfEngine* eng)
++{
++    WfFlushSaved s = {
++        .alias = eng->decl_alias_target_id,
++        .vec = eng->decl_vec_size,
++        .align = eng->decl_attr_align,
++        .req = eng->decl_req_align,
++        .extra = eng->last_type_code,
++        .section = eng->decl_section_id,
++        .ctor = eng->decl_ctor_prio,
++        .dtor = eng->decl_dtor_prio,
++        .ifunc = eng->decl_ifunc_id,
++        .prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY),
++        .link = eng->decl_link_attrs,
++        .vis = eng->decl_attr_vis,
++        .mode = eng->decl_attr_mode,
++        .weak = eng->decl_is_weak,
++        .inl = eng->decl_is_inline,
++        .gnu_inl = eng->decl_is_gnu_inline,
++        .keep = eng->decl_keep_fn,
++        .tls = eng->decl_is_tls,
++        .packed = eng->decl_is_packed,
++        .var = eng->fn_is_variadic,
++    };
++    return s;
++}
++
++static inline __attribute__((always_inline)) void wf_flush_queued_end(WfEngine* eng, WfFlushSaved s)
++{
++    wf_perf_pop(eng, s.prev_stg);
++    eng->decl_is_weak = s.weak;
++    eng->decl_is_inline = s.inl;
++    eng->decl_is_gnu_inline = s.gnu_inl;
++    eng->decl_keep_fn = s.keep;
++    eng->decl_is_tls = s.tls;
++    eng->decl_is_packed = s.packed;
++    eng->fn_is_variadic = s.var;
++    eng->decl_alias_target_id = s.alias;
++    eng->decl_vec_size = s.vec;
++    eng->decl_attr_align = s.align;
++    eng->decl_req_align = s.req;
++    eng->last_type_code = s.extra;
++    eng->decl_link_attrs = s.link;
++    eng->decl_attr_vis = s.vis;
++    eng->decl_attr_mode = s.mode;
++    eng->decl_section_id = s.section;
++    eng->decl_ctor_prio = s.ctor;
++    eng->decl_dtor_prio = s.dtor;
++    eng->decl_ifunc_id = s.ifunc;
++    eng->cur_param_kr_promoted_mask = 0u;
++}
++
++static inline __attribute__((always_inline)) bool wf_flush_queued_prep_job(
++    WfEngine* eng, WfFnJob job, const uint32_t* qpids, const uint32_t* qptys, bool lazy)
++{
++    bool run = true;
++    if (BUSTER_UNLIKELY(lazy))
++    {
++        eng->decl_keep_fn = false;
++        if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
++            wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
++                                              qptys + job.p_off, job.nparams, job.is_variadic != 0u,
++                                              job.body_start, job.body_end,
++                                              job.kr_promoted_mask != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
++        {
++            run = false;
++        }
++    }
++    if (run)
++    {
++        eng->cur_param_ids = qpids + job.p_off;
++        eng->cur_param_types = qptys + job.p_off;
++        eng->cur_param_kr_promoted_mask = job.kr_promoted_mask;
++        eng->fn_is_variadic = (job.is_variadic != 0u);
++        eng->decl_is_weak = (job.is_weak != 0u);
++        if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
++        {
++            wf_place_aligned_fn_cold(eng, job.name_id);
++        }
++    }
++    return run;
++}
++
+ BUSTER_WF_COLD_OZ
+ static void wf_flush_queued_fns(WfEngine* eng)
+ {
+@@ -35470,81 +36309,45 @@ static void wf_flush_queued_fns(WfEngine* eng)
+     {
+         eng->qfn_count = 0u;
+         eng->qfn_pused = 0u;
+-        const bool saved_weak = eng->decl_is_weak;
+-        const bool saved_inl = eng->decl_is_inline;
+-        const bool saved_gnu_inl = eng->decl_is_gnu_inline;
+-        const bool saved_keep = eng->decl_keep_fn;
+-        const bool saved_tls = eng->decl_is_tls;
+-        const bool saved_packed = eng->decl_is_packed;
+-        const bool saved_var = eng->fn_is_variadic;
+-        const uint32_t saved_alias = eng->decl_alias_target_id;
+-        const uint32_t saved_vec = eng->decl_vec_size;
+-        const uint32_t saved_align = eng->decl_attr_align;
+-        const uint32_t saved_req = eng->decl_req_align;
+-        const WfTypeCode saved_extra = eng->last_type_code;
+-        // The declaration being lowered keeps its #5572 attributes across the bodies' local declarations.
+-        const uint8_t saved_link = eng->decl_link_attrs;
+-        const uint8_t saved_vis = eng->decl_attr_vis;
+-        const uint8_t saved_mode = eng->decl_attr_mode;
+-        const uint32_t saved_section = eng->decl_section_id;
+-        const uint32_t saved_ctor = eng->decl_ctor_prio;
+-        const uint32_t saved_dtor = eng->decl_dtor_prio;
+-        const uint32_t saved_ifunc = eng->decl_ifunc_id;
+-        const uint32_t prev_stg = wf_perf_push(eng, WF_STG_FUNC_BODY);
++        const WfFlushSaved s = wf_flush_queued_begin(eng);
+         const WfFnJob* const qfn = eng->qfn;
+         const uint32_t* const qpids = eng->qfn_pids;
+         const uint32_t* const qptys = eng->qfn_ptys;
+-        // A unity unit keeps a plain static function back until something names it, as every unit does a static
+-        // inline one. One that earlier code already named is lowered here, and so is one that `used` and the like
+-        // keep in the object.
+         const bool lazy = eng->lazy_static_fns;
+         for (uint32_t i = 0u; i < n; i += 1u)
+         {
+             const WfFnJob job = qfn[i];
+-            if (BUSTER_UNLIKELY(lazy))
++            if (wf_flush_queued_prep_job(eng, job, qpids, qptys, lazy))
+             {
+-                eng->decl_keep_fn = false;
+-                if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
+-                    wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
+-                                                      qptys + job.p_off, job.nparams, job.is_variadic != 0u,
+-                                                      job.body_start, job.body_end,
+-                                                      job.kr_promoted_mask != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
+-                {
+-                    continue;
+-                }
++                wf_lower_function(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end);
+             }
+-            eng->cur_param_ids = qpids + job.p_off;
+-            eng->cur_param_types = qptys + job.p_off;
+-            eng->cur_param_kr_promoted_mask = job.kr_promoted_mask;
+-            eng->fn_is_variadic = (job.is_variadic != 0u);
+-            eng->decl_is_weak = (job.is_weak != 0u);
+-            if (BUSTER_UNLIKELY(eng->fn_align_count != 0u))
++        }
++        wf_flush_queued_end(eng, s);
++    }
++}
++
++BUSTER_WF_END_OZ
++static void wf_flush_queued_fns_cold(WfEngine* eng)
++{
++    const uint32_t n = eng->qfn_count;
++    if (n != 0u)
++    {
++        eng->qfn_count = 0u;
++        eng->qfn_pused = 0u;
++        const WfFlushSaved s = wf_flush_queued_begin(eng);
++        const WfFnJob* const qfn = eng->qfn;
++        const uint32_t* const qpids = eng->qfn_pids;
++        const uint32_t* const qptys = eng->qfn_ptys;
++        const bool lazy = eng->lazy_static_fns;
++        for (uint32_t i = 0u; i < n; i += 1u)
++        {
++            const WfFnJob job = qfn[i];
++            if (wf_flush_queued_prep_job(eng, job, qpids, qptys, lazy))
+             {
+-                wf_place_aligned_fn_cold(eng, job.name_id);
++                wf_lower_function_cold(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end);
+             }
+-            wf_lower_function(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end);
+         }
+-        wf_perf_pop(eng, prev_stg);
+-        eng->decl_is_weak = saved_weak;
+-        eng->decl_is_inline = saved_inl;
+-        eng->decl_is_gnu_inline = saved_gnu_inl;
+-        eng->decl_keep_fn = saved_keep;
+-        eng->decl_is_tls = saved_tls;
+-        eng->decl_is_packed = saved_packed;
+-        eng->fn_is_variadic = saved_var;
+-        eng->decl_alias_target_id = saved_alias;
+-        eng->decl_vec_size = saved_vec;
+-        eng->decl_attr_align = saved_align;
+-        eng->decl_req_align = saved_req;
+-        eng->last_type_code = saved_extra;
+-        eng->decl_link_attrs = saved_link;
+-        eng->decl_attr_vis = saved_vis;
+-        eng->decl_attr_mode = saved_mode;
+-        eng->decl_section_id = saved_section;
+-        eng->decl_ctor_prio = saved_ctor;
+-        eng->decl_dtor_prio = saved_dtor;
+-        eng->decl_ifunc_id = saved_ifunc;
+-        eng->cur_param_kr_promoted_mask = 0u;
++        wf_flush_queued_end(eng, s);
+     }
+ }
+ 
+diff --git a/src/buster/compiler/c_wavefront_opt_b1_sink.c b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+index 79c695c..aa90c9e 100644
+--- a/src/buster/compiler/c_wavefront_opt_b1_sink.c
++++ b/src/buster/compiler/c_wavefront_opt_b1_sink.c
+@@ -1858,7 +1858,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
+                 const uint32_t saved_ct = sink->cast_top;
+                 sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
+                 sink->stmt_last_val = wf_b1_make_imm_i(0, wf_ty_void());
+-                wf_lower_function_body_fast(eng, eng->tile, p + 2u, inner_end);
++                wf_sink_walk_body(eng, eng->tile, p + 2u, inner_end);
+                 sink->cast_top = saved_ct;
+                 sink->live_depth = saved_ld;
+                 *out_val = sink->stmt_last_val;
+diff --git a/src/buster/compiler/c_wavefront_type.c b/src/buster/compiler/c_wavefront_type.c
+index 3678b19..2fb6955 100644
+--- a/src/buster/compiler/c_wavefront_type.c
++++ b/src/buster/compiler/c_wavefront_type.c
+@@ -21,12 +21,12 @@ static inline bool wf_ty_is_vla(const WfEngine* eng, uint32_t t);
+ BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
+ BUSTER_WF_PRESERVE_COLD static uint32_t wf_atomic_adjust_type_cold(WfEngine* eng, uint32_t ty);
+ BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid);
+-BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
++BUSTER_WF_END_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
+ static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
+ static inline bool wf_ty_is_vector(const WfEngine* eng, uint32_t ty);
+ BUSTER_WF_PRESERVE_COLD static uint32_t wf_make_vector_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t vec_bytes, uint32_t vec_align);
+ static inline bool wf_ensure_struct_cap(WfEngine* eng);
+-BUSTER_WF_COLD_OZ static void wf_flush_queued_fns(WfEngine* eng);
++BUSTER_WF_END_OZ static void wf_flush_queued_fns_cold(WfEngine* eng);
+ static inline bool wf_checks_on(const WfEngine* eng);
+ 
+ // ---------------------------------------------------------------------------
+@@ -266,7 +266,7 @@ static WfType wf_enum_complete_cold(WfEngine* eng, uint32_t number, uint32_t wor
+         // The queued bodies stand before this one. One that is held back or read by the optimizer finds out by the clock.
+         if (eng->local_scope_depth == 0u && eng->undo_count == 0u)
+         {
+-            wf_flush_queued_fns(eng);
++            wf_flush_queued_fns_cold(eng);
+         }
+         info->held_back = eng->inl_def_count;
+ #if BUSTER_WF_OPT
+diff --git a/src/buster/compiler/c_wavefront_walk_body.c b/src/buster/compiler/c_wavefront_walk_body.c
+index e1bcdca..cf343c9 100644
+--- a/src/buster/compiler/c_wavefront_walk_body.c
++++ b/src/buster/compiler/c_wavefront_walk_body.c
+@@ -6,10 +6,30 @@
+ // end, and what a block's end closes.
+ 
+ // An expression statement: the expression and its `;`. The IR's walk may have read its first operand already, so it starts at START.
++#if !BUSTER_WF_WALK_IR
++#if defined(BUSTER_WF_BODY_COLD) && BUSTER_WF_BODY_COLD
++#define BUSTER_WF_BODY_STMT_EXPR_FN wf_stmt_expr_cold
++#define BUSTER_WF_BODY_IMPL_FN wf_lower_function_body_cold_impl
++#define BUSTER_WF_BODY_EVAL_EXPR wf_eval_expr_cold
++#define BUSTER_WF_BODY_EMIT_COND wf_emit_cond_cold
++#define BUSTER_WF_BODY_LOCAL_DECL wf_lower_local_decl_cold
++#define BUSTER_WF_BODY_STMT_CTRL wf_lower_stmt_other_cold
++#define BUSTER_WF_BODY_CLOSE_FOR wf_close_brace_slow_cold
++#else
++#define BUSTER_WF_BODY_STMT_EXPR_FN wf_stmt_expr_warm
++#define BUSTER_WF_BODY_IMPL_FN wf_lower_function_body_impl
++#define BUSTER_WF_BODY_EVAL_EXPR wf_eval_expr
++#define BUSTER_WF_BODY_EMIT_COND wf_emit_cond
++#define BUSTER_WF_BODY_LOCAL_DECL wf_stmt_local_decl_warm
++#define BUSTER_WF_BODY_STMT_CTRL wf_stmt_ctrl_warm
++#define BUSTER_WF_BODY_CLOSE_FOR wf_close_brace_for_warm
++#endif
++#endif
++
+ #if BUSTER_WF_WALK_IR
+ static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p, uint32_t body_end)
+ #else
+-static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
++static inline __attribute__((always_inline)) uint32_t BUSTER_WF_BODY_STMT_EXPR_FN(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
+ #endif
+ {
+ #if BUSTER_WF_WALK_IR
+@@ -36,7 +56,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
+ #else
+     // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
+     eng->stmt_p = p;
+-    const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
++    const WfExprOut er = BUSTER_WF_BODY_EVAL_EXPR(eng, p, BUSTER_WF_EXPR_UNUSED);
+     uint32_t result = er.next_p + 1u;
+     if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)) || BUSTER_UNLIKELY(kinds[er.next_p] != WF_TOK_SEMI))
+     {
+@@ -59,7 +79,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
+     } while (0)
+ #define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "control stack capacity exceeded")
+ #else
+-#define BUSTER_WF_WALK_STMT_EXPR() wf_stmt_expr_warm(eng, kinds, p, ctrl_st)
++#define BUSTER_WF_WALK_STMT_EXPR() BUSTER_WF_BODY_STMT_EXPR_FN(eng, kinds, p, ctrl_st)
+ #define BUSTER_WF_WALK_OPEN()
+ #define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "control stack capacity exceeded")
+ #endif
+@@ -69,7 +89,7 @@ __attribute__((noinline, section(".text.wf_opt_b1")))
+ static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+ #else
+ // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
+-static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
++static inline __attribute__((always_inline)) void BUSTER_WF_BODY_IMPL_FN(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+ #endif
+ {
+@@ -192,7 +212,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             {
+                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
+                 next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+-                                                                                    : wf_stmt_local_decl_warm(eng, p);
++                                                                                                : BUSTER_WF_BODY_LOCAL_DECL(eng, p);
+             }
+             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
+                      (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
+@@ -235,7 +255,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                     }
+                 }
+             }
+-            p = BUSTER_LIKELY(next == 0u) ? wf_stmt_expr_warm(eng, kinds, p, ctrl_st) : next;
++            p = BUSTER_LIKELY(next == 0u) ? BUSTER_WF_BODY_STMT_EXPR_FN(eng, kinds, p, ctrl_st) : next;
+ #endif
+         }
+         // #2 hottest: closing brace `}` (if/else/while/{} and `} else`, loops and switch out of line)
+@@ -268,7 +288,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
+                 if (BUSTER_UNLIKELY(top->kind == 4u || top->kind >= 6u))
+                 {
+-                    const uint64_t cr = wf_close_brace_for_warm(eng, p, body_end, csp, closed_d);
++                    const uint64_t cr = BUSTER_WF_BODY_CLOSE_FOR(eng, p, body_end, csp, closed_d);
+                     p = (uint32_t)cr;
+                     ctrl_st = (uint32_t)(cr >> 32);
+                     break;
+@@ -327,7 +347,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 eng->mop_count = mc0 + w_u;
+                 const uint32_t lbl_end = lbl0 + w_u;
+                 eng->label_count = lbl_end + 1u;
+-                const uint64_t cond = wf_emit_cond(eng, p, lbl_end);
++                const uint64_t cond = BUSTER_WF_BODY_EMIT_COND(eng, p, lbl_end);
+                 p = (uint32_t)cond;
+                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_RPAREN))
+                 {
+@@ -406,7 +426,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 }
+                 else
+                 {
+-                    const WfExprOut er = wf_eval_expr(eng, p, 0xc0u);
++                    const WfExprOut er = BUSTER_WF_BODY_EVAL_EXPR(eng, p, 0xc0u);
+                     rv = er.v;
+                     p = er.next_p;
+                 }
+@@ -477,7 +497,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             BUSTER_WF_WALK_OPEN();
+             p = wf_sink_local_decl(sink, p, body_end, false);
+ #else
+-            p = wf_stmt_local_decl_warm(eng, p);
++            p = BUSTER_WF_BODY_LOCAL_DECL(eng, p);
+ #endif
+         }
+         else if (k == WF_TOK_SEMI)
+@@ -518,7 +538,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+ #if BUSTER_WF_WALK_IR
+             const uint64_t cr = wf_sink_stmt_other(sink, p, body_end, ctrl_st);
+ #else
+-            const uint64_t cr = wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
++            const uint64_t cr = BUSTER_WF_BODY_STMT_CTRL(eng, p, ctrl_st >> 8);
+ #endif
+             p = (uint32_t)cr;
+             ctrl_st = (uint32_t)(cr >> 32);
+@@ -570,3 +590,12 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+ #undef BUSTER_WF_WALK_STMT_EXPR
+ #undef BUSTER_WF_WALK_OPEN
+ #undef BUSTER_WF_WALK_FULL
++#if !BUSTER_WF_WALK_IR
++#undef BUSTER_WF_BODY_STMT_EXPR_FN
++#undef BUSTER_WF_BODY_IMPL_FN
++#undef BUSTER_WF_BODY_EVAL_EXPR
++#undef BUSTER_WF_BODY_EMIT_COND
++#undef BUSTER_WF_BODY_LOCAL_DECL
++#undef BUSTER_WF_BODY_STMT_CTRL
++#undef BUSTER_WF_BODY_CLOSE_FOR
++#endif
+diff --git a/src/buster/compiler/c_wavefront_walk_expr.c b/src/buster/compiler/c_wavefront_walk_expr.c
+index 6ae8f56..b1ff472 100644
+--- a/src/buster/compiler/c_wavefront_walk_expr.c
++++ b/src/buster/compiler/c_wavefront_walk_expr.c
+@@ -32,14 +32,53 @@
+ #define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "expression stack capacity exceeded")
+ #else
+ #define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "expression stack capacity exceeded")
++#if defined(BUSTER_WF_EXPR_COLD) && BUSTER_WF_EXPR_COLD
++#define BUSTER_WF_EXPR_ATTR BUSTER_WF_END_OZ
++#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
++#define BUSTER_WF_EXPR_FN wf_eval_expr_cold_base
++#else
++#define BUSTER_WF_EXPR_FN wf_eval_expr_cold
++#endif
++#define BUSTER_WF_EXPR_CALL wf_eval_direct_call_cold
++#define BUSTER_WF_EXPR_LEAF wf_leaf_slow
++#define BUSTER_WF_EXPR_LPAREN wf_expr_lparen_type_cold
++#define BUSTER_WF_EXPR_RARE_ATOM wf_expr_rare_atom_io_cold
++#define BUSTER_WF_EXPR_POSTFIX wf_expr_postfix_slow_cold
++#define BUSTER_WF_EXPR_BINOP wf_expr_binop_cold
++#define BUSTER_WF_EXPR_UNARY wf_expr_unary_cold
++#define BUSTER_WF_EXPR_SC_REDUCE wf_expr_sc_reduce_cold
++#define BUSTER_WF_EXPR_SC_PUSH wf_expr_sc_push_cold
++#define BUSTER_WF_EXPR_SB sb
++#define BUSTER_WF_EXPR_CB eng->expr_cast_top
++#define BUSTER_WF_EXPR_ITER 0
++#else
++#define BUSTER_WF_EXPR_ATTR BUSTER_WF_HOT_BE_PM
++#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
++#define BUSTER_WF_EXPR_FN wf_eval_expr_base
++#else
++#define BUSTER_WF_EXPR_FN wf_eval_expr
++#endif
++#define BUSTER_WF_EXPR_CALL wf_eval_direct_call_hot
++#define BUSTER_WF_EXPR_LEAF wf_leaf_warm
++#define BUSTER_WF_EXPR_LPAREN wf_expr_lparen_type_io_cold
++#define BUSTER_WF_EXPR_RARE_ATOM wf_expr_rare_atom_warm
++#define BUSTER_WF_EXPR_POSTFIX wf_expr_postfix_slow_io_cold
++#define BUSTER_WF_EXPR_BINOP wf_expr_binop_io_cold
++#define BUSTER_WF_EXPR_UNARY wf_expr_unary_io_cold
++#define BUSTER_WF_EXPR_SC_REDUCE wf_expr_sc_reduce_io_cold
++#define BUSTER_WF_EXPR_SC_PUSH wf_expr_sc_push_io_cold
++#define BUSTER_WF_EXPR_SB 0u
++#define BUSTER_WF_EXPR_CB 0u
++#define BUSTER_WF_EXPR_ITER 1
++#endif
+ #endif
+ 
+ #if BUSTER_WF_WALK_IR
+ __attribute__((noinline, section(".text.wf_opt_b1")))
+ static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #else
+-BUSTER_WF_HOT_BE_PM
+-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
++BUSTER_WF_EXPR_ATTR
++static WfExprOut BUSTER_WF_EXPR_FN(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #endif
+ {
+     const uint8_t* const restrict kinds = eng->tok_kind;
+@@ -66,19 +105,22 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+         sink->expr_depth = ed + 1u;
+ #else
+     WfExprOut result;
+-
++#if defined(BUSTER_WF_EXPR_COLD) && BUSTER_WF_EXPR_COLD
+     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
+     {
+         wf_fail_cold(eng, "expression stack capacity exceeded");
+         result = (WfExprOut){ .v = wf_val_pack((uint8_t)((d_osp >> 8) & 15u), 0u, wf_ty_scalar(2u, false), 0), .next_p = p, .cc = 0u };
+     }
+     else
++#endif
+     {
+ #endif
+         uint32_t vsp = 0u;
+         uint32_t otop = 0u;
+ #if !BUSTER_WF_WALK_IR
++#if defined(BUSTER_WF_EXPR_COLD) && BUSTER_WF_EXPR_COLD
+         const uint32_t sb = eng->expr_stk_top;
++#endif
+         uint32_t mc = eng->mop_count;
+         WfVal vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+ #endif
+@@ -150,10 +192,21 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                         eng->expr_io[0] = (uint64_t)p;
+                         eng->expr_io[2] = (uint64_t)d_osp;
+                         eng->expr_io[3] = (uint64_t)vsp;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                        eng->expr_io[4] = (uint64_t)otop;
++#endif
+                         eng->mop_count = mc;
+-                        vtop = wf_eval_direct_call_hot(eng, id);
++                        vtop = BUSTER_WF_EXPR_CALL(eng, id);
+                         p = (uint32_t)eng->expr_io[0];
+                         mc = eng->mop_count;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                        if (BUSTER_UNLIKELY(vtop == BUSTER_WF_VAL_CALL_YIELD))
++                        {
++                            d_osp = (uint32_t)eng->expr_io[2];
++                            otop = (uint32_t)eng->expr_io[4];
++                            continue;
++                        }
++#endif
+                         break;
+                     }
+                     const WfBind bv = eng->binds[id];
+@@ -164,7 +217,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     else
+                     {
+                         eng->mop_count = mc;
+-                        vtop = wf_leaf_warm(eng, p, wf_sreg[((d_osp >> 16) & 7u) + vsp]);
++                        vtop = BUSTER_WF_EXPR_LEAF(eng, p, wf_sreg[((d_osp >> 16) & 7u) + vsp]);
+                         mc = eng->mop_count;
+                     }
+                     p += 1u;
+@@ -196,7 +249,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                         }
+                         else
+                         {
++#if BUSTER_WF_WALK_IR
+                             eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
++#else
++                            eng->expr_ostk[BUSTER_WF_EXPR_SB + (d_osp & 0x3fu)] = otop;
++#endif
+                             d_osp += 1u;
+                         }
+                     }
+@@ -248,7 +305,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                         eng->expr_io[3] = (uint64_t)vsp;
+                         eng->expr_io[4] = (uint64_t)otop;
+                         eng->mop_count = mc;
+-                        const uint32_t lrc = wf_expr_lparen_type_io_cold(eng);
++                        const uint32_t lrc = BUSTER_WF_EXPR_LPAREN(eng);
+                         mc = eng->mop_count;
+                         if (lrc != 0u)
+                         {
+@@ -266,6 +323,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #endif
+                     }
+                     d_osp += 0x01000000u;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                    eng->expr_nest[d_osp >> 24] = BUSTER_WF_NEST_PAREN;
++#endif
+                     p += 1u;
+                     continue;
+                 }
+@@ -297,7 +357,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                 eng->expr_io[2] = (uint64_t)d_osp;
+                 eng->expr_io[3] = (uint64_t)vsp;
+                 eng->mop_count = mc;
+-                vtop = wf_expr_rare_atom_warm(eng);
++                vtop = BUSTER_WF_EXPR_RARE_ATOM(eng);
+                 p = (uint32_t)eng->expr_io[0];
+                 mc = eng->mop_count;
+                 d_osp &= ~UINT32_C(0xf000);
+@@ -347,46 +407,74 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     }
+                 }
+ #else
+-#pragma clang loop vectorize(disable) unroll(disable)
+-                while ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
++                uint8_t ik = kinds[p];
++                if ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u)
+                 {
+-                    const uint8_t pk = kinds[p];
+-                    const uint8_t sv = wf_sreg[((d_osp >> 16) & 7u) + vsp];
+-                    d_osp &= ~UINT32_C(0xf000);
+-                    if (BUSTER_LIKELY(pk == WF_TOK_ARROW || pk == WF_TOK_DOT))
++#pragma clang loop vectorize(disable) unroll(disable)
++                    do
+                     {
+-                        const bool is_arrow = (pk == WF_TOK_ARROW);
+-                        const uint32_t bad = (uint32_t)(is_arrow && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u);
+-                        if (BUSTER_LIKELY(bad == 0u))
++                        const uint8_t sv = wf_sreg[((d_osp >> 16) & 7u) + vsp];
++                        d_osp &= ~UINT32_C(0xf000);
++                        if (BUSTER_LIKELY(ik == WF_TOK_ARROW || ik == WF_TOK_DOT))
+                         {
+-                            const uint8_t base_reg = wf_val_reg(vtop);
+-                            const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
+-                            const uint32_t need_ld = (uint32_t)(is_arrow && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
+-                            wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
+-                            mc += need_ld;
+-                            // A member carries its displacement in the high word, with the register and stack bit clear.
+-                            // Dot inherits all three. Arrow starts at the pointer in the base or the newly loaded register.
+-                            // Thus the low bits do not overlap and the one add also sums displacements modulo 2^32.
+-                            const WfVal dot_mask = UINT64_C(0xffffffff00000000) | BUSTER_WF_VAL_STACK | 15u;
+-                            const WfVal inherited = vtop & (is_arrow ? UINT64_C(15) : dot_mask);
+-                            vtop = mf + (need_ld ? sv : inherited);
+-                            p += 2u;
+-                            continue;
++                            const bool is_arrow = (ik == WF_TOK_ARROW);
++                            const uint32_t bad = (uint32_t)(is_arrow && ((uint32_t)vtop & (BUSTER_WF_VAL_IMM | (BUSTER_WF_TY_ARRAY << 8))) != 0u);
++                            if (BUSTER_LIKELY(bad == 0u))
++                            {
++                                const uint8_t base_reg = wf_val_reg(vtop);
++                                const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
++                                const uint32_t need_ld = (uint32_t)(is_arrow && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
++                                wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
++                                mc += need_ld;
++                                // A member carries its displacement in the high word, with the register and stack bit clear.
++                                // Dot inherits all three. Arrow starts at the pointer in the base or the newly loaded register.
++                                // Thus the low bits do not overlap and the one add also sums displacements modulo 2^32.
++                                const WfVal dot_mask = UINT64_C(0xffffffff00000000) | BUSTER_WF_VAL_STACK | 15u;
++                                const WfVal inherited = vtop & (is_arrow ? UINT64_C(15) : dot_mask);
++                                vtop = mf + (need_ld ? sv : inherited);
++                                p += 2u;
++                                ik = kinds[p];
++                                continue;
++                            }
++                        }
++                        eng->expr_io[0] = vtop;
++                        eng->expr_io[1] = (uint64_t)p;
++                        eng->expr_io[2] = (uint64_t)d_osp;
++                        eng->expr_io[3] = (uint64_t)vsp;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                        eng->expr_io[4] = (uint64_t)otop;
++#endif
++                        eng->mop_count = mc;
++                        vtop = BUSTER_WF_EXPR_POSTFIX(eng);
++                        p = (uint32_t)eng->expr_io[1];
++                        mc = eng->mop_count;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                        if (BUSTER_UNLIKELY(vtop == BUSTER_WF_VAL_SUB_YIELD))
++                        {
++                            break;
+                         }
++#endif
++                        ik = kinds[p];
+                     }
+-                    eng->expr_io[0] = vtop;
+-                    eng->expr_io[1] = (uint64_t)p;
+-                    eng->expr_io[2] = (uint64_t)d_osp;
+-                    eng->expr_io[3] = (uint64_t)vsp;
+-                    eng->mop_count = mc;
+-                    vtop = wf_expr_postfix_slow_io_cold(eng);
+-                    p = (uint32_t)eng->expr_io[1];
+-                    mc = eng->mop_count;
++                    while ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u);
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                    if (BUSTER_UNLIKELY(vtop == BUSTER_WF_VAL_SUB_YIELD))
++                    {
++                        d_osp = (uint32_t)eng->expr_io[2];
++                        vsp = (uint32_t)eng->expr_io[3];
++                        otop = (uint32_t)eng->expr_io[4];
++                        break;
++                    }
++#endif
+                 }
+-                uint8_t ik = kinds[p];
+ #endif
+                 // 3. Infix / closing parens / stop (single-LUT dispatch via wf_op_lut32[256] -> kills 5 branches/token!)
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                if (BUSTER_UNLIKELY(((uint32_t)(ik == WF_TOK_RPAREN) & (uint32_t)(d_osp >= 0x01000000u)) != 0u &&
++                                    eng->expr_nest[d_osp >> 24] == BUSTER_WF_NEST_PAREN))
++#else
+                 if (BUSTER_UNLIKELY(((uint32_t)(ik == WF_TOK_RPAREN) & (uint32_t)(d_osp >= 0x01000000u)) != 0u))
++#endif
+                 {
+ #pragma clang loop vectorize(disable) unroll(disable)
+                     do
+@@ -399,7 +487,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                             break;
+                         }
+                     }
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                    while (ik == WF_TOK_RPAREN && d_osp >= 0x01000000u && eng->expr_nest[d_osp >> 24] == BUSTER_WF_NEST_PAREN);
++#else
+                     while (ik == WF_TOK_RPAREN && d_osp >= 0x01000000u);
++#endif
+                 }
+ 
+                 uint32_t push_op = wf_op_lut32[ik];
+@@ -409,6 +501,48 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     break;
+                 }
+                 p += 1u;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                if (BUSTER_LIKELY(push_op < 0x100000u))
++                {
++                    if (BUSTER_UNLIKELY(((uint32_t)(push_op == 0u) & (uint32_t)(d_osp >= 0x01000000u)) != 0u))
++                    {
++                        const uint8_t nk = eng->expr_nest[d_osp >> 24];
++                        if (ik == WF_TOK_RBRACKET && nk == BUSTER_WF_NEST_SUB)
++                        {
++                            push_op = (d_osp & 0xff000000u) | 0x86u;
++                        }
++                        else if (ik == WF_TOK_RPAREN && nk == BUSTER_WF_NEST_CALL)
++                        {
++                            push_op = (d_osp & 0xff000000u) | 0x87u;
++                        }
++                    }
++                    else
++                    {
++                        push_op |= (d_osp & 0xff000000u) & (0u - (uint32_t)(push_op != 0u));
++                    }
++                }
++                else if (push_op == 0x1f0000u)
++                {
++                    push_op = (d_osp & 0xff000000u) | 0xf0000u;
++                    p -= 1u;
++                }
++                else if (d_osp >= 0x01000000u || ((push_op & 1u) != 0u && (d_osp & 0x40u) != 0u))
++                {
++                    if (BUSTER_UNLIKELY((push_op & 1u) != 0u && d_osp >= 0x01000000u &&
++                                        eng->expr_nest[d_osp >> 24] == BUSTER_WF_NEST_CALL))
++                    {
++                        push_op = (d_osp & 0xff000000u) | 0x87u;
++                    }
++                    else
++                    {
++                        push_op = (d_osp & 0xff000000u) | (push_op & 0xfffffu);
++                    }
++                }
++                else
++                {
++                    push_op = 0u;
++                }
++#else
+                 if (BUSTER_LIKELY(push_op < 0x100000u))
+                 {
+                     push_op |= (d_osp & 0xff000000u) & (0u - (uint32_t)(push_op != 0u));
+@@ -426,6 +560,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                 {
+                     push_op = 0u;
+                 }
++#endif
+ 
+                 // 4. Precedence-climb reduction
+                 const uint32_t thresh = push_op & UINT32_C(0xffff8000);
+@@ -444,7 +579,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     if ((d_osp & 0x3fu) != 0u)
+                     {
+                         d_osp -= 1u;
+-                        otop = eng->expr_ostk[sb + (d_osp & 0x3fu)];
++                        otop = eng->expr_ostk[BUSTER_WF_EXPR_SB + (d_osp & 0x3fu)];
+                     }
+                     else
+                     {
+@@ -466,14 +601,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
+                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
+ #else
+-                        const WfVal lv = eng->expr_vstk[sb + vsp];
++                        const WfVal lv = eng->expr_vstk[BUSTER_WF_EXPR_SB + vsp];
+                         const WfVal rv = vtop;
+                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
++                        const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
+                         const uint32_t lv_lo = (uint32_t)lv;
+                         const uint32_t rv_lo = (uint32_t)rv;
+                         const uint32_t lv_ty = lv_lo >> 8;
+                         const uint32_t rv_ty = rv_lo >> 8;
+-                        const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
+                         if (tok == WF_TOK_ASSIGN)
+                         {
+                             const uint32_t lm = (lv_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+@@ -564,11 +700,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                             continue;
+                         }
+                         }
++#endif
+                         eng->expr_io[0] = lv;
+                         eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
+                         eng->expr_io[2] = rv;
+                         eng->mop_count = mc;
+-                        vtop = wf_expr_binop_io_cold(eng);
++                        vtop = BUSTER_WF_EXPR_BINOP(eng);
+                         mc = eng->mop_count;
+                         d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)eng->expr_io[3] << 12);
+ #endif
+@@ -590,6 +727,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #else
+                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
+                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
+                         const uint32_t rty = wf_val_type(vtop);
+                         if (uop == WF_TOK_AMP && (vtop & BUSTER_WF_VAL_LVAL) != 0u &&
+                             ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
+@@ -613,16 +751,17 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                             d_osp &= ~UINT32_C(0xf000);
+                             continue;
+                         }
++#endif
+                         uint32_t cty = 0u;
+                         if (uop == 0xfeu)
+                         {
+                             d_osp -= 0x100000u;
+-                            cty = eng->expr_cast_tys[eng->expr_cast_top + ((d_osp >> 20) & 15u)];
++                            cty = eng->expr_cast_tys[BUSTER_WF_EXPR_CB + ((d_osp >> 20) & 15u)];
+                         }
+                         eng->expr_io[0] = vtop;
+                         eng->expr_io[1] = (uint64_t)uop | ((uint64_t)target_reg << 8) | ((uint64_t)cty << 16);
+                         eng->mop_count = mc;
+-                        vtop = wf_expr_unary_io_cold(eng);
++                        vtop = BUSTER_WF_EXPR_UNARY(eng);
+                         mc = eng->mop_count;
+                         d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)eng->expr_io[3] << 12);
+ #endif
+@@ -641,7 +780,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                         eng->expr_io[2] = (uint64_t)vsp;
+                         eng->expr_io[3] = (uint64_t)(treg | (((d_osp >> 12) & 15u) << 8) | sc_cond);
+                         eng->mop_count = mc;
+-                        vtop = wf_expr_sc_reduce_io_cold(eng);
++                        vtop = BUSTER_WF_EXPR_SC_REDUCE(eng);
+                         vsp = (uint32_t)eng->expr_io[2];
+                         mc = eng->mop_count;
+                         d_osp = (d_osp & ~UINT32_C(0xf000)) | ((uint32_t)eng->expr_io[3] << 12);
+@@ -678,8 +817,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     eng->expr_io[4] = vtop;
+                     eng->expr_io[5] = (uint64_t)push_op;
+                     eng->mop_count = mc;
+-                    const bool pushed = wf_expr_sc_push_io_cold(eng);
+-                    if (BUSTER_UNLIKELY(!pushed))
++                    const uint32_t sc_rc = BUSTER_WF_EXPR_SC_PUSH(eng);
++                    if (BUSTER_UNLIKELY(sc_rc == 0u))
+                     {
+                         done = true;
+                         break;
+@@ -689,6 +828,13 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                     d_osp = (uint32_t)eng->expr_io[2] & ~UINT32_C(0xf000);
+                     otop = (uint32_t)eng->expr_io[3];
+                     mc = eng->mop_count;
++#if defined(BUSTER_WF_EXPR_ITER) && BUSTER_WF_EXPR_ITER
++                    if (sc_rc == 2u)
++                    {
++                        vtop = eng->expr_io[4];
++                        continue;
++                    }
++#endif
+ #endif
+                     break;
+                 }
+@@ -726,7 +872,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                                     (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
+                                     sb + (d_osp & 0x3fu) >= BUSTER_WF_EXPR_STACK_CAP))
+ #else
+-                if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
++                if (BUSTER_UNLIKELY(BUSTER_WF_EXPR_SB + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
+ #endif
+                 {
+                     BUSTER_WF_WALK_FULL();
+@@ -738,10 +884,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+                 eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                 d_osp += (uint32_t)(otop != 0u);
+ #else
+-                eng->expr_vstk[sb + vsp++] = vtop;
++                eng->expr_vstk[BUSTER_WF_EXPR_SB + vsp++] = vtop;
+                 if (otop != 0u)
+                 {
+-                    eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
++                    eng->expr_ostk[BUSTER_WF_EXPR_SB + (d_osp & 0x3fu)] = otop;
+                     d_osp += 1u;
+                 }
+ #endif
+@@ -777,4 +923,19 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+ #undef BUSTER_WF_WALK_LEAVE
+ #undef BUSTER_WF_WALK_RETURN
+ #undef BUSTER_WF_WALK_STOPPED
++#else
++#undef BUSTER_WF_EXPR_ATTR
++#undef BUSTER_WF_EXPR_FN
++#undef BUSTER_WF_EXPR_CALL
++#undef BUSTER_WF_EXPR_LEAF
++#undef BUSTER_WF_EXPR_LPAREN
++#undef BUSTER_WF_EXPR_RARE_ATOM
++#undef BUSTER_WF_EXPR_POSTFIX
++#undef BUSTER_WF_EXPR_BINOP
++#undef BUSTER_WF_EXPR_UNARY
++#undef BUSTER_WF_EXPR_SC_REDUCE
++#undef BUSTER_WF_EXPR_SC_PUSH
++#undef BUSTER_WF_EXPR_SB
++#undef BUSTER_WF_EXPR_CB
++#undef BUSTER_WF_EXPR_ITER
+ #endif
