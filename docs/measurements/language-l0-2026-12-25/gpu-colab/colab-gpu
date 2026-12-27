@@ -1,0 +1,200 @@
+#!/bin/bash
+# Lets an agent run one bounded job on a Colab GPU with the owner's sign-in, which stays on this machine.
+#
+#     colab-gpu usage                                  the balance and today's use; starts nothing
+#     colab-gpu run GPU MINUTES < job.tar.gz           GPU: G4 H100 A100 L4 T4. MINUTES: 1 to 30
+#     colab-gpu result ID > result.tar.gz              what the job left in out/
+#     colab-gpu stop                                   releases VMs that this command left behind
+#
+# job.tar.gz has a run.sh at its top. It runs on the VM, never here, and this machine doesn't unpack the archive.
+# One job at a time. A job is refused if the account has another VM up, below 500 units, or once a day's jobs may
+# have used 40. The VM is released when the job ends, fails or loses its connection, and by a watchdog after that.
+set -u
+umask 077
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+export PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring
+
+max_minutes=30
+day_units=40
+floor_units=500
+max_rate=20          # units an hour; a VM that costs more is released at once
+max_job_bytes=268435456
+state="${COLAB_GPU_STATE:-$HOME/.local/state/colab-gpu}"
+mkdir -p "$state/jobs" "$state/names"
+
+# Every command gets no standard input: a lost sign-in then fails instead of waiting for a code.
+c()
+{
+    timeout -k 10 "${LIMIT:-90}" colab "$@" < /dev/null
+}
+
+fail()
+{
+    echo "colab-gpu: $*" >&2
+    exit 1
+}
+
+field()
+{
+    awk -v key="$1" 'index($0, key ":") == 1 { sub(/^[^:]*: */, ""); sub(/[^0-9.].*/, ""); print; exit }'
+}
+
+number()
+{
+    [[ $1 =~ ^[0-9]+(\.[0-9]+)?$ ]]
+}
+
+less()
+{
+    awk -v a="$1" -v b="$2" 'BEGIN { exit !(a < b) }'
+}
+
+used_today()
+{
+    cat "$state/units-$(date -u +%F)"/* 2> /dev/null | awk '{ sum += $1 } END { printf "%.2f\n", sum }'
+}
+
+# Releases the VM NAME. It counts as released only once the server no longer lists it.
+release()
+{
+    local try list
+    for try in 1 2 3 4; do
+        c stop -s "$1" > /dev/null 2>&1
+        if list=$(c sessions 2>&1) && [[ $list == *"[colab] No active sessions"* || $list == *"Hardware:"* ]] &&
+            [[ $list != *"[$1]"* ]]; then
+            rm -f "$state/names/$1"
+            return 0
+        fi
+        sleep "${COLAB_GPU_RETRY:-10}"
+    done
+    echo "colab-gpu: WARNING: $1 may still be up and using units" >&2
+    return 1
+}
+
+run()
+{
+    # Not local: the traps read some of these after the function has returned.
+    gpu=$1 minutes=$2 rate= status=1
+    [[ $gpu =~ ^(G4|H100|A100|L4|T4)$ ]] || fail "GPU is one of G4 H100 A100 L4 T4"
+    [[ $minutes =~ ^[0-9]{1,2}$ ]] && minutes=$((10#$minutes)) && ((minutes >= 1 && minutes <= max_minutes)) ||
+        fail "MINUTES is 1 to $max_minutes"
+    exec 9> "$state/lock"
+    flock -n 9 || fail "another job is running"
+
+    id=$(date -u +%Y%m%d-%H%M%S)-$$
+    name=buster-$id
+    job="$state/jobs/$id"
+    find "$state/jobs" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} +
+    mkdir "$job"
+    trap 'rm -rf "$job"' EXIT
+    head -c $((max_job_bytes + 1)) > "$job/job.tar.gz"
+    (($(stat -c %s "$job/job.tar.gz") <= max_job_bytes)) || fail "the job is over 256 MiB"
+    tar -tzf "$job/job.tar.gz" 2> /dev/null | grep -qxE '(\./)?run\.sh' || fail "standard input is no .tar.gz with a run.sh at its top"
+
+    usage=$(c usage 2>&1) || fail "colab usage failed; is the sign-in still valid? $(tail -n 1 <<< "$usage")"
+    balance=$(field "Current balance" <<< "$usage")
+    active=$(field "Active assignments" <<< "$usage")
+    number "$balance" && number "$active" || fail "can't read colab usage"
+    [ "$active" = 0 ] || fail "the account has a VM up already ('colab-gpu stop' releases this command's own)"
+    less "$balance" $floor_units && fail "$balance units left, under the floor of $floor_units"
+    # The most that this job can cost, set aside before the VM exists, so that a killed job still counts.
+    ledger="$state/units-$(date -u +%F)"
+    mkdir -p "$ledger"
+    today=$(awk -v u="$(used_today)" -v m=$((minutes + 10)) -v r=$max_rate 'BEGIN { print u + m * r / 60 }')
+    less $day_units "$today" && fail "today's jobs may reach $today units, over the limit of $day_units"
+    awk -v m=$((minutes + 10)) -v r=$max_rate 'BEGIN { print m * r / 60 }' > "$ledger/$id"
+
+    cat > "$job/job.py" << PYTHON
+import os, subprocess, sys
+name = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True, capture_output=True).stdout.strip()
+print("GPU:", name, flush=True)
+wanted = {"G4": "RTX PRO 6000"}.get("$gpu", "$gpu")
+if wanted not in name:
+    sys.exit("colab-gpu: asked for $gpu and got " + (name or "no GPU"))
+os.makedirs("/content/job/out")
+subprocess.run(["tar", "-xzf", "/content/job.tar.gz", "-C", "/content/job"], check=True)
+status = 124
+try:
+    process = subprocess.Popen(["timeout", "-k", "5", "$((minutes * 60))", "bash", "run.sh"], cwd="/content/job", text=True,
+                               errors="replace", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for line in process.stdout:
+        print(line, end="", flush=True)
+    status = process.wait()
+finally:
+    subprocess.run(["tar", "-czf", "/content/result.tar.gz", "-C", "/content/job", "out"])
+sys.exit(status)
+PYTHON
+
+    touch "$state/names/$name"
+    # The watchdog outlives this process and its connection. It releases the VM once this process is gone or the time is
+    # up, and ends by itself once the VM's name is gone.
+    setsid -f bash -c 'for ((i = 0; i < $1; i += 5)); do
+            [ -e "$3/names/$2" ] || exit 0
+            kill -0 "$4" 2> /dev/null || break
+            sleep 5
+        done
+        "$0" release-one "$2"' "$self" $(((minutes + 8) * 60)) "$name" "$state" $$ > /dev/null 2>&1 < /dev/null 9>&-
+    started=$(date +%s)
+    finish()
+    {
+        trap '' HUP INT TERM PIPE
+        trap - EXIT
+        release "$name" || status=1
+        # A minute for what the server counts around the job; a rate that was never read counts as the highest.
+        awk -v s=$(($(date +%s) - started + 60)) -v r="${rate:-$max_rate}" 'BEGIN { printf "%.3f\n", s * r / 3600 }' > "$ledger/$id"
+        rm -f "$job/job.tar.gz"
+        echo "colab-gpu: exit $status, about $(cat "$ledger/$id") units, $(used_today) today; colab-gpu result $id"
+        exit $status
+    }
+    trap finish EXIT
+    trap 'status=130; exit 130' HUP INT TERM PIPE
+
+    echo "colab-gpu: job $id, $gpu, at most $minutes minutes, $balance units"
+    LIMIT=240 c new -s "$name" --gpu "$gpu" || exit 1
+    usage=$(c usage 2>&1)
+    rate=$(field "Usage rate" <<< "$usage")
+    number "$rate" || rate=
+    echo "colab-gpu: ${rate:-an unknown number of} units an hour"
+    less $max_rate "${rate:-0}" && { echo "colab-gpu: over $max_rate an hour, released"; exit 1; }
+    c upload -s "$name" "$job/job.tar.gz" /content/job.tar.gz || exit 1
+    LIMIT=$((minutes * 60 + 60)) c exec -s "$name" --timeout $((minutes * 60 + 45)) -f "$job/job.py" &
+    wait $!     # in the background, so that a signal is handled at once
+    status=$?
+    c download -s "$name" /content/result.tar.gz "$job/result.tar.gz" || status=1
+    exit $status
+}
+
+self=$(realpath "$0")
+case "${1:-}:$#" in
+    usage:1)
+        c usage || fail "colab usage failed"
+        echo "Today's jobs: $(used_today) of $day_units units"
+        ;;
+    run:3)
+        run "$2" "$3"
+        ;;
+    result:2)
+        [[ $2 =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] || fail "no such job"
+        [ -f "$state/jobs/$2/result.tar.gz" ] || fail "job $2 left no result"
+        cat "$state/jobs/$2/result.tar.gz"
+        ;;
+    stop:1)
+        exec 9> "$state/lock"
+        flock -n 9 || fail "a job is running; it releases its VM itself"
+        status=0
+        for path in "$state"/names/*; do
+            if [ -e "$path" ]; then
+                release "$(basename "$path")" || status=1
+            fi
+        done
+        c sessions || status=1
+        exit $status
+        ;;
+    release-one:2)
+        [ ! -e "$state/names/$2" ] || release "$2"
+        ;;
+    *)
+        sed -n '2,12s/^# \{0,1\}//p' "$self"
+        exit 2
+        ;;
+esac

@@ -73,6 +73,44 @@ colab --auth=adc usage     # the balance; starts nothing
 - **A full card** shows about 96 GB and MIG disabled or not available in the first lines of the output. Less memory, or a MIG
   device in `nvidia-smi -L`, is a slice.
 
+## For agents: `colab-gpu` on the minipc
+
+[`colab-gpu`](colab-gpu) runs one bounded job with a sign-in that stays on the minipc. **Checked against a stand-in for `colab`
+only,** for each limit below, a lost connection and a killed job. Its first real run is still to come.
+
+David sets it up once, in a terminal on the minipc (it needs `uv`):
+
+```sh
+uv tool install google-colab-cli==0.8.1 --with keyrings.alt
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/buster14a/buster-performance/main/docs/measurements/language-l0-2026-12-25/gpu-colab/colab-gpu -o ~/dev/scripts/colab-gpu && chmod 755 ~/dev/scripts/colab-gpu
+```
+
+```sh
+PYTHON_KEYRING_BACKEND=keyrings.alt.file.PlaintextKeyring ~/.local/bin/colab usage
+```
+
+The last one prints a link. He opens it, signs in with the account of the Ultra plan and types the code into that terminal, never into
+a chat. `~/dev/scripts/colab-gpu usage` then shows the balance without asking again. The token is a file that only his user can
+read, `~/.local/share/python_keyring/keyring_pass.cfg`. It isn't encrypted, and it reaches his Google Cloud projects too, and the
+Drive files that this client made. `colab logout` with the same variable deletes it, and
+[his Google account](https://myaccount.google.com/connections) revokes it.
+
+An agent then runs, with the host's address typed out:
+
+```sh
+./smoke-job.sh > job.tar.gz
+tailscale ssh USER@HOST dev/scripts/colab-gpu run G4 5 < job.tar.gz
+tailscale ssh USER@HOST dev/scripts/colab-gpu result ID > result.tar.gz
+```
+
+A job is a `.tar.gz` with a `run.sh` at its top. It runs on the VM, and what it leaves in `out/` comes back. The limits are at the top
+of the script: 30 minutes a job, one job at a time, 40 units a day, none below a balance of 500, a VM over 20 units an hour is released
+at once, and another card than the one asked for ends the job. **They bind the command, not the account:** whoever has a shell on the
+minipc as David can read the token.
+
 ## For the benchmark of #6439, once its conditions hold
 
 1. **Work without a card first.** Equal bytes on Mesa's software drivers and the count of bytes moved come before any unit is used.
@@ -96,4 +134,5 @@ Slang, the issue's other language, isn't set up here.
 - `kernel.c`: the kernel, and the CPU reference from the same source. `kernel.ptx`: `build.sh`'s output, for the notebook.
 - `smoke.c`: the host program. It loads `libcuda.so.1` itself, so it needs no CUDA SDK.
 - `a100-2026-12-27.txt`: the output of the run that passed.
+- `colab-gpu`: the bounded command for agents. `smoke-job.sh`: the smoke test as a job for it.
 - `smoke.py`: what runs on the VM. `run.sh`, `smoke.ipynb`: the two ways to start it.
