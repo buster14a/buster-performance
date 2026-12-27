@@ -17,14 +17,19 @@
 //   dir OLD NEW     what a directory is called in texts, where its files went to more than one
 //   word OLD NEW    a name in texts, such as a program's
 //   keep FILE       a text that keeps its old names, by its new place
+//   edit FILE       a sample whose text gets the new ones. Every other sample keeps each byte
 //
 // In a text, a path of the repository becomes the new one, whatever stands before it (`$root/`, `../`, a link to main). A file's
 // name without its directory becomes the new path below src/buster/ or src/, but only if the name itself has changed. An
 // #include with quotes stays relative to its file, or takes angle brackets where the file has others and the way would lead
-// through `..`. A link to a commit keeps its path, and so does another repository's. Samples get new paths and words alone,
-// since a name in them can be their own. A comment or a paragraph of Markdown that grows past its width is wrapped.
+// through `..`. A link to a commit keeps its path, and so does another repository's. A sample is data: a path or a
+// program's name in it can be what a test is about. So only those that the map names are changed, and there a file's name without its directory
+// stays, since it can be the sample's own. A comment or a paragraph of Markdown that grows past its width is wrapped, but for
+// commands and rows of a table in a comment.
 //
-// `apply` names each mention of a directory that has no name of its own any more, and leaves it.
+// `apply` changes nothing before it has seen that all can go well: each tracked file is there, and at each new place there is nothing, whether Git
+// knows it or not. It names each mention of a directory that has no name of its own any more, and each sample that keeps old names, and leaves them. `merge` names those alone that the
+// branch has brought.
 //
 // `merge` exists because a plain merge has a conflict wherever main edited a line by hand that the map also changes. It moves
 // the branch and the commit that it started from, each by itself, and merges with these two: so only what the branch itself
@@ -38,6 +43,7 @@
 // itself. It is CI tooling outside the compile path and has no vector path.
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -207,7 +213,10 @@ static void make_directories(const char* path)
     for (char* slash = strchr(parent + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/'))
     {
         *slash = 0;
-        mkdir(parent, 0777);
+        if (mkdir(parent, 0777) != 0 && errno != EEXIST)
+        {
+            die("can't make %s: %s", parent, strerror(errno));
+        }
         *slash = '/';
     }
 }
@@ -306,10 +315,11 @@ typedef enum RuleKind
     RULE_DIRECTORY,
     RULE_WORD,
     RULE_KEEP,
+    RULE_EDIT,
     RULE_KINDS,
 } RuleKind;
 
-static const char* const rule_kinds[RULE_KINDS] = { "file", "dir", "word", "keep" };
+static const char* const rule_kinds[RULE_KINDS] = { "file", "dir", "word", "keep", "edit" };
 
 typedef struct Rule Rule;
 struct Rule
@@ -367,10 +377,10 @@ static Map map_read(Slice text, const char* name)
                 rule.kind = slice_compare(kind, slice_of(rule_kinds[i])) == 0 ? i : rule.kind;
             }
             const size_t stars = count_stars(rule.old);
-            const bool two = (rule.new.length != 0u) == (rule.kind != RULE_KEEP);
+            const bool two = (rule.new.length != 0u) == (rule.kind != RULE_KEEP && rule.kind != RULE_EDIT);
             if (rule.kind == RULE_KINDS || rule.old.length == 0u || !two || next_word(&line).length != 0u || stars > (rule.kind == RULE_FILE ? 1u : 0u) || count_stars(rule.new) > stars)
             {
-                die("%s:%zu: a rule is `file OLD NEW`, `dir OLD NEW`, `word OLD NEW` or `keep FILE`, and only a file's has a `*`, one on each side", name, number);
+                die("%s:%zu: a rule is `file OLD NEW`, `dir OLD NEW`, `word OLD NEW`, `keep FILE` or `edit FILE`, and only a file's has a `*`, one on each side", name, number);
             }
             map.rules = grown(map.rules, &map.capacity, map.count + 1u, sizeof(Rule));
             map.rules[map.count] = rule;
@@ -406,14 +416,15 @@ static char* map_place(const Map* map, Slice path)
     return place;
 }
 
-static bool map_keeps(const Map* map, Slice path)
+// Whether the map has a `keep` or an `edit` for a file.
+static bool map_names(const Map* map, RuleKind kind, Slice path)
 {
-    bool keeps = false;
+    bool names = false;
     for (size_t i = 0u; i < map->count; i += 1u)
     {
-        keeps = keeps || (map->rules[i].kind == RULE_KEEP && slice_compare(map->rules[i].old, path) == 0);
+        names = names || (map->rules[i].kind == kind && slice_compare(map->rules[i].old, path) == 0);
     }
-    return keeps;
+    return names;
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +607,16 @@ struct Lines
     size_t capacity;
 };
 
+// The mentions of old directories that stay. `merge` first learns those of the commit that the branch started from: main has them too, or has
+// corrected them, and only what the branch brings is for its author.
+typedef struct Left Left;
+struct Left
+{
+    Pairs known; // a file and the line, and the mention
+    bool learns;
+    size_t count;
+};
+
 typedef struct Rewrite Rewrite;
 struct Rewrite
 {
@@ -604,7 +625,8 @@ struct Rewrite
     Pair file;     // the text's own
     bool brackets; // it has #includes with angle brackets below src/
     size_t line;
-    size_t* left; // mentions that stay
+    Slice text; // the line's, as it was
+    Left* left;
 };
 
 static bool is_word_byte(char c)
@@ -732,6 +754,37 @@ static bool is_left(const Rewrite* rewrite, Slice path)
     return left;
 }
 
+static void write_left(const Rewrite* rewrite, Slice path)
+{
+    Left* const left = rewrite->left;
+    const Slice place = slice_of(formatted("%.*s\n%.*s", (int)rewrite->file.new.length, rewrite->file.new.bytes, (int)rewrite->text.length, rewrite->text.bytes));
+    if (left->learns)
+    {
+        pairs_add(&left->known, place, path);
+    }
+    else if (pairs_find(&left->known, place) == NULL)
+    {
+        printf("left: %.*s:%zu: %.*s\n", (int)rewrite->file.new.length, rewrite->file.new.bytes, rewrite->line, (int)path.length, path.bytes);
+        left->count += 1u;
+    }
+}
+
+// A sample that has old places or names and keeps them.
+static void write_kept(const Rewrite* rewrite, Slice text)
+{
+    Left* const left = rewrite->left;
+    const Slice place = slice_of(formatted("%.*s\n\n%.*s", (int)rewrite->file.new.length, rewrite->file.new.bytes, (int)text.length, text.bytes));
+    if (left->learns)
+    {
+        pairs_add(&left->known, place, rewrite->file.new);
+    }
+    else if (pairs_find(&left->known, place) == NULL)
+    {
+        printf("kept: %.*s is a sample, so its old places and names stay. If they aren't what it tests, correct them by hand\n", (int)rewrite->file.new.length, rewrite->file.new.bytes);
+        left->count += 1u;
+    }
+}
+
 // Writes a run of a path's characters with what the map changes in it.
 static void write_run(const Rewrite* rewrite, Slice run, Text* output)
 {
@@ -754,8 +807,7 @@ static void write_run(const Rewrite* rewrite, Slice run, Text* output)
             new = new_path(rewrite, rest, &length);
             if (new.length == 0u && is_left(rewrite, rest))
             {
-                printf("left: %.*s:%zu: %.*s\n", (int)rewrite->file.new.length, rewrite->file.new.bytes, rewrite->line, (int)path.length, path.bytes);
-                *rewrite->left += 1u;
+                write_left(rewrite, path);
             }
             // From src/ on a path is the repository's, and no other one begins inside it.
             at = new.length != 0u ? at : slice_starts(rest, slice_of("src/")) ? path.length : next_part(path, at);
@@ -929,6 +981,19 @@ static size_t marker_length(Slice text)
     return number ? digits + 2u : bullet ? 2u : 0u;
 }
 
+// Whether a comment's line is a command, which is indented, or a row whose columns stand below each other. Such a line has nothing to do with the
+// next one.
+static bool is_row(Slice text, bool indented)
+{
+    static const char* const commands[] = { "cc ", "clang ", "gcc ", "git ", "./", "build/" };
+    bool row = memmem(text.bytes, text.length, "  ", 2u) != NULL;
+    for (size_t i = 0u; !row && indented && i < sizeof(commands) / sizeof(commands[0]); i += 1u)
+    {
+        row = slice_starts(text, slice_of(commands[i]));
+    }
+    return row;
+}
+
 static Margin margin_of(Prose prose, Slice line)
 {
     Margin margin = { .start = slice_spaces(line) };
@@ -948,7 +1013,7 @@ static Margin margin_of(Prose prose, Slice line)
         // A table, a heading, a fence and a link's target are one line each.
         const bool one = prose == PROSE_MARKDOWN && rest.length != 0u && (rest.bytes[0] == '|' || rest.bytes[0] == '#' || rest.bytes[0] == '`' * (rest.length > 2u && rest.bytes[1] == '`' && rest.bytes[2] == '`') ||
                                                                           (rest.bytes[0] == '[' && memmem(rest.bytes, rest.length, "]: ", 3u) != NULL));
-        margin.words = rest.length != 0u && !one;
+        margin.words = rest.length != 0u && !one && (prose == PROSE_MARKDOWN || !is_row(rest, spaces > 1u));
     }
     return margin;
 }
@@ -1060,6 +1125,7 @@ static bool rewrite_text(Rewrite* rewrite, Slice text, Text* output)
     {
         Text written = { 0 };
         rewrite->line = lines.count + 1u;
+        rewrite->text = line;
         text_add(&written, "", 0u);
         write_line(rewrite, line, &written);
         const bool other = slice_compare(line, (Slice){ written.bytes, written.length }) != 0;
@@ -1088,12 +1154,68 @@ static void pathspec_add(Text* paths, Slice path)
     text_add(paths, "", 1u);
 }
 
-// Moves the files of `root` and writes the new names into its texts. Returns the number of mentions that it left.
-static size_t apply(const char* root, const Map* map)
+// Whether nothing stands at a file's new place, and only directories above it. What is in the way is named.
+static bool place_is_free(const char* root, Pair move)
+{
+    bool is_free = true;
+    char* const place = formatted("%s/%.*s", root, (int)move.new.length, move.new.bytes);
+    struct stat status;
+    for (char* slash = strchr(place + strlen(root) + 1u, '/'); is_free && slash != NULL; slash = strchr(slash + 1, '/'))
+    {
+        *slash = 0;
+        // A link to a directory isn't one: the file would go out of the repository, or to a second name of another place.
+        const bool there = lstat(place, &status) == 0;
+        is_free = there ? S_ISDIR(status.st_mode) : errno == ENOENT;
+        if (!is_free)
+        {
+            fprintf(stderr, "restructure: %s is in the way of %.*s: %s\n", place, (int)move.old.length, move.old.bytes, there ? "it's no directory" : strerror(errno));
+        }
+        *slash = '/';
+    }
+    if (is_free)
+    {
+        const bool there = lstat(place, &status) == 0;
+        is_free = !there && errno == ENOENT;
+        if (!is_free)
+        {
+            fprintf(stderr, "restructure: %s is in the way of %.*s%s%s\n", place, (int)move.old.length, move.old.bytes, there ? "" : ": ", there ? "" : strerror(errno));
+        }
+    }
+    return is_free;
+}
+
+// Ends the program, with everything as it was, if a file can't be read or moved. A rename would take the place of whatever stands there.
+static void check_places(const char* root, const Tree* tree)
+{
+    size_t wrong = 0u;
+    for (size_t i = 0u; i < tree->files.count; i += 1u)
+    {
+        const char* path = formatted("%s/%.*s", root, (int)tree->files.items[i].old.length, tree->files.items[i].old.bytes);
+        struct stat status;
+        const bool there = lstat(path, &status) == 0 && (!S_ISREG(status.st_mode) || access(path, R_OK) == 0);
+        if (!there)
+        {
+            fprintf(stderr, "restructure: %s is tracked and can't be read: %s\n", path, strerror(errno));
+        }
+        wrong += there ? 0u : 1u;
+    }
+    for (size_t i = 0u; i < tree->moves.count; i += 1u)
+    {
+        wrong += place_is_free(root, tree->moves.items[i]) ? 0u : 1u;
+    }
+    if (wrong != 0u)
+    {
+        die("%zu files are in the way or missing, so nothing was changed", wrong);
+    }
+}
+
+// Moves the files of `root` and writes the new names into its texts. Returns the number of mentions that it left and named.
+static size_t apply(const char* root, const Map* map, Left* left)
 {
     const Tree tree = tree_read(root, map);
+    check_places(root, &tree);
     size_t texts = 0u;
-    size_t left = 0u;
+    left->count = 0u;
     Text touched = { 0 };
     for (size_t i = 0u; i < tree.files.count; i += 1u)
     {
@@ -1113,9 +1235,14 @@ static size_t apply(const char* root, const Map* map)
             die("can't read %s", old_path);
         }
         // What has a zero byte is no text.
-        const bool readable = S_ISREG(status.st_mode) && !map_keeps(map, file.new) && memchr(text.bytes, 0, text.length) == NULL;
-        Rewrite rewrite = { .map = map, .tree = &tree, .file = file, .left = &left };
-        const bool changed = readable && rewrite_text(&rewrite, (Slice){ text.bytes, text.length }, &output);
+        const bool readable = S_ISREG(status.st_mode) && !map_names(map, RULE_KEEP, file.new) && memchr(text.bytes, 0, text.length) == NULL;
+        Rewrite rewrite = { .map = map, .tree = &tree, .file = file, .left = left };
+        const bool other = readable && rewrite_text(&rewrite, (Slice){ text.bytes, text.length }, &output);
+        const bool changed = other && (!is_sample(file.new) || map_names(map, RULE_EDIT, file.new));
+        if (other && !changed)
+        {
+            write_kept(&rewrite, (Slice){ text.bytes, text.length });
+        }
         if (moves)
         {
             make_directories(new_path);
@@ -1145,8 +1272,16 @@ static size_t apply(const char* root, const Map* map)
     {
         git_checked(root, (Slice){ touched.bytes, touched.length }, (char*[]){ "--literal-pathspecs", "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul", NULL });
     }
-    printf("restructure: %zu files moved, %zu texts changed, %zu mentions left\n", tree.moves.count, texts, left);
-    return left;
+    if (left->learns)
+    {
+        pairs_sort(&left->known);
+        printf("restructure: %zu files moved, %zu texts changed\n", tree.moves.count, texts);
+    }
+    else
+    {
+        printf("restructure: %zu files moved, %zu texts changed, %zu mentions left\n", tree.moves.count, texts, left->count);
+    }
+    return left->count;
 }
 
 static bool check(const char* root, const Map* map)
@@ -1178,7 +1313,7 @@ static bool check(const char* root, const Map* map)
 #define BUSTER_RESTRUCTURE_MAP "src/buster/tools/ci/restructure.map"
 
 // A commit with the files of `commit` where the map puts them.
-static char* moved_commit(const char* root, const Map* map, const char* commit, const char* parent)
+static char* moved_commit(const char* root, const Map* map, const char* commit, const char* parent, Left* left)
 {
     char* directory = formatted("%s/restructure-XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
     if (mkdtemp(directory) == NULL)
@@ -1186,7 +1321,7 @@ static char* moved_commit(const char* root, const Map* map, const char* commit, 
         die("can't make %s", directory);
     }
     git(root, "worktree", "add", "--quiet", "--detach", directory, (char*)commit);
-    (void)apply(directory, map);
+    (void)apply(directory, map, left);
     char* tree = git(directory, "write-tree");
     char* moved = git(root, "commit-tree", tree, "-p", (char*)parent, "-m", formatted("%s with its files moved", commit));
     git(root, "worktree", "remove", "--force", directory);
@@ -1228,8 +1363,8 @@ static void merge_place(const char* root, Slice result, const char* target)
     file_write(message, slice_of(formatted("Merge %s, with this branch's files moved to their new places\n", target)), 0644);
 }
 
-// Returns whether the merge has no conflict and is committed.
-static bool merge(const char* root, const char* target)
+// Returns whether the merge has no conflict and is committed. `named` gets the number of mentions that the branch's author has to look at.
+static bool merge(const char* root, const char* target, size_t* named)
 {
     if (git(root, "status", "--porcelain", "--untracked-files=no")[0] != 0)
     {
@@ -1241,16 +1376,18 @@ static bool merge(const char* root, const char* target)
         die("%s has no %s: nothing has moved there", target, BUSTER_RESTRUCTURE_MAP);
     }
     const Map map = map_read((Slice){ map_text.bytes, map_text.length }, BUSTER_RESTRUCTURE_MAP);
-    Text old;
-    if (git_status(root, &old, "cat-file", "-e", "HEAD:" BUSTER_RESTRUCTURE_MAP) == 0)
+    if (git(root, "ls-tree", "--name-only", "HEAD", BUSTER_RESTRUCTURE_MAP)[0] != 0)
     {
         die("this branch has the move already: use git merge");
     }
     char* base = git(root, "merge-base", "HEAD", (char*)target);
     printf("restructure: moving the files of the commit that the branch started from, %.12s\n", base);
-    char* moved_base = moved_commit(root, &map, base, base);
+    Left left = { .learns = true };
+    char* moved_base = moved_commit(root, &map, base, base, &left);
+    left.learns = false;
     printf("restructure: moving the files of the branch\n");
-    char* moved_head = moved_commit(root, &map, git(root, "rev-parse", "HEAD"), moved_base);
+    char* moved_head = moved_commit(root, &map, git(root, "rev-parse", "HEAD"), moved_base, &left);
+    *named = left.count;
     Text result;
     const int status = git_status(root, &result, "merge-tree", "--write-tree", "-z", "--messages", formatted("--merge-base=%s", moved_base), moved_head, (char*)target);
     if (status > 1)
@@ -1297,6 +1434,7 @@ static const char test_map[] =
     "dir tests/wavefront src/samples/compiler\n"
     "word buster-wf-cc buster-cc\n"
     "keep docs/old.md\n"
+    "edit src/samples/compiler/values/one.c\n"
     "keep src/buster/tools/ci/restructure.map\n";
 
 static const Sample test_before[] = {
@@ -1309,9 +1447,15 @@ static const Sample test_before[] = {
     { "src/buster/compiler/lex.c", "// Stays, beside foreign.c.\n" },
     { "tools/ci/a.c", "#include \"../performance/core.c\"\n#include \"b.h\"\nconst char* path = \"%s/tools/ci/b.h\";\nconst char* directory = \"tools/ci\";\nputs(\"\\ntools/ci/b.h\\tbuster-wf-cc\\n\");\nprintf(\"%.*sbuster-wf-cc %sb.h\", 1, a, b);\n" },
     { "tools/ci/b.h", "// tools/ci/a.c\n" },
+    { "tools/ci/usage.c",
+      "//   cc -std=c17 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -o build/usage tools/ci/usage.c && ./usage\n//   ./usage --all # everything\n"
+      "//\n//   usage FILE          reads FILE, as tools/ci/a.c does, and says what is in it, what isn't, and what should be there\n//   usage DIR           each one\n"
+      "//\n// These words are as many as fit in a line, and one of them is tools/ci/a.c, which grows, so that the last word goes to\n// clang and all the others of the next line.\n" },
     { "tools/performance/core.c", "int core;\n" },
     { "tools/wavefront/wf_cc.c", "#include <buster/compiler/lex.c>\nconst char* tool = \"buster-wf-cc\";\n" },
     { "tests/wavefront/values/one.c", "// tools/ci/a.c reads this. foreign.c is a name of its own, and buster-wf-cc a program's.\n" },
+    { "tests/wavefront/values/literal.c", "const char* const said[] = { \"buster-wf-cc\", \"tools/ci/a.c\" }; // tools/ci/a.c\n" },
+    { "tests/wavefront/values/literal.expected", "tools/ci/a.c:1:1: error: buster-wf-cc\n" },
     { "run.sh", "clang \"$root/tools/ci/a.c\" -o build/buster-wf-cc-san && buster-wf-ccx tests/wavefront/values/one.c tests/single-exec/one.c && ls x.dir/tools/ci/a.c.o\n" },
     { "docs/old.md", "foreign.c and tools/ci/a.c were names of buster-wf-cc's.\n" },
     { "docs/a.md",
@@ -1341,9 +1485,15 @@ static const Sample test_after[] = {
     { "src/buster/tools/ci/a.c",
       "#include \"../dev/performance/core.c\"\n#include \"b.h\"\nconst char* path = \"%s/src/buster/tools/ci/b.h\";\nconst char* directory = \"src/buster/tools/ci\";\nputs(\"\\nsrc/buster/tools/ci/b.h\\tbuster-cc\\n\");\nprintf(\"%.*sbuster-cc %sb.h\", 1, a, b);\n" },
     { "src/buster/tools/ci/b.h", "// src/buster/tools/ci/a.c\n" },
+    { "src/buster/tools/ci/usage.c",
+      "//   cc -std=c17 -O2 -Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -o build/usage src/buster/tools/ci/usage.c && ./usage\n//   ./usage --all # everything\n"
+      "//\n//   usage FILE          reads FILE, as src/buster/tools/ci/a.c does, and says what is in it, what isn't, and what should be there\n//   usage DIR           each one\n"
+      "//\n// These words are as many as fit in a line, and one of them is src/buster/tools/ci/a.c, which grows, so that the last\n// word goes to clang and all the others of the next line.\n" },
     { "src/buster/tools/dev/performance/core.c", "int core;\n" },
     { "src/buster/app/cc.c", "#include <buster/compiler/lex.c>\nconst char* tool = \"buster-cc\";\n" },
     { "src/samples/compiler/values/one.c", "// src/buster/tools/ci/a.c reads this. foreign.c is a name of its own, and buster-cc a program's.\n" },
+    { "src/samples/compiler/values/literal.c", "const char* const said[] = { \"buster-wf-cc\", \"tools/ci/a.c\" }; // tools/ci/a.c\n" },
+    { "src/samples/compiler/values/literal.expected", "tools/ci/a.c:1:1: error: buster-wf-cc\n" },
     { "run.sh", "clang \"$root/src/buster/tools/ci/a.c\" -o build/buster-cc-san && buster-wf-ccx src/samples/compiler/values/one.c tests/single-exec/one.c && ls x.dir/src/buster/tools/ci/a.c.o\n" },
     { "docs/old.md", "foreign.c and tools/ci/a.c were names of buster-wf-cc's.\n" },
     { "docs/a.md",
@@ -1405,6 +1555,61 @@ static void test_commit(const char* root, const char* message)
     git(root, "commit", "--quiet", "-m", (char*)message);
 }
 
+// What a repository has, in the index and on the disk, whether Git knows it or not.
+static char* test_state(const char* root)
+{
+    Text state = { 0 };
+    char* const listed[] = { git(root, "ls-files", "--stage"), git(root, "status", "--porcelain", "--untracked-files=all", "--ignored") };
+    char* const command = formatted("cd '%s' && find . -path ./.git -prune -o \\( -type f -o -type l \\) -print0 | sort -z | xargs -0 sh -c 'for f; do printf \"%%s \" \"$f\"; readlink \"$f\" || cksum < \"$f\"; done' sh", root);
+    FILE* const stream = popen(command, "r");
+    char bytes[4096];
+    for (size_t length = stream != NULL ? fread(bytes, 1u, sizeof(bytes), stream) : 0u; length != 0u; length = fread(bytes, 1u, sizeof(bytes), stream))
+    {
+        text_add(&state, bytes, length);
+    }
+    const bool read = stream != NULL && pclose(stream) == 0 && state.length != 0u;
+    return read ? formatted("%s\n%s\n%.*s", listed[0], listed[1], (int)state.length, state.bytes) : formatted("not read");
+}
+
+// Something that Git doesn't know stands at a new place: `apply` refuses, and changes nothing. A file, one that is ignored, a directory, a link to
+// nowhere, and a file and a link where a directory has to be.
+static bool test_in_the_way(const char* root)
+{
+    static const struct
+    {
+        const char* make;
+        const char* what;
+    } cases[] = {
+        { "mkdir -p src/buster && echo mine > src/buster/lane.c", "an untracked file at a new place is lost" },
+        { "mkdir -p src/buster && echo mine > src/buster/lane.c && echo /src/buster/lane.c > .git/info/exclude", "an ignored file at a new place is lost" },
+        { "mkdir -p src/buster/lane.c", "a directory at a new place isn't seen" },
+        { "ln -s nowhere src/buster/lane.c", "a link at a new place is lost" },
+        { "echo mine > src/samples", "a file stands where a directory has to be, and isn't seen" },
+        { "mkdir ../$(basename \"$PWD\").out && ln -s ../../$(basename \"$PWD\").out src/samples", "files go through a link out of the repository" },
+        { "rm tools/ci/b.h", "a tracked file that isn't there is noticed too late" },
+    };
+    bool ok = true;
+    for (size_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        bool good = system(formatted("cd '%s' && %s", root, cases[i].make)) == 0;
+        const char* before = test_state(root);
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const Map map = map_read(slice_of(test_map), "the test's map");
+            (void)freopen("/dev/null", "w", stderr);
+            (void)apply(root, &map, &(Left){ 0 });
+            _exit(0);
+        }
+        int status = 0;
+        good = good && child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 2 && strcmp(before, "not read") != 0 && strcmp(before, test_state(root)) == 0;
+        ok = test_expect(good, cases[i].what) && ok;
+        ok = test_expect(system(formatted("cd '%s' && : > .git/info/exclude && git reset --quiet --hard && git clean -fdxq && rm -rf \"../$(basename \"$PWD\").out\"", root)) == 0, "the test can't clean up") && ok;
+    }
+    return ok;
+}
+
 static bool self_test(void)
 {
     char* root = formatted("%s/restructure-test-XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
@@ -1430,7 +1635,8 @@ static bool self_test(void)
     git(root, "branch", "topic");
 
     bool ok = test_expect(!check(root, &map), "check passes on files in old places");
-    ok = test_expect(apply(root, &map) == 1u, "apply leaves another number of mentions than one") && ok;
+    ok = test_in_the_way(root) && ok;
+    ok = test_expect(apply(root, &map, &(Left){ 0 }) == 3u, "apply names other things than one mention and two samples") && ok;
     ok = test_same(root, test_after, sizeof(test_after) / sizeof(test_after[0])) && ok;
     ok = test_expect(check(root, &map), "check fails on the moved files") && ok;
     ok = test_expect(git(root, "status", "--porcelain", "--untracked-files=all")[0] != 0 && git(root, "diff", "--name-only")[0] == 0, "apply leaves something out of the index") && ok;
@@ -1443,26 +1649,45 @@ static bool self_test(void)
     test_write(root, by_hand, sizeof(by_hand) / sizeof(by_hand[0]));
     test_commit(root, "the move");
     git(root, "tag", "moved");
-    ok = test_expect(apply(root, &map) == 0u && git(root, "status", "--porcelain")[0] == 0, "apply changes something the second time") && ok;
+    ok = test_expect(apply(root, &map, &(Left){ 0 }) == 2u && git(root, "status", "--porcelain")[0] == 0, "apply changes something the second time") && ok;
 
     // A branch from before the move, with a changed file, a new one, and one that has no place.
     git(root, "checkout", "--quiet", "topic");
     const Sample topic[] = {
         { "src/buster/compiler/foreign_new.c", "#include \"foreign_gc.c\"\n" },
         { "src/buster/compiler/lane.c", "int lane;\nint other; // foreign_new.c\n" },
-        { "tests/wavefront/values/two.c", "int two;\n" },
+        { "tests/wavefront/values/two.c", "const char* two = \"buster-wf-cc\";\n" },
+        { "docs/new.md", "Some of it is in `tools/wavefront/`.\n" },
     };
     const Sample merged[] = {
         { "src/buster/linker/new.c", "#include \"gc.c\"\n" },
         { "src/buster/lane.c", "int lane;\nint other; // linker/new.c\n" },
-        { "src/samples/compiler/values/two.c", "int two;\n" },
+        { "src/samples/compiler/values/two.c", "const char* two = \"buster-wf-cc\";\n" },
         { "src/buster/linker/gc.c", "#include <buster/lane.c>\n" },
         { "src/buster/tools/ci/b.h", "// src/buster/tools/ci/a.c, and more by hand\n" },
     };
     test_write(root, topic, sizeof(topic) / sizeof(topic[0]));
     test_commit(root, "topic");
     git(root, "branch", "conflict");
-    ok = test_expect(merge(root, "moved"), "a merge without a conflict has one") && ok;
+    // Something of the author's own that Git doesn't know, where the merge has a file.
+    ok = test_expect(system(formatted("cd '%s' && mkdir -p src/buster/linker && echo mine > src/buster/linker/gc.c", root)) == 0, "the test can't make a file") && ok;
+    const char* const before = test_state(root);
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        size_t none = 0u;
+        (void)freopen("/dev/null", "w", stderr);
+        (void)merge(root, "moved", &none);
+        _exit(0);
+    }
+    int refused = 0;
+    ok = test_expect(waitpid(child, &refused, 0) == child && WIFEXITED(refused) && WEXITSTATUS(refused) == 2 && strcmp(before, test_state(root)) == 0, "a merge loses an untracked file") && ok;
+    ok = test_expect(system(formatted("cd '%s' && rm -r src/buster/linker", root)) == 0, "the test can't clean up") && ok;
+    // Another guide has the same mention, but not from this branch.
+    size_t named = 0u;
+    ok = test_expect(merge(root, "moved", &named), "a merge without a conflict has one") && ok;
+    ok = test_expect(named == 2u, "a merge names other things than the mention and the sample that the branch has brought") && ok;
     ok = test_same(root, merged, sizeof(merged) / sizeof(merged[0])) && ok;
     ok = test_expect(check(root, &map) && git(root, "status", "--porcelain", "--untracked-files=all")[0] == 0, "the merge left something behind") && ok;
     ok = test_expect(strcmp(git(root, "rev-parse", "HEAD^2"), git(root, "rev-parse", "moved")) == 0 && strcmp(git(root, "rev-parse", "HEAD^1"), git(root, "rev-parse", "conflict")) == 0, "the merge has other parents") && ok;
@@ -1471,7 +1696,7 @@ static bool self_test(void)
     git(root, "checkout", "--quiet", "conflict");
     file_write(formatted("%s/tools/ci/b.h", root), slice_of("// tools/ci/a.c, and the branch's words\n"), 0644);
     test_commit(root, "conflict");
-    ok = test_expect(!merge(root, "moved"), "a merge with a conflict has none") && ok;
+    ok = test_expect(!merge(root, "moved", &named), "a merge with a conflict has none") && ok;
     ok = test_expect(strcmp(git(root, "diff", "--name-only", "--diff-filter=U"), "src/buster/tools/ci/b.h") == 0, "the conflict isn't in the index") && ok;
     file_write(formatted("%s/src/buster/tools/ci/b.h", root), slice_of("// both\n"), 0644);
     test_commit(root, "resolved");
@@ -1535,13 +1760,14 @@ int main(int argc, char** argv)
         const Map map = map_read((Slice){ text.bytes, text.length }, map_name != NULL ? map_name : "restructure.map");
         if (applies)
         {
-            (void)apply(root, &map);
+            (void)apply(root, &map, &(Left){ 0 });
         }
         status = applies || check(root, &map) ? 0 : 1;
     }
     else if (at + 2 >= argc && strcmp(command, "merge") == 0 && argument != NULL)
     {
-        status = merge(git(".", "rev-parse", "--show-toplevel"), argument) ? 0 : 1;
+        size_t named = 0u;
+        status = merge(git(".", "rev-parse", "--show-toplevel"), argument, &named) ? 0 : 1;
     }
     else
     {

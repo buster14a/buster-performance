@@ -39,16 +39,19 @@ build/restructure merge origin/main
   changed meets what `main` changed.
 - **A conflict that is left is a real one.** Resolve it, `git add` the file, and `git commit`. `git merge --abort` takes the
   whole merge back.
-- **It prints what the map can't decide:** a new file without a place, and each mention of a directory whose files went to
-  several, such as `tools/wavefront/`. Those are yours to correct.
+- **It prints what the map can't decide:** a new file of yours without a place, and each mention that your branch brings of
+  a directory whose files went to several, such as `tools/wavefront/`. Those are yours to correct.
+- **Your samples keep every byte.** An old name in one can be what it tests, so the tool only names each new sample that has
+  any. Correct it by hand if it should follow the move.
 
 If you have used `git merge` already, files of yours can be left in old places, and CI's policy job names each with its new
-place. `build/restructure apply` moves them and their mentions.
+place. `build/restructure apply` moves them and their mentions. If something that Git doesn't know stands at one of the new
+places, it names that and changes nothing.
 
 ## The map
 
 The first lines of `restructure.c` have its format: where files go, by exact paths and patterns, what a directory is called
-in texts, the programs' names, and the files that keep old names on purpose.
+in texts, the programs' names, the files that keep old names on purpose, and the samples that follow the move.
 
 - **A new file in an old place fails** in CI (`restructure check`), with the place where it belongs.
 - **A path in a comment or a guide** can leave out `src/buster/` or `src/`, as in `linker/gc.c` and `tests/lane.c`. The
