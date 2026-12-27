@@ -71,6 +71,44 @@ in 560 entire compiles, only three loads landed inside the ELF intervals (see [i
 It cannot separate the costs of the table loads. The [unfiltered IBS results](PROFILE.md#memory-samples)
 and the interventions above give the more useful evidence.
 
+## Combined changes
+
+The third comparison used 23 builds in each of 46 rounds. Each build had to reproduce the
+unmodified compiler's object first. All candidates use the same 16-wide gather and packer.
+The [raddbg](third-raddbg.txt) and [SQLite](third-sqlite3.txt) tables give every interval,
+including total retired instructions. See the [raw samples](third/). Medians below are
+thousands per fresh process. The last two columns cover the whole measured ELF writer,
+including the file handoff.
+
+| Version | raddbg names | SQLite names | raddbg cycles | SQLite cycles | raddbg BE_STAL | SQLite BE_STAL |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 469.1 | 95.9 | 2075.4 | 365.8 | 11386.4 | 1283.4 |
+| Start and length, flush from 64 patches (`join`) | 333.0 | 95.1 | 1772.4 | 296.3 | 10128.3 | 901.5 |
+| No name prefetch (`jno`) | 519.9 | 101.4 | 1961.5 | 302.1 | 11721.9 | 1010.3 |
+| Extra pass over identifier metadata (`j1`) | 271.9 | 97.9 | 1717.3 | 298.6 | 9636.0 | 896.5 |
+| Both ends, flush every 128 inputs (`b128`) | 265.4 | 94.2 | 1720.6 | 293.1 | 9594.1 | 869.7 |
+| Same with explicit 16–32 byte case (`b128s`) | 267.3 | 94.1 | 1706.8 | 291.8 | 9442.9 | 877.1 |
+| **Same as b128 with four bounded words (`b128q`)** | **257.2** | **78.2** | **1703.0** | **278.0** | **9583.9** | **929.6** |
+| Four words and direct hardware scatter (`bscq`) | 254.6 | 77.9 | 1697.8 | 270.2 | 9950.6 | 965.3 |
+
+Use the `b128q` approach. The 8–32 byte case copies four 8-byte words starting at 0, step,
+length minus 8 minus step, and length minus 8. Step is 8 if the length is at least 16
+and 0 otherwise. In the shorter case two of the stores repeat. This costs 41.1k and 33.8k
+extra instructions over `b128` respectively, but avoids a length branch in the middle of
+the distribution and saves 16.0k cycles in SQLite's name loop. No source or destination
+padding is needed. The masked-load/full-store experiment (`b128w`) cost 411.1k cycles on
+raddbg's names alone. A preliminary pass (`j1`) saved time over `join`. The rolling
+prefetch of both ends still beat it on the name loop on both units. Asking for the next
+six output lines early (`jp32` to `jp256`, `b128p`) has no consistent benefit.
+
+Hardware scatter (`bscq`) would save 5.2k raddbg and 7.8k SQLite cycles in these
+prototype totals. It raises stalled slots on both. Keeping ordered stores needs no new
+host operation and also preserves the last write to a repeated location. Draining by
+input count bounds both temporary arrays at exactly 128 elements, including the final
+full-width store. The production version removes the extra 16 spare elements in the
+prototype and factors the name copy into an inline helper. The final comparison must
+measure that version independently.
+
 ## Reproducing the comparisons
 
 Use the [baseline setup](METHOD.md), including the cross-build toolchain, inputs, stock driver
@@ -82,7 +120,7 @@ mkdir -p logs
 git -C base worktree add --detach ../experiments HEAD
 git -C experiments apply ../scripts/probe.patch
 cp scripts/elf_probe.h experiments/src/buster/compiler/
-for pair in fold:fold name:names pack:relas fold2:inputs pack8:eight name2:lengths name2:ends scatter:scatter; do
+for pair in fold:fold name:names pack:relas fold2:inputs pack8:eight name2:lengths name2:ends scatter:scatter together:together bounded:bounded; do
     cp probe/src/buster/compiler/encode.c experiments/src/buster/compiler/encode.c
     git -C experiments apply "../scripts/${pair%:*}.patch"
     scripts/build-many "scripts/${pair#*:}.variants"
@@ -95,10 +133,13 @@ work directory, with `scripts/read` built as in the baseline. Run there from the
 ```sh
 scripts/sequence scripts/first.plan
 scripts/sequence scripts/second.plan
+scripts/sequence scripts/third.plan
 scripts/compare first raddbg
 scripts/compare first sqlite3
 scripts/compare second raddbg
 scripts/compare second sqlite3
+scripts/compare third raddbg
+scripts/compare third sqlite3
 ```
 
 The [initial combined prototype](scripts/combined.patch) applies to the clean baseline. It
