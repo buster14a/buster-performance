@@ -2,7 +2,11 @@
 
 **Keep the lock and sweep rules as they are. Trial faster per-cell input verification separately.** The active queue dominated submitters' latency. The machine was doing work during those waits. Repeated input hashing is a smaller, measured opportunity that leaves the number of checks intact. The estimate is 4.55 s per full 64-cell pass. There is no demonstrated gain in completions.
 
-This is the first cut of the [clocks-only study](https://github.com/buster14a/buster/issues/6528). The longer observation is still running. All results below are for a busy 102 minutes ending on Dec 27 at about 18:32:14 UTC. They include two deliberately submitted controls and do not estimate a typical day. No CI hook ran in this cut. The [methods and reproduction script](METHODS.md) describe what the clocks can and cannot tell us.
+The [clocks-only study](https://github.com/buster14a/buster/issues/6528) uses a fixed **102-minute window** ending on Dec 27 at about 18:32:14 UTC. [The opt-in clocks](https://github.com/buster14a/buster/pull/6561) merged through the [normal queue](https://github.com/buster14a/buster/actions/runs/52164556573). The window was busy and includes two deliberately submitted controls. Neither a typical day nor the overnight workload is represented. No CI hook ran in this window. [Methods and reproduction](METHODS.md) describe the uncertainty.
+
+Two other sweeps finished in 1.7 machine-hours, **1.18/h excluding controls**. Both had arrived before observation began. The observed median machine wait was **203.91–204.56 s** on 24 usable sweep calls. Across the 13 controlled calls, the wrapper took **7.59–16.63 s** including 7.52 s of settling. No owner-confirmed stale seconds were observed. Actual stale work remains unknown.
+
+The [revision-change analysis](FOLLOWUP.md) separates 421.94 s after a base change from a second case where a head change would have mislabeled 725.63 s of wanted work. [Three later published results](FOLLOWUP.md#later-receipt-replay) add 195 cells and 21 logged turns to the replay checks only. The live denominator and numerator are unchanged.
 
 ## Measured on Benchpress
 

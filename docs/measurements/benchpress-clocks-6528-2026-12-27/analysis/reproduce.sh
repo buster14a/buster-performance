@@ -75,6 +75,21 @@ bash compare.sh matched/* >supplementary.tsv
 for file in checked supplementary archive-model adjacent-model; do cmp "$file.tsv" "$r/archive/$file.tsv"; done
 echo "Archive and adjacent replay match"
 
+# Later public results corroborate the follow-up. Never add them to the live count.
+while IFS=$'\t' read -r id rev dir; do
+    [[ $id =~ ^[0-9a-f]{16}$ && $rev =~ ^[0-9a-f]{40}$ && $dir == docs/measurements/* ]]
+    dst=after/$id
+    mkdir -p "$dst"
+    git -C "$p" archive "$rev:$dir" manifest raw | tar -xf - -C "$dst"
+    git -C "$p" show "$rev:$dir/run.log" | ./archive_log >"$dst/log.tsv"
+    echo 'AMD Ryzen 7 9700X 8-Core Processor' >"$dst/machine"
+done <"$r/archive/after-sources.tsv"
+bash compare.sh after/* >after-readers.tsv
+./pack --shadow after/* >after-model.tsv
+cmp after-readers.tsv "$r/archive/after-readers.tsv"
+cmp after-model.tsv "$r/archive/after-model.tsv"
+echo "Later public receipts and logged turns match"
+
 # Controls and retained runs. Skip empty intake directories. All receipt
 # indexes are regenerated, including over-limit and incomplete results.
 for group in controls earlier observed; do

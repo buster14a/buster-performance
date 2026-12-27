@@ -61,6 +61,18 @@ reports 504.71 s in admission, 261.85 s in three turns and 67 cells including th
 It gives one completed comparison. A second controller, a wait or a retest earns no additional
 credit. Later completions do not change the first 6,120 s denominator or numerator.
 
+## Later receipt replay
+
+The [offline reproduction](analysis/reproduce.sh) reads three [pinned comparisons](archive/after-sources.tsv) published after 18:32:14 UTC. [Both readers](archive/after-readers.tsv) agree on the printed result, status and accepted samples. The unchanged budget reproduces [all 21 logged turns](archive/after-model.tsv) with no boundary differences and none over 120 s. The maximum logged inner interval was 98.62 s. The empty machine call in the earlier trace is absent from the later log.
+
+| Manifest | Driver | Cells | Full retests | Logged turns | Inner s | Slowest ratio |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `356cd801ce866beb` | cc | 67 | 3 | 3 | 261.85 | 1.0084 |
+| `451dab847e897c6f` | opt | 64 | 0 | 9 | 729.64 | 1.0079 |
+| `f56e4ac69a7a540e` | opt | 64 | 0 | 9 | 725.63 | 1.0058 |
+
+These are 195 additional cell decisions. The first-pass ratios over the limit in the cc run required complete 25-round, eight-copy retests. All three final reports are within 1%. A log line saying that a controller waited supplies no wait duration. None of these later results affects the [live rates](live/rates.tsv) or the separate 18-comparison archive estimate.
+
 ## Decision
 
 Ask participating submitters to **record the time they consider a comparison obsolete** with the
