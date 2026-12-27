@@ -1,0 +1,86 @@
+# Colab as the GPU for buster#6439: set-up and smoke test
+
+**State on 2026-12-27: ready to run, not yet run on a GPU.** Nobody has signed in to Google from a session yet, so the
+account's balance, its GPUs and its hourly rate are not measured. This is set-up only. The experiment of
+[buster#6439](https://github.com/buster14a/buster/issues/6439) needs step 6's speed gate, step 8's measured eight cores
+and David's go, and steps 2 to 8 of [buster#6430](https://github.com/buster14a/buster/issues/6430) are all open.
+
+## What is checked
+
+| Check | Result |
+| --- | --- |
+| `kernel.c` to PTX with buster's clang 23.1.8, for `sm_90` and `sm_120` (Blackwell) | compiles |
+| NVIDIA's `ptxas` 13.5.79 on both, and on the `sm_90` PTX for `sm_120` | accepts all three |
+| `smoke.c` against a stand-in for `libcuda` that runs the kernel's C on the CPU | passes; a failed `cuInit`, a wrong byte in a copy and a wrong mask each make it fail |
+| `run.sh` against a stand-in for `colab` | releases the VM after a pass, a failed run and a failed allocation; refuses a low balance and an account with a VM up |
+| A real GPU, real copies, `smoke.ipynb` in Colab | **not run** |
+
+## What Google says, and what others report
+
+| Question | Answer | Source |
+| --- | --- | --- |
+| Units a month | 2,000 for AI Ultra 20x, 1,000 for 5x | [Google's plans page](https://one.google.com/about/google-ai-plans/) |
+| Who gets them | the manager of the Google One plan, 18 or older, not on a trial | [Google One help](https://support.google.com/googleone/answer/16286513) |
+| Longest run | "in general" 12 hours. Pro+ runs code for up to 24. Ultra has "longer background execution", without a number | [Colab FAQ](https://research.google.com/colaboratory/faq.html), Google One help |
+| Idle timeout, GPU types, quotas | vary, and Google doesn't publish them. No GPU is guaranteed on any plan | Colab FAQ |
+| SSH and use without the notebook | not allowed on runtimes free of charge; a paid plan with a positive balance lifts that | Colab FAQ |
+| Units per hour | Google publishes none. Users report 8.9 to 12.35 for the G4, rising since October | [Fastero](https://fastero.com/blog/colab-compute-units), third party |
+| Rollover | 90 days, by third parties. No page of Google's that could be read without signing in says so | third party |
+
+**Hours that 2,000 units would cover on a G4** (the RTX PRO 6000 Blackwell), from the reported rates: **about 160 at 12.35 units
+an hour, 180 at 11.2, 225 at 8.9.** Plan with 160. The real figure is the balance divided by the rate that `run.sh` prints. A smoke
+test of 5 minutes costs about 1 unit.
+
+## The smoke test
+
+It copies 100 MiB to the card, finds the newlines of each 64 bytes there, copies the input and the masks back and compares every
+byte with the CPU's. The copy rates it prints are a sanity check, one copy each, and no result for #6439.
+
+**In the browser,** without giving a session any access: open
+[`smoke.ipynb`](https://colab.research.google.com/github/buster14a/buster-performance/blob/main/docs/measurements/language-l0-2026-12-25/gpu-colab/smoke.ipynb),
+check that the runtime type is G4, and run all. *Runtime > View resources* has the balance and the units per hour. The last
+cell releases the VM.
+
+**From a terminal,** with [Google's Colab CLI](https://github.com/googlecolab/google-colab-cli) (Linux or macOS, checked with 0.8.1).
+The sign-in is David's to do, once on a machine:
+
+```sh
+uv tool install google-colab-cli==0.8.1
+gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+colab --auth=adc usage     # the balance; starts nothing
+./run.sh G4 adc            # needs clang 23
+```
+
+- **The sign-in is broad.** `gcloud` insists on `cloud-platform`, which reaches every Google Cloud project of the account, and the
+  token stays in `~/.config/gcloud` for whoever can read that home. `gcloud auth application-default revoke` ends it.
+- **`run.sh G4 oauth2`** uses the CLI's own sign-in instead. That needs a system keyring; without one it asks on every command.
+- **The VM costs units until it is released,** idle or not. `run.sh` releases it on every way out but `kill -9` or a lost machine.
+  After one of those: `colab sessions`, then `colab stop -s buster-smoke`.
+- **No fallback to another GPU.** If no G4 is free, the script fails and the VM isn't made. `./run.sh L4` tests the toolchain
+  for less.
+- **A full card** shows about 96 GB and MIG disabled or not available in the first lines of the output. Less memory, or a MIG
+  device in `nvidia-smi -L`, is a slice.
+
+## For the benchmark of #6439, once its conditions hold
+
+1. **Work without a card first.** Equal bytes on Mesa's software drivers and the count of bytes moved come before any unit is used.
+2. **Ask David which card decides.** The issue names a rented RTX 5090, for its bus. The G4 may replace it only if he says so.
+3. **Smoke test, then freeze.** Run `run.sh`, and record the card, driver, link, power limit, rate and the hashes that it prints. For
+   the benchmark, compile with `GPU_ARCH=sm_120`, and keep the PTX's hash with the result.
+4. **Prepare on this side.** Build PTX and the 100 MB of source before `colab new`, so the card only runs. Upload with
+   `colab upload`, run with `colab exec`, fetch with `colab download` before `colab stop`: the VM's disk goes with it.
+5. **Time from source in the host's memory to instruction rows in the host's memory,** both copies included. Time the driver's
+   compile of the PTX, the start of CUDA and pinning apart, and report them. Interleave the arms and repeat in fresh processes.
+6. **The opponent stays the 9700X:** step 8's eight cores, under its lock. The CPU of the Colab VM is another processor, shared
+   with others, and decides nothing.
+7. **Repeat on a second VM.** Colab gives no control over the host or its neighbours. If the two disagree by more than the
+   margin of the gate, the result is open.
+8. **Set a budget first:** `colab usage` before and after, and a limit of units agreed with David. 5 hours of G4 are about 60.
+
+Slang, the issue's other language, isn't set up here.
+
+## Files
+
+- `kernel.c`: the kernel, and the CPU reference from the same source. `kernel.ptx`: `build.sh`'s output, for the notebook.
+- `smoke.c`: the host program. It loads `libcuda.so.1` itself, so it needs no CUDA SDK.
+- `smoke.py`: what runs on the VM. `run.sh`, `smoke.ipynb`: the two ways to start it.
