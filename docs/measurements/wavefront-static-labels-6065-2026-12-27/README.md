@@ -94,4 +94,15 @@ The six programs in the runtime sections above were timed on the integrated pair
 
 The revised YARPGen run completed in four batches ([1–350](checks/yarpgen-c-1.log), [351–700](checks/yarpgen-c-351.log), [701–1050](checks/yarpgen-c-701.log), [1051–1400](checks/yarpgen-c-1051.log)). At each of the four levels 1,097 were right, 26 had known refusals, none were wrong and none had malformed objects. Clang produced no program for the remaining 277. All four commands exited successfully with the longer Clang time limits.
 
-The [revised compiler manifest](sweep/manifest) and [revisions](sweep/revisions) identify the running 9700X sweep. Its results are pending.
+### Revised compiler sweep
+
+**The [official report](sweep/report.md) exceeded the 1% gate on one of 64 comparisons.** The compiler ran against eight corpora at eight placements on the Ryzen 7 9700X. The [manifest](sweep/manifest) and [revisions](sweep/revisions) identify the drivers, source trees and inputs.
+
+| musl1336 at p2112 | Time ratio |
+| --- | ---: |
+| [First measurement](sweep/raw/p2112-musl1336.raw), four copies per build | 1.0165 |
+| [Deciding retest](sweep/raw/p2112-musl1336-again.raw), eight copies per build | **1.0104** |
+| Base against itself in the retest | 1.0012 |
+| Mean across eight musl placements | 0.9981 |
+
+The retest used 25 rounds. The eight base copies' medians spanned 0.81%. The slowest placement determines the result, so the 0.9981 mean does not clear the gate. The other 63 ratios were at most 1.0059. GitHub [merged the reviewed head](https://github.com/buster14a/buster/commit/1e570ee17efc568b7b071835f5d5306ec1f1231b) after [merge CI passed](https://github.com/buster14a/buster/actions/runs/52100539101) and before this separate retest completed.

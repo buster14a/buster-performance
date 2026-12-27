@@ -4,7 +4,7 @@ Use Debian 13 with Buster's Clang 23.1.4 and the [pinned Wavefront inputs](https
 
 ### Cold compiler
 
-Use the [sweep commands and file checks](https://github.com/buster14a/buster/blob/8347a33c338bb8c4175055fc5f51eacc093f9fd4/docs/commands/wavefront-timing.md) with the driver, base and corpus list below. The [manifest](sweep/manifest) identifies all inputs and binaries. The report gives the per-placement ratios, controls, stopping rules and retests for the [raw samples](sweep/raw/). In the sweep directory the optimizer is installed under the executable name `buster-wf-cc`.
+Use the [sweep commands and file checks](https://github.com/buster14a/buster/blob/8347a33c338bb8c4175055fc5f51eacc093f9fd4/docs/commands/wavefront-timing.md) with the driver, base and corpus list below. The [manifest](sweep/manifest) identifies all inputs and binaries. The [report](sweep/report.md) gives the per-placement ratios, controls, stopping rules and retests for the [raw samples](sweep/raw/). In the sweep directory the optimizer is installed under the executable name `buster-wf-cc`.
 
 ```bash
 export BUSTER_SWEEP_DRIVER=buster-wf-opt
