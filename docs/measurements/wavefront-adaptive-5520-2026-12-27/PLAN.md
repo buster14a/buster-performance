@@ -39,3 +39,12 @@ zlib and the two RAD programs without changing the cutoffs. No profiles,
 benchmark names or new walks are inputs to the policy. Verify optimized
 functions outside timing, count actual fallback and unused bodies, and
 check every timed execution against Clang. A negative result is useful.
+
+## Correction before timing
+
+The first verified build (35b4982572) stopped in p1, Lua lstrlib.c,
+with "unknown builtin '__builtin_constant_p' is not supported". The plain
+-O0 driver has different predefines. Retain optimized lowering for bodies
+with direct builtin-family calls, using the existing identifier mask
+and the following token. Include this cost in every patched arm. No
+threshold or workload changes. The first attempt produced no timed data.
