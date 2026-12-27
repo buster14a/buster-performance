@@ -80,6 +80,19 @@ Run `python3 profile.py results/whole.tsv results/split.tsv` from this record. T
 
 The empty interval was 38 TSC ticks. The shortest intervals are near the counter's resolution. Interpret the shares as estimates. The eight-block example spends most of its measured sequential time forming edge masks, even with only one more block than clamp. The cost of the edge also depends on whether the branch can be folded and whether masks must be combined. The two instrumented drivers wrote [byte-identical objects](results/probe-sha256.txt).
 
+### After the reload fix
+
+I repeated the probes at [85f0398ba](https://github.com/buster14a/buster/commit/85f0398ba1c646fdfa660b9a126b6be389900428). The whole and split probes produced [the same object](results/85f0398ba/sha256.txt) as the first pair. The empty interval was 38 ticks again. The same commands apply with the revision above and `results/85f0398ba/{whole,split}.tsv`.
+
+| Kernel | Blocks | Groups | K-Gang ticks | Order | Entry masks | Edge masks | Combined | Share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| axpy | 1 | 2 | 4,180 | 76 | 76 | 76 | 228 | 5.45% |
+| clamp | 7 | 2 | 4,674 | 152 | 114 | 76 | 342 | 7.32% |
+| dot | 1 | 4 | 5,852 | 76 | 114 | 76 | 266 | 4.55% |
+| dot2 | 1 | 4 | 5,852 | 76 | 114 | 76 | 266 | 4.55% |
+| sum | 1 | 4 | 4,788 | 76 | 114 | 76 | 266 | 5.56% |
+| mask | 8 | 2 | 9,614 | 152 | 76 | 874 | 1,102 | 11.46% |
+
 ## Revisions and checks
 
 The timings use [the S2 implementation at 67e5a3d05](https://github.com/buster14a/buster/commit/67e5a3d0505f0f263858110b31a19dada78c30a9). After changes to source checks and wraparound handling, I rebuilt the loops with the release driver from [85fb55d88](https://github.com/buster14a/buster/commit/85fb55d88688c2d8a9d30f345a36851a6fca1f09). All eight objects, eight executables and six width reports matched. The release driver used clang 23.1.4 and the repository's `vector` host flags. Its SHA-256 was `796e822b604bab723facc17fc050e9312feb814388076f55d1cea4067a3df5a6`. The release `buster-cc` executable at that revision and at [the base](https://github.com/buster14a/buster/commit/cf909682887d535949ffbbbdb3a165c6acef3acd) had the same SHA-256, `afa490c98260d26ffcb02f3cb7920a5fa7ee4eb2137977506bc03c3e7b55132a`.
@@ -152,3 +165,13 @@ I also compiled these local merge trees of S2 (`85f0398ba`) with main (`560d650c
 | S2 with main | `621d176bb7c576e4795bc6a3f877f1e2595f150b` |
 | S2 with #6525 | `167596b373a9b76d7ca4f93c82d0b2f86e1c5c59` |
 | All three, either merge order | `9609c85a7841db6f711f461394848587454a7612` |
+
+### Reload through a possible alias
+
+[The store in this test](src/reloads.c) can target either input or a separate buffer. Each iteration first saves two values, writes through a third pointer and then selects a reloaded value by comparing the saved ones. A conditional store and a continue precede the second select. Every iteration accesses only its own index, so the independence rule holds even when the pointers alias.
+
+On [the reviewed revision](https://github.com/buster14a/buster/commit/f3979ef25889ff2ceb9b496e6d9fbdc139e754f1), `-O2 -march=x86-64-v4` at 32 lanes [failed with a single element](results/reloads-before.txt) for signed and unsigned 32- and 64-bit inputs. The first select used an integer minimum of the old values. At `85f0398ba`, all [329,280 full-buffer comparisons](results/reloads.txt) passed. There are eight element types, three alias choices and lengths 0 to 195 for each combination of width, target and optimization level. The script checks the reported width on all eight loops before comparing their outputs with clang under UBSan.
+
+```sh
+BUSTER="$BUSTER" bash reloads.sh "$OUT/reloads"
+```
