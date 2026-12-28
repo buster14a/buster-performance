@@ -9,4 +9,10 @@ Ryzen 7 9700X with `wf_bench --sweep`: eight placements, five corpora.
 | `buster-opt -O2` | 0.9969 to 1.0000 | 1.0061 (shell) |
 
 Both are within the 1% gate. `cc/` and `opt/` have each sweep's `report.md`, `manifest`, `run.log` and raw samples.
-Later commits of the pull request change a test, and merge `main` with #6583; the merged head wasn't timed.
+
+`merged/` has the same for the head that was queued, `f2ad19dd8`, over `main` at `1c4e6c05d`, which has #6583's memory front:
+
+| driver | means | slowest placement |
+| --- | --- | --- |
+| `buster-cc` | 0.9998 to 1.0023 | 1.0078 (sqlite3) |
+| `buster-opt -O2` | 0.9982 to 1.0003 | 1.0084 (musl1336) |
