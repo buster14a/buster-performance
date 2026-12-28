@@ -41,6 +41,12 @@ tried.
 **Two steps give the same code as one.** `build/two-stage-same.sh` compiles each of the 36 files at `-O3` from C, and from C to LLVM's text
 and from that to the object. 35 objects are identical files. In `driver.c`'s the name of one private constant differs.
 
+`checks/two-steps.py` asks the same with the prototype's own Develop commands, for all 41 files that aren't tests, at `-O1`, which Mod 4 takes, and at
+`-O3`. The results are in `checks/two-steps-O1.txt` and `checks/two-steps-O3.txt`, with both hashes of each file. At both levels 38 objects are identical
+files. Those of `driver.c`, `tools.c` and `floors_benchmark.c` differ in the names of 1, 8 and 2 private constants, and every section, relocation and symbol
+is otherwise the same. With one addition changed in the text between the two steps, the script reports both files that it was tried on. Its tree is
+`a37aee0ea` with the move, the build and `checks/fix-bounds.py`, and the results name the hash of its sources.
+
 ## Build times on the 9700X
 
 The linker's side alone, that is `build/compiler`, and in Release `buster-ld` too. `9700x/trial.py`, in holds of under two minutes, one or two
