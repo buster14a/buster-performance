@@ -65,3 +65,26 @@ Keep the original held-out result intact. Compare the new rule
 family at 25%. Check rapidly replaced pairs on seeds 2,689–3,200. Use
 the same pass, evidence, current, pair and tail metrics. Do not select
 per window. Report idle time and tradeoffs even if the change fails.
+
+## Spare time before outside grants
+
+The early-release test reduced idle time but shifted service into long
+opt sweeps. In the 25% run, `aged` served 67 s more outside work by the
+cutoff per window on average relative to the continuing schedule. Check
+whether reserving each outside grant at its original time, with less
+acceleration, can recover more passes without increasing outside waits
+relative to continuing.
+
+Freeze a single further variant, `slack`. Start with `aged`, including
+the class reservations and full 120 s guard. Allow a ready sweep to advance
+even when an ordinary older outside request is waiting. Do not grant that
+exception when **any nightly request is waiting**. Keep the existing
+outside order and every individual no-delay check through drain. The
+outside appointment still has to start by its original grant. The
+reference calendar is still an offline input.
+
+Use seeds 3,201–4,224, all four marker rates, all eight families and the
+same cutoff. Compare to `keep` and `aged` on these same draws. Report
+positive and negative evidence, losses, outside and machine waits and
+pairs. Do not choose different policies for individual windows. The
+earlier results and the two earlier seed ranges remain unchanged.

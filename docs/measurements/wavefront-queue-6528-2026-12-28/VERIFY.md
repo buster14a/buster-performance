@@ -2,6 +2,12 @@
 
 [Findings](README.md) · [Methods](METHODS.md) · [Checks](results/tests.txt)
 
+The [initial plan](https://github.com/buster14a/buster-performance/commit/54c1c19f0a)
+and [holdout selection](https://github.com/buster14a/buster-performance/commit/d34cec9db6)
+were checkpointed before their respective comparisons. The
+[early-release test](https://github.com/buster14a/buster-performance/commit/906d58e53a)
+uses its own seed range. The final tables include the corrections below.
+
 Use a Linux checkout and a writable scratch directory outside both trees.
 The examples start in this directory. Set `BUSTER` and `PERFORMANCE` to the
 absolute roots of the two repositories and `SCRATCH` to an existing scratch
@@ -13,8 +19,9 @@ Only this directory and the sibling
 [December 27 live tables](../benchpress-clocks-6528-2026-12-27/live)
 are required. The name `live` identifies archived data. The command reads
 local files, checks [input hashes](inputs.sha256), builds C17 executables,
-runs the positive and negative fixtures and byte-compares every output
-with [results](results).
+runs the positive and negative fixtures and byte-compares every generated
+table and test summary with [results](results). The
+[replay log](checks/replay.txt) shows the expected successful checks.
 
 ```sh
 bash analysis/replay.sh "$SCRATCH/clang"
@@ -52,7 +59,8 @@ SANITIZE=1 bash analysis/rebuild.sh "$BUSTER" "$PERFORMANCE" "$SCRATCH/raw-san"
 | Buster `1c4e6c05de1031a2c9f0b822fff075fa416a6d90` | Reader at study start |
 | Performance `41acd1e6701336642fb6cdc014b2a648ed1e2474` | Earlier record and six additional controller records |
 
-The ordinary and ASan + UBSan profile rebuilds passed. The one-shot production
+The ordinary and ASan + UBSan profile rebuilds produced the same
+[check log](checks/rebuild.txt). The one-shot production
 CLI retains allocations until exit, so these two-sanitizer reader runs turn
 off leak detection. The independent queue checks do not require that exception.
 The original study's virtual-clock and corruption suites also run. Its
@@ -79,7 +87,9 @@ manifest. It cannot certify hardware provenance or authenticate a marker.
   rows, truncation and restoration. A restored set must reproduce the
   original printed output and index.
 * [test.c](analysis/test.c) exercises 21 hand-worked boundaries and
-  5,400 start/interior/end marks across all archived cells. It covers
+  5,400 start/interior/end marks across all archived cells. For each of
+  the 31 profiles a mark inside or exactly at the end of the last cell
+  leaves the final publication visible but ineligible, 62 cases. It covers
   admission and machine cutoffs, a simultaneous nightly job, verification,
   settlement, interrupted work, successful reset, three failures, the
   30 s backoff, explicit resume under a different run, 121 and 122 s
@@ -118,4 +128,8 @@ The owner of this study designed and evaluated the policies. DeepSeek
 
 The cleanup correction changed occupancy and drain arithmetic. Counts of
 qualified and completed results in the policy comparisons stayed the same.
-The [selection rule](FOLLOWUP.md) remained frozen throughout verification.
+A separate audit found that a marker during the last cell had retained the
+cell count while omitting its final timestamp. The replay now always records
+that successful publication as obsolete when the marker wins. Qualification
+is a separate test. The [selection rule](FOLLOWUP.md) remained frozen
+throughout verification.

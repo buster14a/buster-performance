@@ -67,6 +67,8 @@ static void boundaries(void)
         BUSTER_CHECK(r.stale == count(t.f[2], 30000) * BUSTER_MS);
         BUSTER_CHECK(r.served == count(t.f[3], 2) && r.state[0].cells == count(t.f[4], 3));
         BUSTER_CHECK(r.qualified == count(t.f[5], 1) && r.nightly_served == 1 && !r.nightly_wait);
+        BUSTER_CHECK(r.state[0].receipt == (r.state[0].cells == 3 ? 24400 * BUSTER_MS : 0));
+        BUSTER_CHECK(r.obsolete == (r.state[0].cells == 3 && !r.qualified));
         run(&w, keep, &r);
         BUSTER_CHECK(r.busy == 13400 * BUSTER_MS && r.served == 2 && r.state[0].cells == 3);
         BUSTER_CHECK(r.qualified == count(t.f[5], 1));
@@ -176,10 +178,11 @@ static void cleanup(void)
     run(&w, safe, &r);
     BUSTER_CHECK(r.busy == 25 * BUSTER_MS && r.stale == 5 * BUSTER_MS && r.in_flight == 1);
     BUSTER_CHECK(!r.complete && r.state[0].cells == 1 && r.state[0].close == 30 * BUSTER_MS);
+    BUSTER_CHECK(r.obsolete == 1 && r.state[0].receipt == 20 * BUSTER_MS);
     j->mark = 15 * BUSTER_MS;
     w.horizon = 40 * BUSTER_MS;
     run(&w, safe, &r);
-    BUSTER_CHECK(r.retired == 1 && !r.complete && r.busy == 30 * BUSTER_MS && r.stale == 15 * BUSTER_MS);
+    BUSTER_CHECK(r.obsolete == 1 && !r.complete && r.busy == 30 * BUSTER_MS && r.stale == 15 * BUSTER_MS);
     p.turns[0].failed = true;
     State last = { .failures = 2 };
     memset(&r, 0, sizeof(r));
@@ -368,7 +371,10 @@ static void archived(void)
                 {
                     j->mark = stamps[b];
                     run(&w, safe, &r);
-                    BUSTER_CHECK(r.retired == 1 && !r.complete && !r.qualified && r.busy <= busy);
+                    const bool published = m + 1 == p->ncell && b != 0;
+                    BUSTER_CHECK(r.obsolete == published && r.retired == !published);
+                    BUSTER_CHECK(r.state[0].receipt == (published ? entry + c.end : 0));
+                    BUSTER_CHECK(!r.complete && !r.qualified && r.busy <= busy);
                     BUSTER_CHECK(r.state[0].cells == m + (b != 0));
                     const Tick cleanup = h.held - p->cells[h.limit - 1].end;
                     BUSTER_CHECK(r.stale == cleanup + (b == 1 ? entry + c.end - j->mark : 0));
@@ -380,7 +386,8 @@ static void archived(void)
         }
     }
     BUSTER_CHECK(cells == 1800 && turns == 204);
-    printf("%d profiles, %d turns, %d cell start/interior/end marks passed\n", nprofile, turns, 3 * cells);
+    printf("%d profiles, %d turns, %d start/interior/end marks and %d retained uncredited final receipts passed\n",
+           nprofile, turns, 3 * cells, 2 * nprofile);
 }
 
 int main(void)

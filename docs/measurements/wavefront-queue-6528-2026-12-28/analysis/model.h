@@ -308,7 +308,9 @@ static Tick execute(const Job* j, State* s, Policy policy, Tick start, Result* r
             s->cells++;
             r->oversize += end <= horizon && c.end - c.begin > 100 * BUSTER_S;
         }
-        if (s->cells == p->ncell && !h.failed && boundary > end)
+        // A withdrawal cannot erase a completed cell. Retain the final
+        // publication even at an exact tie. Only wanted() can grant credit.
+        if (s->cells == p->ncell && !h.failed)
         {
             BUSTER_CHECK(s->turns == p->nturn);
             s->receipt = end;

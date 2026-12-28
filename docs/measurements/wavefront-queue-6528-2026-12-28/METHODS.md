@@ -283,8 +283,10 @@ about how often live submissions become unwanted.
   `full` is its eight-corpus component and `full_pass` the positive part.
   `cc` and `opt` count full passes, `cc_sub` and `opt_sub` subset passes.
   `pairs` and `current_pairs` each require both passes on the same pair.
-* `obsolete` counts receipts completed by the cutoff at or after their
-  marker. `retired` counts canceled jobs closed by then. `open` covers
+* `obsolete` counts full receipts completed by the cutoff at or after their
+  marker, including a withdrawal during the last indivisible cell.
+  `retired` counts canceled jobs closed by then without a final receipt.
+  `open` covers
   all remaining jobs without a counted status, including work in progress.
   These three and `complete` sum to `jobs` in the policy tables.
 * `grants` counts sweep turns starting before the cut. For

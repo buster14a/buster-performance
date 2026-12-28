@@ -2,8 +2,8 @@
 
 [Wavefront #6528](https://github.com/buster14a/buster/issues/6528) · Offline study · 28 December 2026
 
-**Keep the live scheduler and packing as they are.** The trace establishes no
-recoverable machine time from a confirmed withdrawal. In the queue fixtures,
+**Keep the live scheduler and packing as they are.** No withdrawal in the
+observed window was confirmed, so there is no measured saving. In the queue fixtures,
 **explicit retirement with protected appointments** delivered the most passes
 among the tested rules that preserved every reference result. It needs the
 original timetable, including later turns. Use it as an offline comparison.
@@ -20,9 +20,9 @@ unwanted. This study makes no estimate of savings from that rule.
 
 The [December 27 clock record](../benchpress-clocks-6528-2026-12-27/README.md)
 covers a fixed **6,120 s**. I reproduced 133 owner intervals, 26 sweep calls
-and 214 accepted cell publications. Two organic manifests finished inside 1%,
+and 214 accepted cell publications. Two non-control manifests finished inside 1%,
 **1.18 per elapsed machine-hour**. Both had arrived before observation began.
-No organic submission both arrived and finished in the window. Including two
+No non-control submission both arrived and finished in the window. Including two
 A/A controls gives four results, 2.35/h and 7.5 logged turns per completed
 manifest. None of the 26 sweep intervals exceeded 120 s. One other owner held
 the machine for 189.88 s.
@@ -91,6 +91,8 @@ room between the achieved rate and the bound.
 | Machine p50 / p95 s | 233 / 667 | 212 / 622 | 215 / 620 | 188 / 582 |
 | Oldest served / still queued s | 961 / 819 | 955 / 841 | 953 / 838 | 1,066 / 835 |
 | Admission p95 s | 3,020 | 2,409 | 2,394 | 2,607 |
+| Final receipt at or after marker | 9,526 | 32 | 30 | 31 |
+| Retired without final receipt | 0 | 22,019 | 21,695 | 21,511 |
 | Unfinished at cutoff | 68,886 | 52,346 | 51,914 | 52,070 |
 | Passes / h including drain | 3.718 | 4.317 | **4.334** | 4.307 |
 | Windows losing passes / losing evidence | 0 / 0 | 42 / 35 | 55 / 53 | 0 / 0 |
@@ -139,7 +141,8 @@ reuse the same archive and cannot establish the real withdrawal frequency.
 No sweep in the measured workloads or synthetic comparisons exceeded 120 s.
 The cold and final oversize fixtures explicitly report the indivisible exceptions.
 A real policy would need owner-authenticated withdrawal, fresh evidence of
-actual demand and coordination with the lock owner. Stop a comparison on lost
+actual demand and coordination with the lock owner and
+[#6269](https://github.com/buster14a/buster/issues/6269). Stop a comparison on lost
 completions, starvation, any verdict difference or an avoidable long hold.
 Nothing here changes the lock, admission, live commands, calibration, CPU
 pinning, sample budget or 1% rule. No 9700X was used for this study.

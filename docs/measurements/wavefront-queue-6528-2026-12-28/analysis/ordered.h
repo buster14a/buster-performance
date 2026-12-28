@@ -101,7 +101,7 @@ static int fill(const Work* w, const Result* r, const Calendar* a, int first, Po
                         // Both drivers can benefit, regardless of verdict.
                         const int mate = w->jobs[i].pair ? w->jobs[i].pair - 1 : i + 1;
                         BUSTER_CHECK(mate < w->count && w->jobs[larger(i, mate)].pair == smaller(i, mate) + 1);
-                        if (r->state[mate].receipt && r->state[mate].receipt <= at)
+                        if (wanted(&w->jobs[mate], &r->state[mate], at))
                         {
                             estimate = 0;
                         }
