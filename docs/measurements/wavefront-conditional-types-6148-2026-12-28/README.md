@@ -15,6 +15,7 @@ commit was `93aa775b4`.
 | Head | Driver | Means | Slowest placement | Files |
 | --- | --- | --- | --- | --- |
 | `f5fc8b1c2` | `buster-cc`: sqlite3, shell | 1.0011, 1.0000 | 1.0048 | `sweep-cc-f5fc8b1c2/` |
+| `f5fc8b1c2` | `buster-opt -O2`: sqlite3, shell, lua33, raddbg | 1.0009, 1.0008, 1.0010, 1.0005 | 1.0040 | `sweep-opt-f5fc8b1c2/` |
 | `93aa775b4` | `buster-cc`: sqlite3, shell | 1.0015, 1.0003 | 1.0082 | `sweep-cc/` |
 | `93aa775b4` | `buster-opt -O2`: sqlite3, shell, lua33, raddbg | 0.9990, 1.0007, 0.9986, 0.9999 | 1.0046 | `sweep-opt/` |
 
