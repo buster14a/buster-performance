@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// One machine, one controller per driver/size. Time advances only at events.
+// The scheduler sees Ready values, never future service, marks or outcomes.
+#pragma once
+#include "profiles.h"
+
+typedef enum Retirement Retirement;
+enum Retirement
+{
+    Keep,
+    Admission,
+    Entry,
+    CellBoundary,
+};
+
+typedef struct Policy Policy;
+struct Policy
+{
+    const char* name;
+    Retirement retire;
+    int passes;
+    Tick age;
+};
+
+typedef struct Key Key;
+struct Key
+{
+    unsigned machine;
+    unsigned boot;
+    unsigned owner;
+    unsigned generation;
+    unsigned run;
+    const Profile* profile;
+};
+
+typedef struct Job Job;
+struct Job
+{
+    Key key;
+    Tick arrival;
+    Tick mark;
+    Tick settle;
+    int pair;
+};
+
+typedef struct Outside Outside;
+struct Outside
+{
+    Tick ready;
+    Tick service;
+    bool nightly;
+};
+
+typedef struct Work Work;
+struct Work
+{
+    Tick horizon;
+    Job jobs[BUSTER_JOBS];
+    Outside outside[BUSTER_OUTSIDE];
+    int count;
+    int others;
+};
+
+typedef struct State State;
+struct State
+{
+    Tick admit;
+    Tick ready;
+    Tick receipt;
+    Tick close;
+    int next;
+    int turns;
+    int cells;
+    int failures;
+    int passed;
+    bool stopped;
+    bool retired;
+};
+
+typedef struct Ready Ready;
+struct Ready
+{
+    Tick at;
+    Tick cost;
+    int job;
+    int passed;
+};
+
+typedef struct Sample Sample;
+struct Sample
+{
+    Tick v[BUSTER_CAP];
+    int n;
+    Tick pending;
+    int queued;
+};
+
+typedef struct Result Result;
+struct Result
+{
+    State state[BUSTER_JOBS];
+    Sample wait;
+    Sample admission;
+    Sample other;
+    Tick busy;
+    Tick stale;
+    Tick outside;
+    Tick nightly_wait;
+    Tick last;
+    Tick full_end;
+    Tick peak;
+    int nightly_served;
+    int over120;
+    int outside120;
+    int oversize;
+    int complete;
+    int qualified;
+    int positive_full;
+    int full;
+    int pairs;
+    int done_turns;
+    int served;
+    int attempts;
+    int obsolete;
+    int retired;
+    int open;
+    int in_flight;
+    int passes;
+    int max_passes;
+    int drained;
+    int drained_good;
+    int drained_retired;
+    int drained_failures;
+    int by_lane[BUSTER_CLASSES];
+};
+
+static Job* add_job(Work* w, const Profile* p, Tick arrival, Tick settle)
+{
+    BUSTER_CHECK(w->count < BUSTER_JOBS && arrival >= 0 && arrival < w->horizon && settle >= 0);
+    BUSTER_CHECK(!w->count || arrival >= w->jobs[w->count - 1].arrival);
+    Job* j = &w->jobs[w->count++];
+    *j = (Job){
+        .key = {
+            .machine = 1,
+            .boot = 1,
+            .owner = (unsigned)w->count,
+            .generation = (unsigned)w->count,
+            .run = (unsigned)w->count,
+            .profile = p,
+        },
+        .arrival = arrival,
+        .mark = BUSTER_NEVER,
+        .settle = settle,
+    };
+    return j;
+}
+
+// Only the fixture submitter can supply a mark. A copied clock row alone
+// cannot assert ownership. Do not equate profile reuse with job identity.
+static bool mark_job(Job* j, Key k, Tick time)
+{
+    const Key a = j->key;
+    const bool match = a.machine == k.machine && a.boot == k.boot && a.owner == k.owner && a.generation == k.generation && a.run == k.run && a.profile == k.profile;
+    const bool valid = match && time >= j->arrival && time < BUSTER_NEVER && j->mark == BUSTER_NEVER;
+    if (valid)
+    {
+        j->mark = time;
+    }
+    return valid;
+}
+
+static void add_outside(Work* w, Tick ready, Tick service, bool nightly)
+{
+    BUSTER_CHECK(w->others < BUSTER_OUTSIDE && ready >= 0 && ready < w->horizon && service > 0);
+    int i = w->others++;
+    while (i && w->outside[i - 1].ready > ready)
+    {
+        w->outside[i] = w->outside[i - 1];
+        i--;
+    }
+    w->outside[i] = (Outside){
+        .ready = ready,
+        .service = service,
+        .nightly = nightly,
+    };
+}
+
+static void observe(Sample* s, Tick ready, Tick start, Tick horizon)
+{
+    BUSTER_CHECK(ready <= start);
+    if (start < horizon)
+    {
+        BUSTER_CHECK(s->n < BUSTER_CAP);
+        s->v[s->n++] = start - ready;
+    }
+    else if (ready < horizon)
+    {
+        s->queued++;
+        s->pending = larger(s->pending, horizon - ready);
+    }
+}
+
+// Releases before class admission never reserve that class. Walk the FIFO
+// once. Computing a future earliest request cannot make it eligible earlier.
+static int admit(const Work* w, Result* r, Policy policy, int i, Tick available)
+{
+    while (i >= 0)
+    {
+        const Job* j = &w->jobs[i];
+        State* s = &r->state[i];
+        s->admit = larger(available, j->arrival);
+        s->ready = s->admit;
+        if (policy.retire != Keep && j->mark <= s->admit)
+        {
+            s->retired = true;
+            s->close = j->mark;
+            if (j->mark >= w->horizon)
+            {
+                observe(&r->admission, j->arrival, j->mark, w->horizon);
+            }
+            i = s->next;
+        }
+        else
+        {
+            observe(&r->admission, j->arrival, s->admit, w->horizon);
+            break;
+        }
+    }
+    return i;
+}
+
+// Estimate only from visible work: first-pass cells left, or one known
+// pending repeat once the first grid is done. Fixed 4/12 s class weights.
+// Never look up the number, cost, result or index of a not-yet-run turn.
+static Ready ready_job(const Work* w, const Result* r, int i)
+{
+    const Profile* p = w->jobs[i].key.profile;
+    const State* s = &r->state[i];
+    const int left = p->first_pass - s->cells;
+    const Tick unit = (p->lane & 1 ? 12 : 4) * BUSTER_S;
+    return (Ready){
+        .at = s->ready,
+        .cost = (left > 0 ? left : 2) * unit,
+        .job = i,
+        .passed = s->passed,
+    };
+}
+
+// Outside work wins ties and is never bypassed. Do not cross *any*
+// request at its age or bypass cap. Only admitted, ready sweeps can pass.
+static int choose(const Ready* line, int n, Tick now, Tick outside, Policy policy)
+{
+    int best = 0;
+    for (int i = 1; i < n && line[i].at <= now && line[i].at < outside; i++)
+    {
+        if (line[i - 1].passed >= policy.passes || now - line[i - 1].at >= policy.age)
+        {
+            break;
+        }
+        if (line[i].cost < line[best].cost)
+        {
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Execute one grant. If already queued, pay settling even after retirement.
+// Verification and started cells run to their boundaries. Receipt publication
+// precedes the controller's return and can fall on a different side of a cut.
+static Tick execute(const Job* j, State* s, Policy policy, Tick start, Result* r, Tick horizon)
+{
+    const Profile* p = j->key.profile;
+    BUSTER_CHECK(s->turns < p->nturn && s->receipt == 0 && !s->retired && !s->stopped);
+    const Turn h = p->turns[s->turns++];
+    BUSTER_CHECK(h.first == s->cells && h.limit <= p->ncell && (h.failed || h.first < h.limit));
+    const Tick entry = start + j->settle;
+    Tick end = entry;
+    const Tick boundary = policy.retire == CellBoundary ? j->mark : BUSTER_NEVER;
+    s->retired = policy.retire >= Entry && j->mark <= entry;
+    if (!s->retired)
+    {
+        end += h.verify;
+        for (int i = h.first; i < h.limit && boundary > end; i++)
+        {
+            const Cell c = p->cells[i];
+            BUSTER_CHECK(entry + c.begin >= end && c.end > c.begin && c.end <= h.held);
+            end = entry + c.begin;
+            if (boundary <= end)
+            {
+                break;
+            }
+            end = entry + c.end;
+            s->cells++;
+            r->oversize += end <= horizon && c.end - c.begin > 100 * BUSTER_S;
+        }
+        if (s->cells == p->ncell && !h.failed && boundary > end)
+        {
+            BUSTER_CHECK(s->turns == p->nturn);
+            s->receipt = end;
+        }
+        if (boundary <= end)
+        {
+            s->retired = true;
+        }
+        else
+        {
+            end = entry + h.held;
+            s->failures = h.failed ? s->failures + 1 : 0;
+            s->stopped = s->failures == 3;
+        }
+    }
+    BUSTER_CHECK(end > start);
+    if (!s->retired && !s->stopped && !s->receipt)
+    {
+        s->ready = end + (h.failed ? 30 : 1) * BUSTER_S;
+        if (policy.retire >= Entry && j->mark <= s->ready)
+        {
+            // Do not shorten a configured pause. Recheck before resubmission.
+            s->retired = true;
+            s->close = j->mark <= end ? end : s->ready;
+        }
+    }
+    if (!s->close && (s->retired || s->receipt || s->stopped))
+    {
+        s->close = end;
+    }
+    const Tick cut = smaller(end, horizon);
+    if (start < horizon)
+    {
+        r->busy += cut - start;
+        r->stale += larger(0, cut - larger(start, j->mark));
+        r->served++;
+        r->in_flight += end > horizon;
+        if (end <= horizon)
+        {
+            r->peak = larger(r->peak, end - start);
+            r->over120 += end - start > 120 * BUSTER_S;
+        }
+    }
+    return end;
+}
+
+static bool wanted(const Job* j, const State* s, Tick horizon)
+{
+    return s->receipt && s->receipt <= horizon && s->receipt < j->mark;
+}
+
+static void score(const Work* w, Result* r)
+{
+    for (int i = 0; i < w->count; i++)
+    {
+        const Job* j = &w->jobs[i];
+        const State* s = &r->state[i];
+        const Profile* p = j->key.profile;
+        BUSTER_CHECK((!!s->receipt + s->retired + s->stopped) == 1);
+        BUSTER_CHECK(!s->receipt || (s->cells == p->ncell && s->turns == p->nturn));
+        r->last = larger(r->last, s->close);
+        r->drained_retired += s->retired;
+        r->drained_failures += s->stopped;
+        r->drained += wanted(j, s, BUSTER_NEVER);
+        r->drained_good += wanted(j, s, BUSTER_NEVER) && !p->outcome;
+        if (wanted(j, s, w->horizon))
+        {
+            const bool pass = p->outcome == 0;
+            r->done_turns += s->turns;
+            r->complete++;
+            r->qualified += pass;
+            r->positive_full += pass && p->lane < 2;
+            r->full += p->lane < 2;
+            r->by_lane[p->lane] += pass;
+            if (j->pair && p->lane == BUSTER_OPT_FULL && pass)
+            {
+                const int cc = j->pair - 1;
+                BUSTER_CHECK(cc < i && w->jobs[cc].key.profile->lane == BUSTER_CC_FULL);
+                r->pairs += !w->jobs[cc].key.profile->outcome && wanted(&w->jobs[cc], &r->state[cc], w->horizon);
+            }
+        }
+        else if (s->receipt && s->receipt <= w->horizon)
+        {
+            r->obsolete++;
+        }
+        else if (s->retired && s->close <= w->horizon)
+        {
+            r->retired++;
+        }
+        else
+        {
+            r->open++;
+        }
+    }
+    BUSTER_CHECK(r->complete + r->obsolete + r->retired + r->open == w->count);
+    BUSTER_CHECK(r->busy + r->outside <= w->horizon && r->stale <= r->busy && r->in_flight <= 1);
+}
+
+static void run(const Work* w, Policy policy, Result* r)
+{
+    memset(r, 0, sizeof(*r));
+    int front[BUSTER_CLASSES];
+    for (int i = 0; i < BUSTER_CLASSES; i++)
+    {
+        front[i] = -1;
+    }
+    for (int i = w->count - 1; i >= 0; i--)
+    {
+        const int lane = w->jobs[i].key.profile->lane;
+        r->state[i].next = front[lane];
+        front[lane] = i;
+    }
+    for (int c = 0; c < BUSTER_CLASSES; c++)
+    {
+        front[c] = admit(w, r, policy, front[c], 0);
+    }
+    Tick now = 0;
+    int outside = 0;
+    for (;;)
+    {
+        Ready line[BUSTER_CLASSES];
+        int n = 0;
+        for (int c = 0; c < BUSTER_CLASSES; c++)
+        {
+            if (front[c] >= 0)
+            {
+                const Ready a = ready_job(w, r, front[c]);
+                int k = n++;
+                while (k && (a.at < line[k - 1].at || (a.at == line[k - 1].at && a.job < line[k - 1].job)))
+                {
+                    line[k] = line[k - 1];
+                    k--;
+                }
+                line[k] = a;
+            }
+        }
+        if (!n && outside == w->others)
+        {
+            break;
+        }
+        const Tick other = outside < w->others ? w->outside[outside].ready : BUSTER_NEVER;
+        if (!n || other <= line[0].at)
+        {
+            const Outside o = w->outside[outside++];
+            now = larger(now, o.ready);
+            observe(&r->other, o.ready, now, w->horizon);
+            if (now < w->horizon)
+            {
+                r->outside += smaller(o.service, w->horizon - now);
+                r->outside120 += now + o.service <= w->horizon && o.service > 120 * BUSTER_S;
+            }
+            if (o.nightly)
+            {
+                r->nightly_wait = larger(r->nightly_wait, now - o.ready);
+                r->nightly_served += now + o.service <= w->horizon;
+            }
+            now += o.service;
+        }
+        else
+        {
+            now = larger(now, line[0].at);
+            const int best = choose(line, n, now, other, policy);
+            for (int k = 0; k < best; k++)
+            {
+                State* s = &r->state[line[k].job];
+                s->passed++;
+                BUSTER_CHECK(s->passed <= policy.passes && now - s->ready < policy.age);
+                r->max_passes = (int)larger(s->passed, r->max_passes);
+                r->passes += now < w->horizon;
+            }
+            const int i = line[best].job;
+            const Job* j = &w->jobs[i];
+            State* s = &r->state[i];
+            observe(&r->wait, s->ready, now, w->horizon);
+            s->passed = 0;
+            now = execute(j, s, policy, now, r, w->horizon);
+            r->attempts++;
+            BUSTER_CHECK(r->attempts <= BUSTER_CAP);
+            if (s->stopped || s->retired || s->receipt)
+            {
+                front[j->key.profile->lane] = admit(w, r, policy, s->next, s->close);
+            }
+        }
+    }
+    r->last = now;
+    score(w, r);
+}
