@@ -1,5 +1,6 @@
 # Wavefront ELF table emission on the 9700X
 
+[Handoff and outstanding work](HANDOFF.md) includes the later folding and prefetch trials.
 [Issue #5238](https://github.com/buster14a/buster/issues/5238) asks where the remaining ELF writer time
 goes after the section-copy changes in #5804.
 
