@@ -271,15 +271,15 @@ A shadow: nothing was or is scheduled by it.
 | [24 Dec 03:00](https://github.com/buster14a/buster/actions/runs/51496493955/attempts/1) | `4e277e0edb69` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 03:06](https://github.com/buster14a/buster/actions/runs/51497379009/attempts/1) | `4e277e0edb69` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 03:18](https://github.com/buster14a/buster/actions/runs/51499137990/attempts/1) | `0a85ae7ff783` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
-| [24 Dec 03:24](https://github.com/buster14a/buster/actions/runs/51500007624/attempts/1) | `0a85ae7ff783` | `7794e6a89382` | yes | probe `73c7b794d065` against `7794e6a89382` | has the same failure |
+| [24 Dec 03:24](https://github.com/buster14a/buster/actions/runs/51500007624/attempts/1) | `0a85ae7ff783` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 03:35](https://github.com/buster14a/buster/actions/runs/51501749775/attempts/1) | `04cbcc430e4d` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 03:41](https://github.com/buster14a/buster/actions/runs/51502583808/attempts/1) | `04cbcc430e4d` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 03:52](https://github.com/buster14a/buster/actions/runs/51504125254/attempts/1) | `72f68d7405b3` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
-| [24 Dec 03:57](https://github.com/buster14a/buster/actions/runs/51504866842/attempts/1) | `72f68d7405b3` | `7794e6a89382` | yes | probe `73c7b794d065` against `7794e6a89382` | has the same failure |
+| [24 Dec 03:57](https://github.com/buster14a/buster/actions/runs/51504866842/attempts/1) | `72f68d7405b3` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 04:07](https://github.com/buster14a/buster/actions/runs/51506353297/attempts/1) | `3afc9344fcd3` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 04:13](https://github.com/buster14a/buster/actions/runs/51507203067/attempts/1) | `3afc9344fcd3` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
-| [24 Dec 04:25](https://github.com/buster14a/buster/actions/runs/51508906098/attempts/1) | `06f4a85b3ed6` | `7794e6a89382` | yes | probe `73c7b794d065` against `7794e6a89382` | has the same failure |
-| [24 Dec 04:31](https://github.com/buster14a/buster/actions/runs/51509752576/attempts/1) | `06f4a85b3ed6` | `7794e6a89382` | yes | probe `73c7b794d065` against `7794e6a89382` | has the same failure |
+| [24 Dec 04:25](https://github.com/buster14a/buster/actions/runs/51508906098/attempts/1) | `06f4a85b3ed6` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
+| [24 Dec 04:31](https://github.com/buster14a/buster/actions/runs/51509752576/attempts/1) | `06f4a85b3ed6` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 04:42](https://github.com/buster14a/buster/actions/runs/51511358892/attempts/1) | `1af15fe29ac6` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 | [24 Dec 04:48](https://github.com/buster14a/buster/actions/runs/51512186627/attempts/1) | `1af15fe29ac6` | `7794e6a89382` | yes | probe `b64e2e2344de` against `7794e6a89382` | has the same failure |
 
@@ -296,9 +296,10 @@ A shadow: nothing was or is scheduled by it.
 | Snapshot admissions changed (must be 0) | 0 |
 | Deferred retries that today's planner picks again on that moment's ledger | 54 |
 | Other work was ready in their place | 54 |
-| Of that work, on a state with the same failure | 54 |
+| What would take their place is unknown | 0 |
+| Of that work, a pair with the same failure | 54 |
 | Minutes from their dispatch to their last job's end | 288.5 |
 | Minutes of their 9700X jobs | 37.9 |
 | Minutes of their hosted jobs | 273.1 |
 
-A pair keeps one retry once its cooldown ends, so one deferred retry of each pair may only be late. The replay can't tell how the work in the freed time would have ended: the last column of the table says how that state itself did.
+A pair keeps one retry once its cooldown ends, so one deferred retry of each pair may only be late. The replay can't tell how the work in the freed time would have ended: the last column of the table says how that pair itself did.

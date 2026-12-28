@@ -23,9 +23,9 @@ moment, picks the run that was really dispatched. No snapshot admission changes,
 | Minutes from dispatch to the last job's end | 288.5 |
 | Minutes of 9700X jobs | 37.9 |
 | Minutes of hosted jobs | 273.1 |
-| Replacements that have the same failure | 54 |
+| Replacements whose pair has the same failure | 54 |
 
-**What it doesn't show.** In place of every deferred retry the planner would have admitted another state with the same
+**What it doesn't show.** In place of every deferred retry the planner would have admitted another pair with the same
 failure. So the cooldown would have saved failed runs in this incident, and shows no newly covered state. The minutes
 overlap and aren't a gain. The replacements' own ends aren't fed back into later plans.
 
