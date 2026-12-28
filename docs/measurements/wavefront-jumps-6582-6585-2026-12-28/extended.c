@@ -84,6 +84,26 @@ int main(int argc, char** argv)
         }
         puts("break; }");
     }
+    else if (strcmp(kind, "braced") == 0 || strcmp(kind, "separate") == 0)
+    {
+        for (unsigned i = 0; i < n; ++i)
+        {
+            printf("int a%u = k;\n", i);
+        }
+        if (strcmp(kind, "braced") == 0)
+        {
+            puts("int value = ({");
+            labels(n);
+            puts("a0; }); if (value != k) return -1;");
+        }
+        else
+        {
+            for (unsigned i = 0; i < n; ++i)
+            {
+                printf("if (({ L%u: ; a%u; }) != k) return -1;\n", i, i);
+            }
+        }
+    }
     else if (strcmp(kind, "computed") == 0)
     {
         puts("static void *const addrs[] = {");
