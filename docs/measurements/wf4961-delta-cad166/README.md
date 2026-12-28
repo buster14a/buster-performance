@@ -32,7 +32,9 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [pin](pin/) contains the diagnostic Pin tools. [analysis](analysis/)
+  [probes](probes/) has 13 independent instrumentation patches, native
+  record readers and a replay of the macro census. [pin](pin/) contains
+  the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
   null-launch control builder.
 
@@ -130,6 +132,51 @@ contains addresses for the exact reference image and must be retargeted
 if the build differs. The diagnostic runner under `pin/bb` records the
 original scratch paths. Adjust the tool and output paths when replaying.
 No Pin data or probe instrumentation enters native timings.
+
+For example, use the paths from the reproduction above, with exported
+`INPUTS`, `GUI` and `PIN_ROOT` pointing to the project inputs, the
+local graphics include directory and the extracted Pin 4.5 kit.
+
+```bash
+export LAB="$R/trace"
+cp -r "$E/pin" "$LAB"
+cd "$LAB"
+cp env.sample env
+cp "$R/base/main" main
+cp "$R/test/harbor2" harbor2
+ln -s "$PIN_ROOT" pin
+mkdir out bb/units
+make -C bb COMPILER=clang CXX=clang++ obj-intel64/bb.so
+clang -O2 bb/p.c -o bb/p -lm
+clang -O2 bb/merge.c -o bb/merge
+for side in main harbor2; do
+  taskset -c 2 bash ./collect "$side" sql raddbg radbin lnk
+done
+(cd bb && ./p harbor2 sql)
+```
+
+For a whole project, create a new `bb/units` directory per compiler.
+In this example the first side is a native reference object comparison,
+the second runs under Pin. Replace `lua33` with `musl1336` or `ctest220`
+for the other multi-file projects. Merge only traces from the same
+executable.
+
+```bash
+source ./env
+sed "s@/workspace/lab4961@$LAB@g" bb/capture.c > bb/local.c
+clang -std=c17 -O2 -I"$R/base/src/buster/tools/dev" bb/local.c -o bb/capture
+taskset -c 2 bb/capture "$IN" verify 1 lua33 ./main ./harbor2 "$RES" "$GUI" >bb/units/lua33.txt
+cd bb
+./merge units/lua33.*.bins >harbor2.lua33.bins 2>harbor2.lua33.per-unit
+./p harbor2 lua33
+```
+
+Changing the scratch path and environment can affect alignment and
+startup counts. The replay above matched all 33 Lua objects and
+diagnostic streams. Its 176,851,082 executed instructions differed by
+1,524 from the archived count. The differences were in `memchr`,
+`strlen`, `strrchr` and `wf_cc_start_engine`. The SQLite replay
+differed by 292 instructions in startup, string and output routines.
 
 The case names `lua`, `musl` and `ctest` in the diagnostic traces are
 single files. The names ending in 33, 1336 and 220 are whole-project
