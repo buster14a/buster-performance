@@ -20,3 +20,10 @@ BUSTER_SWEEP_BASE=26eed78a321f702485760b73c74c60c3e36da580 build/wf_bench --swee
 BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=26eed78a321f702485760b73c74c60c3e36da580 \
     build/wf_bench --sweep build DIR INPUTS 485843ee96a586576d52f325973a84beae7b0cbc
 ```
+
+## The head that the review cleared
+
+`sweep/cc-merged` is `buster-cc` again, for `ef4545eb0ff3028814354c43d8900c8d1a007de1` over its merge base
+`100934651f685136b7fdc3593431f3b2d56f5768`. `main` had changed 967 functions and objects of `buster-cc` since the first sweeps
+(`same-code`), so those don't measure this binary. Within the gate: sqlite3 1.0000 and shell 0.9983 on average, slowest
+placement 1.0027.
