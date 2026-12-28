@@ -5,13 +5,20 @@ CC := clang
 CFLAGS := -std=c17 -O2 -Wall -Wextra -Werror -pedantic
 LDLIBS := -lm
 export LC_ALL := C
+export GIT_NO_LAZY_FETCH := 1
 
-.PHONY: replay check
-replay: build/ready build/cold build/stages
+.PHONY: replay check verify
+replay: verify build/cold build/stages
 	build/cold
 	build/stages
 
+verify: build/ready
+	sha256sum --quiet -c inputs.sha256
+	grep -Fx 'f5c688ed1c73c45ebcfc4b0223b01cafbb2042d4a0ac5ba725e2fb1113a452c6  base' ../wavefront-5825-remove-hdr-cache-2026-12-22/binaries.sha256 >/dev/null
+	grep -Eq '^f5c688ed1c73c45ebcfc4b0223b01cafbb2042d4a0ac5ba725e2fb1113a452c6  .*/base-0$$' ../wavefront-file-scope-ledger-2026-12-22/enum-ab-9700x/queue.log
+
 build/cold: samples.h
+build/stages: counters.h
 
 build/%: %.c common.h | build
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
@@ -21,6 +28,7 @@ build:
 
 # Blob IDs and the raw tree's source commit come from the owning ARCHIVED.tsv.
 build/ready: Makefile sweeps.tsv | build
+	git cat-file -e 755d46771d845c841bcac43add99db704d3e7d5f^{commit} || { echo 'Missing archived samples. See README.md for history requirements.' >&2; exit 1; }
 	mkdir -p build/enum
 	tar -xJf ../wavefront-file-scope-ledger-2026-12-22/enum-ab-9700x/raw.tar.xz -C build/enum
 	while read -r id manifest; do \

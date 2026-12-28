@@ -46,6 +46,8 @@ struct Profile
     Counters data[NROWS];
 };
 
+#include "counters.h"
+
 static bool valid(double x)
 {
     return isfinite(x) && x >= 0;
@@ -123,6 +125,7 @@ static void contrast(FILE* out, const Profile* a, const Profile* b)
 
 static void warm(void)
 {
+    FILE* cold = cold_counters();
     FILE* list = open_file("warm.tsv", "r");
     FILE* out = open_file("build/profiles.tsv", "w");
     FILE* changes = open_file("build/changes.tsv", "w");
@@ -137,6 +140,10 @@ static void warm(void)
         Profile now = profile(path, block, unit, revision(id));
         count += 1;
         now.index = count;
+        if (now.rev == revision("dd18efe") || now.rev == revision("4498425"))
+        {
+            cold_events(cold, unit, now.rev == revision("dd18efe") ? SKIP : ELF, &now);
+        }
         for (int j = 0; j < NROWS; j += 1)
         {
             Counters c = now.data[j];
@@ -171,6 +178,7 @@ static void warm(void)
     fclose(list);
     finish(out);
     finish(changes);
+    finish(cold);
 }
 
 
