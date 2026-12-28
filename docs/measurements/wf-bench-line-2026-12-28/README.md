@@ -53,3 +53,32 @@ fourth turn went to the long sweep, the oldest.
 round, and the three with the line had finished after 942 s, when I stopped the trial. The long sweep with the old gate was then at its retests, and the
 short one behind it had not had a turn. The direct requests waited 78 to 138 s, for holds of 28 to 97 s. The clocks of a sweep with three turns
 (`trial-clocks.tsv`) pass the reader of [the clock record](../benchpress-clocks-6528-2026-12-27/README.md), `turns.c`.
+
+## Beside comparisons from before the line
+
+The model above has every comparison in the line. On the evening after the change it wasn't so: five linker comparisons that had been
+sent before went on asking `exclusive.sh` for themselves, and so did the sessions' own scripts. The line asks for one hold at a time, so all
+of its comparisons together had one place in a round of six to ten. From 20:12 to 21:12 UTC it had 8 turns, with up to eight comparisons
+waiting. One of them got its first hold after 1,057 s in the line and more than two minutes at the lock.
+
+`mixed.py` adds such comparisons to the model (`model-mixed.txt`, 60 days each). Minutes from sending to the end, median / mean / 90th
+percentile:
+
+| | Sweep, some corpora | Linker comparison | One from before the line | Other runs |
+| --- | ---: | ---: | ---: | ---: |
+| **Five from before, 4 sweeps an hour, others 20%** | | | | |
+| One request for the line | 40 / 81 / 219 | 377 / 392 / 563 | 453 / 442 / 538 | 10 / 10 / 13 |
+| Three requests | 29 / 33 / 56 | 394 / 385 / 525 | 568 / 547 / 665 | 13 / 13 / 16 |
+| **Each asks, for whoever is first** | **12 / 17 / 35** | 355 / 355 / 484 | 573 / 554 / 667 | 13 / 13 / 18 |
+| **Five from before, 6 sweeps an hour, others 30%** | | | | |
+| One request for the line | 94 / 157 / 387 | 486 / 477 / 642 | 504 / 494 / 596 | 12 / 12 / 15 |
+| **Each asks, for whoever is first** | **13 / 23 / 53** | 434 / 430 / 560 | 681 / 674 / 799 | 18 / 19 / 26 |
+| **None from before, 6 sweeps an hour, others 30%** | | | | |
+| One request for the line | 5 / 6 / 12 | 112 / 128 / 207 | | 2 / 2 / 4 |
+| **Each asks, for whoever is first** | **4 / 5 / 10** | 110 / 128 / 205 | | 3 / 4 / 7 |
+
+- **Each comparison keeps a request of its own,** and whoever's is granted does the hold of the first in the line. That has the places of the
+  time before the line, and its order.
+- **It costs the others something:** runs that ask for themselves wait 1 to 7 minutes longer on average, and the comparisons from before the line two to
+  three hours more. A limit on how many holds of the line may follow each other while others wait takes back a part of both, and slows the sweeps. It
+  isn't in the tool.
