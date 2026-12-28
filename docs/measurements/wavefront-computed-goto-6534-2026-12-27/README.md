@@ -3,8 +3,46 @@
 `buster-opt` sends every `goto *` of a function to one indirect jump. The change makes each unconditional edge that leads to
 a block holding only that jump end in the jump itself. Timed on the Ryzen 7 9700X on December 27, against `5fa706482`.
 
-**It passes every runtime limit fixed beforehand, and makes Lua's five scripts 0.66% faster over eight placements. At one of the
-eight it makes them 1.39% slower, and single scripts lose up to 10.6%. The cold-compile sweep has not run, so the change isn't qualified.**
+**Qualified on December 28 for the exact head `f226b1e70` of [buster#6609](https://github.com/buster14a/buster/pull/6609): [the numbers](#the-exact-head).**
+It passes the 1% cold-compile gate and every runtime limit, and makes Lua's five scripts 1.05% ± 0.12% faster over 48 random placements. The losses
+at single placements below are chance: main has as many. The sections after that one are the recovered December 27 measurements.
+
+## The exact head
+
+Base `703deb72c`, head `f226b1e70`, Ryzen 7 9700X. The [plan](exact-head/PLAN.md) was written before timing.
+
+**Cold compile** (`wf_bench --sweep`, `buster-opt`, manifest `42b53d3f25fa3588`): the slowest of 64 cells is **1.0048**, and the eight corpora average 1.0001 to 1.0013
+([report](exact-head/sweep/report.md)). `buster-cc` is byte-identical, so it has no sweep.
+
+**Runtime**, 25 interleaved pairs, wall-time ratio of the medians. Only `lua_lvm.o` changes of the six programs' code. The limit is 1.02 for each script at 0, 3 and 6.
+
+| Lua | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| arithmetic | 0.9573 | 0.9540 | 0.9624 | 0.9528 | 0.9538 | 0.9557 | 0.9421 | 0.9567 |
+| calls | 0.9778 | 0.9729 | 0.9677 | 0.9648 | 1.0075 | 0.9680 | 1.0130 | 0.9858 |
+| closures | 0.9927 | 0.9960 | 1.0165 | **1.0175** | 0.9830 | 0.9927 | 0.9961 | 0.9959 |
+| strings | 0.9850 | 1.0122 | 0.9766 | 1.0173 | 1.0304 | 1.0147 | 1.0102 | 0.9762 |
+| tables | 1.0021 | 0.9729 | 0.9956 | 0.9718 | 1.0098 | 0.9974 | 0.9972 | 0.9897 |
+| **Sum of the five** | 0.9857 | 0.9847 | 0.9893 | 0.9908 | 0.9963 | 0.9897 | 0.9917 | 0.9827 |
+
+**48 random placements** (link order and offset, the same for both sides, 7 pairs each). The sum's ratio is 0.9895 with a standard error of 0.0012, from 0.9750 to 1.0065, and
+head is slower at 6 of 48. A placement is slow when it is over 1.03 times its side's own median:
+
+| Lua | Mean ratio | Slow, main | Slow, head | Worst over median, main | head |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| arithmetic | 0.9582 ± 0.0024 | 3 | 0 | 1.113 | 1.014 |
+| calls | 0.9841 ± 0.0025 | 1 | 0 | 1.079 | 1.026 |
+| closures | 0.9979 ± 0.0024 | 1 | 4 | 1.041 | 1.062 |
+| strings | 0.9955 ± 0.0028 | 3 | 4 | 1.094 | 1.038 |
+| tables | 0.9992 ± 0.0019 | 0 | 2 | 1.027 | 1.036 |
+
+8 placements are slow in main and 10 in head, none in both (sign test, p = 0.82), so by the plan's rule they are chance. The gain is in `arithmetic` and `calls`; the other
+three don't differ measurably. The five scripts of one placement share it, so the test's 18 cases aren't fully independent.
+
+`cd exact-head && python3 read.py` prints all of this from [the samples](exact-head/data).
+
+> **Correction, December 28:** [`tools/independent.py`](tools/independent.py) read the counter's enabled time as its cycles. It now reads the cycles, and they agree with wall time as
+> `pairs.c`, which was right, already showed.
 
 ## Where this comes from
 
@@ -61,14 +99,11 @@ Only Lua's executables changed. The other rows show the noise.
 - **Dispatch itself saves time.** The control is faster at all eight placements, 0.88% in the geometric mean, and no script loses more than 2.4%.
 - **The large losses need the moved code.** The compiler's shorter jumps take 228 bytes out of `luaV_execute`. `calls` at 5 lost all 25 pairs,
   as `closures` did at 2 and 7 and `strings` at 1, 5 and 7. The control has the same jumps and keeps `calls` at 5 at 0.9841 and `closures` at 7 at 1.0017.
-- **Whether that is a cost of the change or chance isn't known.** Eight placements of one layout can't tell. Any change to this function's size may do the same.
+- **They are chance,** as the 48 placements above show. Eight couldn't tell.
 
 ## What is left
 
-1. **The 1% cold-compile gate:** `wf_bench --sweep` over eight corpora and eight pads with `BUSTER_SWEEP_DRIVER=buster-opt`. It was built and never sent.
-2. **The placement question:** time main and head over a dozen or so shuffled layouts of `lvm.o`, and compare the two spreads. If main moves as much, the change can go in on its mean.
-3. **Random programs:** the patch written again passes `wf_gates` in full, with `san`, `msan` and `equiv`, on main at `703deb72c` ([buster#6609](https://github.com/buster14a/buster/pull/6609)).
-   Csmith and YARPGen haven't run on it. The lost session passed 160 Csmith seeds and seeds 161 to 1,000 but for 803, which crashes main too (fixed by buster#6602). YARPGen seeds 1 to 1,400 were started and have no recorded result.
+Csmith and YARPGen haven't run on the head that was timed. The lost session passed Csmith seeds 1 to 1,000 with its own commit but for 803, which crashed main too (buster#6602).
 
 ## Reproduce
 

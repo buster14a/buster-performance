@@ -4,7 +4,7 @@ W=5; L='arithmetic calls closures strings tables'.split()
 for f in ('head','ctrl'):
     d=defaultdict(dict)
     for l in open(f+'.tsv'):
-        c=l.rstrip().split('\t'); a,w,k,r=c[0],c[1],int(c[2]),int(c[3]); d[w,k,a][r]=(int(c[4])/1e6,int(c[10]),int(c[13]),int(c[16]),int(c[19]))
+        c=l.rstrip().split('\t'); a,w,k,r=c[0],c[1],int(c[2]),int(c[3]); d[w,k,a][r]=(int(c[4])/1e6,int(c[9]),int(c[12]),int(c[15]),int(c[18]))
     arm='head' if f=='head' else 'ctrl'
     for m,name in ((0,'wall'),(1,'cycles')):
         print(f,name,'ratio of medians, arm/base; (pairs the arm lost of 25)')
