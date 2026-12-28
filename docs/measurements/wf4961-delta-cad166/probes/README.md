@@ -8,7 +8,8 @@ release compiler to measure throughput.
 The [build script](../build-variant) accepts the names in
 [trees.tsv](trees.tsv) as well as ordinary variant names. It checks
 the full source tree for each probe. `instr-ledger1` includes the
-entire `ledger1` design. The other probes describe the reference.
+entire `ledger1` design and `chrono-harbor2` includes the `harbor2`
+design. The other probes describe the reference.
 The readers here use relative includes. For instance, for `probek`
 build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 
@@ -27,6 +28,47 @@ build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 | ifprobe | 3 | Conditional token samples |
 | kin | 1 | Statement tokens, bindings and field metadata |
 | instr-ledger1 | 9 | Definition registrations, reservations, publications, identifier and macro totals |
+| chrono-main | 9 | Entry time, phase durations and event counts, read with `analysis/phase.c` |
+| chrono-harbor2 | 9 | Same markers on the integrated design |
+
+## Driver and compiler phases
+
+The two chrono binaries write one 352-byte record per successful
+compilation after the final time stamp. Descriptor 9 stays open over
+exec. The first clock reading precedes BSS advice, the second is just
+before the report and exit. Interior markers switch exclusive TSC
+bins, including the transitions into and out of nested work. Each
+record uses its own ratio of elapsed raw monotonic time to TSC ticks.
+The reader checks the records against the order and unit counts of
+the four-arm run. It sums the children of each project before taking
+medians over the nonzero rounds. Columns are medians independently.
+
+The outside interval is the parent time less that child interval. It
+includes process launch, early startup, writing the report, teardown
+and reaping. The inside interval includes instrumentation, system
+calls, page faults and interruptions. Measure the perturbation against
+the corresponding ordinary binary in the same round. The include bin
+counts work in the cold include handler outside nested events. Later
+processing of header contents accumulates in the ordinary stages.
+
+The builds can be checked against the archived SHA-256 values with
+these commands from the reproduction directory.
+
+```bash
+"$E/build-variant" "$BUSTER" chrono-main "$R/probe-main"
+"$E/build-variant" "$BUSTER" chrono-harbor2 "$R/probe-harbor2"
+clang -std=c17 -O2 "$E/analysis/phase.c" -o "$R/phase"
+"$R/phase" "$E/queries/profile-chrono.txt" > "$R/phases.tsv"
+cmp "$R/phases.tsv" "$E/analysis/phases.tsv"
+```
+
+For a fresh measurement use [the recorded command](../queries/profile-chrono.cmd)
+in a scratch directory with executable copies of `main`, `harbor2`,
+`cold2` and the probe builds as `t-main` and `t-harbor2`. Set up
+`inputs` as for the ordinary runs. Send stdout to a new file.
+Use that file as the sole argument of `phase`. The two additional
+arms make this a perturbation experiment. Do not mix these samples
+into the main tables.
 
 ## Macro census
 
