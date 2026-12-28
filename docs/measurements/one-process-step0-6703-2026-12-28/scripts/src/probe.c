@@ -9,6 +9,9 @@
 #include <stdatomic.h>
 #include <sched.h>
 
+#ifndef F_DUPFD_CLOEXEC
+#define F_DUPFD_CLOEXEC 1030
+#endif
 #ifndef F_OFD_SETLK
 #define F_OFD_SETLK 37 // without _GNU_SOURCE
 #endif
@@ -61,7 +64,7 @@ static struct
     PbPath** fresh_paths; // under the mutex
     _Atomic uint64_t number; // the last one given to a change
     _Atomic uint32_t next;   // queue mode
-    int log_fd, deps_fd, list_fd, clock_fd, trace_fd;
+    int log_fd, deps_fd, list_fd, clock_fd, trace_fd, rank_fd;
     uint64_t t0_ns;
     pthread_mutex_t mutex; // path ids, in the order of .ninja_deps
     int32_t next_id;
@@ -70,7 +73,7 @@ static struct
     PbStamps* stamps;
     uint32_t lane_count;
     // settings
-    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs;
+    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs, table_first, own_files;
     _Atomic bool failed;
 } pb;
 
@@ -85,6 +88,16 @@ __attribute__((noreturn, noinline, cold)) static void pb_die(const char* what, c
 {
     fprintf(stderr, "probe: %s %s\n", what, name != NULL ? name : "");
     _exit(3);
+}
+
+static void* pb_map(size_t bytes)
+{
+    void* const p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED)
+    {
+        pb_die("no memory", NULL);
+    }
+    return p;
 }
 
 static const char* pb_text(uint32_t offset) { return pb.strings + offset; }
@@ -186,31 +199,8 @@ static void pb_engine_settings(PbLane* l, uint32_t set)
     l->set = set;
 }
 
-// A new engine: everything the old one kept is gone.
-static void pb_engine_new(PbLane* l, uint32_t set)
+static void pb_engine_close_files(WfEngine* eng)
 {
-    if (l->has_engine)
-    {
-        wf_engine_destroy(l->eng);
-    }
-    l->birth = atomic_load_explicit(&pb.number, memory_order_acquire);
-    l->born_ns = pb_file_time();
-    if (!wf_engine_init_ex(l->eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH | (l->has_engine ? 0u : BUSTER_WF_INIT_ALREADY_ZERO)))
-    {
-        pb_die("cannot start an engine", NULL);
-    }
-    l->has_engine = true;
-    pb_engine_settings(l, set);
-}
-
-// The same engine without anything it knows about files: descriptors, listings, header text, where names were found, recorded
-// headers and preambles. Predefined macros and the tables' memory stay. Diagnostic only (fresh=cheap).
-static void pb_engine_forget_files(PbLane* l, uint32_t set)
-{
-    WfEngine* const eng = l->eng;
-    wf_engine_reset_warm(eng);
-    l->birth = atomic_load_explicit(&pb.number, memory_order_acquire);
-    l->born_ns = pb_file_time();
     for (uint32_t d = 0u; eng->pp_sys_dirs_inited && d < eng->inc_dir_count; d += 1u)
     {
         if (eng->inc_dir_fds[d] >= 0)
@@ -240,6 +230,49 @@ static void pb_engine_forget_files(PbLane* l, uint32_t set)
             (void)close(eng->cur_dir_blooms[i].dfd);
         }
     }
+}
+
+// Two huge pages' worth, aligned: the engine's own structure, which is under one, always on small pages as in buster-cc.
+static WfEngine* pb_engine_memory(void)
+{
+    uint8_t* const raw = (uint8_t*)pb_map(2u * BUSTER_WF_HUGE_PAGE);
+    uint8_t* const at = (uint8_t*)(((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u));
+    (void)wf_sys_madvise(at, BUSTER_WF_HUGE_PAGE, MADV_NOHUGEPAGE);
+    return (WfEngine*)(void*)at;
+}
+
+// A new engine: everything the old one kept is gone.
+static void pb_engine_new(PbLane* l, uint32_t set)
+{
+    if (l->has_engine && pb.fresh == 3u)
+    {
+        pb_engine_close_files(l->eng); // diagnostic: the old engine's memory stays mapped, so that nothing is unmapped
+        l->eng = pb_engine_memory();
+        l->has_engine = false;
+    }
+    if (l->has_engine)
+    {
+        wf_engine_destroy(l->eng);
+    }
+    l->birth = atomic_load_explicit(&pb.number, memory_order_acquire);
+    l->born_ns = pb_file_time();
+    if (!wf_engine_init_ex(l->eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH | (l->has_engine ? 0u : BUSTER_WF_INIT_ALREADY_ZERO)))
+    {
+        pb_die("cannot start an engine", NULL);
+    }
+    l->has_engine = true;
+    pb_engine_settings(l, set);
+}
+
+// The same engine without anything it knows about files: descriptors, listings, header text, where names were found, recorded
+// headers and preambles. Predefined macros and the tables' memory stay. Diagnostic only (fresh=cheap).
+static void pb_engine_forget_files(PbLane* l, uint32_t set)
+{
+    WfEngine* const eng = l->eng;
+    wf_engine_reset_warm(eng);
+    l->birth = atomic_load_explicit(&pb.number, memory_order_acquire);
+    l->born_ns = pb_file_time();
+    pb_engine_close_files(eng);
     memset(eng->cur_dir_blooms, 0, (size_t)BUSTER_WF_CUR_DIR_SLOTS * sizeof(WfCurDirBloom));
     eng->cur_dir_has_dotdot = false;
     eng->vfs_count = 0u;
@@ -638,6 +671,10 @@ static void* pb_lane_main(void* argument)
     PbLane* const l = (PbLane*)argument;
     PbLaneStamp* const stamp = &pb.stamps->lane[l->id];
     stamp->start_ns = pb_now();
+    if (pb.own_files != 0u)
+    {
+        (void)wf_sys_call3(SYS_unshare, 0x400, 0, 0); // CLONE_FILES, diagnostic: a table of descriptors for each lane
+    }
     if (pb.pin != 0u)
     {
         uint64_t mask[16] = { UINT64_C(1) << l->id };
@@ -674,7 +711,7 @@ static void* pb_lane_main(void* argument)
         }
         const bool other_set = l->has_engine && l->set != unit->set;
         const bool stale = l->has_engine && pb.fresh != 0u && l->birth < need;
-        if (!l->has_engine || other_set || (stale && pb.fresh == 1u))
+        if (!l->has_engine || other_set || (stale && pb.fresh != 2u))
         {
             pb_engine_new(l, unit->set);
             stamp->fresh += 1u;
@@ -761,16 +798,6 @@ static int pb_open(const char* path, int flags)
     return fd;
 }
 
-static void* pb_map(size_t bytes)
-{
-    void* const p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (p == MAP_FAILED)
-    {
-        pb_die("no memory", NULL);
-    }
-    return p;
-}
-
 static int wf_probe_main(int argc, char** argv)
 {
     const uint64_t main_ns = pb_now();
@@ -780,12 +807,14 @@ static int wf_probe_main(int argc, char** argv)
     pb.fresh = 1u;
     pb.deps = 1u;
     pb.logs = 1u;
+    pb.table_first = 1u;
     pb.log_batch = 1u;
     pb.steal_min = 4u;
     pb.list_batch = 16u;
     pb.run_min = 4u;
     pb.run_max = 32u;
     pb.trace_fd = -1;
+    pb.rank_fd = -1;
     bool report = false;
     uint32_t lanes_wanted = 0u;
     for (int i = 3; i < argc; i += 1)
@@ -795,7 +824,7 @@ static int wf_probe_main(int argc, char** argv)
         const struct { const char* name; uint32_t* value; } keys[] = {
             { "pin", &pb.pin }, { "queue", &pb.queue }, { "fresh", &pb.fresh }, { "deps", &pb.deps }, { "giveback", &pb.giveback },
             { "logbatch", &pb.log_batch }, { "stealmin", &pb.steal_min }, { "list", &pb.list_batch }, { "runmin", &pb.run_min },
-            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
+            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "table", &pb.table_first }, { "files", &pb.own_files }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
         };
         bool known = false;
         for (uint32_t k = 0u; k < sizeof(keys) / sizeof(keys[0]); k += 1u)
@@ -813,6 +842,11 @@ static int wf_probe_main(int argc, char** argv)
         if (!known && n == 5u && memcmp(argv[i], "trace", 5u) == 0)
         {
             pb.trace_fd = pb_open(eq + 1, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND);
+            known = true;
+        }
+        if (!known && n == 4u && memcmp(argv[i], "rank", 4u) == 0)
+        {
+            pb.rank_fd = pb_open(eq + 1, O_WRONLY | O_CREAT | O_TRUNC);
             known = true;
         }
         if (!known && n == 6u && memcmp(argv[i], "stamps", 6u) == 0)
@@ -889,6 +923,32 @@ static int wf_probe_main(int argc, char** argv)
         }
     }
 
+    if (pb.rank_fd >= 0)
+    {
+        // Diagnostic: the order in which buster-cc's own batch would compile the units, by their first includes (#6333).
+        PbLane* const l = (PbLane*)pb_map(sizeof(PbLane));
+        l->eng = pb_engine_memory();
+        pb.lane_count = 1u;
+        pb.clock_fd = pb_open(".ninja_lock", O_RDWR | O_CREAT);
+        pb_engine_new(l, 0u);
+        char** const files = (char**)pb_map(sizeof(char*) * pb.head->units);
+        for (uint32_t u = 0u; u < pb.head->units; u += 1u)
+        {
+            files[u] = (char*)(uintptr_t)pb_text(pb.units[u].src);
+        }
+        WfBatchPlan batch;
+        const bool grouped = wf_batch_preread_cold(l->eng, pb.head->units, files, &batch);
+        for (uint32_t i = 0u; i < pb.head->units; i += 1u)
+        {
+            char line[16];
+            char* at = pb_put_u64(line, grouped ? batch.order[i] : i);
+            *at++ = '\n';
+            pb_write(pb.rank_fd, line, (uint32_t)(at - line));
+        }
+        (void)unlink(".ninja_lock");
+        _exit(0);
+    }
+
     // One build at a time: the first lock, held to the end. The second one is asked for once.
     pb.log_fd = pb.deps_fd = pb.list_fd = -1;
     pb.clock_fd = pb_open(".ninja_lock", O_RDWR | O_CREAT);
@@ -933,9 +993,17 @@ static int wf_probe_main(int argc, char** argv)
         l->arena = (char*)pb_map(4u << 20);
         const PbRange share = pb.queue != 0u ? (PbRange){ 0u, 0u } : pb.shares[i];
         atomic_store_explicit(&l->range, (uint64_t)share.first << 32 | (share.first + share.count), memory_order_relaxed);
-        uint8_t* const raw = (uint8_t*)pb_map(2u * BUSTER_WF_HUGE_PAGE);
-        l->eng = (WfEngine*)(void*)(((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u));
-        (void)wf_sys_madvise(l->eng, BUSTER_WF_HUGE_PAGE, MADV_NOHUGEPAGE);
+        l->eng = pb_engine_memory();
+    }
+    // The descriptor table is enlarged while there is one thread. Once it is shared, the kernel waits for an RCU grace period
+    // whenever it has to grow (expand_fdtable), and eight engines pass 64, 128 and 256 descriptors.
+    if (pb.table_first != 0u)
+    {
+        const long high = wf_sys_call3(SYS_fcntl, pb.clock_fd, F_DUPFD_CLOEXEC, 1000);
+        if (high >= 0)
+        {
+            (void)close((int)high);
+        }
     }
     pb.stamps->plan_ns = pb_now();
     pthread_t threads[PB_MAX_LANES];
