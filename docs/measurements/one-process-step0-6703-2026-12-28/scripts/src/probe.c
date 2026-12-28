@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/prctl.h>
+#include <sys/ioctl.h>
+#include <linux/fs.h>
 #include <sched.h>
 
 #ifndef F_DUPFD_CLOEXEC
@@ -40,6 +42,7 @@ typedef struct PbRegion
     bool used;
     bool again;    // it was an earlier engine's
     bool files;    // a file was mapped over a part of it
+    bool ready;    // its known pages can be written
 } PbRegion;
 
 typedef struct PbLane
@@ -62,7 +65,6 @@ typedef struct PbLane
     char text[1u << 16];
     PbRegion region[PB_REGIONS];
     uint32_t region_count;
-    uint8_t seen[1u << 14];
 } PbLane;
 
 static bool pb_threads; // there is a libc, and with it thread-local memory
@@ -94,11 +96,11 @@ static struct
     PbStamps* stamps;
     uint32_t lane_count;
     // settings
-    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs, table_first, own_files, own_cred, own_logs, reuse;
+    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs, table_first, own_files, own_cred, own_logs, reuse, touch;
     struct iovec* ready; // prefault=FILE: which pages of which region an engine writes anyway
     struct { size_t size; uint32_t nth, first, count; } known[64];
     uint32_t known_count;
-    int learn_fd;
+    int learn_fd, pagemap_fd;
     _Atomic bool failed;
 } pb;
 
@@ -238,20 +240,40 @@ static PbRegion* pb_region_at(PbLane* l, const void* addr)
     return found;
 }
 
-static void pb_region_ready(const PbRegion* r)
+// touch=1: one store a page. That takes only the region's own lock, so nobody waits. touch=0: by the kernel, 32 pages a call,
+// since the whole address space is locked during one and other lanes can't map anything.
+static void pb_region_ready(PbRegion* r)
 {
+    r->ready = true;
     for (uint32_t k = 0u; k < pb.known_count; k += 1u)
     {
-        if (pb.known[k].size == r->size && pb.known[k].nth == r->nth)
+        const bool same = pb.known[k].size == r->size && pb.known[k].nth == r->nth;
+        for (uint32_t i = 0u; same && i < pb.known[k].count; i += 1u)
         {
-            struct iovec at[1024];
-            const uint32_t n = pb.known[k].count;
-            for (uint32_t i = 0u; i < n; i += 1u)
+            uint8_t* const base = r->base + (uintptr_t)pb.ready[pb.known[k].first + i].iov_base;
+            const size_t len = pb.ready[pb.known[k].first + i].iov_len;
+            for (size_t at = 0u; at < len; at += pb.touch != 0u ? 4096u : 131072u)
             {
-                at[i].iov_base = r->base + (uintptr_t)pb.ready[pb.known[k].first + i].iov_base;
-                at[i].iov_len = pb.ready[pb.known[k].first + i].iov_len;
+                if (pb.touch != 0u)
+                {
+                    __asm__ volatile("lock orb $0, %0" : "+m"(*(base + at))); // a compiler makes a read of fetch_or(0)
+                }
+                else
+                {
+                    (void)wf_sys_call3(SYS_madvise, (long)(base + at), (long)(len - at < 131072u ? len - at : 131072u), BUSTER_WF_MADV_POPULATE_WRITE);
+                }
             }
-            wf_map_ranges_cold(at, n);
+        }
+    }
+}
+
+static void pb_regions_ready(PbLane* l)
+{
+    for (uint32_t i = 0u; pb.known_count != 0u && i < l->region_count; i += 1u)
+    {
+        if (!l->region[i].ready && l->region[i].size != 0u)
+        {
+            pb_region_ready(&l->region[i]);
         }
     }
 }
@@ -283,10 +305,6 @@ void* pb_hook_mmap(void* addr, size_t n, int prot, int flags, int fd, off_t off)
         {
             PbRegion* const r = &l->region[l->region_count++];
             *r = (PbRegion){ .base = (uint8_t*)result, .size = size, .nth = nth, .used = true };
-            if (pb.known_count != 0u)
-            {
-                pb_region_ready(r);
-            }
         }
         else if (l != NULL && addr != NULL && fd >= 0)
         {
@@ -300,44 +318,19 @@ void* pb_hook_mmap(void* addr, size_t n, int prot, int flags, int fd, off_t off)
     return result < 0 && result > -4096 ? MAP_FAILED : (void*)result;
 }
 
-// The runs of pages in the region that have ever been touched, by FIRST and COUNT in pages, one at a time from *AT on.
-static bool pb_region_run(PbLane* l, const PbRegion* r, uint32_t* at, uint32_t* first, uint32_t* count, uint32_t* loaded)
+// The runs of pages in the region that have been written, a few hundred at a time: count and *AT for the next call.
+static uint32_t pb_region_used(const PbRegion* r, uint64_t* at, struct page_region* runs, uint32_t room)
 {
-    const uint32_t pages = (uint32_t)(r->size >> 12);
-    uint32_t i = *at, begin = 0u, n = 0u;
-    for (; i < pages; i += 1u)
+    struct pm_scan_arg a = { .size = sizeof(a), .start = (uint64_t)(uintptr_t)r->base + *at, .end = (uint64_t)(uintptr_t)r->base + r->size,
+                             .vec = (uint64_t)(uintptr_t)runs, .vec_len = room, .category_mask = PAGE_IS_PRESENT | PAGE_IS_PFNZERO,
+                             .category_inverted = PAGE_IS_PFNZERO, .return_mask = PAGE_IS_PRESENT };
+    const long n = *at >= r->size ? 0 : wf_sys_call3(SYS_ioctl, pb.pagemap_fd, PAGEMAP_SCAN, (long)&a);
+    if (n < 0)
     {
-        const uint32_t chunk = i / (uint32_t)sizeof(l->seen);
-        if (*loaded != chunk + 1u)
-        {
-            const uint32_t left = pages - chunk * (uint32_t)sizeof(l->seen);
-            const uint32_t now = left < sizeof(l->seen) ? left : (uint32_t)sizeof(l->seen);
-            if (wf_sys_call3(SYS_mincore, (long)(r->base + (size_t)chunk * sizeof(l->seen) * 4096u), (long)now * 4096, (long)l->seen) != 0)
-            {
-                pb_die("mincore", NULL);
-            }
-            memset(l->seen + now, 0, sizeof(l->seen) - now);
-            *loaded = chunk + 1u;
-        }
-        const uint32_t in = i % (uint32_t)sizeof(l->seen);
-        if (n == 0u && in % 64u == 0u && _mm512_test_epi8_mask(_mm512_loadu_si512(l->seen + in), _mm512_loadu_si512(l->seen + in)) == 0u)
-        {
-            i += 63u;
-        }
-        else if ((l->seen[in] & 1u) != 0u)
-        {
-            begin = n == 0u ? i : begin;
-            n += 1u;
-        }
-        else if (n != 0u)
-        {
-            break;
-        }
+        pb_die("PAGEMAP_SCAN", NULL);
     }
-    *at = i;
-    *first = begin;
-    *count = n;
-    return n != 0u;
+    *at = n == 0 && a.walk_end == 0u ? r->size : a.walk_end - (uint64_t)(uintptr_t)r->base;
+    return (uint32_t)n;
 }
 
 int pb_hook_munmap(void* addr, size_t n)
@@ -347,10 +340,14 @@ int pb_hook_munmap(void* addr, size_t n)
     long result = 0;
     if (pb.reuse != 0u && r != NULL && r->base == (uint8_t*)addr && r->size == ((n + 4095u) & ~(size_t)4095u) && r->used && !r->files)
     {
-        uint32_t at = 0u, first = 0u, count = 0u, loaded = 0u;
-        while (pb_region_run(l, r, &at, &first, &count, &loaded))
+        struct page_region runs[256];
+        for (uint64_t at = 0u; at < r->size;)
         {
-            memset(r->base + (size_t)first * 4096u, 0, (size_t)count * 4096u);
+            const uint32_t count = pb_region_used(r, &at, runs, 256u);
+            for (uint32_t i = 0u; i < count; i += 1u)
+            {
+                memset((void*)(uintptr_t)runs[i].start, 0, (size_t)(runs[i].end - runs[i].start));
+            }
         }
         r->used = false;
     }
@@ -368,8 +365,13 @@ int pb_hook_munmap(void* addr, size_t n)
 int pb_hook_madvise(void* addr, size_t n, int advice)
 {
     PbLane* const l = pb_threads ? pb_self : NULL;
-    const PbRegion* const r = l != NULL && (advice == MADV_HUGEPAGE || advice == MADV_NOHUGEPAGE) ? pb_region_at(l, addr) : NULL;
-    return r != NULL && r->again ? 0 : wf_sys_call3(SYS_madvise, (long)addr, (long)n, advice) == 0 ? 0 : -1;
+    PbRegion* const r = l != NULL && (advice == MADV_HUGEPAGE || advice == MADV_NOHUGEPAGE) ? pb_region_at(l, addr) : NULL;
+    const bool done = (r != NULL && r->again) || wf_sys_call3(SYS_madvise, (long)addr, (long)n, advice) == 0;
+    if (r != NULL && !r->ready && pb.known_count != 0u)
+    {
+        pb_region_ready(r); // after the advice on the size of its pages
+    }
+    return done ? 0 : -1;
 }
 
 // learn=FILE: which pages of each region at least half of the lanes have used, as "size nth first count".
@@ -390,12 +392,16 @@ static void pb_learn(void)
             for (uint32_t j = 0u; j < pb.lanes[k].region_count; j += 1u)
             {
                 const PbRegion* const r = &pb.lanes[k].region[j];
-                uint32_t at = 0u, first = 0u, count = 0u, loaded = 0u;
-                while (r->size == model->size && r->nth == model->nth && !r->files && pb_region_run(&pb.lanes[k], r, &at, &first, &count, &loaded))
+                struct page_region runs[256];
+                for (uint64_t at = 0u; r->size == model->size && r->nth == model->nth && !r->files && at < r->size;)
                 {
-                    for (uint32_t p = first; p < first + count; p += 1u)
+                    const uint32_t count = pb_region_used(r, &at, runs, 256u);
+                    for (uint32_t i = 0u; i < count; i += 1u)
                     {
-                        votes[p] += 1u;
+                        for (uint64_t p = runs[i].start; p < runs[i].end; p += 4096u)
+                        {
+                            votes[(p - (uint64_t)(uintptr_t)r->base) >> 12] += 1u;
+                        }
                     }
                 }
             }
@@ -1060,6 +1066,7 @@ static void* pb_lane_main(void* argument)
         {
             wf_engine_reset_warm(l->eng);
         }
+        pb_regions_ready(l);
         WfEngine* const eng = l->eng;
         const WfCli* const cli = &pb.cli[unit->set];
         eng->batch_rem_plus1 = left;
@@ -1149,6 +1156,7 @@ static int wf_probe_main(int argc, char** argv)
     pb.trace_fd = -1;
     pb.rank_fd = -1;
     pb.learn_fd = -1;
+    pb.touch = 1u;
     bool report = false;
     uint32_t lanes_wanted = 0u;
     for (int i = 3; i < argc; i += 1)
@@ -1158,7 +1166,7 @@ static int wf_probe_main(int argc, char** argv)
         const struct { const char* name; uint32_t* value; } keys[] = {
             { "pin", &pb.pin }, { "queue", &pb.queue }, { "fresh", &pb.fresh }, { "deps", &pb.deps }, { "giveback", &pb.giveback },
             { "logbatch", &pb.log_batch }, { "stealmin", &pb.steal_min }, { "list", &pb.list_batch }, { "runmin", &pb.run_min },
-            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "table", &pb.table_first }, { "files", &pb.own_files }, { "cred", &pb.own_cred }, { "ownlogs", &pb.own_logs }, { "reuse", &pb.reuse }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
+            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "table", &pb.table_first }, { "files", &pb.own_files }, { "cred", &pb.own_cred }, { "ownlogs", &pb.own_logs }, { "reuse", &pb.reuse }, { "touch", &pb.touch }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
         };
         bool known = false;
         for (uint32_t k = 0u; k < sizeof(keys) / sizeof(keys[0]); k += 1u)
@@ -1349,6 +1357,7 @@ static int wf_probe_main(int argc, char** argv)
             (void)close((int)high);
         }
     }
+    pb.pagemap_fd = pb.reuse != 0u || pb.learn_fd >= 0 ? pb_open("/proc/self/pagemap", O_RDONLY) : -1;
     pb.stamps->plan_ns = pb_now();
     pthread_t threads[PB_MAX_LANES];
     pthread_attr_t attributes;
@@ -1388,6 +1397,14 @@ static int wf_probe_main(int argc, char** argv)
                     (double)(t->end_ns - s->main_ns) / 1e6, t->units, t->fresh, (double)t->fresh_ns / 1e6, t->steals);
         }
         fprintf(stderr, "\n");
+        for (uint32_t i = 0u; pb.learn_fd >= 0 && i < pb.lane_count; i += 1u)
+        {
+            for (uint32_t k = 0u; k < pb.lanes[i].region_count; k += 1u)
+            {
+                const PbRegion* const r = &pb.lanes[i].region[k];
+                fprintf(stderr, "region %u %lx %zu %u\n", i, (unsigned long)(uintptr_t)r->base, r->size, r->nth);
+            }
+        }
     }
     _exit(0);
 }
