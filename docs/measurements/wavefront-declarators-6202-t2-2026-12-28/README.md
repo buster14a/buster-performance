@@ -1,0 +1,16 @@
+# One reader of declarators (buster#6202, T2), 2026-12-28
+
+How the change was checked beside the repository's gates. The base is `df9fc2412`, `main` at `ae2a72ab9` with buster#6647. All of it ran
+in a cloud container with clang 23.1.8 and gcc 13.3. Nothing here is a timing. The scripts have the paths of that container.
+
+| Script | Does | Result |
+| --- | --- | --- |
+| `objects.sh DRIVER OUT` | compiles SQLite, Lua, musl, c-testsuite, three programs of RAD and the value fixtures, 2,217 objects | all equal to the base's with both drivers, but for `lnk.o`, which has the time of its compile |
+| `trace.py TREE` | makes the engine print every local, member and file-scope name with its whole type, by structure | equal in 2,294 of 2,296 units. The two are fixes: a member's `const` behind an attribute, and a function that a statement expression declares |
+| `sizes.py DRIVER...` | 15 type names with a variable size in 27 places: how often `f()` in them runs | 403 programs, none differs from clang and gcc. The base differs in 105 |
+| `random.py SEED N DRIVER...` | random types in 17 places, once as a declarator and once as a chain of typedefs, and broken declarators | no valid one is refused and no type is wrong. Of the broken ones, some are accepted: see below |
+| `units.sh units.txt` | short units against clang, gcc and both drivers | what is left is named below |
+
+**Invalid code that is still accepted,** each by its owner: negative sizes and mistakes in a size's expression, `int a[1 *]` (C3); `restrict` on
+something that isn't a pointer and `int __extension__ x;` (T3); whatever stands in the parameter list of a prototype that nothing uses
+(buster#5976); `vector_size` in a cast's type (buster#6656).
