@@ -27,6 +27,10 @@ BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=ac967993e772210cea5c2f0fc4c8180
     build/wf_bench --sweep build DIR INPUTS 2ad5bc8926e4eb06997f7785aa2845e140ff4cb5
 ```
 
+`sweep/cc-cleared` is `buster-cc` again, for the head that the review cleared, `d0c1e565cb5203f20b0048548a1811cf12def89f`, over
+its merge base `3865fa0287eab816319ff75e690504184e3a9c2e`. Within the gate: sqlite3 0.9986, shell 1.0006 and lua33 1.0027 on
+average, slowest placement 1.0075.
+
 ## Checks that aren't in the gates
 
 - **`checks/clobber.s`, `clobber_count.c`:** a wrapper for each of libatomic's functions that the compiler calls. It writes garbage to
