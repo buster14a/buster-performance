@@ -1,0 +1,149 @@
+diff --git a/src/buster/compiler/opt/x86_64/emit.c b/src/buster/compiler/opt/x86_64/emit.c
+index c5948c76..af82eae3 100644
+--- a/src/buster/compiler/opt/x86_64/emit.c
++++ b/src/buster/compiler/opt/x86_64/emit.c
+@@ -3107,7 +3107,18 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b)
+     {
+         // A block with one successor makes that edge's moves itself.
+         wf_ke_edge_moves(e, blk->succ_off);
+-        wf_ke_way_on(e, fn->succs[blk->succ_off]);
++        const uint32_t target = fn->succs[blk->succ_off];
++        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
++        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
++        // The block stays for the ways that fall into it and for references to its label.
++        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
++        {
++            wf_ke_ops(e, there, 1u);
++        }
++        else
++        {
++            wf_ke_way_on(e, target);
++        }
+     }
+     else if (e->refused == NULL && last.op == WF_MOP2_JCC)
+     {
+diff --git a/src/tests/compiler/opt/b2_exec_cases.c b/src/tests/compiler/opt/b2_exec_cases.c
+index 770d5d57..2cf2c6b2 100644
+--- a/src/tests/compiler/opt/b2_exec_cases.c
++++ b/src/tests/compiler/opt/b2_exec_cases.c
+@@ -1147,6 +1147,41 @@ static void b2x_gen_control(B2xGen* g)
+     }
+     b2x_def(g, B2X_ANY, "computed_goto", "i1, i64", "i64",
+             "  %2:ptr = blockaddr bb1\n  %3:ptr = blockaddr bb2\n  %4:ptr = select %0, %2, %3\n  indirect_br %4 [bb1, bb2]\nbb1:\n  %5:i64 = neg %1\n  ret %5\nbb2:\n  ret %1\n", BUSTER_B2X_ARGS(""));
++    // One indirect jump that several ways lead to, with values that change on them (#6534): b2n_check_gotos looks at the jumps of
++    // the first two. A loop, whose first way falls into the jump and whose other one doesn't.
++    b2x_def(g, B2X_ANY, "goto_loop", "i64, i64", "i64",
++            "  %2:ptr = blockaddr bb2\n  %3:ptr = blockaddr bb3\n  %4:i64 = iconst 7\n  %5:i64 = and %0, %4\n  %6:i64 = iconst 1\n  br bb1\n"
++            "bb1:\n  %7:ptr = phi2 %2, %14\n  %8:i64 = phi2 %5, %11\n  %9:i64 = phi2 %1, %12\n  indirect_br %7 [bb2, bb3]\n"
++            "bb2 [addr_taken]:\n  %11:i64 = sub %8, %6\n  %12:i64 = add %9, %8\n  %13:i1 = icmp ugt %8, %6\n  %14:ptr = select %13, %2, %3\n  br bb1\n"
++            "bb3 [addr_taken]:\n  ret %9\n", BUSTER_B2X_ARGS(""));
++    // Sixteen values that change places on one way and live past the jump: the address is in a stack slot.
++    b2x_def(g, B2X_ANY, "goto_frame", "i1, i64, i64", "i64", "", BUSTER_B2X_ARGS(""));
++    g->used -= 2u; // reopen the body
++    for (uint32_t k = 0u; k < 16u; k += 1u)
++    {
++        b2x_put(g, "  %%%u:i64 = add %%%u, %%2\n", 10u + k, k == 0u ? 1u : 9u + k);
++    }
++    b2x_put(g, "  cond_br %%0, bb1, bb2\nbb1:\n  %%3:ptr = blockaddr bb4\n  br bb3\nbb2:\n  %%4:ptr = blockaddr bb5\n  br bb3\nbb3:\n");
++    for (uint32_t k = 0u; k < 16u; k += 1u)
++    {
++        b2x_put(g, "  %%%u:i64 = phi2 %%%u, %%%u\n", 40u + k, 10u + k, 10u + (k + 1u) % 16u);
++    }
++    b2x_put(g, "  %%5:ptr = phi2 %%3, %%4\n  indirect_br %%5 [bb4, bb5]\nbb4 [addr_taken]:\n");
++    for (uint32_t k = 0u; k < 16u; k += 1u)
++    {
++        b2x_put(g, "  %%%u:i64 = sub %%%u, %%%u\n", 70u + k, 40u + k, k == 0u ? 2u : 69u + k);
++    }
++    b2x_put(g, "  ret %%85\nbb5 [addr_taken]:\n");
++    for (uint32_t k = 0u; k < 16u; k += 1u)
++    {
++        b2x_put(g, "  %%%u:i64 = mul %%%u, %%%u\n", 100u + k, 40u + k, k == 0u ? 1u : 99u + k);
++    }
++    b2x_put(g, "  ret %%115\n}\n");
++    // An addition before the jump, which no way may leave out.
++    b2x_def(g, B2X_ANY, "goto_add", "i1, i64", "i64",
++            "  cond_br %0, bb1, bb2\nbb1:\n  %2:ptr = blockaddr bb4\n  %3:i64 = iconst 27\n  br bb3\nbb2:\n  %4:ptr = blockaddr bb5\n  br bb3\n"
++            "bb3:\n  %5:ptr = phi2 %2, %4\n  %6:i64 = phi2 %3, %1\n  %8:i64 = add %6, %1\n  indirect_br %5 [bb4, bb5]\n"
++            "bb4 [addr_taken]:\n  ret %8\nbb5 [addr_taken]:\n  %7:i64 = neg %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+     // Loops whose values change places on the back edge: exchanges, and cycles through memory.
+     static const char* const rotated[4] = { "i64", "i32", "f64", "i8" };
+     for (uint32_t t = 0u; t < 4u; t += 1u)
+diff --git a/src/tests/compiler/opt/b2_native.c b/src/tests/compiler/opt/b2_native.c
+index f3d1670f..a4ff0352 100644
+--- a/src/tests/compiler/opt/b2_native.c
++++ b/src/tests/compiler/opt/b2_native.c
+@@ -587,6 +587,7 @@ struct B2nNative
+     uint8_t* beside;              // for each function, whether it is a twin with wide values
+     uint32_t* by_place;           // the functions with code as TARGET * func_count + FUNC, in the order that they lie in
+     uint32_t placed;
++    uint32_t gotos;               // the codes in which b2n_check_gotos found the jumps right
+     uint32_t thread_syms[2];      // the thread-local objects' symbols
+     WfInterpObj* thread_objs[2];  // and their bytes in the block, or NULL
+     bool has_sha;                 // this processor
+@@ -1054,6 +1055,36 @@ static bool b2n_slots_aligned(const WfOptB2FuncOut* b2, const WfOptEmitOut* emit
+ 
+ // Function FI for TARGET through B2, K-Emit and the encoder to the block's end, with PLANT in it, and its relocations to the
+ // list. Returns why it has no code, or NULL.
++// Whether function NAME, if it is goto_loop or goto_frame, jumps to its address at the end of both ways to it, from the same register
++// or slot, and nowhere jumps to such a jump (#6534). goto_frame's address is in a slot.
++static bool b2n_check_gotos(B2nNative* n, const char* name, const WfOptEmitOut* emit)
++{
++    const bool framed = strcmp(name, "goto_frame") == 0;
++    const bool looks = framed || strcmp(name, "goto_loop") == 0;
++    const WfOptPhysMop* first = NULL;
++    uint32_t jumps = 0u;
++    bool ok = true;
++    for (uint32_t i = 0u; i < emit->op_count && looks; i += 1u)
++    {
++        const WfOptPhysMop* const m = &emit->ops[i];
++        const uint32_t to = m->op == WF_MOP2_JMP ? emit->label_op[m->disp] : emit->op_count;
++        ok = ok && (to >= emit->op_count || emit->ops[to].op != WF_MOP2_JMP_IND);
++        if (m->op == WF_MOP2_JMP_IND)
++        {
++            first = first == NULL ? m : first;
++            ok = ok && memcmp(first, m, sizeof(*m)) == 0 && ((m->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u) == framed;
++            jumps += 1u;
++        }
++    }
++    ok = !looks || (ok && jumps == 2u);
++    n->gotos += looks && ok ? 1u : 0u;
++    if (!ok)
++    {
++        fprintf(stderr, "[exec] FAIL: %s has %u indirect jumps, or a jump to one\n", name, jumps);
++    }
++    return ok;
++}
++
+ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum B2nPlant plant)
+ {
+     static const uint32_t isas[B2N_TARGETS] = { [B2N_TARGET_FULL] = BUSTER_WF_B2_ISA_ALL, [B2N_TARGET_SWAPPED] = BUSTER_WF_B2_ISA_ALL };
+@@ -1099,6 +1130,10 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum
+     {
+         why = "a wide spill slot that isn't aligned";
+     }
++    else if (!b2n_check_gotos(n, wf_opt_mod_sym_name(&s->mod, s->mod.funcs[fi].sym_id), &emit))
++    {
++        why = "a jump to an indirect jump";
++    }
+     else if (!swapped && !b2n_fills_upper_first(n, fi, &b2))
+     {
+         why = "a wide value in xmm0 to xmm15 where one of xmm16 to xmm31 is free";
+@@ -2175,6 +2210,10 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
+         printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
+                n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
+                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
++        if (n->gotos < 4u)
++        {
++            fprintf(stderr, "[exec] FAIL: %u codes of goto_loop and goto_frame have their jumps, at least 4 should\n", n->gotos);
++        }
+         const uint32_t expected = again[B2N_TARGET_FULL] + again[B2N_TARGET_BASELINE] + again[B2N_TARGET_SWAPPED];
+         int status = 0;
+         ok = finished && counts[B2N_MATCHES] == expected && counts[B2N_DIFFERS] + counts[B2N_REGISTERS] + counts[B2N_OUTSIDE] + counts[B2N_CRASHES] == 0u;
+@@ -2182,6 +2221,7 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
+         {
+             fprintf(stderr, "[exec] FAIL: %u of the %u codes that there are match\n", counts[B2N_MATCHES], expected);
+         }
++        ok = n->gotos >= 4u && ok;
+         ok = b2n_check_refusals(n) && ok;
+         ok = b2x_ended_well(features, &status) && ok;
+         ok = (!faults || b2x_ended_well(planted, &status)) && ok;

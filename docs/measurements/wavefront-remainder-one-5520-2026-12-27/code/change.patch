@@ -1,0 +1,122 @@
+diff --git a/src/buster/compiler/opt/b1.c b/src/buster/compiler/opt/b1.c
+index 70852a3b..f6fe97fb 100644
+--- a/src/buster/compiler/opt/b1.c
++++ b/src/buster/compiler/opt/b1.c
+@@ -2442,7 +2442,8 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op,
+                                     ((uint32_t)((uint32_t)bv == UINT32_MAX) |
+                                      ((uint32_t)(ty <= WF_IR_TY_I16) & (uint32_t)((uint8_t)bv == UINT8_MAX)));
+         const uint32_t is_div1 = (uint32_t)((uint8_t)bv == 1u) &
+-                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV));
++                                 ((uint32_t)(op == WF_IR_OP_SDIV) | (uint32_t)(op == WF_IR_OP_UDIV) |
++                                  (uint32_t)(op == WF_IR_OP_SREM) | (uint32_t)(op == WF_IR_OP_UREM));
+         uint32_t fold = c1 & (c0 | is_z | is_mul_p2 | is_and_all | is_div1);
+         __asm__("" : "+r"(fold));
+         res = fold != 0u;
+@@ -2451,6 +2452,7 @@ static inline bool wf_b1_op2_might_fold(const WfOptSsaBuilder* ssa, uint8_t op,
+ }
+ 
+ // The row that OP of type TY on OP0 and OP1 comes to without a new operation: a constant, or OP0 when OP1 leaves it as it is.
++// A remainder by one is 0; OP0 has run already.
+ // BUSTER_WF_IR_VAL_NONE when there is none. *OP and *OP1 may change to a cheaper operation: a multiplication by a power of two
+ // is a shift, which an address can hold.
+ BUSTER_WF_OPT_B1_WARM
+@@ -2488,6 +2490,10 @@ static uint32_t wf_b1_fold(WfB1FnCtx* fc, uint8_t* op, uint8_t ty, uint32_t op0,
+         {
+             id = op0;
+         }
++        else if (b == 1u && (*op == WF_IR_OP_SREM || *op == WF_IR_OP_UREM))
++        {
++            id = wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, 0u);
++        }
+         else if (*op == WF_IR_OP_MUL && b != 0u && (b & (b - 1u)) == 0u)
+         {
+             *op = WF_IR_OP_SHL;
+@@ -2534,7 +2540,7 @@ static uint32_t wf_b1_emit_op2(WfB1FnCtx* fc, uint8_t op, uint8_t ty, uint32_t o
+                                (op == WF_IR_OP_MUL && (bm & (bm - 1u)) == 0u) ||
+                                (op == WF_IR_OP_AND &&
+                                 ((uint32_t)bv == UINT32_MAX || (ty <= WF_IR_TY_I16 && (uint8_t)bv == UINT8_MAX))) ||
+-                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV));
++                               ((uint8_t)bv == 1u && (op == WF_IR_OP_SDIV || op == WF_IR_OP_UDIV || op == WF_IR_OP_SREM || op == WF_IR_OP_UREM));
+             fast_ok = !might;
+         }
+         else
+diff --git a/src/tests/compiler/opt/b1.c b/src/tests/compiler/opt/b1.c
+index c90e3825..1eb7a560 100644
+--- a/src/tests/compiler/opt/b1.c
++++ b/src/tests/compiler/opt/b1.c
+@@ -797,9 +797,63 @@ static bool b1_tested_joins(const WfOptModule* mod)
+     return ok && seen == sizeof(want) / sizeof(want[0]);
+ }
+ 
++// No remainder by one is left in main, not after its calls are inlined either, and the two by other numbers are.
++static bool b1_remainder_one(const WfOptModule* mod)
++{
++    uint32_t main_fi = 0u;
++    uint32_t others = 0u;
++    bool ok = b1_find_func_by_name(mod, "main", &main_fi) && (mod->funcs[main_fi].flags & BUSTER_WF_IR_FN_LEAF) != 0u;
++    if (!ok)
++    {
++        fprintf(stderr, "FAIL [op_families/remainder_one]: expected main with its calls to trim inlined\n");
++    }
++    else
++    {
++        const WfOptFunc* const fn = &mod->funcs[main_fi];
++        for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
++        {
++            const WfOptInst* const in = &fn->insts[i];
++            const bool rem = in->op == WF_IR_OP_SREM || in->op == WF_IR_OP_UREM;
++            const uint64_t by = rem && in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST ? fn->aux[in->op1].imm_u64 : 0u;
++            others += (uint32_t)(by == 257u || by == UINT64_C(4294967297));
++            if (by == 1u)
++            {
++                fprintf(stderr, "FAIL [op_families/remainder_one]: row %u is a remainder by one (%s)\n", i, in->op == WF_IR_OP_SREM ? "signed" : "unsigned");
++                ok = false;
++            }
++        }
++        if (others != 2u)
++        {
++            fprintf(stderr, "FAIL [op_families/remainder_one]: %u remainders by 257 and 2^32 + 1, expected 2\n", others);
++            ok = false;
++        }
++    }
++    return ok;
++}
++
+ static bool b1_run_op_families(bool dump_ir)
+ {
+     static const B1OpFamCase cases[] = {
++        {
++            // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
++            // of 257 and 2^32 + 1 are one too.
++            "remainder_one",
++            "typedef unsigned long long U;\n"
++            "static inline U trim(U n, U size) { return n - n % size; }\n"
++            "int main(void)\n"
++            "{\n"
++            "    volatile long long low = -9223372036854775807ll - 1;\n"
++            "    volatile U high = 18446744073709551615ull;\n"
++            "    int failed = (low++ % 1) != 0;\n"
++            "    failed |= (low != -9223372036854775807ll) << 1;\n"
++            "    failed |= (low % 257 != -128) << 2;\n"
++            "    failed |= (trim(high, 1) != 18446744073709551615ull) << 3;\n"
++            "    failed |= (trim(high - 1, 4294967297ull) != 18446744069414584318ull) << 4;\n"
++            "    return failed;\n"
++            "}\n",
++            0,
++            "",
++        },
+         {
+             // #6075. The digit sequence records which operands ran and in which order. The last column needs
+             // a value, the other chains only branch. Include a late else and both kinds of loop test.
+@@ -1834,6 +1888,11 @@ static bool b1_run_op_families(bool dump_ir)
+                 ok = false;
+                 continue;
+             }
++            if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
++            {
++                ok = false;
++                continue;
++            }
+             const char* fake_leaf = NULL;
+             for (uint32_t fi = 0u; fi < mod.func_count && fake_leaf == NULL; fi += 1u)
+             {
