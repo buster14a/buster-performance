@@ -12,6 +12,7 @@ struct Cell
     double other[4][4];
     double ratio;
     double spread;
+    double base13;
 };
 
 static int compare_time(const void* a, const void* b)
@@ -106,6 +107,13 @@ static Cell read_cell(const char* path, const char* receipt, int copies, int exp
         int head = a == 1 || a == 2;
         double* self = times[2 * i + 1];
         double* other = times[2 * i];
+        if (receipt && !head)
+        {
+            double prefix[13];
+            memcpy(prefix, self, sizeof(prefix));
+            qsort(prefix, 13, sizeof(double), compare_time);
+            cell.base13 += prefix[6] / (2 * copies);
+        }
         qsort(self, n, sizeof(double), compare_time);
         qsort(other, n, sizeof(double), compare_time);
         cell.self[a][c] = self[n / 2];

@@ -26,3 +26,14 @@ Do not update a baseline, run the compiler on a workload or change the gate.
   placement sensitivity, replay same-binary controls and inject known sub-percent steps.
   Simulate whole eight-corpus vectors with a shared fixed reference and count any false alert
   across the whole trajectory. Report the limitations of within-run noise and independent evidence.
+
+## Secondary checks added after inspecting the eight-corpus panel
+
+- Keep the original result. Also check the first 13 rounds, a third crossing and the null without
+  each repeated-binary pair. These checks are exploratory.
+- Separately replay the two-corpus SQLite and shell panels in `pairs.tsv` as a sensitivity check
+  on the early gaps and endpoints. Require first-parent bases and input digest
+  `0045ff81ffaf9471289d7b159b754e03118791e392e82b70d457cecbf8b6f320`.
+  Hold out the first sweep (an archived planted delay) as a positive control.
+  Anchor on `010fbb96b` again, using this panel's own timings. Keep the two histories separate.
+  Share neither observations nor calibration draws between panels.

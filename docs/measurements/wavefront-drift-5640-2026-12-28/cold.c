@@ -1,6 +1,7 @@
 // Archived wall time only. read_panel reconstructs absolute base times,
 // not a product of PR ratios. trajectory and calibrate share the alarm.
 #include "samples.h"
+#include <stdint.h>
 
 enum
 {
@@ -19,6 +20,7 @@ struct Sweep
     char id[17];
     int rev;
     char bench[65];
+    char head[41];
     char program[PADS][65];
     bool identical;
     Cell cell[CORPORA][PADS];
@@ -49,6 +51,7 @@ static void manifest(Sweep* sweep, const char* path)
     BUSTER_CHECK(sscanf(buf, "sqlite3,shell,lua33,musl1336,ctest220,raddbg,radbin,lnk - %40s %40s", base, head) == 2);
     BUSTER_CHECK(hex_id(base, 40) && hex_id(head, 40));
     sweep->rev = revision(base);
+    strcpy(sweep->head, head);
     BUSTER_CHECK(line(f, buf) && sscanf(buf, "%64s %127s", sweep->bench, file) == 2);
     BUSTER_CHECK(hex_id(sweep->bench, 64) && strcmp(file, "wf_bench") == 0);
     sweep->identical = true;
@@ -90,23 +93,31 @@ static Cell sweep_cell(const Sweep* sweep, int u, int p, bool again)
 static void read_panel(void)
 {
     FILE* rows = open_file("build/cells.tsv", "w");
+    FILE* index = open_file("build/panel.tsv", "w");
+    fputs("sweep\tbase\thead\tbench_sha256\tshort\ttriggered\tretries\tstatus\n", index);
     FILE* list = open_file("sweeps.tsv", "r");
     fprintf(rows, "sweep\tbase\tcorpus\tpad\trounds\tmain0_ns\tmain1_ns\tagain0_ns\tagain1_ns\tother_ns\tspread_pct\thead_over_base\tretry_ratio\n");
     char path[512], name[384], id[17];
     int n = 0, short_runs = 0, retries = 0, gaps = 0;
     while (fscanf(list, "%16s %383s", id, name) == 2)
     {
+        Sweep parsed = { 0 };
+        BUSTER_CHECK(hex_id(id, 16));
+        snprintf(path, sizeof(path), "../%s", name);
+        manifest(&parsed, path);
+        fprintf(index, "%s\t%.9s\t%s\t%s\t", id, history[parsed.rev].id, parsed.head, parsed.bench);
         // This manifest survived, but its C samples did not.
         if (strcmp(id, "733a1fc9e981ec0e") == 0)
         {
+            fputs("NA\tNA\tNA\treport_only\n", index);
             gaps += 1;
             continue;
         }
-        BUSTER_CHECK(n < SWEEPS && hex_id(id, 16));
+        int triggered = 0, before = retries, prior = short_runs;
+        BUSTER_CHECK(n < SWEEPS);
         Sweep* s = &panel[n];
+        *s = parsed;
         strcpy(s->id, id);
-        snprintf(path, sizeof(path), "../%s", name);
-        manifest(s, path);
         BUSTER_CHECK(!n || s->rev >= panel[n - 1].rev);
         for (int j = 0; j < n; j += 1)
         {
@@ -123,6 +134,7 @@ static void read_panel(void)
                 fprintf(rows, "%s\t%.9s\t%s\t%d\t%d\t%.0f\t%.0f\t%.0f\t%.0f\t%.2f\t%.5f\t%.7f\t",
                         id, history[s->rev].id, names[u], p * 528, c->rounds, c->self[0][0], c->self[0][1],
                         c->self[3][0], c->self[3][1], other, 100 * c->spread, c->ratio);
+                triggered += c->ratio > 1.01;
                 if (c->ratio > 1.01 && strcmp(id, "c92ee8efab4e951d") == 0)
                 {
                     fputs("stopped", rows);
@@ -140,10 +152,13 @@ static void read_panel(void)
                 fputc('\n', rows);
             }
         }
+        fprintf(index, "%d\t%d\t%d\t%s\n", short_runs - prior, triggered, retries - before,
+                triggered == retries - before ? "complete" : "stopped_retries");
         n += 1;
     }
     BUSTER_CHECK(feof(list) && n == SWEEPS && gaps == 1);
     fclose(list);
+    finish(index);
     finish(rows);
     printf("%d sweeps, %d initial cells (%d short), %d retries, %d report only\n", n, n * PADS * CORPORA, short_runs, retries, gaps);
 }
@@ -206,6 +221,7 @@ enum
     AGAIN,
     OTHER,
     TRIM,
+    PREFIX,
     FIELDS
 };
 
@@ -238,6 +254,7 @@ static Estimate estimate(int begin, int end, int u)
             e.log_time[AGAIN] += log(b);
             e.log_time[OTHER] += log((mean(cell->other[0], 2) + mean(cell->other[3], 2)) / 2);
             e.log_time[TRIM] += log((2 * (a + b) - slow) / 3);
+            e.log_time[PREFIX] += log(cell->base13);
         }
     }
     for (int j = 0; j < FIELDS; j += 1)
@@ -254,7 +271,19 @@ static bool same_program(int i, int j)
 
 static bool crossing(double a, double b)
 {
-    return a > log1p(0.01) && b > log1p(0.01);
+    // Leave room for roundoff in the difference between log means.
+    double threshold = log1p(0.01) + 1e-12;
+    return a > threshold && b > threshold;
+}
+
+static int streak(int prior, bool hit, bool distinct)
+{
+    int current = 0;
+    if (hit)
+    {
+        current = prior && !distinct ? prior : prior + 1;
+    }
+    return current;
 }
 
 // Compare both arm positions against their own fixed reference. Another
@@ -263,14 +292,14 @@ static void trajectory(void)
 {
     FILE* out = open_file("build/trajectory.tsv", "w");
     FILE* spans = open_file("build/windows.tsv", "w");
-    fputs("corpus\tbase\tmerges_since_first\tsweeps\tms\tstep_pct\tfixed_pct\tmain_pct\tagain_pct\tother_pct\ttrim_pct\tomit_min_pct\tomit_max_pct\tboth_over\tpersistent\n", out);
+    fputs("corpus\tbase\tmerges_since_first\tsweeps\tms\tstep_pct\tfixed_pct\tmain_pct\tagain_pct\tother_pct\ttrim_pct\tfirst13_pct\tomit_min_pct\tomit_max_pct\tboth_over\tpersistent\tstreak\n", out);
     fputs("corpus\tfrom\tto\tmerges\tobserved_steps\tup_steps\tmax_step_pct\tmin_step_pct\tnet_pct\n", spans);
     for (int u = 0; u < CORPORA; u += 1)
     {
         Estimate anchor = estimate(0, 1, u);
         Estimate prev = anchor;
         int previous = 0;
-        bool prior = false;
+        int run = 0;
         int start = 0, steps = 0, up = 0;
         double low = 0, high = 0, origin = anchor.log_time[SELF];
         for (int i = 0; i < SWEEPS;)
@@ -297,13 +326,14 @@ static void trajectory(void)
             }
             bool distinct = !same_program(i, previous);
             bool both = crossing(delta[MAIN], delta[AGAIN]);
+            run = streak(run, both, distinct);
             fprintf(out, "%s\t%.9s\t%d\t%d\t%.6f\t%+.5f", names[u], history[panel[i].rev].id,
                     panel[i].rev - panel[0].rev, end - i, exp(here.log_time[SELF]) / 1e6, step);
             for (int j = 0; j < FIELDS; j += 1)
             {
                 fprintf(out, "\t%+.5f", pct(delta[j]));
             }
-            fprintf(out, "\t%+.5f\t%+.5f\t%d\t%d\n", lo, hi, both, both && prior && distinct);
+            fprintf(out, "\t%+.5f\t%+.5f\t%d\t%d\t%d\n", lo, hi, both, run >= 2 && distinct, run);
 
             // Maximal runs with every observed |step| < 1%. No resetting on
             // an improvement within that band, and no imputation in the gaps.
@@ -329,7 +359,6 @@ static void trajectory(void)
                 up = 0;
                 origin = here.log_time[SELF];
             }
-            prior = both;
             prev = here;
             previous = i;
             i = end;
@@ -342,8 +371,6 @@ static void trajectory(void)
 
 // A noise draw moves all eight corpora and both slots together. The
 // fixed reference is one draw reused at every look in a trajectory.
-#include <stdint.h>
-
 typedef struct Noise Noise;
 struct Noise
 {
@@ -436,6 +463,7 @@ struct Results
 {
     int single;
     int persistent;
+    int third;
     int first[LOOKS + 1];
 };
 
@@ -443,7 +471,7 @@ static void simulate(FILE* out, const char* model, Noise* pool, int size, int ho
 {
     enum { TRIALS = 20000 };
     Results count[CORPORA] = { 0 };
-    int any_once = 0, any_twice = 0;
+    int any_once = 0, any_twice = 0, any_thrice = 0;
     random_state = 5640;
     // Each corpus in turn receives the sole injected change. The null
     // family count is the union over all eight and all looks.
@@ -457,8 +485,8 @@ static void simulate(FILE* out, const char* model, Noise* pool, int size, int ho
     {
         const Noise* base = &pool[draw() % size];
         double sign = draw() & 1 ? 1 : -1;
-        bool once[CORPORA] = { false };
-        bool prev[CORPORA] = { false };
+        int run[CORPORA] = { 0 };
+        int longest[CORPORA] = { 0 };
         int first[CORPORA] = { 0 };
         for (int t = 1; t <= horizon; t += 1)
         {
@@ -468,26 +496,31 @@ static void simulate(FILE* out, const char* model, Noise* pool, int size, int ho
             {
                 double a = direction * now->slot[u][0] - sign * base->slot[u][0] + effect[t] + bias;
                 double b = direction * now->slot[u][1] - sign * base->slot[u][1] + effect[t] + bias;
-                bool hit = crossing(a, b);
-                once[u] |= hit;
-                if (prev[u] && hit && !first[u])
+                run[u] = streak(run[u], crossing(a, b), true);
+                if (run[u] > longest[u])
+                {
+                    longest[u] = run[u];
+                }
+                if (run[u] == 2 && !first[u])
                 {
                     first[u] = t;
                 }
-                prev[u] = hit;
             }
         }
-        bool one = false, two = false;
+        bool one = false, two = false, three = false;
         for (int u = 0; u < CORPORA; u += 1)
         {
-            count[u].single += once[u];
+            count[u].single += longest[u] > 0;
             count[u].persistent += first[u] != 0;
+            count[u].third += longest[u] >= 3;
             count[u].first[first[u]] += 1;
-            one |= once[u];
+            one |= longest[u] > 0;
             two |= first[u] != 0;
+            three |= longest[u] >= 3;
         }
         any_once += one;
         any_twice += two;
+        any_thrice += three;
     }
     for (int u = 0; u < CORPORA; u += 1)
     {
@@ -501,12 +534,12 @@ static void simulate(FILE* out, const char* model, Noise* pool, int size, int ho
                 median = t;
             }
         }
-        fprintf(out, "%s\t%d\t%.2f\t%.2f\t%.2f\t%s\t%d\t%d\t%d\t%d\n", model, horizon, jump, step, common,
-                names[u], TRIALS, r->single, r->persistent, median);
+        fprintf(out, "%s\t%d\t%.2f\t%.2f\t%.2f\t%s\t%d\t%d\t%d\t%d\t%d\n", model, horizon, jump, step, common,
+                names[u], TRIALS, r->single, r->persistent, median, r->third);
     }
     if (!step && !jump)
     {
-        fprintf(out, "%s\t%d\t0.00\t0.00\t%.2f\tany\t%d\t%d\t%d\tNA\n", model, horizon, common, TRIALS, any_once, any_twice);
+        fprintf(out, "%s\t%d\t0.00\t0.00\t%.2f\tany\t%d\t%d\t%d\tNA\t%d\n", model, horizon, common, TRIALS, any_once, any_twice, any_thrice);
     }
 }
 
@@ -514,7 +547,7 @@ static void calibrate(void)
 {
     int pairs = controls();
     FILE* out = open_file("build/calibration.tsv", "w");
-    fputs("noise\tlooks\tjump_pct\tstep_pct\tcommon_pct\ttarget\ttrials\tone\ttwo\tmedian_look_or_0\n", out);
+    fputs("noise\tlooks\tjump_pct\tstep_pct\tcommon_pct\ttarget\ttrials\tone\ttwo\tmedian_look_or_0\tthree\n", out);
     for (int i = 0; i < 2; i += 1)
     {
         const char* model = i ? "repeat" : "split";
@@ -533,6 +566,13 @@ static void calibrate(void)
             simulate(out, model, pool, n, t, 0, 0, 0.50);
             simulate(out, model, pool, n, t, 0, 0, 1.25);
         }
+    }
+    // Sensitivity of the null to each of the three between-session pairs.
+    for (int omit = 0; omit < pairs; omit += 1)
+    {
+        const char* const labels[] = { "omit_1", "omit_2", "omit_3" };
+        Noise keep[] = { repeat[(omit + 1) % pairs], repeat[(omit + 2) % pairs] };
+        simulate(out, labels[omit], keep, 2, LOOKS, 0, 0, 0);
     }
     finish(out);
 }

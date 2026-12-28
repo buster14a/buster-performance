@@ -19,6 +19,12 @@ verify: build/ready
 
 build/cold: samples.h
 build/stages: counters.h
+build/tests: cold.c stages.c samples.h counters.h
+
+check: replay build/tests
+	build/tests
+	for table in tables/*.tsv; do cmp "$$table" "build/$${table##*/}"; done
+	@echo 'All published tables reproduced.'
 
 build/%: %.c common.h | build
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
