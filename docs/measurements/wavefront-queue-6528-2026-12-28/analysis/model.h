@@ -33,6 +33,7 @@ struct Policy
     Tick age;
     Order order;
     int weight;
+    bool prefer_pair;
 };
 
 typedef struct Key Key;
@@ -130,6 +131,7 @@ struct Result
     int positive_full;
     int full;
     int pairs;
+    int current_pairs;
     int done_turns;
     int served;
     int attempts;
@@ -312,16 +314,28 @@ static Tick execute(const Job* j, State* s, Policy policy, Tick start, Result* r
             BUSTER_CHECK(s->turns == p->nturn);
             s->receipt = end;
         }
-        if (boundary <= end)
+        const bool finished = s->cells == h.limit;
+        if (finished)
         {
-            s->retired = true;
-        }
-        else
-        {
+            // Once the last recorded unit starts, cleanup and any terminal
+            // failure are inseparable. Retirement cannot hide a third failure.
+            BUSTER_CHECK(end <= entry + h.held);
             end = entry + h.held;
             s->failures = h.failed ? s->failures + 1 : 0;
             s->stopped = s->failures == 3;
         }
+        else
+        {
+            BUSTER_CHECK(boundary <= end);
+            // Even a truncated successful turn owes its measured release
+            // tail. No invented cost for a failed cell that never started.
+            if (!h.failed)
+            {
+                end += h.held - p->cells[h.limit - 1].end;
+                BUSTER_CHECK(end <= entry + h.held);
+            }
+        }
+        s->retired = !s->receipt && !s->stopped && boundary <= end;
     }
     BUSTER_CHECK(end > start || (s->retired && !j->settle));
     if (!s->retired && !s->stopped && !s->receipt)
@@ -389,7 +403,11 @@ static void score(const Work* w, Result* r)
             {
                 const int cc = j->pair - 1;
                 BUSTER_CHECK(cc < i && w->jobs[cc].key.profile->lane == BUSTER_CC_FULL);
-                r->pairs += !w->jobs[cc].key.profile->outcome && wanted(&w->jobs[cc], &r->state[cc], w->horizon);
+                const Job* other = &w->jobs[cc];
+                BUSTER_CHECK(other->key.owner == j->key.owner && other->key.generation == j->key.generation);
+                const bool pair = !other->key.profile->outcome && wanted(other, &r->state[cc], w->horizon);
+                r->pairs += pair;
+                r->current_pairs += pair && j->mark > w->horizon && other->mark > w->horizon;
             }
         }
         else if (s->receipt && s->receipt <= w->horizon)

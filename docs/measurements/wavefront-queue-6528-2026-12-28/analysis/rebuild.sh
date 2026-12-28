@@ -61,6 +61,24 @@ for d in prior/{historic,matched,after,controls,observed,earlier}/??????????????
     printf '%s\t%s\t%s\t%s\n' "$id" "$manifest" "$(sha256sum "$d/base.tsv" | cut -d' ' -f1)" "$(sha256sum "$d/base.out" | cut -d' ' -f1)" >>reports.tsv
     (cd "$d" && "$work/extract" "$id" "$group") >>profiles.tsv 2>>audit.tsv || { tail -1 audit.tsv >&2; exit 2; }
 done
+# The three two-driver fixtures must each describe the exact same base
+# and head on both full manifests. Check this in the accepted indexes.
+checked=0
+while read -r cc_id opt_id; do
+    pair=()
+    for spec in "cc:$cc_id" "opt:$opt_id"; do
+        files=(prior/*/"${spec#*:}"/current.tsv)
+        test "${#files[@]}" = 1
+        pair+=("$(awk -v driver="buster-${spec%:*}" -v id="${spec#*:}" '
+            END {
+                if ($1!="manifest" || $2!=id || $5!=driver || $6!=8 || $7>1) exit 2
+                print $3, $4
+            }' "${files[0]}")")
+    done
+    test -n "${pair[0]}" && test "${pair[0]}" = "${pair[1]}"
+    checked=$((checked+1))
+done < <(awk -F '"' '/^ *\{ "[[:xdigit:]]+", "[[:xdigit:]]+" \},$/ {print $2,$4}' "$r/analysis/workloads.h")
+test "$checked" = 3
 bash "$r/analysis/receipts.sh"
 for file in audit reports profiles; do
     cmp "$file.tsv" "$r/inputs/$file.tsv"

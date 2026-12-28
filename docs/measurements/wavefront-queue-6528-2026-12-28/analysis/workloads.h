@@ -8,6 +8,7 @@
 #define BUSTER_PERIOD (6120 * BUSTER_S)
 #define BUSTER_SCENARIOS 8
 #define BUSTER_SEEDS 128
+#define BUSTER_PAIRS 5
 
 typedef struct Scenario Scenario;
 struct Scenario
@@ -149,6 +150,8 @@ static void generate(Work* w, int scenario, int percent, int seed, Tick horizon,
             {
                 companion = add_job(w, by_id(pairs[pair][1]), arrival, settle);
                 companion->pair = w->count - 1;
+                companion->key.owner = j->key.owner;
+                companion->key.generation = j->key.generation;
             }
             const unsigned roll = draw(&rng, 100);
             const Tick mark = arrival + (30 + draw(&rng, 1471)) * BUSTER_S;

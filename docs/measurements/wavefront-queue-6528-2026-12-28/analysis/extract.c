@@ -104,7 +104,7 @@ static void logged(void)
         if (same(f[0], "admit"))
         {
             BUSTER_CHECK(t.row == 1 && t.n == 2);
-            admitted = number(f[1]) * 10 * BUSTER_MS;
+            admitted = count(f[1], 60480000) * 10 * BUSTER_MS;
         }
         else if (same(f[0], "cell"))
         {
@@ -117,8 +117,8 @@ static void logged(void)
             Hold* h = &holds[nturn++];
             h->first = first;
             h->limit = next;
-            h->held = number(f[1]) * 10 * BUSTER_MS;
-            h->verify = number(f[4]) * 10 * BUSTER_MS;
+            h->held = count(f[1], 60480000) * 10 * BUSTER_MS;
+            h->verify = count(f[4], 60480000) * 10 * BUSTER_MS;
             Tick residual = h->held - h->verify - process;
             Tick cursor = h->verify;
             BUSTER_CHECK(residual >= 0);

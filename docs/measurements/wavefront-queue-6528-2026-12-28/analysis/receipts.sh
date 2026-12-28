@@ -7,8 +7,10 @@ check_report() {
     local expected=$1 status tool suffix
     for tool in "${readers[@]}"; do
         status=0
+        : >"test-data/${tool##*/}.tsv"
         "$tool" test-data "test-data/${tool##*/}.tsv" >"test-data/${tool##*/}.out" || status=$?
         test "$status" = "$expected"
+        awk -v rc="$expected" 'END {exit !($1=="manifest" && NF==14 && $7==rc)}' "test-data/${tool##*/}.tsv"
         for suffix in out tsv; do
             cmp "test-data/read-base.$suffix" "test-data/${tool##*/}.$suffix"
         done
@@ -55,7 +57,31 @@ for ratio in 1010000 1010001; do
         check_report 3
     fi
 done
+# Complete raw prefixes with a recomputable stable ratio. Only the six
+# permitted checkpoints pass below 25, even with exact receipt counts.
+for n in 12 13 14 15 17 19 21 23 24; do
+    awk -v n="$n" '
+        $1=="sample" {
+            split($2, r, "=")
+            if (r[2] > n) next
+            sub("wall_ns=[0-9]+", "wall_ns=1000000")
+        }
+        $1=="complete" {sub("rounds=25", "rounds=" n)}
+        {print}' original >"test-data/$first"
+    if (( n % 2 )); then
+        check_report 0
+    else
+        check_report 3
+    fi
+done
 cp original "test-data/$first"
+# A valid full repeat replaces its own first-pass ratio. Even a tiny
+# unrounded excess on one pad controls the verdict.
+for ratio in 1010000 1010001; do
+    sed -e '/^sample .*label=main/s/wall_ns=[0-9]*/wall_ns=1000000/' \
+        -e "/^sample .*label=head/s/wall_ns=[0-9]*/wall_ns=$ratio/" saved-again >"test-data/$again"
+    check_report "$((ratio - 1010000))"
+done
 cp "prior/trials/over/on/$again" "test-data/$again"
 check_report 1
 # No exemption from the mandatory full pass because a later ratio is over.

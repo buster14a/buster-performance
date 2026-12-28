@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Boundary witnesses for this experiment. No calls to the timing wrapper.
-#include "model.h"
+#include "ordered.h"
+#include "ceiling.h"
 
 static Work w;
 static Result r;
@@ -57,11 +58,11 @@ static void boundaries(void)
         Job* j = add_job(&w, &p, BUSTER_S, 500 * BUSTER_MS);
         if (!same(t.f[0], "-1"))
         {
-            BUSTER_CHECK(mark_job(j, j->key, number(t.f[0]) * BUSTER_MS));
+            BUSTER_CHECK(mark_job(j, j->key, count(t.f[0], 30000) * BUSTER_MS));
         }
         run(&w, safe, &r);
-        BUSTER_CHECK(r.busy == number(t.f[1]) * BUSTER_MS && r.outside == 10 * BUSTER_S);
-        BUSTER_CHECK(r.stale == number(t.f[2]) * BUSTER_MS);
+        BUSTER_CHECK(r.busy == count(t.f[1], 30000) * BUSTER_MS && r.outside == 10 * BUSTER_S);
+        BUSTER_CHECK(r.stale == count(t.f[2], 30000) * BUSTER_MS);
         BUSTER_CHECK(r.served == count(t.f[3], 2) && r.state[0].cells == count(t.f[4], 3));
         BUSTER_CHECK(r.qualified == count(t.f[5], 1) && r.nightly_served == 1 && !r.nightly_wait);
         run(&w, keep, &r);
@@ -162,6 +163,57 @@ static void extremes(void)
     puts("Oversized cold first and final cells remain indivisible, release margin and exact 120 s passed");
 }
 
+static void cleanup(void)
+{
+    Profile p = { .first_pass = 1 };
+    trial_cell(&p, 0, 10, 20);
+    trial_hold(&p, 0, 5, 30, false);
+    reset(25 * BUSTER_MS);
+    Job* j = add_job(&w, &p, 0, 0);
+    BUSTER_CHECK(mark_job(j, j->key, 20 * BUSTER_MS));
+    run(&w, safe, &r);
+    BUSTER_CHECK(r.busy == 25 * BUSTER_MS && r.stale == 5 * BUSTER_MS && r.in_flight == 1);
+    BUSTER_CHECK(!r.complete && r.state[0].cells == 1 && r.state[0].close == 30 * BUSTER_MS);
+    j->mark = 15 * BUSTER_MS;
+    w.horizon = 40 * BUSTER_MS;
+    run(&w, safe, &r);
+    BUSTER_CHECK(r.retired == 1 && !r.complete && r.busy == 30 * BUSTER_MS && r.stale == 15 * BUSTER_MS);
+    p.turns[0].failed = true;
+    State last = { .failures = 2 };
+    memset(&r, 0, sizeof(r));
+    BUSTER_CHECK(execute(j, &last, safe, 0, &r, w.horizon) == 30 * BUSTER_MS);
+    BUSTER_CHECK(last.failures == 3 && last.stopped && !last.receipt && last.cells == 1);
+    BUSTER_CHECK(r.busy == 30 * BUSTER_MS && r.stale == 15 * BUSTER_MS);
+    p.turns[0].failed = false;
+    trial_cell(&p, 1, 21, 25);
+    p.turns[0].limit++;
+    run(&w, safe, &r);
+    BUSTER_CHECK(r.busy == 25 * BUSTER_MS && r.stale == 10 * BUSTER_MS && r.state[0].cells == 1);
+    puts("Release cleanup on a truncated or terminal turn, exact mark, cut during cleanup and third failure passed");
+}
+
+static void admission_edges(void)
+{
+    const Profile p = trial();
+    reset(5 * BUSTER_S);
+    add_job(&w, &p, 0, 0);
+    Job* pending = add_job(&w, &p, BUSTER_S, 0);
+    BUSTER_CHECK(mark_job(pending, pending->key, w.horizon));
+    run(&w, safe, &r);
+    BUSTER_CHECK(!r.admission.queued && r.open == 1 && r.retired == 1);
+    pending->mark++;
+    run(&w, safe, &r);
+    BUSTER_CHECK(r.admission.queued == 1 && r.admission.pending == 4 * BUSTER_S);
+    BUSTER_CHECK(r.open == 2 && !r.retired);
+    reset(30 * BUSTER_S);
+    add_outside(&w, 0, 10 * BUSTER_S, true);
+    Job* queued = add_job(&w, &p, 0, 0);
+    BUSTER_CHECK(mark_job(queued, queued->key, BUSTER_S));
+    run(&w, safe, &r);
+    BUSTER_CHECK(!r.busy && !r.complete && r.retired == 1 && r.state[0].close == 10 * BUSTER_S);
+    puts("Mark at admission cutoff, one ns later and zero-cost retirement on entry passed");
+}
+
 // The real three-failure stop, corruption and prefix-preserving resume also
 // run in rebuild.sh. Exercise the same pause and failure states here, including
 // a success between two failure streaks and a nonzero partial attempt cost.
@@ -242,6 +294,48 @@ static void fairness(void)
     puts("Bounded overtaking, exact age cutoff, outside barrier and long job among 80 short ones passed");
 }
 
+static void appointments(void)
+{
+    static Sequence original;
+    static Sequence revised;
+    static Result before;
+    const Policy aged = {
+        .retire = CellBoundary,
+        .age = 600 * BUSTER_S,
+        .order = Guarded,
+        .weight = 4,
+    };
+    Profile a = { .first_pass = 1 };
+    trial_cell(&a, 0, 100, 59990);
+    trial_hold(&a, 0, 100, 60000, false);
+    Profile b = a;
+    b.lane = BUSTER_OPT_FULL;
+    Profile c = { .first_pass = 1 };
+    trial_cell(&c, 0, 100, 20000);
+    trial_hold(&c, 0, 100, 20000, false);
+    reset(25 * BUSTER_S);
+    Job* x = add_job(&w, &a, 0, BUSTER_S);
+    Job* y = add_job(&w, &b, 0, BUSTER_S);
+    add_job(&w, &c, 250 * BUSTER_MS, BUSTER_S);
+    add_outside(&w, 3 * BUSTER_S, 5 * BUSTER_S, true);
+    schedule(&w, keep, &before, &original);
+    compact(&w, &original, &before, aged, &r, &revised);
+    BUSTER_CHECK(!r.qualified && !r.advances && ceiling(&w, &before, &original) == 0);
+    BUSTER_CHECK(mark_job(x, x->key, 500 * BUSTER_MS) && mark_job(y, y->key, 500 * BUSTER_MS));
+    schedule(&w, keep, &before, &original);
+    BUSTER_CHECK(original.grants[2].job < 0 && original.grants[2].start == 122 * BUSTER_S);
+    compact(&w, &original, &before, aged, &r, &revised);
+    BUSTER_CHECK(r.qualified == 1 && r.advances == 1 && r.state[2].receipt == 23 * BUSTER_S);
+    BUSTER_CHECK(revised.grants[2].job == 2 && revised.grants[3].start == 23 * BUSTER_S);
+    BUSTER_CHECK(r.busy == 23 * BUSTER_S && r.outside == 2 * BUSTER_S && ceiling(&w, &before, &original) == 1);
+    b.turns[0].held--;
+    schedule(&w, keep, &before, &original);
+    compact(&w, &original, &before, aged, &r, &revised);
+    BUSTER_CHECK(!r.qualified && !r.advances && revised.grants[2].job < 0);
+    BUSTER_CHECK(r.state[2].receipt == 29 * BUSTER_S && ceiling(&w, &before, &original) == 1);
+    puts("Exactly 120 s of uncommitted time, one ns below, protected nightly and attainable ceiling passed");
+}
+
 static void archived(void)
 {
     int cells = 0;
@@ -274,7 +368,8 @@ static void archived(void)
                     run(&w, safe, &r);
                     BUSTER_CHECK(r.retired == 1 && !r.complete && !r.qualified && r.busy <= busy);
                     BUSTER_CHECK(r.state[0].cells == m + (b != 0));
-                    BUSTER_CHECK(r.stale == (b == 1 ? entry + c.end - j->mark : 0));
+                    const Tick cleanup = h.held - p->cells[h.limit - 1].end;
+                    BUSTER_CHECK(r.stale == cleanup + (b == 1 ? entry + c.end - j->mark : 0));
                 }
                 cells++;
             }
@@ -293,8 +388,11 @@ int main(void)
     identities();
     cutoffs();
     extremes();
+    cleanup();
+    admission_edges();
     interruption();
     fairness();
+    appointments();
     archived();
     return 0;
 }

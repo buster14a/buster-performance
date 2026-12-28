@@ -26,6 +26,11 @@ static Work w;
 static Result base;
 static Result candidate;
 static Sequence reference;
+static Sequence evaluated;
+static int first_seed = 1;
+static int last_seed = BUSTER_SEEDS;
+static int owners;
+static bool replace;
 
 typedef struct Pool Pool;
 struct Pool
@@ -48,6 +53,7 @@ struct Summary
     int full;
     int good_full;
     int pairs;
+    int current_pairs;
     int by_lane[BUSTER_CLASSES];
     int published_old;
     int retired;
@@ -75,6 +81,12 @@ struct Summary
     int night_losses;
     int worst;
     int first_loss;
+    int lost_jobs;
+    int late_jobs;
+    int outside_late;
+    int outside_jobs;
+    Tick max_delay;
+    Tick max_later_outside;
     Tick max_nightly;
     Tick max_hold;
     Tick busy;
@@ -144,7 +156,39 @@ static void accumulate(Summary* s, Result* r, int seed)
     s->jobs += w.count;
     for (int i = 0; i < w.count; i++)
     {
-        s->marks += w.jobs[i].mark <= w.horizon;
+        const Job* j = &w.jobs[i];
+        const State* a = &base.state[i];
+        const State* b = &r->state[i];
+        s->marks += j->mark <= w.horizon;
+        if (wanted(j, a, w.horizon))
+        {
+            s->lost_jobs += !j->key.profile->outcome && !wanted(j, b, w.horizon);
+        }
+        if (wanted(j, a, BUSTER_NEVER) && (!b->receipt || b->receipt > a->receipt))
+        {
+            s->late_jobs++;
+            if (b->receipt)
+            {
+                s->max_delay = larger(s->max_delay, b->receipt - a->receipt);
+            }
+        }
+    }
+    int q = 0;
+    for (int i = 0; i < evaluated.n; i++)
+    {
+        const Grant g = evaluated.grants[i];
+        if (g.job < 0)
+        {
+            while (q < reference.n && reference.grants[q].job >= 0)
+            {
+                q++;
+            }
+            BUSTER_CHECK(q < reference.n && g.job == reference.grants[q].job);
+            const Tick shift = g.start - reference.grants[q++].start;
+            s->outside_jobs++;
+            s->outside_late += shift > 0;
+            s->max_later_outside = larger(shift, s->max_later_outside);
+        }
     }
     s->elapsed += w.horizon;
     s->complete += r->complete;
@@ -153,6 +197,7 @@ static void accumulate(Summary* s, Result* r, int seed)
     s->full += r->full;
     s->good_full += r->positive_full;
     s->pairs += r->pairs;
+    s->current_pairs += r->current_pairs;
     for (int i = 0; i < BUSTER_CLASSES; i++)
     {
         s->by_lane[i] += r->by_lane[i];
@@ -214,7 +259,7 @@ static void header(void)
         const char* k = i == 0 ? "machine" : i == 1 ? "admission" : "other";
         printf("\t%s_n\t%s_p50_s\t%s_p95_s\t%s_max_s\t%s_pending\t%s_pending_max_s", k, k, k, k, k, k);
     }
-    puts("\tadvanced\topt_weight");
+    puts("\tadvanced\topt_weight\tseed_first\tseed_last\tlost_jobs\tlate_jobs\tmax_delay_s\toutside_jobs\toutside_late\tmax_later_outside_s\towners\treplace\tcurrent_pairs\tpairs_h");
 }
 
 static void report(const Summary* s, const char* name, int pct, Tick settle, Policy policy, Policy ref)
@@ -234,7 +279,31 @@ static void report(const Summary* s, const char* name, int pct, Tick settle, Pol
     describe(&machine);
     describe(&admission);
     describe(&outside);
-    printf("\t%d\t%d\n", s->advances, policy.passes ? 3 : policy.weight);
+    printf("\t%d\t%d\t%d\t%d\t%d\t%d\t%.3f\t%d\t%d\t%.3f", s->advances, policy.passes ? 3 : policy.weight,
+           first_seed, last_seed, s->lost_jobs, s->late_jobs, seconds(s->max_delay), s->outside_jobs, s->outside_late, seconds(s->max_later_outside));
+    printf("\t%d\t%d\t%d\t%.6f\n", owners, replace, s->current_pairs, s->pairs / hours);
+}
+
+// Each pair is an offered, independently reviewed revision. A newer
+// generation alone changes neither eligibility nor scheduling. The
+// explicit fixture sends a separate exact marker to each previous driver.
+static void generations(void)
+{
+    BUSTER_CHECK(owners > 0 && !(w.count % 2));
+    for (int i = 0; i < w.count; i++)
+    {
+        Job* j = &w.jobs[i];
+        BUSTER_CHECK(j->mark == BUSTER_NEVER && j->pair == (i % 2 ? i : 0));
+        j->key.owner = (unsigned)(i / 2 % owners + 1);
+        j->key.generation = (unsigned)(i / 2 / owners + 1);
+        if (replace && i >= 2 * owners)
+        {
+            Job* old = &w.jobs[i - 2 * owners];
+            BUSTER_CHECK(old->key.owner == j->key.owner && old->key.generation + 1 == j->key.generation);
+            BUSTER_CHECK(!mark_job(old, j->key, j->arrival));
+            BUSTER_CHECK(mark_job(old, old->key, j->arrival));
+        }
+    }
 }
 
 static void series(int first, int end, int percent, Policy policy, Policy ref, Tick horizon, Tick settle)
@@ -245,19 +314,23 @@ static void series(int first, int end, int percent, Policy policy, Policy ref, T
     clear(&outside);
     for (int i = first; i < end; i++)
     {
-        for (int seed = 1; seed <= BUSTER_SEEDS; seed++)
+        for (int seed = first_seed; seed <= last_seed; seed++)
         {
             generate(&w, i, percent, seed, horizon, settle);
+            if (owners)
+            {
+                BUSTER_CHECK(i == BUSTER_PAIRS && percent == 0);
+                generations();
+            }
+            schedule(&w, ref, &base, &reference);
             if (policy.order != Dynamic)
             {
                 BUSTER_CHECK(ref.retire == Keep && !ref.passes);
-                schedule(&w, ref, &base, &reference);
-                compact(&w, &reference, &base, policy, &candidate, NULL);
+                compact(&w, &reference, &base, policy, &candidate, &evaluated);
             }
             else
             {
-                run(&w, ref, &base);
-                run(&w, policy, &candidate);
+                schedule(&w, policy, &candidate, &evaluated);
             }
             accumulate(&s, &candidate, seed);
         }
@@ -322,6 +395,52 @@ static void appointments(void)
     }
 }
 
+static void holdout(void)
+{
+    const Policy strongest = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
+    const Policy chosen = policies[BUSTER_ARMS - 1];
+    BUSTER_CHECK(same(chosen.name, "aged") && chosen.age == 600 * BUSTER_S && chosen.weight == 4);
+    const Policy arms[] = { policies[0], policies[3], strongest, chosen };
+    first_seed = BUSTER_SEEDS + 1;
+    last_seed = BUSTER_SEEDS + 1024;
+    for (int j = 0; j < 4; j++)
+    {
+        for (int k = 0; k < 4; k++)
+        {
+            series(0, BUSTER_SCENARIOS, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+            if (rates[j] == 25)
+            {
+                for (int i = 0; i < BUSTER_SCENARIOS; i++)
+                {
+                    series(i, i + 1, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+                }
+            }
+        }
+    }
+}
+
+static void replacements(void)
+{
+    first_seed = 1153;
+    last_seed = 1664;
+    const Policy frozen = policies[BUSTER_ARMS - 1];
+    Policy mate = frozen;
+    mate.prefer_pair = true;
+    mate.name = "mate";
+    const Policy arms[] = { policies[0], policies[1], policies[2], policies[3], frozen, mate };
+    const int streams[] = { 0, 2, 1, 2, 4 };
+    for (int k = 0; k < 5; k++)
+    {
+        owners = streams[k];
+        replace = k > 1;
+        for (int i = 0; i < 6; i++)
+        {
+            series(BUSTER_PAIRS, BUSTER_PAIRS + 1, owners ? 0 : 25, arms[i], policies[0],
+                   owners ? 2 * BUSTER_PERIOD : BUSTER_PERIOD, 580 * BUSTER_MS);
+        }
+    }
+}
+
 static void sensitivity(void)
 {
     const Tick horizon[] = { 3600 * BUSTER_S, 2 * BUSTER_PERIOD, 6 * BUSTER_PERIOD, BUSTER_PERIOD, BUSTER_PERIOD };
@@ -352,6 +471,14 @@ int main(int argc, char** argv)
     else if (same(argv[2], "appointments"))
     {
         appointments();
+    }
+    else if (same(argv[2], "holdout"))
+    {
+        holdout();
+    }
+    else if (same(argv[2], "replacements"))
+    {
+        replacements();
     }
     else
     {

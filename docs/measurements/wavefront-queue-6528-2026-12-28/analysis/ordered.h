@@ -54,7 +54,7 @@ static Tick event(const Work* w, const Result* r, int job)
 
 // Consider only the first ready request in each sweep class. A later
 // appointment can go first if the entire conservative envelope fits
-// before the earliest outstanding grant. Never jump a waiting outsider.
+// before the earliest outstanding grant. Never jump an older outsider.
 // No outcome, retirement time or realized duration is a scheduling key.
 static int fill(const Work* w, const Result* r, const Calendar* a, int first, Policy policy, Tick now)
 {
@@ -95,6 +95,17 @@ static int fill(const Work* w, const Result* r, const Calendar* a, int first, Po
                     const Tick wait = at - s->ready;
                     const bool aged = mode == Guarded && policy.age >= 0 && wait >= policy.age;
                     Tick estimate = mode == Fill ? 0 : ready_job(w, r, i, policy.weight).cost;
+                    if (policy.prefer_pair)
+                    {
+                        // Only the fact of prior completion is available.
+                        // Both drivers can benefit, regardless of verdict.
+                        const int mate = w->jobs[i].pair ? w->jobs[i].pair - 1 : i + 1;
+                        BUSTER_CHECK(mate < w->count && w->jobs[larger(i, mate)].pair == smaller(i, mate) + 1);
+                        if (r->state[mate].receipt && r->state[mate].receipt <= at)
+                        {
+                            estimate = 0;
+                        }
+                    }
                     if (aged)
                     {
                         estimate = -1 - wait;
@@ -167,7 +178,7 @@ static void compact(const Work* w, const Sequence* reference, const Result* befo
             // A mark during a pause or before admission can still be in the
             // future. Do not spend the released slot before it is effective.
             now = larger(now, r->state[i].close);
-            BUSTER_CHECK(k == first && now <= old.start);
+            BUSTER_CHECK(k == first && now <= old.start && w->jobs[i].mark <= old.request);
         }
         else
         {
