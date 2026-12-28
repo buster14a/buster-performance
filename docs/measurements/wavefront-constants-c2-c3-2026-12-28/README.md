@@ -8,6 +8,7 @@ Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 i
 | `second-sweep/` | `da9e1a609` | `62e879409` | within 1% on all eight; slowest placement 1.0080 |
 | `final-sweep-cc/` | `33170c211` | `1c4e6c05d` | `buster-cc`, C2's final head: within 1% on all eight; slowest placement 1.0083, on c-testsuite, where `main` against itself reads 1.0071 |
 | `final-sweep-opt/` | `249f78c93` | `62e879409` | `buster-opt`, the same change before `main` was merged in: within 1% on all eight; slowest placement 1.0091 |
+| `cleared-head-sweep-cc/` | `866346d98` | `11907de06` | `buster-cc`, after the review: **over 1%** on c-testsuite, 1.0091 on average and 1.0109 at the slowest placement; the others within 1% |
 | `c3-first-sweep-cc/` | `c0a5db455` (C3) | `33170c211` (C2) | over 1% at one placement, Lua at p3696 with 1.0115 (1.0110 the first time); averages 1.0010 to 1.0042 |
 
 **What made the first one slow.** One unit of c-testsuite's 220, `00205.c`, had 598,987 of the 626,310 extra instructions
@@ -21,10 +22,17 @@ constant expressions up to 880, since each was walked a second time to see where
 `cnt-fixed.txt` is the same count at `d6acb10e8`, which reads a plain number at once and walks nothing twice: Lua +0.013% in all, SQLite +0.007%.
 `cmp.py cnt-fixed.txt cnt.txt` prints both side by side. The two builds there come from the same flags, without the sweep's pads.
 
+**What the cleared head cost.** `cleared-head-sweep-cc/blocks-by-unit.txt` has the basic blocks that each c-testsuite unit runs more than on the base (difference, base, unit),
+counted with `-fprofile-instr-generate`. `00205.c` has 114,370 of the 117,303: the first item of each row of its table was typed to see whether it is a structure.
+`2695ceef5` asks the item's words first, and that unit runs 7% fewer blocks than on the base.
+
 **Scripts.** Each compares drivers on random programs; they take a seed, a time in seconds and the drivers.
 
 - `both.py`: initializers of integers, two builds against each other and against clang.
 - `fz.py`: initializers that read random `const` objects, against clang.
 - `ctx.py`: integer constant expressions in each context that wants one (C3), against clang.
 - `tok.py`: copies of `const_values.c` with changed tokens, for a sanitizer build of `src/tests/compiler/driver.c`.
+- `strs.py`: `const` objects of functions that copy each other's string literals, with dead code; text and pointer identity.
+- `chain.py`: `const` objects of functions that need each other in any order.
+- `rows.py`: tables of structures with the braces left out. It found that `int t[] = { 1, (struct P){ 2, 3 }.b };` was all zeros.
 - `refusals.txt`: 103 units, one a line. clang 23.1 and gcc 13 agree on each: 45 are valid and 58 aren't.
