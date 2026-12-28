@@ -31,6 +31,9 @@ BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=ac967993e772210cea5c2f0fc4c8180
 its merge base `3865fa0287eab816319ff75e690504184e3a9c2e`. Within the gate: sqlite3 0.9986, shell 1.0006 and lua33 1.0027 on
 average, slowest placement 1.0075.
 
+`sweep/opt-cleared` is `buster-opt -O2` for the same head and base. Within the gate: sqlite3 1.0027, shell 1.0028 and lua33 1.0024
+on average, slowest placement 1.0077.
+
 ## Checks that aren't in the gates
 
 - **`checks/clobber.s`, `clobber_count.c`:** a wrapper for each of libatomic's functions that the compiler calls. It writes garbage to
