@@ -133,6 +133,14 @@ scratch directory for the generators, which rewrite their own input
 and object files. `xoptrawbig.c` exercises the same inputs through
 the optimizing compiler at `-O1`.
 
+The `live` cases alternate the owners of the storage reused in
+`shelf10`. Use `xoptlive.c` for all the `shelf10` optimization tests.
+The [ordinary](checks/runs.tsv), [optimized](checks/opt.tsv) and
+[sanitized](checks/san-generated.tsv) tables give the case counts
+per generator. The three `lap` trials also start from `shelf10` and
+forward a right primary into a binary reduction. See the [local
+trace](pin/trace.tsv) before drawing conclusions from the stack stores.
+
 ### Include resolution
 
 The `port` series is based on `shelf8`. The unmodified handoff
