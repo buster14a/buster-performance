@@ -1,0 +1,111 @@
+--- a/contracts.h
++++ b/contracts.h
+@@ -155,6 +155,10 @@
+         const uint32_t v = rows[k].val;
+         joint_release(j, j->need[v]);
+         j->need[v] = BUSTER_JOINT_NONE;
++        if (v - block->inst_off < block->phi_count)
++        {
++            joint_end_lease(j, v);
++        }
+     }
+     for (uint32_t k = 0u; k < block->hw_count; k += 1u)
+     {
+--- a/joint.h
++++ b/joint.h
+@@ -46,6 +46,10 @@
+     // obligation is a different place. owner and stamp are defined only for the occupied lanes.
+     uint32_t* need;
+     uint32_t* hint;
++    // A value keeps its slot until the backward walk reaches its definition. Every reload and store of
++    // the value then names one place, and nothing else may use the slot in between.
++    uint32_t* lease;
++    uint64_t leased[BUSTER_JOINT_SLOTS / 64u];
+     uint32_t occupied;
+     uint32_t touched;
+     uint32_t owner[32];
+@@ -196,13 +200,35 @@
+     }
+ }
+ 
++static inline void joint_end_lease(Joint* j, uint32_t v)
++{
++#ifdef BUSTER_JOINT_LOCAL
++    (void)j;
++    (void)v;
++#else
++    const uint32_t s = j->lease[v] - BUSTER_JOINT_BASE;
++    if (s < BUSTER_JOINT_SLOTS)
++    {
++        j->leased[s >> 6] &= ~(UINT64_C(1) << (s & 63u));
++        j->lease[v] = BUSTER_JOINT_NONE;
++    }
++#endif
++}
++
+ static uint32_t joint_space(Joint* j, uint32_t v, uint32_t want)
+ {
++#ifndef BUSTER_JOINT_LOCAL
++    const uint32_t lease = j->lease[v];
++    want = lease != BUSTER_JOINT_NONE ? lease : want;
++#else
++    const uint32_t lease = BUSTER_JOINT_NONE;
++#endif
+     uint32_t slot = want - BUSTER_JOINT_BASE;
+-    if (slot >= BUSTER_JOINT_SLOTS || ((j->taken[slot >> 6] >> (slot & 63u)) & 1u) != 0u)
++    if (slot >= BUSTER_JOINT_SLOTS || ((j->taken[slot >> 6] >> (slot & 63u)) & 1u) != 0u ||
++        (lease == BUSTER_JOINT_NONE && ((j->leased[slot >> 6] >> (slot & 63u)) & 1u) != 0u))
+     {
+         uint32_t w = 0u;
+-        while (w < BUSTER_JOINT_SLOTS / 64u && j->taken[w] == UINT64_MAX)
++        while (w < BUSTER_JOINT_SLOTS / 64u && (j->taken[w] | j->leased[w]) == UINT64_MAX)
+         {
+             w += 1u;
+         }
+@@ -213,12 +239,16 @@
+         }
+         else
+         {
+-            slot = (w << 6) + (uint32_t)__builtin_ctzll(~j->taken[w]);
++            slot = (w << 6) + (uint32_t)__builtin_ctzll(~(j->taken[w] | j->leased[w]));
+         }
+     }
+     j->taken[slot >> 6] |= UINT64_C(1) << (slot & 63u);
+     j->slots.scratch = slot < j->slots.scratch ? j->slots.scratch : (uint16_t)(slot + 1u);
+     j->need[v] = slot + BUSTER_JOINT_BASE;
++#ifndef BUSTER_JOINT_LOCAL
++    j->lease[v] = j->need[v];
++    j->leased[slot >> 6] |= UINT64_C(1) << (slot & 63u);
++#endif
+     return j->need[v];
+ }
+ 
+--- a/lower.h
++++ b/lower.h
+@@ -228,6 +228,10 @@
+         {
+             joint_release(j, dest);
+         }
++        if (d < n)
++        {
++            joint_end_lease(j, d);
++        }
+         if (before.oom)
+         {
+             BUSTER_JOINT_FAIL(j);
+--- a/regions.h
++++ b/regions.h
+@@ -226,10 +226,11 @@
+     {
+         j->need = wf_b2_soa_alloc(j->arena, ((size_t)sf->val_pad + 1u) * sizeof(uint32_t));
+ #ifndef BUSTER_JOINT_LOCAL
+-        j->hint = wf_b2_soa_alloc(j->arena, ((size_t)sf->val_pad + 1u) * sizeof(uint32_t));
++        j->hint = wf_b2_soa_alloc(j->arena, 2u * ((size_t)sf->val_pad + 1u) * sizeof(uint32_t));
+         if (j->hint)
+         {
+-            memset(j->hint, 0xff, ((size_t)sf->val_pad + 1u) * sizeof(uint32_t));
++            j->lease = j->hint + sf->val_pad + 1u;
++            memset(j->hint, 0xff, 2u * ((size_t)sf->val_pad + 1u) * sizeof(uint32_t));
+         }
+         else
+         {
