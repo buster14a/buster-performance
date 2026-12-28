@@ -101,9 +101,10 @@ Only Lua's executables changed. The other rows show the noise.
   as `closures` did at 2 and 7 and `strings` at 1, 5 and 7. The control has the same jumps and keeps `calls` at 5 at 0.9841 and `closures` at 7 at 1.0017.
 - **They are chance,** as the 48 placements above show. Eight couldn't tell.
 
-## What is left
+## Afterwards
 
-Csmith and YARPGen haven't run on the head that was timed. The lost session passed Csmith seeds 1 to 1,000 with its own commit but for 803, which crashed main too (buster#6602).
+- **YARPGen's** seeds 1 to 1,400 found no wrong code on `2e287ab2c`, which has this change and buster#6611.
+- **The second step,** reading the address in the jump itself, [brought nothing](jump-through-memory/README.md).
 
 ## Reproduce
 

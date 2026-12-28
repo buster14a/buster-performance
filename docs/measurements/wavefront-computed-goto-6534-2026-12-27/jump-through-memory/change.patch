@@ -1,0 +1,336 @@
+From 2e287ab2c1c82437bcb848e9cac808ebd9ef0b75 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 08:28:22 +0000
+Subject: [PATCH] Wavefront Opt: read a computed goto's address in its jump
+
+`goto *table[i]` loads the address into a register and jumps through
+it. Where only moves between other registers follow the load, on the
+block's end and on the edge to the jump, the jump reads the address
+from the table itself. In Lua's interpreter that takes an instruction
+from each of the 78 dispatches (#6534, its second step).
+
+The address may have no other reader behind the jump, which one scan
+of the function counts for each jump that asks. The moves say the rest:
+K-RA copies a value that is still needed, and a move over the table's
+base or index stops the fold.
+
+goto_table checks for the jumps through memory, goto_table_twice has a
+second reader, and goto_table_step changes the index between the load
+and the jump. Without the count or the index's check the last two
+return wrong values.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLnsE94QUumGKE1KcA7w
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ src/buster/compiler/opt/x86_64/emit.c  | 98 ++++++++++++++++++++++++--
+ src/tests/compiler/opt/b2_exec_cases.c | 48 +++++++++++++
+ src/tests/compiler/opt/b2_native.c     | 62 +++++++++-------
+ 3 files changed, 177 insertions(+), 31 deletions(-)
+
+diff --git a/src/buster/compiler/opt/x86_64/emit.c b/src/buster/compiler/opt/x86_64/emit.c
+index b5df50215..62170d50a 100644
+--- a/src/buster/compiler/opt/x86_64/emit.c
++++ b/src/buster/compiler/opt/x86_64/emit.c
+@@ -79,6 +79,8 @@ struct WfEmit
+     uint8_t free_vector;    // a vector register that takes no parameter: xmm15, or xmm16 where there is one
+     bool dirty;             // something writes more than 16 bytes to one of xmm0 to xmm15, so calls and returns need a vzeroupper
+     bool passes_wide;       // the next call has more than 16 bytes of an argument in a register, and so must not have one
++    uint32_t read_hub;      // the block that wf_ke_only_jumps last looked at, UINT32_MAX before the first,
++    bool only_jumps;        // and what it said
+     const char* refused;
+ };
+ 
+@@ -3097,6 +3099,73 @@ static uint32_t wf_ke_param_ops(const WfOptPhysMop* m, uint32_t count)
+     return end;
+ }
+ 
++// Whether nothing but the jump of block HUB reads its address, a row or a home. A reader behind the jump would need it in its register.
++__attribute__((noinline, cold)) static bool wf_ke_only_jumps(WfEmit* e, uint32_t hub)
++{
++    if (e->read_hub != hub)
++    {
++        const WfOptFunc* const fn = e->fn;
++        const uint32_t end = fn->blocks[hub].inst_off + fn->blocks[hub].inst_count;
++        const WfOptInst* const jump = end != 0u ? &fn->insts[end - 1u] : NULL;
++        const bool jumps = jump != NULL && jump->op == WF_IR_OP_INDIRECT_BR;
++        uint32_t reads = 0u;
++        for (uint32_t i = 0u; jumps && i < fn->inst_count; i += 1u)
++        {
++            const WfOptInst* const in = &fn->insts[i];
++            const uint32_t count = in->op == WF_IR_OP_PHI2 ? 2u : in->op == WF_IR_OP_CALL_IND ? 1u : (uint32_t)wf_ir_op_operand_count_tbl[in->op];
++            reads += (count > 0u && in->op0 == jump->op0 ? 1u : 0u) + (count > 1u && in->op1 == jump->op0 ? 1u : 0u) + (count > 2u && in->op2 == jump->op0 ? 1u : 0u);
++        }
++        for (uint32_t k = 0u; jumps && k < fn->phi_arg_count; k += 1u)
++        {
++            reads += fn->phi_args[k] == jump->op0 ? 1u : 0u;
++        }
++        for (uint32_t k = 0u; jumps && k < fn->call_arg_count; k += 1u)
++        {
++            reads += fn->call_args[k] == jump->op0 ? 1u : 0u;
++        }
++        for (uint32_t k = 0u; jumps && k < fn->home_write_count; k += 1u)
++        {
++            reads += fn->home_writes[k].val == jump->op0 ? 1u : 0u;
++        }
++        e->read_hub = hub;
++        e->only_jumps = reads == 1u;
++    }
++    return e->only_jumps;
++}
++
++// Whether M is a move between registers that a jump through LOAD's memory can follow in place of one through TARGET, the register
++// LOAD fills. LOAD NULL: that TARGET alone allows.
++static bool wf_ke_jump_passes(const WfOptPhysMop* m, const WfOptPhysMop* load, uint8_t target)
++{
++    return m->op == WF_MOP2_MOV_RR && (m->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u && m->dst_reg != target && m->src0_reg != target &&
++           (load == NULL || (m->dst_reg != load->src0_reg && m->dst_reg != load->src1_reg));
++}
++
++// The op of the COUNT at M that loads the address for block HUB's jump THERE, if the jump can read it from memory instead: only
++// moves between other registers follow it, there and on EDGE, and only the jump reads it. K-RA copies a value that something reads
++// later, and such a copy reads or writes the jump's register, so it isn't one of these moves. COUNT when there is no such load.
++static uint32_t wf_ke_jump_load(WfEmit* e, const WfOptPhysMop* m, uint32_t count, uint32_t edge, uint32_t hub, const WfOptPhysMop* there)
++{
++    const uint8_t target = there->src0_reg;
++    uint32_t at = (there->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u ? count : 0u;
++    while (at != 0u && wf_ke_jump_passes(&m[at - 1u], NULL, target))
++    {
++        at -= 1u;
++    }
++    const WfOptPhysMop* const load = at != 0u ? &m[at - 1u] : NULL;
++    bool folds = load != NULL && load->op == WF_MOP2_LOAD && load->width == 8u && load->dst_reg == target &&
++                 (load->flags & (BUSTER_WF_PMOP_F_HAS_MEM | BUSTER_WF_PMOP_F_MEM_RIP)) == BUSTER_WF_PMOP_F_HAS_MEM;
++    for (uint32_t k = at; folds && k < count; k += 1u)
++    {
++        folds = wf_ke_jump_passes(&m[k], load, target);
++    }
++    for (uint32_t k = 0u; folds && k < e->b2->edge_mop_cnt[edge]; k += 1u)
++    {
++        folds = wf_ke_jump_passes(&e->b2->edge_mops[e->b2->edge_mop_off[edge] + k], load, target);
++    }
++    return folds && wf_ke_only_jumps(e, hub) ? at - 1u : count;
++}
++
+ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t first)
+ {
+     const WfOptFunc* const fn = e->fn;
+@@ -3122,19 +3191,33 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
+     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
+     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
+     const uint32_t body = count - first - (branches ? 1u : 0u);
+-    if (body != 0u)
++    // A computed goto's block that only jumps, and the load of the address that it jumps to.
++    const uint32_t target = last.op == WF_MOP2_JMP ? fn->succs[blk->succ_off] : 0u;
++    const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
++    const bool hub = last.op == WF_MOP2_JMP && fn->ind_target_count != 0u && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND;
++    const uint32_t load = hub ? wf_ke_jump_load(e, m + first, body, blk->succ_off, target, there) : body;
++    if (load != 0u)
+     {
+-        wf_ke_ops(e, m + first, body);
++        wf_ke_ops(e, m + first, load);
++    }
++    if (load + 1u < body)
++    {
++        wf_ke_ops(e, m + first + load + 1u, body - load - 1u);
+     }
+     if (e->refused == NULL && last.op == WF_MOP2_JMP)
+     {
+         // A block with one successor makes that edge's moves itself.
+         wf_ke_edge_moves(e, blk->succ_off);
+-        const uint32_t target = fn->succs[blk->succ_off];
+-        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
+-        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
+-        // The block stays for the ways that fall into it and for references to its label.
+-        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
++        // The moves have put the address where that block expects it, so its jump goes here (#6534), or it reads the address from
++        // memory itself. The block stays for the ways that fall into it and for references to its label.
++        if (load != body)
++        {
++            WfOptPhysMop jump = m[first + load];
++            jump.op = WF_MOP2_JMP_IND;
++            jump.dst_reg = BUSTER_WF_EMIT_NONE;
++            wf_ke_ops(e, &jump, 1u);
++        }
++        else if (hub && target != e->next_label)
+         {
+             wf_ke_ops(e, there, 1u);
+         }
+@@ -3540,6 +3623,7 @@ static bool wf_opt_emit_func(WfOptIrArena* arena, const WfOptModule* mod, const
+     e.callee = BUSTER_WF_EMIT_NONE;
+     e.stack_align = 16u;
+     e.check_each = b2->wide_bytes != 0u || b2->has_masks;
++    e.read_hub = UINT32_MAX;
+     e.free_vector = (wf_ir_type_isa(WF_IR_TY_V512) & ~fn->isa) == 0u ? BUSTER_WF_B2_XMM_HIGH_BASE : BUSTER_WF_B2_XMM_BASE + 15u;
+     e.callee_mask = b2->callee_saved_mask;
+     e.refused = fn->param_count > 64u ? "more than 64 parameters"
+diff --git a/src/tests/compiler/opt/b2_exec_cases.c b/src/tests/compiler/opt/b2_exec_cases.c
+index 3e3d6b489..c7ef0d311 100644
+--- a/src/tests/compiler/opt/b2_exec_cases.c
++++ b/src/tests/compiler/opt/b2_exec_cases.c
+@@ -159,6 +159,28 @@ static void b2x_def(B2xGen* g, enum B2xInputs inputs, const char* name, const ch
+     }
+ }
+ 
++// Gives the last function, which has nothing after it, the homes HOMES, a list of types.
++static void b2x_homes(B2xGen* g, const char* homes)
++{
++    size_t at = g->used;
++    while (at > 6u && memcmp(g->text + at - 6u, "{\nbb0:", 6u) != 0)
++    {
++        at -= 1u;
++    }
++    char line[64];
++    const int n = snprintf(line, sizeof(line), "homes [%s]\n", homes);
++    if (at > 6u && n > 0 && (size_t)n < sizeof(line) && g->used + (size_t)n < BUSTER_B2X_TEXT_CAP)
++    {
++        memmove(g->text + at - 4u + n, g->text + at - 4u, g->used - at + 4u);
++        memcpy(g->text + at - 4u, line, (size_t)n);
++        g->used += (size_t)n;
++    }
++    else
++    {
++        g->failed = true;
++    }
++}
++
+ static const char* const b2x_ints[4] = { "i8", "i16", "i32", "i64" };
+ static const char* const b2x_masks[4] = { "k8", "k16", "k32", "k64" }; // of the same sizes
+ static const char* const b2x_reals[2] = { "f32", "f64" };
+@@ -1183,6 +1205,32 @@ static void b2x_gen_control(B2xGen* g)
+             "  cond_br %0, bb1, bb2\nbb1:\n  %2:ptr = blockaddr bb4\n  %3:i64 = iconst 27\n  br bb3\nbb2:\n  %4:ptr = blockaddr bb5\n  br bb3\n"
+             "bb3:\n  %5:ptr = phi2 %2, %4\n  %6:i64 = phi2 %3, %1\n  %8:i64 = add %6, %1\n  indirect_br %5 [bb4, bb5]\n"
+             "bb4 [addr_taken]:\n  ret %8\nbb5 [addr_taken]:\n  %7:i64 = neg %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
++    // The address comes from a table, and the jump can read it there. In goto_table_twice the block behind the loop reads it too, so it
++    // has to be in a register. In goto_table_step the table's index changes between the load and the jump. The tables are cleared at the end:
++    // the twins compare memory, and another function's labels are elsewhere.
++    static const char* const tables[2][3] = {
++        { "goto_table", "", "%h1" },
++        { "goto_table_twice", "  %20:i1 = icmp eq %h2, %4\n  %21:i64 = zext %20\n  %22:i64 = add %h1, %21\n", "%22" },
++    };
++    for (uint32_t t = 0u; t < 2u; t += 1u)
++    {
++        b2x_def(g, B2X_ANY, tables[t][0], "i64, i64", "i64",
++                "  %2:ptr = alloca size 16 align 16\n  %3:ptr = blockaddr bb2\n  %4:ptr = blockaddr bb3\n  store %2, %3 align 8 alias 0\n  %5:i64 = iconst 8\n  %6:ptr = ptradd %2, %5\n"
++                "  store %6, %4 align 8 alias 0\n  %7:i64 = iconst 7\n  %8:i64 = and %0, %7\n  %9:i64 = iconst 0\n  %10:i64 = iconst 3\n  %11:i1 = icmp eq %8, %9\n  %12:i64 = zext %11\n"
++                "  %13:i64 = shl %12, %10\n  %14:ptr = ptradd %2, %13\n  %15:ptr = load %14 align 8 alias 0\n  %16:i64 = iconst 1\n  home_write %h0 = %8\n  home_write %h1 = %1\n"
++                "  home_write %h2 = %15\n  br bb1\nbb1:\n  indirect_br %h2 [bb2, bb3]\nbb2 [addr_taken]:\n  %17:i64 = sub %h0, %16\n  %18:i64 = add %h1, %h0\n  %23:i1 = icmp eq %17, %9\n"
++                "  %24:i64 = zext %23\n  %25:i64 = shl %24, %10\n  %26:ptr = ptradd %2, %25\n  %19:ptr = load %26 align 8 alias 0\n  home_write %h0 = %17\n  home_write %h1 = %18\n"
++                "  home_write %h2 = %19\n  br bb1\nbb3 [addr_taken]:\n  store %2, %9 align 8 alias 0\n  store %6, %9 align 8 alias 0\n$a  ret $b\n", BUSTER_B2X_ARGS(tables[t][1], tables[t][2]));
++        b2x_homes(g, "i64, i64, ptr");
++    }
++    b2x_def(g, B2X_LOOP, "goto_table_step", "i1, i64", "i64",
++            "  %2:ptr = alloca size 32 align 16\n  %3:ptr = blockaddr bb2\n  %4:ptr = blockaddr bb3\n  store %2, %3 align 8 alias 0\n  %5:i64 = iconst 8\n  %6:ptr = ptradd %2, %5\n"
++            "  store %6, %3 align 8 alias 0\n  %7:ptr = ptradd %6, %5\n  store %7, %3 align 8 alias 0\n  %8:ptr = ptradd %7, %5\n  store %8, %4 align 8 alias 0\n  %9:i64 = zext %0\n"
++            "  %10:i64 = iconst 3\n  %11:i64 = iconst 1\n  %12:i64 = shl %9, %10\n  %13:ptr = ptradd %2, %12\n  %14:ptr = load %13 align 8 alias 0\n  home_write %h0 = %9\n  home_write %h1 = %1\n"
++            "  home_write %h2 = %14\n  br bb1\nbb1:\n  indirect_br %h2 [bb2, bb3]\nbb2 [addr_taken]:\n  %15:i64 = add %h0, %11\n  %16:i64 = add %h1, %h0\n  %17:i64 = shl %h0, %10\n"
++            "  %18:ptr = ptradd %2, %17\n  %19:ptr = load %18 align 8 alias 0\n  home_write %h0 = %15\n  home_write %h1 = %16\n  home_write %h2 = %19\n  br bb1\nbb3 [addr_taken]:\n"
++            "  %20:i64 = add %h1, %h0\n  store %2, %5 align 8 alias 0\n  store %6, %5 align 8 alias 0\n  store %7, %5 align 8 alias 0\n  store %8, %5 align 8 alias 0\n  ret %20\n", BUSTER_B2X_ARGS(""));
++    b2x_homes(g, "i64, i64, ptr");
+     // Loops whose values change places on the back edge: exchanges, and cycles through memory.
+     static const char* const rotated[4] = { "i64", "i32", "f64", "i8" };
+     for (uint32_t t = 0u; t < 4u; t += 1u)
+diff --git a/src/tests/compiler/opt/b2_native.c b/src/tests/compiler/opt/b2_native.c
+index a4ff03526..6ae11eb23 100644
+--- a/src/tests/compiler/opt/b2_native.c
++++ b/src/tests/compiler/opt/b2_native.c
+@@ -1055,32 +1055,46 @@ static bool b2n_slots_aligned(const WfOptB2FuncOut* b2, const WfOptEmitOut* emit
+ 
+ // Function FI for TARGET through B2, K-Emit and the encoder to the block's end, with PLANT in it, and its relocations to the
+ // list. Returns why it has no code, or NULL.
+-// Whether function NAME, if it is goto_loop or goto_frame, jumps to its address at the end of both ways to it, from the same register
+-// or slot, and nowhere jumps to such a jump (#6534). goto_frame's address is in a slot.
++// Whether function NAME, if it is one of these, has the indirect jumps that it should and nowhere jumps to such a jump (#6534): so many
++// that read their address from memory, and so many through a register. The two of goto_loop and those of goto_frame, whose address is in a
++// stack slot, are at the end of both ways to one jump. goto_table's read a table, which leaves the first jump behind them.
+ static bool b2n_check_gotos(B2nNative* n, const char* name, const WfOptEmitOut* emit)
+ {
+-    const bool framed = strcmp(name, "goto_frame") == 0;
+-    const bool looks = framed || strcmp(name, "goto_loop") == 0;
+-    const WfOptPhysMop* first = NULL;
+-    uint32_t jumps = 0u;
++    static const struct
++    {
++        const char* name;
++        uint32_t memory;
++        uint32_t registers;
++    } want[] = {
++        { "goto_loop", 0u, 2u },
++        { "goto_frame", 2u, 0u },
++        { "goto_table", 2u, 1u },
++        { "goto_table_twice", 0u, 2u },
++    };
++    uint32_t at = 0u;
++    while (at < sizeof(want) / sizeof(want[0]) && strcmp(want[at].name, name) != 0)
++    {
++        at += 1u;
++    }
+     bool ok = true;
+-    for (uint32_t i = 0u; i < emit->op_count && looks; i += 1u)
++    if (at < sizeof(want) / sizeof(want[0]))
+     {
+-        const WfOptPhysMop* const m = &emit->ops[i];
+-        const uint32_t to = m->op == WF_MOP2_JMP ? emit->label_op[m->disp] : emit->op_count;
+-        ok = ok && (to >= emit->op_count || emit->ops[to].op != WF_MOP2_JMP_IND);
+-        if (m->op == WF_MOP2_JMP_IND)
++        uint32_t jumps[2] = { 0u, 0u };
++        uint32_t twice = 0u;
++        for (uint32_t i = 0u; i < emit->op_count; i += 1u)
+         {
+-            first = first == NULL ? m : first;
+-            ok = ok && memcmp(first, m, sizeof(*m)) == 0 && ((m->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u) == framed;
+-            jumps += 1u;
++            const WfOptPhysMop* const m = &emit->ops[i];
++            const uint32_t to = m->op == WF_MOP2_JMP ? emit->label_op[m->disp] : emit->op_count;
++            twice += to < emit->op_count && emit->ops[to].op == WF_MOP2_JMP_IND ? 1u : 0u;
++            jumps[(m->flags & BUSTER_WF_PMOP_F_HAS_MEM) != 0u ? 1u : 0u] += m->op == WF_MOP2_JMP_IND ? 1u : 0u;
++        }
++        ok = twice == 0u && jumps[1] == want[at].memory && jumps[0] == want[at].registers;
++        n->gotos += ok ? 1u : 0u;
++        if (!ok)
++        {
++            fprintf(stderr, "[exec] FAIL: %s has %u indirect jumps through memory (want %u), %u through registers (want %u) and %u jumps to one\n", name, jumps[1], want[at].memory, jumps[0],
++                    want[at].registers, twice);
+         }
+-    }
+-    ok = !looks || (ok && jumps == 2u);
+-    n->gotos += looks && ok ? 1u : 0u;
+-    if (!ok)
+-    {
+-        fprintf(stderr, "[exec] FAIL: %s has %u indirect jumps, or a jump to one\n", name, jumps);
+     }
+     return ok;
+ }
+@@ -1132,7 +1146,7 @@ static const char* b2n_compile(B2nNative* n, uint32_t target, uint32_t fi, enum
+     }
+     else if (!b2n_check_gotos(n, wf_opt_mod_sym_name(&s->mod, s->mod.funcs[fi].sym_id), &emit))
+     {
+-        why = "a jump to an indirect jump";
++        why = "other indirect jumps than it should have";
+     }
+     else if (!swapped && !b2n_fills_upper_first(n, fi, &b2))
+     {
+@@ -2210,9 +2224,9 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
+         printf("[exec] native: %u functions, %u of them also for baseline x86-64 and %u with other vector registers, over %llu inputs: %u match the IR, %u differ, %u lose a register or a mode, %u write beside a global, %u crash (%.0f ms, and %.0f ms to compile)\n",
+                n->suite.gen.count, again[B2N_TARGET_BASELINE], again[B2N_TARGET_SWAPPED], (unsigned long long)n->shared->runs, counts[B2N_MATCHES], counts[B2N_DIFFERS], counts[B2N_REGISTERS], counts[B2N_OUTSIDE],
+                counts[B2N_CRASHES], (double)(b2x_now_ns() - t1) / 1e6, (double)(t1 - t0) / 1e6);
+-        if (n->gotos < 4u)
++        if (n->gotos < 8u)
+         {
+-            fprintf(stderr, "[exec] FAIL: %u codes of goto_loop and goto_frame have their jumps, at least 4 should\n", n->gotos);
++            fprintf(stderr, "[exec] FAIL: %u codes of the functions that b2n_check_gotos names have their jumps, at least 8 should\n", n->gotos);
+         }
+         const uint32_t expected = again[B2N_TARGET_FULL] + again[B2N_TARGET_BASELINE] + again[B2N_TARGET_SWAPPED];
+         int status = 0;
+@@ -2221,7 +2235,7 @@ static bool b2n_run_suite(const B2xSuite* made, uint32_t inputs, bool faults, bo
+         {
+             fprintf(stderr, "[exec] FAIL: %u of the %u codes that there are match\n", counts[B2N_MATCHES], expected);
+         }
+-        ok = n->gotos >= 4u && ok;
++        ok = n->gotos >= 8u && ok;
+         ok = b2n_check_refusals(n) && ok;
+         ok = b2x_ended_well(features, &status) && ok;
+         ok = (!faults || b2x_ended_well(planted, &status)) && ok;
+-- 
+2.43.0
+
