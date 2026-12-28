@@ -1,0 +1,119 @@
+diff --git a/src/buster/compiler/intern.c b/src/buster/compiler/intern.c
+index 08a10fbfb4e3320f093c1ae1ff9321f075b2cc80..3433c5c54c21b422c42b8674adac4d25caeb272d 100644
+--- a/src/buster/compiler/intern.c
++++ b/src/buster/compiler/intern.c
+@@ -3111,9 +3111,64 @@ static void wf_intern_t1s_miss_ctx(
+     wf_intern_t1s_miss_body(ctx->eng, ctx->seg_base, idx, src_off, k, sidx);
+ }
+
++// Read eight spellings by permuting bytes from a pair of source blocks. Lanes
++// outside the 128-byte span (including a splice that goes backwards) use their
++// own address. The low byte of each dword is broadcast into the eight positions
++// for the corresponding spelling. Every source has BUSTER_WF_SRC_PAD at its end.
++static inline __attribute__((always_inline)) __m512i wf_name_keys(
++    const uint8_t* src, const uint32_t* data, const uint8_t* lens, const uint16_t* p)
++{
++    _Static_assert(BUSTER_WF_SRC_PAD >= 128u && BUSTER_WF_TILE_PAD >= 64u, "source and token windows");
++    const uint32_t row = p[0];
++    const __m128i ix = _mm_sub_epi16(_mm_loadu_si128((const __m128i*)p), _mm_set1_epi16((short)row));
++    const __m512i ix32 = _mm512_zextsi256_si512(_mm256_cvtepu16_epi32(ix));
++    const __m512i low = _mm512_permutex2var_epi32(_mm512_loadu_si512((const void*)(data + row)), ix32,
++                                                   _mm512_loadu_si512((const void*)(data + row + 16u)));
++    const __m512i high = _mm512_permutex2var_epi32(_mm512_loadu_si512((const void*)(data + row + 32u)), ix32,
++                                                    _mm512_loadu_si512((const void*)(data + row + 48u)));
++    const __m512i off32 = _mm512_mask_blend_epi32(_mm512_test_epi32_mask(ix32, _mm512_set1_epi32(32)), low, high);
++    const __m256i offsets = _mm512_castsi512_si256(off32);
++    const uint32_t base = data[row];
++    const __m512i lengths = _mm512_permutexvar_epi8(_mm512_castsi128_si512(_mm_cvtepi16_epi8(ix)),
++                                                      _mm512_loadu_si512((const void*)(lens + row)));
++    const __m256i delta = _mm256_sub_epi32(offsets, _mm256_set1_epi32((int)base));
++    const __mmask8 far = _mm256_cmpgt_epu32_mask(delta, _mm256_set1_epi32(120));
++    const __m512i lo = _mm512_loadu_si512((const void*)(src + base));
++    const __m512i hi = _mm512_loadu_si512((const void*)(src + base + 64u));
++    const __m512i rows = _mm512_setr_epi64(0, 0x0404040404040404LL, 0x0808080808080808LL, 0x0c0c0c0c0c0c0c0cLL,
++                                           0x1010101010101010LL, 0x1414141414141414LL, 0x1818181818181818LL, 0x1c1c1c1c1c1c1c1cLL);
++    const __m512i off = _mm512_permutexvar_epi8(rows, _mm512_castsi256_si512(delta));
++    const __m512i lanes = _mm512_add_epi8(off, _mm512_set1_epi64(0x0706050403020100LL));
++    __m512i raw = _mm512_permutex2var_epi8(lo, lanes, hi);
++    if (BUSTER_UNLIKELY(far != 0u))
++    {
++        raw = _mm512_mask_i64gather_epi64(raw, far, _mm512_cvtepu32_epi64(offsets), src, 1);
++    }
++    const __m512i bits = _mm512_slli_epi64(_mm512_cvtepu8_epi64(_mm512_castsi512_si128(lengths)), 3);
++    const __m512i shift = _mm512_sub_epi64(_mm512_set1_epi64(64), bits);
++    return _mm512_and_si512(raw, _mm512_srlv_epi64(_mm512_set1_epi64(-1), shift));
++}
++
++// Two independent four-way sets in a register. Each one's key is unique,
++// and every valid payload has a nonzero kind. A failing pair therefore has
++// zero in the upper result, even if the second name matched.
++static inline __attribute__((always_inline)) __m128i wf_name_pair(
++    const WfT1Set8* sets, __m512i keys, __m512i loc, uint32_t first)
++{
++    const WfT1Set8* a = sets + (uint32_t)loc[first];
++    const WfT1Set8* b = sets + (uint32_t)loc[first + 1u];
++    const __m512i k = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_load_si256((const __m256i*)a->k)),
++                                         _mm256_load_si256((const __m256i*)b->k), 1);
++    const __m512i dk = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_load_si256((const __m256i*)a->dk)),
++                                          _mm256_load_si256((const __m256i*)b->dk), 1);
++    const __m512i sel = _mm512_mask_set1_epi64(_mm512_set1_epi64(first), 0xf0u, (long long)first + 1);
++    const __mmask8 hits = _mm512_cmpeq_epi64_mask(k, _mm512_permutexvar_epi64(sel, keys));
++    return _mm512_castsi512_si128(_mm512_maskz_compress_epi64(hits, dk));
++}
++
+ // 4-way SoA T1S batch interner for 1..8B identifiers.
+ BUSTER_WF_HOT_FE
+-static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
++static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, uint16_t* restrict idxs, uint32_t count)
+ {
+     WfTile* const restrict tile = eng->tile;
+     uint8_t* const restrict kinds = tile->kind + seg_base;
+@@ -3125,7 +3180,47 @@ static void wf_intern_batch_t1s_4w(WfEngine* restrict eng, uint32_t seg_base, co
+     const WfT1Set8* t1s_sets = eng->t1s_sets;
+     uint32_t rsh = 64u - eng->t1s_shift;
+     const uint16_t* p = idxs;
+-    const uint16_t* const pe = idxs + count;
++    const uint16_t* pe = idxs + count;
++
++    // Resolve eight spellings and all 32 candidate names without an intermediate
++    // key stream. Keep groups with any unresolved name in order for the interner.
++    uint16_t* pending = idxs;
++    for (; pe - p >= 8; p += 8)
++    {
++        if (BUSTER_UNLIKELY((uint32_t)(p[7] - p[0]) >= 64u))
++        {
++            _mm_storeu_si128((__m128i*)pending, _mm_loadu_si128((const __m128i*)p));
++            pending += 8u;
++            continue;
++        }
++        const __m512i keys = wf_name_keys(src, datas, lens, p);
++        const __m512i hashes = _mm512_mullo_epi64(keys, _mm512_set1_epi64((long long)UINT64_C(0x9e3779b97f4a7c15)));
++        const __m512i loc = _mm512_srl_epi64(hashes, _mm_cvtsi32_si128((int)rsh));
++        const __m128i a = wf_name_pair(t1s_sets, keys, loc, 0u);
++        const __m128i b = wf_name_pair(t1s_sets, keys, loc, 2u);
++        const __m128i c = wf_name_pair(t1s_sets, keys, loc, 4u);
++        const __m128i d = wf_name_pair(t1s_sets, keys, loc, 6u);
++        const __m128i test = _mm_min_epu64(_mm_min_epu64(a, b), _mm_min_epu64(c, d));
++        if (BUSTER_LIKELY(_mm_extract_epi64(test, 1) != 0))
++        {
++            const __m512i dk = _mm512_inserti32x4(_mm512_inserti32x4(_mm512_inserti32x4(_mm512_castsi128_si512(a), b, 1), c, 2), d, 3);
++#pragma clang loop unroll(full)
++            for (uint32_t i = 0u; i < 8u; i += 1u)
++            {
++                datas[p[i]] = (uint32_t)dk[i];
++                kinds[p[i]] = (uint8_t)((uint64_t)dk[i] >> 32);
++            }
++        }
++        else
++        {
++            _mm_storeu_si128((__m128i*)pending, _mm_loadu_si128((const __m128i*)p));
++            pending += 8u;
++        }
++    }
++    const __mmask8 tail = (__mmask8)((1u << (unsigned)(pe - p)) - 1u);
++    _mm_mask_storeu_epi16(pending, tail, _mm_maskz_loadu_epi16(tail, p));
++    pe = pending + (pe - p);
++    p = idxs;
+ #pragma clang loop vectorize(disable) unroll(disable)
+     for (; p < pe; p += 1u)
+     {

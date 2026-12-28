@@ -1,0 +1,75 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 487de1d8104b1365847de4d33fff856cfb5611e5..d5a54441a2bbb33a696f0851286bcb55747499f8 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -3851,11 +3851,11 @@ struct WfStaticFront
+ {
+     uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+     WfEngine eng;
+-    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
++    uint8_t vfs_tail[2u * BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
+ };
+ _Static_assert(sizeof(WfEngine) < BUSTER_WF_HUGE_PAGE, "WfEngine must fit inside 2 MiB front THP");
+ _Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
+-_Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 2u, "WfStaticFront must be exactly 4 MiB");
++_Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 3u, "the zero-fill tail ends before the first spill candidate");
+
+ // The C17 type of a floating literal in the f64 pool: double, float, or long double.
+ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index d04da1c0c31a2c24ba36ee845b15846ac4ae45a3..b712e3935f16c6d27fae10b26d09c7ea563f3d07 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -952,10 +952,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+     const bool is_med_dense = is_medium && ((init_flags & BUSTER_WF_INIT_DENSE_TILE) != 0u);
+     eng->small_unit = is_small;
+     eng->is_unity = is_unity;
+-    const uint32_t t1s_shift = is_small ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
++    const bool pack_tile = want_static_front && is_medium && !is_med_dense && (init_flags & BUSTER_WF_INIT_ALREADY_ZERO) != 0u;
++    const uint32_t t1s_shift = (is_small || pack_tile) ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1S_UNITY_SHIFT : BUSTER_WF_T1S_DEFAULT_SHIFT));
+     const uint32_t t1s_nsets = 1u << t1s_shift;
+     const uint64_t t1s_bytes = (uint64_t)t1s_nsets * sizeof(WfT1Set8);
+-    const uint32_t t1_shift = is_small ? 9u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT));
++    const uint32_t t1_shift = is_small ? 9u : (pack_tile ? 10u : (is_medium ? 11u : (is_unity ? BUSTER_WF_T1_UNITY_SHIFT : BUSTER_WF_T1_DEFAULT_SHIFT)));
+     const uint32_t t1_nsets = 1u << t1_shift;
+     const uint64_t t1_bytes = (uint64_t)t1_nsets * sizeof(WfT1Set);
+     const uint64_t t1_total_bytes = t1s_bytes + t1_bytes;
+@@ -1386,6 +1387,28 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+         }
+         eng->vfs_floor = (uint32_t)vfs_slab.used;
+         eng->vfs_used = eng->vfs_floor;
++        // Move the main tile's interning queues and structure masks into the page the
++        // engine already owns. The full token arrays extend into the next sparse 2 MiB.
++        // The hole is skipped by every header allocation. Only the buffer pointers
++        // have been initialized in the original tile at this point.
++        const uint32_t tile_at = (uint32_t)(2u * BUSTER_WF_HUGE_PAGE - sizeof(WfTile));
++        _Static_assert(sizeof(WfTile) <= 2u * BUSTER_WF_HUGE_PAGE && sizeof(WfTile) % 64u == 0u, "aligned tile");
++        const bool shared_tile = pack_tile && used_static_front && eng->vfs_floor <= tile_at &&
++                                 eng->vfs_hole_end >= 2u * BUSTER_WF_HUGE_PAGE && eng->tile != NULL;
++        if (shared_tile)
++        {
++            WfTile* const front = (WfTile*)(void*)(vfs_slab.base + tile_at);
++            front->kind = front->kind_buf0;
++            front->tok_len = front->tok_len_buf0;
++            front->data = front->data_buf0;
++            front->buf1_data = eng->tile->buf1_data;
++            front->buf1_kind = eng->tile->buf1_kind;
++            front->alt_data = front->buf1_data;
++            front->alt_kind = front->buf1_kind;
++            eng->vfs_hole_start = tile_at;
++            eng->tile = front;
++            eng->main_tile = front;
++        }
+         // Appended after the hot tables so their addresses and cache placement are unchanged.
+         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
+         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
+@@ -1522,7 +1545,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+                     BUSTER_WF_FIRST(eng->elf_out, 4096u),
+                 };
+ #undef BUSTER_WF_FIRST
+-                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
++                const uint32_t skip = shared_tile ? 11u : 0u;
++                wf_map_ranges_cold(first + skip, (uint32_t)(sizeof(first) / sizeof(first[0])) - skip);
+             }
+             else if (is_unity)
+             {

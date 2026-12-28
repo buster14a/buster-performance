@@ -1,0 +1,200 @@
+diff --git a/src/buster/compiler/pp.c b/src/buster/compiler/pp.c
+index 0ce6f8bf410b5e6ebe7bd30ff429cd177b9d5b83..d459e191cd523e1571a112ada012bdaa2178143e 100644
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -25013,8 +25013,7 @@ static uint32_t wf_pp_finish_defer_cold(
+     return w;
+ }
+
+-// Gap-tolerant SIMD burst loop for 1-param 2-token `(lit, param0)` shrinking macros (e.g. ZYDIS_NOTMIN(x) -> , x).
+-// Processes 4 consecutive calls (16 input tokens -> 8 output tokens) per SIMD step for both plain and Tag-2 macro args!
++// Compress prefix-and-argument macro invocations and the tokens between them in the same pass.
+ BUSTER_WF_PRESERVE_WARM_FE
+ static uint64_t wf_pp_tag7_burst_cold(
+     WfEngine* eng, uint32_t in_i, uint32_t out_n, uint32_t sm_id, uint64_t mf64)
+@@ -25032,24 +25031,83 @@ static uint64_t wf_pp_tag7_burst_cold(
+     const WfMacFast* const mac_fast_id = eng->mac_fast_id;
+
+     const uint32_t pat_k4 = (uint32_t)WF_TOK_MACRO_IDENT | ((uint32_t)WF_TOK_LPAREN << 8) | ((uint32_t)WF_TOK_RPAREN << 24);
+-    const __m128i vpat_mask = _mm_set1_epi32((int)0xff00ffffu);
+-    const __m128i vpat_val = _mm_set1_epi32((int)pat_k4);
+-    const __m128i vsm_id = _mm_set1_epi32((int)sm_id);
+-    const __m128i v_lp16 = _mm_set1_epi8((char)WF_TOK_LPAREN);
+-    const __m128i v_rp16 = _mm_set1_epi8((char)WF_TOK_RPAREN);
+-    const __m128i v_cm16 = _mm_set1_epi8((char)WF_TOK_COMMA);
+-    const __m128i v_mc16 = _mm_set1_epi8((char)WF_TOK_MACRO_IDENT);
+-    const __m128i v_pack_k = _mm_setr_epi8(-1, 2, -1, 6, -1, 10, -1, 14, -1, -1, -1, -1, -1, -1, -1, -1);
+-    const __m128i v_b0k_even = _mm_setr_epi8((char)b0k, 0, (char)b0k, 0, (char)b0k, 0, (char)b0k, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+-    const __m256i v_b0d = _mm256_set1_epi32((int)b0d);
+-    const __m512i v_id_arg_idx = _mm512_setr_epi32(0, 4, 8, 12, 2, 6, 10, 14, 0, 0, 0, 0, 0, 0, 0, 0);
+-
+     uint32_t n_burst = 0u;
+     uint32_t n_burst_toks = 0u;
+     uint32_t n_single = 0u;
+     uint32_t n_empty = 0u;
+     uint32_t gap = 0u;
+
++    // A name selects a single-token prefix followed by its one argument.
++    // Recognize every call in a window simultaneously, including the calls
++    // separated by arbitrary punctuation. A nontrivial argument stops the
++    // transaction at its parent, before any token of that call is emitted.
++    const __m128i vm = _mm_set1_epi8((char)WF_TOK_MACRO_IDENT);
++    const __m128i vl = _mm_set1_epi8(WF_TOK_LPAREN);
++    const __m128i vr = _mm_set1_epi8(WF_TOK_RPAREN);
++    const __m128i vc = _mm_set1_epi8(WF_TOK_COMMA);
++    const __m512i id = _mm512_set1_epi32((int)sm_id);
++    const __m512i prefix = _mm512_set1_epi32((int)b0d);
++#pragma clang loop vectorize(disable) unroll(disable)
++    while (in_i + 16u <= src_end && out_n + 16u <= out_cap)
++    {
++        __m128i kinds = _mm_loadu_si128((const __m128i*)(src_k + in_i));
++        __m512i data = _mm512_loadu_si512((const void*)(src_d + in_i));
++        const uint32_t mac = _mm_cmpeq_epi8_mask(kinds, vm);
++        const uint32_t named = _mm512_mask_cmpeq_epi32_mask((__mmask16)mac, data, id);
++        const uint32_t left = _mm_cmpeq_epi8_mask(kinds, vl);
++        const uint32_t right = _mm_cmpeq_epi8_mask(kinds, vr);
++        const uint32_t bad_arg = left | right | _mm_cmpeq_epi8_mask(kinds, vc);
++        const uint32_t calls = named & (left >> 1) & ~(bad_arg >> 2) & (right >> 3);
++        uint32_t stop = named ^ calls;
++        uint32_t erased = 0u;
++        uint32_t floats = 0u;
++        const uint32_t other = mac ^ named;
++        if (other != 0u)
++        {
++            // Compress the probes and deposit the decisions at the original positions.
++            // A ninth candidate, a re-expandable name or any other plan ends this span.
++            const uint32_t n = (uint32_t)__builtin_popcount(other);
++            const __mmask8 live = (__mmask8)_bzhi_u32(255u, n);
++            const __m512i index = _mm512_maskz_compress_epi32((__mmask16)other, data);
++            const __m512i plans = _mm512_mask_i32gather_epi64(
++                _mm512_setzero_si512(), live, _mm512_castsi512_si256(index), mac_fast_id, 8);
++            const __m512i tags = _mm512_and_si512(plans, _mm512_set1_epi64(255));
++            const uint32_t plain = _mm512_cmpeq_epi64_mask(tags, _mm512_set1_epi64(2));
++            const uint32_t empty = _mm512_cmpeq_epi64_mask(tags, _mm512_set1_epi64(1));
++            const uint32_t splice = _pdep_u32(plain | empty, other);
++            erased = _pdep_u32(empty, other);
++            stop |= other ^ splice;
++            const __m128i replacement = _mm512_cvtepi64_epi8(_mm512_srli_epi64(plans, 8));
++            const __m256i payload = _mm512_cvtepi64_epi32(_mm512_srli_epi64(plans, 32));
++            kinds = _mm_mask_expand_epi8(kinds, (__mmask16)other, replacement);
++            data = _mm512_mask_expand_epi32(data, (__mmask16)other, _mm512_castsi256_si512(payload));
++            floats = _mm_mask_cmpeq_epi8_mask((__mmask16)(splice ^ erased), kinds, _mm_set1_epi8(WF_TOK_FLOAT));
++        }
++        stop |= calls & (stop >> 2);
++        const uint32_t span = (uint32_t)__builtin_ctz(stop | 0x10000u);
++        const uint32_t active = _bzhi_u32(0xffffu, span);
++        const uint32_t heads = calls & active;
++        if (heads == 0u)
++        {
++            break;
++        }
++        const uint32_t keep = active & ~((heads << 1) | (heads << 3) | erased);
++        kinds = _mm_mask_mov_epi8(kinds, (__mmask16)heads, _mm_set1_epi8((char)b0k));
++        data = _mm512_mask_mov_epi32(data, (__mmask16)heads, prefix);
++        _mm_storeu_si128((__m128i*)(out_k + out_n), _mm_maskz_compress_epi8((__mmask16)keep, kinds));
++        _mm512_storeu_si512((void*)(out_d + out_n), _mm512_maskz_compress_epi32((__mmask16)keep, data));
++        tile->saw_float |= (floats & active) != 0u;
++        const uint32_t args = heads << 2;
++        const uint32_t nc = (uint32_t)__builtin_popcount(heads);
++        n_burst += nc;
++        n_burst_toks += nc * 2u - (uint32_t)__builtin_popcount(erased & args);
++        n_single += (uint32_t)__builtin_popcount(other & ~args & keep);
++        n_empty += (uint32_t)__builtin_popcount(erased & ~args & active);
++        in_i += span;
++        out_n += (uint32_t)__builtin_popcount(keep);
++        gap = span + (uint32_t)__builtin_clz(heads) - 35u;
++    }
++
+     while (in_i < src_end)
+     {
+         const uint8_t rk = src_k[in_i];
+@@ -25058,89 +25116,6 @@ static uint64_t wf_pp_tag7_burst_cold(
+             const uint32_t rd = src_d[in_i];
+             if (rd == sm_id)
+             {
+-                // 4-call SIMD burst (16 input tokens -> 8 output tokens per step):
+-                while (in_i + 16u <= src_end && out_n + 8u <= out_cap)
+-                {
+-                    const __m128i vk16 = _mm_loadu_si128((const __m128i*)(src_k + in_i));
+-                    if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(vk16, vpat_mask), vpat_val)) != 0xffff)
+-                    {
+-                        break;
+-                    }
+-                    const __m512i vd16 = _mm512_loadu_si512((const void*)(src_d + in_i));
+-                    const __m256i vids_args = _mm512_castsi512_si256(_mm512_permutexvar_epi32(v_id_arg_idx, vd16));
+-                    if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm256_castsi256_si128(vids_args), vsm_id)) != 0xffff)
+-                    {
+-                        break;
+-                    }
+-                    const uint32_t bad_m = (uint32_t)_mm_movemask_epi8(
+-                        _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(vk16, v_lp16), _mm_cmpeq_epi8(vk16, v_rp16)),
+-                                     _mm_cmpeq_epi8(vk16, v_cm16)));
+-                    if ((bad_m & 0x4444u) != 0u)
+-                    {
+-                        break;
+-                    }
+-                    const uint32_t mac_m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(vk16, v_mc16)) & 0x4444u;
+-                    if (mac_m == 0u)
+-                    {
+-                        _mm_storel_epi64((__m128i*)(out_k + out_n), _mm_or_si128(_mm_shuffle_epi8(vk16, v_pack_k), v_b0k_even));
+-                        const __m128i vargs = _mm256_extracti128_si256(vids_args, 1);
+-                        const __m256i vd_out = _mm256_unpacklo_epi32(
+-                            v_b0d, _mm256_permute4x64_epi64(_mm256_castsi128_si256(vargs), 0x50));
+-                        _mm256_storeu_si256((__m256i*)(out_d + out_n), vd_out);
+-                        out_n += 8u;
+-                        in_i += 16u;
+-                        n_burst += 4u;
+-                        n_burst_toks += 8u;
+-                        gap = 0u;
+-                        continue;
+-                    }
+-                    if (mac_m == 0x4444u)
+-                    {
+-                        uint64_t m0, m1, m2, m3;
+-                        memcpy(&m0, &mac_fast_id[src_d[in_i + 2u]], 8u);
+-                        memcpy(&m1, &mac_fast_id[src_d[in_i + 6u]], 8u);
+-                        memcpy(&m2, &mac_fast_id[src_d[in_i + 10u]], 8u);
+-                        memcpy(&m3, &mac_fast_id[src_d[in_i + 14u]], 8u);
+-                        if (((uint8_t)m0 == 2u) & ((uint8_t)m1 == 2u) & ((uint8_t)m2 == 2u) & ((uint8_t)m3 == 2u))
+-                        {
+-                            const uint8_t k0 = (uint8_t)(m0 >> 8);
+-                            const uint8_t k1 = (uint8_t)(m1 >> 8);
+-                            const uint8_t k2 = (uint8_t)(m2 >> 8);
+-                            const uint8_t k3 = (uint8_t)(m3 >> 8);
+-                            if (BUSTER_LIKELY((k0 != WF_TOK_FLOAT) & (k1 != WF_TOK_FLOAT) &
+-                                                 (k2 != WF_TOK_FLOAT) & (k3 != WF_TOK_FLOAT)))
+-                            {
+-                                const uint64_t k8 = (uint64_t)b0k | ((uint64_t)k0 << 8) |
+-                                                    ((uint64_t)b0k << 16) | ((uint64_t)k1 << 24) |
+-                                                    ((uint64_t)b0k << 32) | ((uint64_t)k2 << 40) |
+-                                                    ((uint64_t)b0k << 48) | ((uint64_t)k3 << 56);
+-                                memcpy(out_k + out_n, &k8, 8u);
+-                                const __m256i vd_out = _mm256_setr_epi32(
+-                                    (int)b0d, (int)(uint32_t)(m0 >> 32),
+-                                    (int)b0d, (int)(uint32_t)(m1 >> 32),
+-                                    (int)b0d, (int)(uint32_t)(m2 >> 32),
+-                                    (int)b0d, (int)(uint32_t)(m3 >> 32));
+-                                _mm256_storeu_si256((__m256i*)(out_d + out_n), vd_out);
+-                                out_n += 8u;
+-                                in_i += 16u;
+-                                n_burst += 4u;
+-                                n_burst_toks += 8u;
+-                                gap = 0u;
+-                                continue;
+-                            }
+-                        }
+-                    }
+-                    break;
+-                }
+-                if (in_i >= src_end)
+-                {
+-                    break;
+-                }
+-                if (src_k[in_i] != WF_TOK_MACRO_IDENT || src_d[in_i] != sm_id)
+-                {
+-                    continue;
+-                }
+-
+                 uint32_t k4;
+                 memcpy(&k4, src_k + in_i, 4u);
+                 if (in_i + 3u >= src_end || (k4 & 0xff00ffffu) != pat_k4 || out_n + 2u > out_cap)

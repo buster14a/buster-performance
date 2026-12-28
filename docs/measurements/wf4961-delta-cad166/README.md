@@ -1,0 +1,147 @@
+# Wavefront 0C throughput experiment for #4961
+
+Independent development results from the [compiler branch](https://github.com/buster14a/buster/tree/codex/wf4961-delta-cad166).
+All comparisons use Buster commit `1c4e6c05de1031a2c9f0b822fff075fa416a6d90`
+as the reference. The [design notebook](https://github.com/buster14a/buster/blob/codex/wf4961-delta-cad166/docs/wavefront-delta.md)
+explains the cost model, failures, coverage and tradeoffs. These are exploratory
+comparisons. Selection and qualification remain with the owner.
+
+## Find a result
+
+* [variants.tsv](variants.tsv) lists each compiler experiment by name,
+  the full Git tree obtained by applying only its compiler source changes
+  to the reference, the executable digest and the number of source files
+  that passed the ordinary differential run. The patches under
+  [variants](variants/) are **independent**. Applying one never requires
+  a previous experiment. Some deliberately preserve unsuccessful ideas
+  and known failures for investigation. In particular `tide2` did not
+  pass a full comparison. Even a full project match can miss edge cases.
+* [arms.tsv](arms.tsv) identifies compiler slots in [runs](runs/).
+  Each TSV there is unaggregated by round and compiler. Its same-stem
+  command file gives setup, command arguments, compiler order and cleanup.
+  The command files were run individually through the machine's shared
+  exclusive lock with CPU affinity set to core 2. They omit the unrelated
+  before/after process listings. The archive excludes host credentials,
+  other sessions' activity, third-party inputs and generated executables.
+* [queries](queries/) holds the input and system header identities,
+  separate stage runs and reference sampling output. [cloud](cloud/)
+  holds development traces, fault controls and the fresh-definition census.
+  The latter has two identical project traversals. Sum either traversal.
+  The cloud timings are noisy. Only the 9700X development runs in
+  `runs/` enter the hardware tables.
+* [checks](checks/) has the project object and diagnostic comparison
+  receipts and a differential C generator. [oracle](oracle/) contains
+  independent finite enumerations and bit-level checks.
+  [pin](pin/) contains the diagnostic Pin tools. [analysis](analysis/)
+  includes the statistics code, the four-copy pooling filter and the
+  null-launch control builder.
+
+## Reproduce the compiler
+
+Run the following from this evidence directory. Set `BUSTER` to an
+absolute path to a Buster checkout containing the reference and the
+experiment branch. Set `INPUTS` to the input root from the project's
+`fetch-pinned wavefront` recipe. Use an x86-64 Linux system with
+the instructions in [host.flags](host.flags), Clang 23.1.4 and
+static libc development files. The release compile and link flags come
+from the pinned tree. The original host and tool digests are recorded in
+[tools.sha256](tools.sha256) and [clang-version.txt](clang-version.txt).
+
+```bash
+E=$PWD
+R=$(mktemp -d)
+"$E/build-variant" "$BUSTER" main "$R/base"
+"$E/build-variant" "$BUSTER" harbor2 "$R/test"
+git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
+clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
+clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
+clang -O2 "$E/checks/ledger.c" -o "$R/diff-test"
+cd "$R"
+cp --reflink=never base/main a0
+cp --reflink=never test/harbor2 a1
+taskset -c 2 ./cold2 "$INPUTS" verify 1 all ./a0 ./a1
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" names 1024
+```
+
+The build script uses a private Git index and checks the tree hash before
+extracting source. A link against a different libc can yield a different
+executable. The three early two-arm commands naming `cold` use the
+runner at `1eddae7ba975f71f28a484f3c1b50c15f3e3ea03` instead.
+On the cloud, pass the Clang resource include directory and the local
+GUI include root as the two optional arguments after the binary paths
+for the object comparisons. On the measurement host those headers were
+available directly. `verify` fixes the dynamic date and time for the RAD
+sources and compares all bytes of the native object and of stderr.
+
+## Reproduce and inspect the measurements
+
+On a machine you control, the minimal two-arm form is below. On shared
+hardware take the owner's exclusive lock for each comparison. Do not
+start a qualification campaign to reproduce these results.
+
+```bash
+taskset -c 2 ./cold2 "$INPUTS" time 24 all ./a0 ./a1 > time.tsv
+taskset -c 2 ./cold2 "$INPUTS" count 16 all ./a0 ./a1 > count.tsv
+./stats time.tsv
+./stats count.tsv
+```
+
+For direct replay of a particular multi-compiler run, invoke its
+`.cmd` file with Bash in a directory containing the named compiler
+executables, the runner and a directory or link called `inputs`.
+For example, `harbor-time` used four compilers and `harbor-count` used eight.
+To read the original round data without benchmarking anything, use
+the following with `E` and `R` as above.
+
+```bash
+ARM0=0 ARM1=3 "$R/stats" "$E/runs/harbor-time.tsv"
+ARM0=0 ARM1=7 "$R/stats" "$E/runs/harbor-count.tsv"
+```
+
+Time runs use the parent's monotonic raw clock from launch to child exit.
+Each unit starts a fresh, single-thread compiler and writes an ELF
+relocatable object to a fresh regular file on tmpfs. Validation and
+unlinking are outside the interval. Cold describes the compiler process.
+The operating system file cache is allowed to be warm. The counter runs
+measure the child from exec with grouped user instructions, user cycles,
+user branch misses and kernel cycles. They require a running fraction
+of at least 0.995. No counter setup enters the time runs.
+
+The statistics program skips round zero, divides baseline by candidate,
+takes the geometric mean of each consecutive pair of opposite orders,
+then takes the median of those blocks. The baseline and candidate values
+are separate medians. Intervals for wall time with at least five blocks
+are the 2.5% and 97.5% quantiles of 4,096 resampled block medians.
+For other counters the identical endpoints are placeholders. Different
+placements are a separate uncertainty. Do not combine time and count
+files in a single statistics invocation. The derived
+`weftcpy-pool.tsv` comes from applying `analysis/pool8` to
+`weftcpy-count.tsv`. The two non-compiler arms in `launch.tsv` are
+deliberate process controls with no object output.
+
+## Trace and test details
+
+The diagnostic tools used Intel Pin 4.5 on an AMD EPYC cloud VM.
+`pin/bb/bb.cpp` counts executed basic blocks. REP instructions count
+once in that trace. Use `nm -nS` for the text map and compile `p.c`
+with `-lm`. `minority` counts the less frequent edge at each static
+branch. Hardware mispredictions can differ. The hot-expression probe
+contains addresses for the exact reference image and must be retargeted
+if the build differs. The diagnostic runner under `pin/bb` records the
+original scratch paths. Adjust the tool and output paths when replaying.
+No Pin data or probe instrumentation enters native timings.
+
+The case names `lua`, `musl` and `ctest` in the diagnostic traces are
+single files. The names ending in 33, 1336 and 220 are whole-project
+sums. `mu18` and `mu1285` refer to zero-based indices in the sorted
+musl list. All generators use fresh inputs, including negative tests.
+Run them from an empty scratch directory as they write `probe.c`,
+`probe.h` and temporary objects. Checkpoint-specific generators are
+preserved for repeatability. They compare with the pin, which is not
+an independent C conformance oracle.
+
+Original tools and changes to Buster sources are copyright 2026 David
+Gonzalez Martin under Apache-2.0 WITH LLVM-exception. The source patches
+derive from the revision above. The Pin SDK, toolchain, input sources,
+libraries and system headers are external dependencies. Their licenses
+and notices remain with their distributions.

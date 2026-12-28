@@ -1,0 +1,90 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 0eb8d44747014b5cd9e900203db14113830e64a4..c346bd0f783f8989b1bda14c97b25ecc108dc5b4 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -12695,6 +12695,62 @@ static WfVal wf_call_ret_struct_warm(WfEngine* eng, uint32_t rty)
+     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, ret_slot);
+ }
+
++// Each word is an argument kind and the following separator. For a
++// complete list of names and integers, the ABI register numbers are the
++// lane numbers through one permutation. Publish the entire list or none.
++static inline __attribute__((always_inline)) uint32_t wf_call_registers(
++    WfEngine* eng, const uint8_t* restrict kinds, const uint32_t* restrict datas, const WfBind* restrict binds,
++    uint32_t p, uint32_t end, uint32_t expected, uint32_t p64)
++{
++    uint32_t taken = 0u;
++    if (expected - 1u < 6u && p + 2u * expected <= end)
++    {
++        const __mmask8 args = (__mmask8)((1u << expected) - 1u);
++        const __m128i words = _mm_maskz_loadu_epi16(args, kinds + p);
++        const __m128i comma = _mm_set1_epi16(WF_TOK_IDENT | (WF_TOK_COMMA << 8));
++        const __m128i close = _mm_set1_epi16(WF_TOK_IDENT | (WF_TOK_RPAREN << 8));
++        const __m128i form = _mm_mask_mov_epi16(comma, (__mmask8)(1u << (expected - 1u)), close);
++        const __m128i dif = _mm_sub_epi16(words, form);
++        if (_mm_mask_cmpgt_epu16_mask(args, dif, _mm_set1_epi16(1)) == 0u)
++        {
++            const __mmask8 ids = _mm_mask_testn_epi16_mask(args, dif, dif);
++            const __m512i data = _mm512_maskz_loadu_epi64(args, datas + p);
++            const __m512i imm = _mm512_or_si512(_mm512_slli_epi64(data, 32),
++                                                _mm512_set1_epi64((2u << 8) | BUSTER_WF_VAL_IMM));
++            const __m512i v = _mm512_mask_i32gather_epi64(imm, ids, _mm512_cvtepi64_epi32(data), binds, 8);
++            const __mmask8 ptr = _mm512_test_epi64_mask(v, _mm512_set1_epi64(BUSTER_WF_TY_PTR_MASK << 8));
++            const __m512i invalid = _mm512_mask_set1_epi64(_mm512_set1_epi64(BUSTER_WF_BIN_CHECK), ptr,
++                                                           BUSTER_WF_TY_ARRAY << 8);
++            const __mmask8 bad = _mm512_mask_test_epi64_mask(ids, v, invalid) |
++                                 _mm512_mask_testn_epi64_mask(ids, v, _mm512_set1_epi64(BUSTER_WF_VAL_FAST_LOCAL));
++            const __mmask8 literal = _mm512_test_epi64_mask(v, _mm512_set1_epi64(BUSTER_WF_VAL_IMM));
++            const __m512i raw = _mm512_and_si512(_mm512_srli_epi64(v, 8), _mm512_set1_epi64(7));
++            const __m512i cls = _mm512_mask_set1_epi64(raw, ptr, 3);
++            const __mmask8 wide = _mm512_cmpeq_epi64_mask(_mm512_and_si512(cls, _mm512_set1_epi64(3)), _mm512_set1_epi64(3));
++            const __mmask8 widen = args & (__mmask8)p64 & ~(literal | wide);
++            if ((bad | widen) == 0u)
++            {
++                const __m512i reg = _mm512_cvtepu8_epi64(_mm_maskz_loadu_epi8(0x3f, wf_arg_regs));
++                const __m512i src = _mm512_and_si512(v, _mm512_set1_epi64(15));
++                const __m512i storage = _mm512_and_si512(_mm512_srli_epi64(v, 1), _mm512_set1_epi64(24));
++                const __m512i idx = _mm512_or_si512(cls, storage);
++                const __m512i lo = _mm512_load_si512(wf_load_mop_lut);
++                const __m512i hi = _mm512_castsi256_si512(_mm256_load_si256((const __m256i*)(wf_load_mop_lut + 16)));
++                const __m512i op = _mm512_maskz_permutex2var_epi32(0x5555, lo, idx, hi);
++                const __m512i load = _mm512_mask_set1_epi64(op, literal & (__mmask8)p64, WF_MOP_MOV_RI32 | (3u << 6));
++                const __m512i fields = _mm512_or_si512(_mm512_slli_epi64(reg, 8), _mm512_slli_epi64(src, 12));
++                const __m512i head = _mm512_or_si512(fields, load);
++                const __m512i mops = _mm512_mask_mov_epi32(head, 0xaaaa, v);
++                const __mmask8 emit = _mm512_mask_cmpneq_epi64_mask(args, _mm512_and_si512(v, _mm512_set1_epi64(63)), reg);
++                _mm512_mask_compressstoreu_epi64(eng->mops + eng->mop_count, emit, mops);
++                eng->mop_count += (uint32_t)__builtin_popcount(emit);
++                taken = expected;
++            }
++        }
++    }
++    return taken;
++}
++
+ // The direct call whose arguments are general-purpose registers, after wf_eval_direct_call_hot's set-up: one
+ // implementation, instantiated without conversions in wf_eval_direct_call_hot and with them in
+ // wf_eval_direct_call_narrow_cold, where narrow converts each char or short argument by the signature and extends a
+@@ -12720,8 +12776,12 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+     uint32_t nl_idx = 0xffu;
+     bool multi = false;
+     p += 2u;
++    const uint32_t expected = wf_bind_fn_has_plain_sig(bv) ? wf_bind_fn_plain_nparams(bv) : 0u;
++    const uint32_t ready = narrow ? 0u : wf_call_registers(eng, kinds, datas, binds, p, end, expected, p64_mask);
++    na = ready;
++    p += 2u * ready;
+ #pragma clang loop vectorize(disable) unroll(disable)
+-    while (p < end)
++    while (ready == 0u && p < end)
+     {
+         if (kinds[p] == WF_TOK_RPAREN)
+         {
+@@ -12784,7 +12844,7 @@ static inline __attribute__((always_inline)) WfExprOut wf_direct_call_body(
+     }
+     if (BUSTER_LIKELY(!multi))
+     {
+-        if (BUSTER_UNLIKELY(na != (wf_bind_fn_has_plain_sig(bv) ? wf_bind_fn_plain_nparams(bv) : 0u)))
++        if (BUSTER_UNLIKELY(na != expected))
+         {
+             wf_call_count_check_cold(eng, bv, na);
+         }

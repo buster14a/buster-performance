@@ -1,0 +1,129 @@
+diff --git a/src/buster/compiler/encode.c b/src/buster/compiler/encode.c
+index 33ceab3b85a24039226b8360a14ad314265d9beb..e520cf444d47ea1a81e2b74f6c9fd8755a0b76aa 100644
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -1100,7 +1100,7 @@ static void wf_encode_flush(WfEngine* eng)
+                 _mm512_storeu_si512((void*)dst, p0);
+                 _mm512_storeu_si512((void*)(dst + n0), p1);
+
+-                // 100% branch-free AVX-512 side-record recording (labels, branch patches, relocs) via 4-step XMM byte prefix sum!
++                // Calculate all byte positions once for labels, branch patches and relocations.
+                 const __m128i ps1 = _mm_add_epi8(len_b16, _mm_slli_si128(len_b16, 1));
+                 const __m128i ps2 = _mm_add_epi8(ps1, _mm_slli_si128(ps1, 2));
+                 const __m128i ps3 = _mm_add_epi8(ps2, _mm_slli_si128(ps2, 4));
+@@ -1108,37 +1108,14 @@ static void wf_encode_flush(WfEngine* eng)
+                 const __m128i exc_b16 = _mm_slli_si128(inc_b16, 1);
+                 const __m512i v_off = _mm512_add_epi32(_mm512_set1_epi32((int)text_pos), _mm512_cvtepu8_epi32(exc_b16));
+
+-                // 1. Labels: branch-free 0..4-label VPCOMPRESSD + dummy trash slot at label_off[label_off_cap]!
++                // 1. Write label offsets directly from the lane indices.
+                 const __mmask16 km_lbl_raw = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_LABEL << 20));
+                 const __mmask16 km_lbl = _mm512_mask_cmplt_epu32_mask(km_lbl_raw, v_imm_raw, v_dummy_lbl);
+                 if (BUSTER_UNLIKELY(km_lbl != km_lbl_raw))
+                 {
+                     wf_fail_cold(eng, "label capacity exceeded");
+                 }
+-                const __m512i c_lid = _mm512_mask_compress_epi32(v_dummy_lbl, km_lbl, v_imm_raw);
+-                const __m512i c_loff = _mm512_maskz_compress_epi32(km_lbl, v_off);
+-                const __m128i lid_x = _mm512_castsi512_si128(c_lid);
+-                const __m128i loff_x = _mm512_castsi512_si128(c_loff);
+-                const uint64_t lid01 = (uint64_t)_mm_cvtsi128_si64(lid_x);
+-                const uint64_t loff01 = (uint64_t)_mm_cvtsi128_si64(loff_x);
+-                const uint64_t lid23 = (uint64_t)_mm_extract_epi64(lid_x, 1);
+-                const uint64_t loff23 = (uint64_t)_mm_extract_epi64(loff_x, 1);
+-                label_off[(uint32_t)lid01] = (uint32_t)loff01;
+-                label_off[(uint32_t)(lid01 >> 32)] = (uint32_t)(loff01 >> 32);
+-                label_off[(uint32_t)lid23] = (uint32_t)loff23;
+-                label_off[(uint32_t)(lid23 >> 32)] = (uint32_t)(loff23 >> 32);
+-                const uint32_t n_lbl = (uint32_t)__builtin_popcount((uint32_t)km_lbl);
+-                if (BUSTER_UNLIKELY(n_lbl > 4u))
+-                {
+-                    uint32_t lids[16] __attribute__((aligned(64)));
+-                    uint32_t loffs[16] __attribute__((aligned(64)));
+-                    _mm512_store_si512((void*)lids, c_lid);
+-                    _mm512_store_si512((void*)loffs, c_loff);
+-                    for (uint32_t li = 4u; li < n_lbl; li += 1u)
+-                    {
+-                        label_off[lids[li]] = loffs[li];
+-                    }
+-                }
++                _mm512_mask_i32scatter_epi32(label_off, km_lbl, v_imm_raw, v_off, 4);
+
+                 // 2. Branch patches: branch-free 0..16 patches via inclusive-end - 4 (covers JMP_REL32, JCC_REL32, LEA_RIP)!
+                 const __mmask16 km_br = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_BRANCH << 20));
+@@ -1165,47 +1142,39 @@ static void wf_encode_flush(WfEngine* eng)
+                     }
+                 }
+
+-                // 3. Relocs: branch-free 0/1 reloc fast path using inc_b16 - 4 (tracks variable lengths across REX drop!).
+-                uint32_t sp_rel = (uint32_t)_mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
++                // 3. Transpose the active relocation lanes into records in source order.
++                // Both the original and the grown allocation have 16 spare records.
+                 {
+-                    const uint32_t lane0 = (uint32_t)__builtin_ctz(sp_rel | (1u << 16)) & 15u;
+-                    const uint64_t mop0 = eng->mops[b + lane0];
+-                    const uint32_t lo0 = (uint32_t)mop0;
+-                    const uint32_t imm0 = (uint32_t)(mop0 >> 32);
+-                    const uint32_t op0 = lo0 & 0x3fu;
+-                    const uint32_t end0 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)lane0)));
+-                    const bool c0 = (op0 == WF_MOP_CALL_REL32);
+-                    const bool r0 = (op0 == WF_MOP_LEA_RIP && ((lo0 >> 16) & 15u) != 0u);
+-                    relocs[rc] = (WfObjReloc){
+-                        .offset = end0 - 4u,
+-                        .sym_idx = r0 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm0,
+-                        .addend = r0 ? ((int32_t)imm0 - 4) : -4,
+-                        .type = c0 ? R_X86_64_PLT32 : R_X86_64_PC32,
+-                    };
+-                    rc += (uint32_t)(sp_rel != 0u);
+-                    uint32_t sp1 = sp_rel & (sp_rel - 1u);
+-                    if (BUSTER_UNLIKELY(sp1 != 0u))
++                    _Static_assert(sizeof(WfObjReloc) == 16u, "four words per relocation");
++                    const __mmask16 rel = _mm512_test_epi32_mask(v_lo, _mm512_set1_epi32(BUSTER_WF_MOP_FLAG_RELOC << 20));
++                    const uint32_t count = (uint32_t)__builtin_popcount((uint32_t)rel);
++                    const __m512i off = _mm512_maskz_compress_epi32(rel, v_br_off);
++                    const __m512i info = _mm512_maskz_compress_epi32(rel, v_lo);
++                    const __m512i data = _mm512_maskz_compress_epi32(rel, v_imm_raw);
++                    const __m512i op = _mm512_and_si512(info, _mm512_set1_epi32(63));
++                    const __mmask16 call = _mm512_cmpeq_epi32_mask(op, _mm512_set1_epi32(WF_MOP_CALL_REL32));
++                    const __mmask16 aux = _mm512_test_epi32_mask(info, _mm512_set1_epi32(15 << 16));
++                    const __mmask16 ro = _mm512_mask_cmpeq_epi32_mask(aux, op, _mm512_set1_epi32(WF_MOP_LEA_RIP));
++                    const __m512i sym = _mm512_mask_set1_epi32(data, ro, (int)(UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA));
++                    const __m512i add = _mm512_sub_epi32(_mm512_maskz_mov_epi32(ro, data), _mm512_set1_epi32(4));
++                    const __m512i type = _mm512_mask_set1_epi32(_mm512_set1_epi32(R_X86_64_PC32), call, R_X86_64_PLT32);
++                    const __m512i index0 = _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11);
++                    const __m512i index1 = _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15);
++                    const __m512i a = _mm512_permutex2var_epi32(off, v_ilo, sym);
++                    const __m512i b0 = _mm512_permutex2var_epi32(add, v_ilo, type);
++                    _mm512_storeu_si512(relocs + rc, _mm512_permutex2var_epi64(a, index0, b0));
++                    if (BUSTER_UNLIKELY(count > 4u))
+                     {
+-                        while (sp1 != 0u)
++                        _mm512_storeu_si512(relocs + rc + 4u, _mm512_permutex2var_epi64(a, index1, b0));
++                        if (BUSTER_UNLIKELY(count > 8u))
+                         {
+-                            const uint32_t l2 = (uint32_t)__builtin_ctz(sp1);
+-                            sp1 &= sp1 - 1u;
+-                            const uint64_t mop2 = eng->mops[b + l2];
+-                            const uint32_t lo2 = (uint32_t)mop2;
+-                            const uint32_t imm2 = (uint32_t)(mop2 >> 32);
+-                            const uint32_t op2 = lo2 & 0x3fu;
+-                            const uint32_t end2 = text_pos + (uint32_t)(uint8_t)_mm_cvtsi128_si32(_mm_shuffle_epi8(inc_b16, _mm_cvtsi32_si128((int)l2)));
+-                            const bool c2 = (op2 == WF_MOP_CALL_REL32);
+-                            const bool r2 = (op2 == WF_MOP_LEA_RIP && ((lo2 >> 16) & 15u) != 0u);
+-                            relocs[rc] = (WfObjReloc){
+-                                .offset = end2 - 4u,
+-                                .sym_idx = r2 ? (UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA) : imm2,
+-                                .addend = r2 ? ((int32_t)imm2 - 4) : -4,
+-                                .type = c2 ? R_X86_64_PLT32 : R_X86_64_PC32,
+-                            };
+-                            rc += 1u;
++                            const __m512i c = _mm512_permutex2var_epi32(off, v_ihi, sym);
++                            const __m512i d = _mm512_permutex2var_epi32(add, v_ihi, type);
++                            _mm512_storeu_si512(relocs + rc + 8u, _mm512_permutex2var_epi64(c, index0, d));
++                            _mm512_storeu_si512(relocs + rc + 12u, _mm512_permutex2var_epi64(c, index1, d));
+                         }
+                     }
++                    rc += count;
+                     if (BUSTER_UNLIKELY(rc >= reloc_cap))
+                     {
+                         eng->reloc_count = rc;

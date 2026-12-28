@@ -1,0 +1,373 @@
+diff --git a/src/buster/app/cc.c b/src/buster/app/cc.c
+index efad7946c4429a4630da382708bcb2c5e2c95aee..02adfe364c01b143842f9c80a0d08e02bb01b859 100644
+--- a/src/buster/app/cc.c
++++ b/src/buster/app/cc.c
+@@ -32,8 +32,10 @@ void* __wrap___deregister_frame_info(const void* begin)
+     BUSTER_UNUSED(begin);
+     return NULL;
+ }
+-// Page-aligned: a unit under a page touches one page of it, and a larger one is mapped in one call before its read.
+-static uint8_t wf_cc_prebuf[65536u + BUSTER_WF_SRC_PAD] __attribute__((aligned(4096)));
++// The first read already lands in the final arena whenever the engine
++// uses the static front. Engine setup only writes above the source head.
++_Static_assert(sizeof(wf_cc_front.src_head) >= 65536u + BUSTER_WF_SRC_PAD, "source head holds the initial read");
++static uint8_t* const wf_cc_prebuf = wf_cc_front.src_head;
+
+ // Scan leading source buffer in 64B AVX-512 steps:
+ //   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 487de1d8104b1365847de4d33fff856cfb5611e5..50b0a14618e45fd92fe18c2c3f02ad1b1d968194 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -3841,6 +3841,7 @@ struct WfEngine
+     uint64_t memb_heap_sz;
+     uint32_t vfs_base;
+     bool static_front;
++    struct WfLiteralPrefix* literal_prefix;
+ #if BUSTER_WF_CXX
+     CxxUnit cxx;
+ #endif
+diff --git a/src/buster/compiler/intern.c b/src/buster/compiler/intern.c
+index 08a10fbfb4e3320f093c1ae1ff9321f075b2cc80..aebc2a2abfa87a0930a20cc92e1859a905225422 100644
+--- a/src/buster/compiler/intern.c
++++ b/src/buster/compiler/intern.c
+@@ -4422,7 +4422,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
+         }
+         else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
+         {
+-            const uint32_t fid = eng->f64_count++;
++            const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
+             eng->f64_pool[fid] = bits;
+             eng->f64_kind[fid] = kind;
+             eng->f64_ld_hi[fid] = hi;
+diff --git a/src/buster/compiler/lex.c b/src/buster/compiler/lex.c
+index 6d5fe35b2197d985cfe0a86ad4b81d8e4a3da515..4f68994167a2d4fe6782e23465187597d2d87492 100644
+--- a/src/buster/compiler/lex.c
++++ b/src/buster/compiler/lex.c
+@@ -1152,7 +1152,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
+             }
+             else if (BUSTER_LIKELY(eng->f64_count < BUSTER_WF_MAX_F64_POOL))
+             {
+-                const uint32_t fid = eng->f64_count++;
++                const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
+                 eng->f64_pool[fid] = bits;
+                 eng->f64_kind[fid] = kind;
+                 eng->f64_ld_hi[fid] = hi;
+@@ -1275,7 +1275,7 @@ static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, con
+
+                     if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+                     {
+-                        const uint32_t iid = eng->i64_count++;
++                        const uint32_t iid = wf_literal_slot(eng, &eng->i64_count);
+                         eng->i64_pool[iid] = val;
+                         eng->i64_type[iid] = ty;
+                         eng->i64_is_ll[iid] = (l_cnt >= 2u) ? 1u : 0u;
+@@ -6129,7 +6129,7 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
+         *out_kind = plain;
+         if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+         {
+-            data = eng->i64_count++;
++            data = wf_literal_slot(eng, &eng->i64_count);
+             eng->i64_pool[data] = cc.ty != 0u ? (uint64_t)cc.value : (uint64_t)(int64_t)(int32_t)cc.value;
+             eng->i64_type[data] = cc.ty != 0u ? cc.ty : wf_ty_scalar(2u, false);
+             eng->i64_is_ll[data] = 0u;
+diff --git a/src/buster/compiler/pp.c b/src/buster/compiler/pp.c
+index 0ce6f8bf410b5e6ebe7bd30ff429cd177b9d5b83..3a481a15bd36e81bdb2d53c970f6a4db37f92d14 100644
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -388,19 +388,26 @@ static void wf_restore_spelled_ints(WfEngine* eng)
+ }
+
+ BUSTER_WF_COLD
+-static bool wf_static_front_map_spill_cold(WfEngine* eng)
++static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
+ {
+     bool mapped = false;
+     const uint64_t spill_len = UINT64_C(192) << 20;
++    // A single reservation can supply the header spill and the separate
++    // working slab. Both sides are page-aligned and can be unmapped alone.
++    const uint64_t reserve = spill_len + tail;
+     uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
+     for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
+     {
+         uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
+-        void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
++        void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
+         if (sp == spill_addr)
+         {
+-            (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
++            (void)madvise(spill_addr, reserve, MADV_NOHUGEPAGE);
++            if (tail != 0u)
++            {
++                eng->slab = (WfSlab){ .base = spill_addr + spill_len, .size = tail };
++            }
+             eng->src_arena_raw = spill_addr;
+             eng->src_arena_map_sz = spill_len;
+             eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
+@@ -413,7 +420,7 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
+         }
+         else if (sp != MAP_FAILED)
+         {
+-            (void)munmap(sp, spill_len);
++            (void)munmap(sp, reserve);
+         }
+     }
+     return mapped;
+@@ -432,7 +439,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t
+     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
+     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
+         eng->static_front && eng->src_arena_raw == NULL &&
+-        wf_static_front_map_spill_cold(eng))
++        wf_static_front_map_spill_cold(eng, 0u))
+     {
+         if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
+         {
+@@ -4797,7 +4804,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
+     for (uint32_t i = 0u; i < ni64; i += 1u)
+     {
+         const WfHdrI64Lit lit = pool->i64s[v->i64_start + i];
+-        const uint32_t dst = eng->i64_count++;
++        const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
+         eng->i64_pool[dst] = lit.val;
+         eng->i64_type[dst] = lit.ty;
+         eng->i64_is_ll[dst] = lit.is_ll;
+@@ -4806,7 +4813,7 @@ static uint32_t wf_hdr_replay_seg_cold(WfEngine* eng, const WfHdrVariant* v, uin
+     for (uint32_t i = 0u; i < nf64; i += 1u)
+     {
+         const WfHdrF64Lit flt = pool->f64s[v->f64_start + i];
+-        const uint32_t dst = eng->f64_count++;
++        const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
+         eng->f64_pool[dst] = flt.bits;
+         eng->f64_kind[dst] = flt.kind;
+         eng->f64_ld_hi[dst] = flt.ld_hi;
+@@ -5310,7 +5317,7 @@ static uint32_t wf_pp_macro_char_tok_cold(WfEngine* eng, WfCharConst cc, uint8_t
+         }
+         else if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+         {
+-            result = eng->i64_count++;
++            result = wf_literal_slot(eng, &eng->i64_count);
+             eng->i64_pool[result] = (uint64_t)cc.value;
+             eng->i64_type[result] = cc.ty;
+             eng->i64_is_ll[result] = 0u;
+@@ -5410,7 +5417,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
+             }
+             else
+             {
+-                const uint32_t fid = eng->f64_count++;
++                const uint32_t fid = wf_literal_slot(eng, &eng->f64_count);
+                 eng->f64_pool[fid] = bits;
+                 eng->f64_kind[fid] = kind;
+                 eng->f64_ld_hi[fid] = hi;
+@@ -5610,7 +5617,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
+
+                 if (BUSTER_LIKELY(eng->i64_count < BUSTER_WF_MAX_I64_POOL))
+                 {
+-                    const uint32_t idx = eng->i64_count++;
++                    const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
+                     eng->i64_pool[idx] = val;
+                     eng->i64_type[idx] = ty;
+                     eng->i64_is_ll[idx] = mark;
+@@ -7192,7 +7199,7 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
+                 const uint64_t val = (uint64_t)cd;
+                 const bool is_l = (l_cnt != 0u);
+                 const uint32_t ty = is_l ? wf_ty_scalar(3u, is_u) : wf_ty_scalar(2u, true);
+-                const uint32_t idx = eng->i64_count++;
++                const uint32_t idx = wf_literal_slot(eng, &eng->i64_count);
+                 eng->i64_pool[idx] = val;
+                 eng->i64_type[idx] = ty;
+                 eng->i64_is_ll[idx] = (l_cnt >= 2u) ? 1u : 0u;
+@@ -20687,7 +20694,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
+     {
+         const WfHdrI64Lit lit = pool->tmpl_i64s[bt->i64_off + i];
+         const uint32_t src_off = pool->tmpl_i64_src[bt->i64_off + i];
+-        const uint32_t dst = eng->i64_count++;
++        const uint32_t dst = wf_literal_slot(eng, &eng->i64_count);
+         eng->i64_pool[dst] = lit.val;
+         eng->i64_type[dst] = lit.ty;
+         eng->i64_is_ll[dst] = lit.is_ll;
+@@ -20697,7 +20704,7 @@ static void wf_pp_batch_tmpl_lits_cold(WfEngine* eng, const WfHdrReplayPool* poo
+     {
+         const WfHdrF64Lit flt = pool->tmpl_f64s[bt->f64_off + i];
+         const uint32_t src_off = pool->tmpl_f64_src[bt->f64_off + i];
+-        const uint32_t dst = eng->f64_count++;
++        const uint32_t dst = wf_literal_slot(eng, &eng->f64_count);
+         eng->f64_pool[dst] = flt.bits;
+         eng->f64_kind[dst] = flt.kind;
+         eng->f64_ld_hi[dst] = flt.ld_hi;
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index d04da1c0c31a2c24ba36ee845b15846ac4ae45a3..fcb24affa9ad7102afc35de907bc1a93dec3883f 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -27,6 +27,98 @@
+ // compiler/engine.h, so that a tool including only the header sees no unused static declaration.
+ BUSTER_WF_PRESERVE_FE_COLD static void wf_materialize_baked_pp_cold(WfEngine* eng);
+
++// The first 96 entries of both number pools fit in one page, including
++// the spellings, format tags and high words of extended values. Backing
++// storage for the full arrays is already reserved but need not be touched.
++#define BUSTER_WF_LITERAL_PREFIX 96u
++typedef struct WfLiteralPrefix WfLiteralPrefix;
++struct WfLiteralPrefix
++{
++    uint64_t* i64_pool;
++    uint32_t* i64_type;
++    uint8_t* i64_is_ll;
++    uint64_t* f64_pool;
++    uint8_t* f64_kind;
++    uint16_t* f64_ld_hi;
++    uint64_t integers[BUSTER_WF_LITERAL_PREFIX];
++    uint64_t i64_spell[BUSTER_WF_LITERAL_PREFIX];
++    uint64_t floats[BUSTER_WF_LITERAL_PREFIX];
++    uint64_t f64_spell[BUSTER_WF_LITERAL_PREFIX];
++    uint32_t types[BUSTER_WF_LITERAL_PREFIX];
++    uint16_t high[BUSTER_WF_LITERAL_PREFIX];
++    uint8_t formats[BUSTER_WF_LITERAL_PREFIX];
++    uint8_t ll[BUSTER_WF_LITERAL_PREFIX];
++};
++
++_Static_assert(sizeof(WfLiteralPrefix) <= 4096u, "literal prefixes fit a page");
++#ifndef BUSTER_WF_NO_BAKED_PREDEFS
++_Static_assert(BUSTER_WF_BAKED_I64_COUNT <= BUSTER_WF_LITERAL_PREFIX &&
++               BUSTER_WF_BAKED_F64_COUNT <= BUSTER_WF_LITERAL_PREFIX, "predefined literals fit");
++#endif
++
++BUSTER_WF_COLD
++static void wf_literal_prefix_start(WfEngine* eng, WfSlab* space)
++{
++    WfLiteralPrefix* const p = (WfLiteralPrefix*)wf_slab_alloc(space, sizeof(WfLiteralPrefix), 64u);
++    if (p != NULL)
++    {
++        p->i64_pool = eng->i64_pool;
++        p->i64_type = eng->i64_type;
++        p->i64_is_ll = eng->i64_is_ll;
++        p->f64_pool = eng->f64_pool;
++        p->f64_kind = eng->f64_kind;
++        p->f64_ld_hi = eng->f64_ld_hi;
++        eng->i64_pool = p->integers;
++        eng->i64_src = p->i64_spell;
++        eng->i64_type = p->types;
++        eng->i64_is_ll = p->ll;
++        eng->f64_pool = p->floats;
++        eng->f64_src = p->f64_spell;
++        eng->f64_kind = p->formats;
++        eng->f64_ld_hi = p->high;
++        eng->literal_prefix = p;
++    }
++}
++
++BUSTER_WF_PRESERVE_FE_COLD
++static void wf_literal_prefix_expand(WfEngine* eng)
++{
++    WfLiteralPrefix* const p = eng->literal_prefix;
++    if (p != NULL)
++    {
++        eng->i64_pool = p->i64_pool;
++        eng->i64_src = p->i64_pool + BUSTER_WF_MAX_I64_POOL;
++        eng->i64_type = p->i64_type;
++        eng->i64_is_ll = p->i64_is_ll;
++        eng->f64_pool = p->f64_pool;
++        eng->f64_src = p->f64_pool + BUSTER_WF_MAX_F64_POOL;
++        eng->f64_kind = p->f64_kind;
++        eng->f64_ld_hi = p->f64_ld_hi;
++        memcpy(eng->i64_pool, p->integers, sizeof(p->integers));
++        memcpy(eng->i64_src, p->i64_spell, sizeof(p->i64_spell));
++        memcpy(eng->i64_type, p->types, sizeof(p->types));
++        memcpy(eng->i64_is_ll, p->ll, sizeof(p->ll));
++        memcpy(eng->f64_pool, p->floats, sizeof(p->floats));
++        memcpy(eng->f64_src, p->f64_spell, sizeof(p->f64_spell));
++        memcpy(eng->f64_kind, p->formats, sizeof(p->formats));
++        memcpy(eng->f64_ld_hi, p->high, sizeof(p->high));
++        eng->literal_prefix = NULL;
++    }
++}
++
++// One creation point for both pools. No address into the pool may be
++// retained while a number is being appended. Indices always stay valid.
++static inline uint32_t wf_literal_slot(WfEngine* eng, uint32_t* count)
++{
++    const uint32_t id = *count;
++    if (BUSTER_UNLIKELY(id == BUSTER_WF_LITERAL_PREFIX))
++    {
++        wf_literal_prefix_expand(eng);
++    }
++    *count = id + 1u;
++    return id;
++}
++
+ #if BUSTER_WF_ENABLE_TRACE
+ // Test hook: wf_driver's --short-write N makes the direct writev span path write only N bytes first.
+ static uint32_t wf_test_short_write;
+@@ -1004,7 +1096,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+             eng->static_front = true;
+             used_static_front = true;
+         }
+-        else if (wf_static_front_map_spill_cold(eng))
++        else if ((slab_bytes == BUSTER_WF_SLAB_BYTES && wf_static_front_map_spill_cold(eng, BUSTER_WF_SLAB_BYTES)) ||
++                 wf_static_front_map_spill_cold(eng, 0u))
+         {
+             if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
+             {
+@@ -1071,7 +1164,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+     const bool skip_hot_slab = is_medium || is_small;
+     bool ok = eng->src_arena != NULL &&
+               (skip_hot_slab || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, !is_small)) &&
+-              wf_slab_init_ex(&eng->slab, slab_bytes, false) &&
++              (eng->slab.base != NULL || wf_slab_init_ex(&eng->slab, slab_bytes, false)) &&
+               (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 3u, false)) &&
+               (!use_dense_huge || wf_slab_init_ex(&eng->dense_slab, dense_slab_bytes, true));
+     if (ok)
+@@ -1442,6 +1535,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+              eng->cur_dir_blooms != NULL && eng->cur_dir_paths != NULL && eng->predef_snap != NULL &&
+              eng->inl_defs != NULL && eng->inl_param_ids != NULL && eng->inl_data != NULL &&
+              eng->elf_out != NULL && eng->src_arena != NULL;
++        if (ok && used_static_front && is_medium && !is_batch)
++        {
++            wf_literal_prefix_start(eng, &vfs_slab);
++            eng->vfs_floor = (uint32_t)vfs_slab.used;
++            eng->vfs_used = eng->vfs_floor;
++        }
+         if (ok)
+         {
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3
+@@ -1510,19 +1609,20 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+                     BUSTER_WF_FIRST(t->data, 4096u),
+                     BUSTER_WF_FIRST(t->alt_kind, 4096u),
+                     BUSTER_WF_FIRST(t->alt_data, 4096u),
+-                    BUSTER_WF_FIRST(eng->f64_pool, 4096u),
+-                    BUSTER_WF_FIRST(eng->f64_kind, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_pool, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_type, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
+                     BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
+                     BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
+                     BUSTER_WF_FIRST(eng->lazy_tile, 4096u),
+                     BUSTER_WF_FIRST(eng->vfs_entries, 4096u),
+                     BUSTER_WF_FIRST(eng->elf_out, 4096u),
++                    BUSTER_WF_FIRST(eng->f64_pool, 4096u),
++                    BUSTER_WF_FIRST(eng->f64_kind, 4096u),
++                    BUSTER_WF_FIRST(eng->i64_pool, 4096u),
++                    BUSTER_WF_FIRST(eng->i64_type, 4096u),
++                    BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
+                 };
+ #undef BUSTER_WF_FIRST
+-                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
++                const uint32_t pages = (uint32_t)(sizeof(first) / sizeof(first[0]));
++                wf_map_ranges_cold(first, pages - (eng->literal_prefix != NULL ? 5u : 0u));
+             }
+             else if (is_unity)
+             {
+@@ -2971,11 +3071,11 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const
+         {
+             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
+             // arena is (wf_vfs_arena_alloc_cold).
+-            if (eng->vfs_populate && sz >= 8192u)
++            if (buf != eng->src_arena && eng->vfs_populate && sz >= 8192u)
+             {
+                 (void)madvise(eng->src_arena, (size_t)map_len, BUSTER_WF_MADV_POPULATE_WRITE);
+             }
+-            if (sz > 0u)
++            if (sz > 0u && buf != eng->src_arena)
+             {
+                 memcpy(eng->src_arena, buf, (size_t)sz);
+             }
