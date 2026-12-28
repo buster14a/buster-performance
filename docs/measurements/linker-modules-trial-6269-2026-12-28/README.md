@@ -57,8 +57,8 @@ runs each: the differences are far beyond the noise. Seconds of wall and CPU tim
 | `resolve.c`, the same | 3.59 / 6.61 | 1.68 / 1.67 | 1.15 / 1.14 |
 | `convert.c`, the same | 3.99 / 9.89 | 1.03 / 1.04 | 0.73 / 0.73 |
 | `tests/linker/driver.c`, the same | 2.51 / 3.32 | 0.26 / 0.26 | 0.26 / 0.27 |
+| Release, clean, two runs | 21.45 / 91.49 | 17.46 / 60.59 | |
 
-- **Release** hasn't run there yet.
 - **Today's clean builds** don't count CMake's 0.4 s. They have the splitters' compiles, which modules don't need.
 - **`import.c` and the four below it** are the second build of each pair. The first one also reads again what the other scheme's edits had touched,
   since both share a tree.
