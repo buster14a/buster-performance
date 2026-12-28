@@ -32,7 +32,7 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [probes](probes/) has 26 independent instrumentation patches, native
+  [probes](probes/) has 27 independent instrumentation patches, native
   record readers and a replay of the macro census. [pin](pin/) contains
   the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/live.c" -o "$R/diff-test"
+clang -O2 "$E/checks/args.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -71,6 +71,7 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" raw 3072
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" rawbig 1008
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" overflow 1512
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" live 1024
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" args 24576
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -149,6 +150,21 @@ The [ordinary](checks/runs.tsv), [optimized](checks/opt.tsv) and
 per generator. The three `lap` trials also start from `shelf10` and
 forward a right primary into a binary reduction. See the [local
 trace](pin/trace.tsv) before drawing conclusions from the stack stores.
+
+The `beam-count` run compares the expression representations and
+`quiver-count` compares the call encoders. In both, arm 0 is the
+pin and arm 1 is the working `shelf10` control. All 16 measured
+rounds cover all seven projects. The `args` generator exercises
+register placement, signed extension, indirect arguments, invalid
+calls and side effects alongside the preexisting expression cases.
+
+`hull1` separates a tile's active view from its full storage and
+has a [page census](cloud/resident-hull1.tsv). `hull2` and `hull3`
+are intentionally archived failures. The comparison stops after
+the first two projects when they diagnose musl `src/math/exp.c`
+at line 41. They restore a pointer after lowering even though a
+deferred inline definition can read the original brace depths
+later. `hull4` keeps those depths at their original location.
 
 ### Include resolution
 
