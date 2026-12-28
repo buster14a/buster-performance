@@ -33,11 +33,31 @@ adds up to 340,384 KiB for main's `buster-cc` and 340,376 KiB for the head's.
 
 ## Compile time on the 9700X
 
-Not finished: both sweeps, `buster-cc` and `buster-opt -O2` over all eight corpora at `6970ebb63`, are still running. The results follow
-here.
+`wf_bench --sweep` of `6970ebb63` over `7ea5acc44` with `buster-cc`, all eight corpora, head over main (`sweep-6970ebb-cc/`, manifest
+`788cc3b9bb48d449`). The sweep with `buster-opt -O2` is still running.
 
-**`lua33` is over the 1% gate at one placement** with `buster-cc`: 1.0151 at `p528`, and 1.0152 when timed again. Its mean over the eight
-placements is 1.0037.
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0005 | 0.9994 | 0.9910 | 0.9945 | 1.0024 | 1.0007 | 1.0005 | 0.9986 | **0.9985** | 1.0024 | 1.0006 | 1.23% |
+| shell | 1.0041 | 1.0030 | 0.9983 | 0.9943 | 1.0011 | 1.0032 | 1.0009 | 0.9983 | **1.0004** | 1.0041 | 1.0019 | 0.71% |
+| lua33 | 1.0037 | 1.0152 (first 1.0151) | 0.9940 | 0.9974 | 1.0012 | 1.0113 (first 1.0111) | 1.0064 | 1.0008 | **1.0038** | 1.0152 | 1.0017 | 1.58% |
+| musl1336 | 1.0022 | 1.0088 | 1.0059 | 1.0003 | 0.9985 | 1.0019 | 1.0068 | 0.9977 | **1.0028** | 1.0088 | 1.0005 | 0.81% |
+| ctest220 | 1.0025 | 1.0047 | 1.0073 | 0.9904 | 0.9884 | 1.0093 | 0.9969 | 1.0004 | **1.0000** | 1.0093 | 1.0035 | 2.39% |
+| raddbg | 1.0019 | 1.0021 | 0.9959 | 0.9975 | 1.0006 | 1.0025 | 1.0006 | 1.0025 | **1.0005** | 1.0025 | 1.0004 | 0.65% |
+| radbin | 1.0026 | 1.0007 | 0.9944 | 0.9963 | 1.0045 | 0.9996 | 1.0025 | 0.9986 | **0.9999** | 1.0045 | 0.9994 | 0.78% |
+| lnk | 1.0035 | 1.0007 | 0.9971 | 0.9951 | 1.0079 | 1.0003 | 1.0048 | 1.0042 | **1.0017** | 1.0079 | 0.9978 | 0.82% |
+
+**`lua33` is over the 1% gate at two placements,** and both were timed again with twice the copies: 1.0152 at `p528` and 1.0113 at `p2640`.
+The other seven corpora are within it.
+
+The mean times of `lua33`, in milliseconds, show what each placement does to both builds:
+
+| | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| main | 7.534 | 7.575 | 7.652 | 7.576 | 7.588 | 7.528 | 7.545 | 7.582 | 7.572 |
+| head | 7.562 | 7.689 | 7.606 | 7.556 | 7.597 | 7.611 | 7.593 | 7.588 | 7.600 |
+
+At `p2640` main is at its fastest. At `p528` the head is at its slowest, 0.5% behind main's slowest. Main alone varies by 1.6%.
 
 **It has no single cause.** `profile/samples.sh` took cycle samples of all sixteen builds in one hold (`cycles:u`, a period of 100,003, three
 times 25 compiles each), and `profile/lua33.tsv` has them by function. Head over main:
