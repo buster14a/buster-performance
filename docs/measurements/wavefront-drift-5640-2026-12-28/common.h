@@ -10,14 +10,14 @@
 #define BUSTER_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define BUSTER_CHECK(expr) check((expr), #expr, __FILE__, __LINE__)
 
-static const char* input;
+static char input[512] = "data";
 static int row;
 
 static void check(bool ok, const char* expr, const char* file, int line)
 {
     if (!ok)
     {
-        fprintf(stderr, "%s:%d: %s (%s:%d)\n", input ? input : "data", row, expr, file, line);
+        fprintf(stderr, "%s:%d: %s (%s:%d)\n", input, row, expr, file, line);
         exit(1);
     }
 }
@@ -35,7 +35,8 @@ static FILE* open_file(const char* path, const char* mode)
 
 static FILE* source(const char* path)
 {
-    input = path;
+    BUSTER_CHECK(strlen(path) < sizeof(input));
+    strcpy(input, path);
     row = 0;
     return open_file(path, "r");
 }

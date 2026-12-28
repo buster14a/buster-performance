@@ -27,7 +27,12 @@ typedef enum Fault
     EVEN,
     SHORT,
     BOUND,
-    TAMPER
+    TAMPER,
+    STATIONARY,
+    INPUT,
+    TOKENS,
+    STAGE,
+    SUM
 } Fault;
 
 static Cell fixture(Fault fault, int rounds, int copies, bool old)
@@ -94,6 +99,65 @@ static Cell fixture(Fault fault, int rounds, int copies, bool old)
     return read_cell(path, old ? NULL : receipt, copies, old ? rounds : 0, "main");
 }
 
+// Exercise the structural checks under the independent file hash check.
+static void edited_copy(Fault fault)
+{
+    bool warm = fault >= TOKENS;
+    const char* original = warm ? "../wavefront-4961-ceiling-review-2026-12-17/stages/e1_sqlite.txt" :
+                                  "../wf-bench-sweep-trial-2026-12-23/wide/manifest";
+    const char* path = "build/edited.log";
+    FILE* src = source(original);
+    FILE* dst = open_file(path, "w");
+    char buf[512];
+    bool changed = false;
+    while (line(src, buf))
+    {
+        char* at = NULL;
+        if (fault == STATIONARY && (at = strstr(buf, "base/p528/")))
+        {
+            memcpy(at + 6, "000", 3);
+        }
+        else if (fault == INPUT && strstr(buf, "wavefront-inputs"))
+        {
+            at = buf;
+            *at = '0';
+        }
+        else if (fault == TOKENS && (at = strstr(buf, "toks=671739")))
+        {
+            memcpy(at + 5, "000000", 6);
+        }
+        else if (fault == STAGE && (at = strstr(buf, "LEX ")))
+        {
+            *at = 'X';
+        }
+        else if (fault == SUM && (at = strstr(buf, "SUM_STAGES")))
+        {
+            strcpy(buf, "SUM_STAGES 0 0 0 0 0");
+        }
+        changed |= at != NULL;
+        fprintf(dst, "%s\n", buf);
+        if (fault == SUM && changed)
+        {
+            break;
+        }
+    }
+    fclose(src);
+    finish(dst);
+    if (!changed)
+    {
+        _exit(3);
+    }
+    if (warm)
+    {
+        profile(path, 1, "sqlite3", 0);
+    }
+    else
+    {
+        Sweep s = { 0 };
+        manifest(&s, path, false);
+    }
+}
+
 static void expect_failure(Fault fault)
 {
     pid_t pid = fork();
@@ -104,15 +168,23 @@ static void expect_failure(Fault fault)
         {
             _exit(2);
         }
-        int n = fault == EVEN ? 14 : fault == SHORT ? 11 : fault == BOUND ? 13 : 25;
-        fixture(fault, n, 2, false);
+        if (fault <= TAMPER)
+        {
+            int n = fault == EVEN ? 14 : fault == SHORT ? 11 : fault == BOUND ? 13 : 25;
+            fixture(fault, n, 2, false);
+        }
+        else
+        {
+            edited_copy(fault);
+        }
         _exit(0);
     }
     int status;
     BUSTER_CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 1);
     FILE* rejection = source("build/rejection.log");
     char reason[512];
-    BUSTER_CHECK(line(rejection, reason) && strstr(reason, "samples.h:"));
+    const char* where = fault <= TAMPER ? "samples.h:" : fault >= TOKENS ? "stages.c:" : "cold.c:";
+    BUSTER_CHECK(line(rejection, reason) && strstr(reason, where));
     fclose(rejection);
 }
 
@@ -136,7 +208,7 @@ static void reader_cases(void)
     }
     Estimate e = estimate(0, 1, 0);
     BUSTER_CHECK(fabs(exp(e.log_time[TRIM]) - 1000) < 1e-8 && fabs(exp(e.log_time[SELF]) - 1050) < 1e-8);
-    for (int test = LOST; test <= TAMPER; test += 1)
+    for (int test = LOST; test <= SUM; test += 1)
     {
         expect_failure((Fault)test);
     }
@@ -213,6 +285,7 @@ static void calibration_cases(void)
 
 int main(void)
 {
+    read_history();
     reader_cases();
     decision_cases();
     calibration_cases();

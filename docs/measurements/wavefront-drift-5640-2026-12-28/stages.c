@@ -140,6 +140,10 @@ static void warm(void)
         Profile now = profile(path, block, unit, revision(id));
         count += 1;
         now.index = count;
+        if (now.rev == revision("c4a534a"))
+        {
+            cold_events(cold, unit, EARLY, &now);
+        }
         if (now.rev == revision("dd18efe") || now.rev == revision("4498425"))
         {
             cold_events(cold, unit, now.rev == revision("dd18efe") ? SKIP : ELF, &now);

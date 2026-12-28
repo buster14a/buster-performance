@@ -33,7 +33,7 @@ build:
 	mkdir -p $@
 
 # Blob IDs and the raw tree's source commit come from the owning ARCHIVED.tsv.
-build/ready: Makefile sweeps.tsv | build
+build/ready: Makefile sweeps.tsv pairs.tsv | build
 	git cat-file -e 755d46771d845c841bcac43add99db704d3e7d5f^{commit} || { echo 'Missing archived samples. See README.md for history requirements.' >&2; exit 1; }
 	mkdir -p build/enum
 	tar -xJf ../wavefront-file-scope-ledger-2026-12-22/enum-ab-9700x/raw.tar.xz -C build/enum
@@ -41,6 +41,11 @@ build/ready: Makefile sweeps.tsv | build
 	    src=../$${manifest%/*}; dst=build/$$id; mkdir -p "$$dst/raw"; \
 	    test "$$(sha256sum < "../$$manifest" | cut -c1-16)" = "$$id"; \
 	    case $$id in \
+	        cf970ba8dab242c6) git cat-file blob e9b37277721b1acd4d1567dffeb047839db0237f | tar -xJf - -C "$$dst" raw ;; \
+	        dfd8c42dbc82e8e6) git cat-file blob 5d117a7cd4a8685b7ace947880d057417ed4cc7d | tar -xJf - -C "$$dst" raw ;; \
+	        66e8159c45c27a67) git cat-file blob 7e78b3faccdd5097242abe770a4b1193cbf91b58 | tar -xJf - -C "$$dst" raw ;; \
+	        a9de58df6f3174cc|5a96ed1ae3fd4fdf) git -C ../../.. archive "47c72e5ee1fb89b229afdaebbc7e3c63a9a07c33:docs/measurements/$${manifest%/*}" raw | tar -xf - -C "$$dst" ;; \
+	        672be6406d703dac) cp "$$src"/results/raw/*.raw "$$dst/raw/" ;; \
 	        49f19a502b9c8645) git cat-file blob 503e075b790749d771093a369790b3041179b733 | tar -xJf - -C "$$dst" raw ;; \
 	        fc9e84ef8d66f7a2) git cat-file blob 4876a2ea2da9f5f0d1ed5a46d754815b375026b8 | tar -xJf - -C "$$dst" raw ;; \
 	        eeb09036601e9037) git cat-file blob 7a4621d325c77d2fb41d2642b6fe6e2761af1803 | tar -xJf - -C "$$dst" raw ;; \
@@ -48,9 +53,9 @@ build/ready: Makefile sweeps.tsv | build
 	        64037b9b36656297) git cat-file blob a656eb666df377ac2ac9a54a6902decf7470a988 | tar -xJf - -C "$$dst" raw ;; \
 	        788cc3b9bb48d449) git -C ../../.. archive "755d46771d845c841bcac43add99db704d3e7d5f:docs/measurements/$${manifest%/*}" raw | tar -xf - -C "$$dst" ;; \
 	        9a08f4d4dc854eaa) tar -xzf "$$src/raw.tgz" -C "$$dst" --strip-components=1 results/raw ;; \
-	        c92ee8efab4e951d|207857432a2ce371|1de5c449bd99b180) for a in "$$src"/raw-*.tar.xz; do tar -xJf "$$a" -C "$$dst/raw"; done ;; \
+	        c92ee8efab4e951d|207857432a2ce371|1de5c449bd99b180|ca99a7e21779d207|fd372b590c2b6f0a) for a in "$$src"/raw-*.tar.xz; do tar -xJf "$$a" -C "$$dst/raw"; done ;; \
 	        733a1fc9e981ec0e) continue ;; \
-	        *) cp "$$src"/raw/*.raw "$$dst/raw/" ;; \
+	        *) if test -f "$$src/raw.tar.xz"; then tar -xJf "$$src/raw.tar.xz" -C "$$dst" raw; else cp "$$src"/raw/*.raw "$$dst/raw/"; fi ;; \
 	    esac; \
-	done < sweeps.tsv
+	done < <(cat sweeps.tsv pairs.tsv)
 	touch $@
