@@ -10,6 +10,7 @@ be used again for another `main`?
 | --- | --- |
 | Ten inputs, each linked by `buster-ld`, by a `buster-ldc` that has only the daemon, and by one that starts `buster-ld` (`outputs.txt`, by `wf_bench --linker outputs`) | All 30 files are byte for byte the parent's |
 | `buster-cc`, `buster-opt`, `buster-cxx` and `buster-ldc` against the parent | The same code, by `same-code --strict`. `buster-ld`'s own code changes, so it is timed after the review |
+| ASan with UBSan, TSan and MSan at `-O1`: `test-lanes`, `test-link`, `test-inflate`, `test-zstd`, `test-executable`, `test-import`, `test-foreign` | All pass. TSan had `race:executable_pool_frames` suppressed, which is buster#6628 and on `main` too |
 
 ## When old timings still hold
 
@@ -29,5 +30,5 @@ about six minutes:
 | Another constant in the harness, one more byte in an input's source, another hash of what was linked | Stale, and it names which |
 | A manifest that lacks an executable, a comparison that never timed, a candidate that doesn't contain the parent | It can't say |
 
-All eleven answers are right. The first run of it planted `sh_size != 1` behind a check that the size is a whole number of entries. clang drops that, so "still
+All eleven answers are right (`faults-candidate-linker.txt`). The first run of it planted `sh_size != 1` behind a check that the size is a whole number of entries. clang drops that, so "still
 holds" was the right answer there, and the script plants 240 now.
