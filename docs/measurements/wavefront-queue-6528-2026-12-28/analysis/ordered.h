@@ -162,12 +162,32 @@ static void compact(const Work* w, const Sequence* reference, const Result* befo
     for (int n = 0; n < reference->n; n++)
     {
         int first = a.head[BUSTER_OTHER];
+        int expired = reference->n;
         for (int c = 0; c < BUSTER_CLASSES; c++)
         {
             first = (int)smaller(first, a.head[c]);
+            if (policy.release_early && a.head[c] < expired)
+            {
+                const int i = reference->grants[a.head[c]].job;
+                const State* s = &r->state[i];
+                if (s->retired && s->close <= now)
+                {
+                    // This appointment is empty already. Consume it before
+                    // granting anything, retaining its exact class order.
+                    expired = a.head[c];
+                }
+            }
         }
         BUSTER_CHECK(first < reference->n);
-        const int k = mode >= Fill ? fill(w, r, &a, first, policy, now) : first;
+        int k = first;
+        if (expired < reference->n)
+        {
+            k = expired;
+        }
+        else if (mode >= Fill)
+        {
+            k = fill(w, r, &a, first, policy, now);
+        }
         const int c = stream(w, reference, k);
         const Grant old = reference->grants[k];
         const int i = old.job;
@@ -178,7 +198,7 @@ static void compact(const Work* w, const Sequence* reference, const Result* befo
             // A mark during a pause or before admission can still be in the
             // future. Do not spend the released slot before it is effective.
             now = larger(now, r->state[i].close);
-            BUSTER_CHECK(k == first && now <= old.start && w->jobs[i].mark <= old.request);
+            BUSTER_CHECK((k == first || k == expired) && now <= old.start && w->jobs[i].mark <= old.request);
         }
         else
         {

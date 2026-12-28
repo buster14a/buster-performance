@@ -58,4 +58,4 @@ for a cold corpus, otherwise the pad-zero sample rate or the first pass of
 the corresponding retest, allowing all 25 rounds and both extra rounds at
 the planned copy count. Use the next start or logged end as the decision
 time. Report any difference. Keep the actual turn boundaries for every arm.
-The maximum is an observation over the selected records, not a cold bound.
+The maximum across these records gives no guarantee for a cold cell.

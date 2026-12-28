@@ -47,3 +47,21 @@ scheduler to skip unwanted work for free and use the known service and
 outcomes only to bound the number of possible passes **after** replay.
 This calculation cannot drive dispatch. Keep the original caution about
 tail regressions or losses. No live change follows from a synthetic win.
+
+## Second experiment after the holdout
+
+On seeds 129–1,152 at 25%, the frozen policy left 224.06 idle s vs 87.40
+in the reference. The linked-replacement stress also showed little paired
+progress. Test one structural change. When choosing the next grant, drop
+all already retired class positions whose retirement has become effective,
+even if that grant rank has not been reached. Admit the next controller in
+that class as soon as these positions have passed. Keep the 120 s envelope,
+age, weight, external priority, exact marker and every no-delay check.
+This may expose more ready work to the scheduler. It can also increase
+the wait of a controller admitted far ahead of its original appointment.
+
+Keep the original held-out result intact. Compare the new rule
+(`release`) on seeds 1,665–2,688 at all four rates and separately by
+family at 25%. Check rapidly replaced pairs on seeds 2,689–3,200. Use
+the same pass, evidence, current, pair and tail metrics. Do not select
+per window. Report idle time and tradeoffs even if the change fails.

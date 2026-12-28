@@ -1,0 +1,120 @@
+# Reproduce the offline record
+
+[Findings](README.md) · [Methods](METHODS.md) · [Checks](results/tests.txt)
+
+Use a Linux checkout and a writable scratch directory outside both trees.
+The examples start in this directory. Set `BUSTER` and `PERFORMANCE` to the
+absolute roots of the two repositories and `SCRATCH` to an existing scratch
+directory. Each invocation creates a new child and refuses reuse.
+
+## Replay the tables
+
+Only this directory and the sibling
+[December 27 live tables](../benchpress-clocks-6528-2026-12-27/live)
+are required. The name `live` identifies archived data. The command reads
+local files, checks [input hashes](inputs.sha256), builds C17 executables,
+runs the positive and negative fixtures and byte-compares every output
+with [results](results).
+
+```sh
+bash analysis/replay.sh "$SCRATCH/clang"
+CC=gcc bash analysis/replay.sh "$SCRATCH/gcc"
+SANITIZE=1 bash analysis/replay.sh "$SCRATCH/asan"
+SANITIZE=memory bash analysis/replay.sh "$SCRATCH/msan"
+```
+
+Use Clang by default. The script records all compiler switches, including
+the warning and sanitizer flags. The sanitizer runs require the corresponding
+Clang runtimes. All computation in this record used an EPYC Cloud guest,
+Clang 22.1.8 or GCC 14.2.0. No request was sent to the timing host. Wall
+times in the results come from pinned evidence and synthetic event clocks.
+
+## Rebuild the profiles and audit the gate
+
+The longer check also needs Bash, Git, GNU core utilities, awk, tar and
+the local historical objects for the
+[earlier replay](../benchpress-clocks-6528-2026-12-27/METHODS.md).
+Use complete histories with the commits named by the source tables and
+`ARCHIVED.tsv` present. A shallow or filtered checkout with missing objects
+cannot perform this step. [rebuild.sh](analysis/rebuild.sh) disables lazy
+fetches and Git transports. It extracts pinned sources and data into a new
+directory. It never uses the remote `report` subcommand.
+
+```sh
+bash analysis/rebuild.sh "$BUSTER" "$PERFORMANCE" "$SCRATCH/raw"
+SANITIZE=1 bash analysis/rebuild.sh "$BUSTER" "$PERFORMANCE" "$SCRATCH/raw-san"
+```
+
+| Pin | Purpose |
+| --- | --- |
+| Buster `4f3f37c276507f7566ebd900566d800da129f75e` | Reader before clocks |
+| Buster `9abcd404c16b635becf2bee9d4152e303abc7bf5` | Clock instrumentation reader |
+| Buster `1c4e6c05de1031a2c9f0b822fff075fa416a6d90` | Reader at study start |
+| Performance `41acd1e6701336642fb6cdc014b2a648ed1e2474` | Earlier record and six additional controller records |
+
+The ordinary and ASan + UBSan profile rebuilds passed. The one-shot production
+CLI retains allocations until exit, so these two-sanitizer reader runs turn
+off leak detection. The independent queue checks do not require that exception.
+The original study's virtual-clock and corruption suites also run. Its
+[reader wrapper](../benchpress-clocks-6528-2026-12-27/analysis/reader.c)
+calls the pinned production `wfs_print` and indexes cells accepted by
+`wfs_read`. The wrapper receives a local directory with the original
+manifest. It cannot certify hardware provenance or authenticate a marker.
+
+* All three readers agreed byte-for-byte on the printed output and accepted
+  index for each of 34 sets. Exit statuses agreed on 27 within, four over and
+  three incomplete. An operational failure with no terminal index does not
+  count as over. [reports.tsv](inputs/reports.tsv) records hashes.
+* [extract.c](analysis/extract.c) found 1,880 accepted cells including
+  partial sets. The 31 complete templates supply 1,800 cells, 1,708 shortened
+  first passes and 24 full retests. All 204 turn boundaries agreed with
+  the production budget audit. The script also verifies the base, head,
+  driver and full corpus count for each of the three paired templates.
+* [receipts.sh](analysis/receipts.sh) changes disposable copies only. Tested
+  exact ratios of 1.010000 and 1.010001 on the first pass and on the repeat.
+  The latter first pass needs a repeat and the latter repeat fails the gate.
+  Tested all six legal short prefixes, 12/14/24 invalid prefixes, a short
+  prefix failing recomputation, missing cells, a 23-round repeat, wrong
+  identity, placement, slot, state, copy or count, zero times, duplicated
+  rows, truncation and restoration. A restored set must reproduce the
+  original printed output and index.
+* [test.c](analysis/test.c) exercises 21 hand-worked boundaries and
+  5,400 start/interior/end marks across all archived cells. It covers
+  admission and machine cutoffs, a simultaneous nightly job, verification,
+  settlement, interrupted work, successful reset, three failures, the
+  30 s backoff, explicit resume under a different run, 121 and 122 s
+  indivisible cells and the exact 120 s boundary. An appointment with one
+  nanosecond less than 120 s of slack cannot be used to advance a turn.
+  [reject.sh](analysis/reject.sh) rejects 13 malformed input sets separately
+  from the hash check.
+* [small.h](analysis/small.h) independently enumerates the interleavings
+  of four one-turn jobs in three classes and a 17 s outsider over two cutoffs
+  and eight possible marker settings per job. It uses direct event arithmetic
+  for each selected order. No voluntary delay beyond the chosen job's
+  readiness is allowed. All 8,192 queues had a legal order, 76,320 in all.
+  The frozen replay matched the best count in 7,693 cases. The price bound
+  covered them all and equaled the best count in 7,543. This is a finite
+  check of the calculation. It supplies no general optimality claim.
+
+## Review and disposition
+
+The [earlier clocks review](https://github.com/buster14a/buster/pull/6561)
+raised identity scope, missing joins and wrapper accounting. The rebuild
+runs the original duplicate, cut-stream and mismatched-key rejections,
+parses each later stream separately and binds its indices to the manifest.
+The observed analysis retains wrapper time. No unpaired kernel observation
+is silently assigned a wait, and an entry clock is never relabeled a grant.
+
+The owner of this study designed and evaluated the policies. DeepSeek
+`deepseek-v4.1-flash` supplied bounded, read-only feedback and fixtures.
+
+| Worker | What was checked |
+| --- | --- |
+| `261228-131945-4acb` | Receipt constraints, status ambiguity and marker scope. Verified the production count directly. Two runs × four arms × copies gives 16 samples per first-pass round or 32 on a repeat. Require a matching terminal index. A formatted observation cannot authorize cancellation. |
+| `261228-131946-2a2f` | Supplied [21 hand-calculated cases](inputs/retirement.tsv). Independently checked the 10 s nightly block, 7.7 and 5.7 s turns, 1 s pause, 13.4 s total occupancy and 24.4 s final publication. |
+| `261228-133600-1222` | The broader chronology check hit its time limit without a report. A smaller request followed. |
+| `261228-135915-50c4` | Found omitted cleanup after a marker inside the final cell and a hidden third failure. The model now charges release tails on early exits, retains the final failure and gives a terminal third failure precedence. Added a 20 ms publication, 25 ms cutoff and 30 ms close, plus mid-cell, partial and failure cases. |
+
+The cleanup correction changed occupancy and drain arithmetic. Counts of
+qualified and completed results in the policy comparisons stayed the same.
+The [selection rule](FOLLOWUP.md) remained frozen throughout verification.

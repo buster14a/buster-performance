@@ -466,6 +466,42 @@ static void arrivals(void)
     }
 }
 
+static void early_release(void)
+{
+    const Policy frozen = policies[BUSTER_ARMS - 1];
+    Policy release = frozen;
+    release.name = "release";
+    release.release_early = true;
+    const Policy bounded = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
+    const Policy arms[] = { policies[0], policies[3], bounded, frozen, release };
+    first_seed = 1665;
+    last_seed = 2688;
+    for (int j = 0; j < 4; j++)
+    {
+        for (int k = 0; k < 5; k++)
+        {
+            series(0, BUSTER_SCENARIOS, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+            if (rates[j] == 25)
+            {
+                for (int i = 0; i < BUSTER_SCENARIOS; i++)
+                {
+                    series(i, i + 1, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+                }
+            }
+        }
+    }
+    first_seed = 2689;
+    last_seed = 3200;
+    replace = true;
+    for (owners = 1; owners <= 4; owners *= 2)
+    {
+        for (int k = 0; k < 5; k++)
+        {
+            series(BUSTER_PAIRS, BUSTER_PAIRS + 1, 0, arms[k], policies[0], 2 * BUSTER_PERIOD, 580 * BUSTER_MS);
+        }
+    }
+}
+
 static void sensitivity(void)
 {
     const Tick horizon[] = { 3600 * BUSTER_S, 2 * BUSTER_PERIOD, 6 * BUSTER_PERIOD, BUSTER_PERIOD, BUSTER_PERIOD };
@@ -508,6 +544,10 @@ int main(int argc, char** argv)
     else if (same(argv[2], "arrivals"))
     {
         arrivals();
+    }
+    else if (same(argv[2], "release"))
+    {
+        early_release();
     }
     else
     {

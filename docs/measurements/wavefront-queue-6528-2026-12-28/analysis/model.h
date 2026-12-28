@@ -32,6 +32,7 @@ struct Policy
     Order order;
     int weight;
     bool prefer_pair;
+    bool release_early;
 };
 
 typedef struct Key Key;
