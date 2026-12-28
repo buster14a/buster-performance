@@ -37,3 +37,11 @@ discovered on the first matrix run. Both versions refuse these computed
 gotos with values pushed around a statement expression in cc. B1 does
 not need to pop those values and accepts both. Each driver also preserves
 its own diagnostic for all other cases.
+
+## Reusing an immutable capture
+
+retry.tsv lists just the changed count rows when a second read of the
+same captured span reused the static facts. Only the exit family in
+the optimizing driver changed. At 4,096 jumps that halves the candidate
+count to 4,096 and the grammar tokens to 36,885. Placement state is
+fresh on each read. All object bytes and diagnostics were unchanged.
