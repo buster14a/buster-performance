@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/amp.c" -o "$R/diff-test"
+clang -O2 "$E/checks/eddy.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -65,6 +65,7 @@ taskset -c 2 ./cold2 "$INPUTS" verify 1 all ./a0 ./a1
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" names 1024
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" wake 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" amp 16384
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" eddy 16384
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -76,6 +77,27 @@ GUI include root as the two optional arguments after the binary paths
 for the object comparisons. On the measurement host those headers were
 available directly. `verify` fixes the dynamic date and time for the RAD
 sources and compares all bytes of the native object and of stderr.
+
+The declaration and expression readers also serve the optimizing compiler.
+For the extra checks in [opt.tsv](checks/opt.tsv), build the indicated
+variants with the fourth argument `buster-opt`. Here is one example.
+
+```bash
+"$E/build-variant" "$BUSTER" main "$R/opt-base" buster-opt
+"$E/build-variant" "$BUSTER" eddy6 "$R/opt-test" buster-opt
+clang -O2 "$E/checks/xopt.c" -o "$R/diff-opt"
+cd "$R"
+taskset -c 2 ./diff-opt "$R/opt-base/main-buster-opt" "$R/opt-test/eddy6-buster-opt" eddy 2048
+clang -O2 -D_GNU_SOURCE -march=native -Wno-undefined-internal -I"$R/base/src" "$E/oracle/actiontest.c" -o actiontest
+./actiontest
+```
+
+`xopt` adds `-O1` to the same differential tests. No optimization
+timings enter the 0C comparisons. [drivers.sha256](checks/drivers.sha256)
+also records the additional `buster-wf` builds. The action test
+enumerates the 256 token kinds, 256 relative depth values and both
+comma modes and compares operator payloads, thresholds and restart
+decisions. Both tables come from the compiler sources.
 
 ## Reproduce and inspect the measurements
 
