@@ -415,18 +415,23 @@ static void appointments(void)
     }
 }
 
+static Policy protected_policy(const char* name, bool early, int guard)
+{
+    Policy p = policies[BUSTER_ARMS - 1];
+    BUSTER_CHECK(same(p.name, "aged") && p.age == 600 * BUSTER_S && p.weight == 4);
+    p.name = name;
+    p.release_early = early;
+    p.outside_guard = guard * BUSTER_S;
+    return p;
+}
+
 static void holdout(const char* variant)
 {
     const bool early = same(variant, "release");
     const bool slack = same(variant, "slack");
     const Policy chosen = policies[BUSTER_ARMS - 1];
-    BUSTER_CHECK(same(chosen.name, "aged") && chosen.age == 600 * BUSTER_S && chosen.weight == 4);
-    Policy release = chosen;
-    release.name = "release";
-    release.release_early = true;
-    Policy flexible = chosen;
-    flexible.name = "slack";
-    flexible.use_outside_slack = true;
+    const Policy release = protected_policy("release", true, 0);
+    const Policy flexible = protected_policy("slack", false, 120);
     const Policy standard[] = { policies[0], policies[3], bounded, chosen, release };
     const Policy outside_trial[] = { policies[0], chosen, flexible };
     const Policy* arms = slack ? outside_trial : standard;
@@ -466,6 +471,30 @@ static void holdout(const char* variant)
     }
 }
 
+// Separate seed range for the two-by-two comparison and extra reserve.
+static void confirmation(void)
+{
+    const Policy slack = protected_policy("slack", false, 120);
+    const Policy both = protected_policy("combined", true, 120);
+    const Policy buffer = protected_policy("buffer", false, 240);
+    const Policy arms[] = {
+        policies[0],
+        policies[BUSTER_ARMS - 1],
+        protected_policy("release", true, 0),
+        slack,
+        both,
+        buffer,
+    };
+    first_seed = 4225;
+    last_seed = 5248;
+    for (int k = 0; k < (int)(sizeof(arms) / sizeof(*arms)); k++)
+    {
+        series(0, BUSTER_SCENARIOS, 25, arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+    }
+    series(0, BUSTER_SCENARIOS, 25, both, slack, BUSTER_PERIOD, 580 * BUSTER_MS);
+    series(0, BUSTER_SCENARIOS, 25, buffer, slack, BUSTER_PERIOD, 580 * BUSTER_MS);
+}
+
 static void replacements(void)
 {
     first_seed = 1153;
@@ -492,7 +521,7 @@ static void replacements(void)
 // never a confidence interval for the nonlinear queue outputs.
 static void arrivals(void)
 {
-    const Policy arms[] = { policies[0], policies[3], bounded, policies[BUSTER_ARMS - 1] };
+    const Policy arms[] = { policies[0], policies[3], bounded, policies[BUSTER_ARMS - 1], protected_policy("slack", false, 120) };
     const char* names[] = { "midpoints", "early", "late" };
     for (int j = 0; j < 3; j++)
     {
@@ -504,7 +533,7 @@ static void arrivals(void)
                 background[i].ready = j == 1 ? earliest_attempt[i] : latest_attempt[i];
             }
         }
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < (int)(sizeof(arms) / sizeof(*arms)); k++)
         {
             series(0, BUSTER_SCENARIOS, 25, arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
         }
@@ -521,6 +550,7 @@ static void sensitivity(void)
         {
             series(0, BUSTER_SCENARIOS, 25, policies[k], policies[0], horizon[j], settle[j] * BUSTER_MS);
         }
+        series(0, BUSTER_SCENARIOS, 25, protected_policy("slack", false, 120), policies[0], horizon[j], settle[j] * BUSTER_MS);
     }
 }
 
@@ -553,6 +583,10 @@ int main(int argc, char** argv)
     else if (same(argv[2], "arrivals"))
     {
         arrivals();
+    }
+    else if (same(argv[2], "confirmation"))
+    {
+        confirmation();
     }
     else
     {

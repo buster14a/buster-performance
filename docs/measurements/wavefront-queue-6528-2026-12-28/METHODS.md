@@ -228,6 +228,14 @@ uses the `keep` timetable. Rows with `baseline=aged` compare the two
 outcomes directly on the same inputs. They do not give `slack` the
 other candidate's appointments to protect.
 
+The [confirmation](FOLLOWUP.md#confirmation-and-wait-tradeoff) crosses the
+two class release rules with these two outside priority rules. `combined`
+uses the `release` class rule with the `slack` exception. `buffer` starts
+from `slack`, requiring 240 s free to make that exception. A sweep that
+was already older can still advance with 120 s free, just as in `aged`.
+Rows with `baseline=slack` report the direct comparison. The continuing
+reference still supplies the appointments for both policies.
+
 ## Upper bound and uncertainty
 
 [ceiling.h](analysis/ceiling.h) is called only **after** both schedules have
@@ -288,6 +296,7 @@ about how often live submissions become unwanted.
 | [replacements](results/replacements.tsv) | Seeds 1,153–1,664, independent and linked pairs |
 | [release](results/release.tsv) | Seeds 1,665–2,688 for ordinary queues and 2,689–3,200 for replacement chains |
 | [slack](results/slack.tsv) | Seeds 3,201–4,224, all four rates and also by family at 25%. Check the baseline for direct comparisons |
+| [confirmation](results/confirmation.tsv) | Seeds 4,225–5,248, four combinations of release and outside priority, extra reserve and continuing reference at 25% |
 
 * `trials` counts windows. The denominator for `qualified_h`, `complete_h`
   and `pairs_h` is `seconds × trials / 3600`, even when idle. `jobs`
@@ -315,7 +324,9 @@ about how often live submissions become unwanted.
   effective marker. It is included in busy time. Drain keeps the exact same
   arrivals and honors later marks. `drain_good_h` divides passes by the sum of
   elapsed hours through the later of cutoff or last close, never just busy time.
-* `win/tie/loss` compare passes in each paired window against `baseline`.
+* Use `baseline` for all differences and matching work in a given row.
+  A second baseline for the same policy repeats that policy's totals.
+  `win/tie/loss` compare passes in each paired window against `baseline`.
   `net` sums differences. `worst` and `worst_seed` record the deepest loss
   and the first seed producing it in traversal order, or zeros. Separate
   loss counts flag lower evidence, full passes, pairs, drained passes or

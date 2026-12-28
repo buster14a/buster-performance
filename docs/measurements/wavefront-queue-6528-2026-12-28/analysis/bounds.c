@@ -153,7 +153,7 @@ static void series(int pct, int first, int seeds, bool slack)
 {
     const Policy frozen = {
         .name = slack ? "slack" : "aged",
-        .use_outside_slack = slack,
+        .outside_guard = slack ? 120 * BUSTER_S : 0,
         .retire = CellBoundary,
         .order = Guarded,
         .weight = 4,

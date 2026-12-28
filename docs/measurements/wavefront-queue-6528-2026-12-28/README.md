@@ -2,12 +2,18 @@
 
 [Wavefront #6528](https://github.com/buster14a/buster/issues/6528) · Offline study · 28 December 2026
 
-**Keep the live scheduler and packing as they are.** No withdrawal in the
-observed window was confirmed, so there is no measured saving. In the queue fixtures,
-**explicit retirement with protected appointments** increased yield by
-**13.1%** at an assumed 25% chance of withdrawal. This required the original
-timetable, including later turns. Use it as an offline comparison.
-Even simple retirement in arrival order lost results in individual windows.
+**Keep the live scheduler and packing as they are.** No owner confirmed
+a withdrawal during the observed window, so there is no measured saving.
+Simple retirement in arrival order lost results in individual simulations.
+
+The [highest-yielding offline rule](#more-passes-when-ordinary-outside-jobs-can-wait-for-their-own-slots)
+retired only explicitly marked work and reserved the original start time of
+every remaining turn. It used spare time for ready sweeps, even ahead of
+ordinary outside requests, whenever an entire 120 s fit. With an assumed
+25% probability of a mark it delivered **3.777 vs 3.338 qualified results
+per elapsed machine-hour (+13.1%)**. A separate set of queues gave 3.783
+vs 3.348/h. It needs the future timetable and it increased the longest
+served wait from 963 to 1,411 s in the first of those two comparisons.
 
 The first useful signal for an owner is an explicit decision about one exact
 generation. A changed head or base is insufficient. The existing
@@ -39,7 +45,8 @@ the machine for 189.88 s.
   for #5238, after 5,685.112 s waiting for class admission. It has no recorded
   admission or cell. That interval supplies neither a machine-time saving nor
   a verdict. The [other five later runs](inputs/audit.tsv) contribute 40 turns,
-  322 cells, four passes and one over-limit result to the audit only.
+  322 cells, four passes and one over-limit result. They supply templates
+  for synthetic queues and stay outside the measured window.
 
 In a [conditional replay](results/trace.tsv), give #6506 a hypothetical marker
 while waiting for turn 43. Keep all 29 earlier cells, pay through entry and
@@ -51,11 +58,14 @@ Nothing in the trace establishes another completion.
 
 ## What the synthetic queues delivered
 
-One pass means one distinct single-driver manifest with all required samples,
+One pass means one distinct single-driver manifest within 1% with all required samples,
 published by the cutoff and strictly before a matching withdrawal. Full sweeps
 and subsets count separately. A published result belongs only to its own
 revision. The stricter *current* count drops even a pass withdrawn later in the
 window. Over-limit reports count as completed evidence and never as passes.
+The [three production readers](VERIFY.md#rebuild-the-profiles-and-audit-the-gate)
+agreed on all 34 archived sets, with 27 passes, four over and three incomplete.
+All 24 required retests in the complete templates ran to 25 rounds.
 
 The [first held-out comparison](results/holdout.tsv) fixes 8,192 windows per rate,
 **13,926.4 elapsed machine-hours per arm**, with the same 126,666 submissions,
@@ -117,12 +127,14 @@ grant or move it earlier. Both need the continuing timetable through drain.
 | 50% | 2.680 | 3.338 | 3.535 | 5,265 / 2,927 / 0 | 4.231 |
 
 With 25% markers, `slack` delivered **52,602 vs 46,491 passes** and
-54,476 vs 48,232 wanted completions. All 783,360 outside grants including
+54,476 vs 48,232 wanted completions, with 3.595 vs 3.641 turns per
+completion. All 783,360 outside grants including
 16,384 simulated nightly jobs started by their original times. Passes
 still current rose from 41,891 to 46,604, full passes from 26,792 to
 30,599 and pairs from 777 to 791. Even excluding the dedicated family
 the increase was 36,894 vs 31,834 (+15.9%). The rule reached the
-[upper bound](results/bounds.tsv) in 4,576 windows.
+[upper bound](results/bounds.tsv) in 4,576 windows. Including time to
+drain the queue gave 4.311 vs 3.701 passes/h.
 
 | 25% markers, seconds | Continue | Aged | Slack |
 | --- | ---: | ---: | ---: |
@@ -138,18 +150,39 @@ requests later than `aged`. Neither candidate delayed one relative to
 continuing. The [longest served wait](results/tails.tsv) came in
 `saturated` seed 3442. Job 4 entered its class 1,798 s sooner and received
 the machine 1,050 s sooner. That first grant moved inside the cutoff.
-Of 225,676 grants served in both schedules, 10,403 waited longer.
+Of 225,676 grants served by the cutoff in both `slack` and the continuing
+schedule, 10,403 waited longer. The per-window p95 worsened in 1,298
+cases and the oldest served wait in 1,977.
+
+### Can another turn in reserve help?
+
+In the [confirmation](results/confirmation.tsv) each rule saw the same
+126,584 offers on 8,192 new windows with 25% markers. Holding back another
+120 s before passing an older outside job (`buffer`) cut the oldest pending
+wait by 612 s at the cost of 853 passes. Releasing withdrawn class positions
+immediately and also using outside slack (`combined`) cost 1,019 passes
+while completing 66 more pairs. Every row below retained every wanted
+completion and outside grant of the continuing reference through drain.
+
+| Policy | Passes | Passes / h | Complete pairs | Machine p95 s | Oldest served / still queued s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Continue | 46,630 | 3.348 | 760 | 667 | 977 / 830 |
+| Original protected (`aged`) | 51,236 | 3.679 | 767 | 582 | 1,211 / 959 |
+| Earlier release | 50,577 | 3.632 | **922** | 633 | 2,131 / 1,701 |
+| Spare time before outside grants (`slack`) | **52,685** | **3.783** | 779 | 614 | 1,352 / 1,541 |
+| Combined | 51,666 | 3.710 | 845 | 680 | 2,131 / 1,701 |
+| Extra reserve (`buffer`) | 51,832 | 3.722 | 772 | 587 | 1,211 / 930 |
 
 ## Why the safeguards matter
 
 **Advancing work can displace a result.** The [six initial losing windows](results/witness.tsv)
-lost seven passes with FCFS retirement. All arrived after the cut. In
+lost seven passes with FCFS retirement. All seven receipts arrived after the cut. In
 `dedicated` seed 93, advancing job 11 used 676.25 s of a full opt sweep
 without finishing it. Jobs 24 and 25 missed by 1.16 s and 15.37 s. Bounded
 priority also lost passes in 103 of 8,192 held-out windows **with no markers**.
 Neither dynamic rule passes the completion guard.
 
-**Earlier service can mean a longer queue wait.** In [the 25% holdout](results/tails.tsv),
+**Earlier service can mean a longer queue wait.** In [the first 25% holdout](results/tails.tsv),
 8,310 of 226,408 common grants waited longer. In `loaded` seed 640, turn 7
 of job 3 requested 1,279 s earlier and received the machine 570 s earlier.
 Its wait reached 1,066 s. Per-window p95 worsened in 553 cases, the oldest
@@ -170,11 +203,12 @@ per-manifest improvement to merge throughput.
 appointments immediately cut mean idle time from 221 to 128 s. It shifted
 work toward full opt, raising completed pairs from 793 to 925. Total passes
 fell from 51,127 to 50,557 and the longest machine wait rose from 1,154 to
-2,165 s. The paired
-objective deserves its own comparison if it becomes the owner's priority.
+2,165 s. The paired objective deserves its own comparison if it becomes
+the owner's priority.
 
-The [timing sensitivity](results/sensitivity.tsv) shows a protected gain of
-0.28–0.42/h at 25% across the 1 h, 3.4 h and 10.2 h cutoffs. The gain
+The [timing sensitivity](results/sensitivity.tsv) shows gains over continuing
+of 0.28–0.42/h for `aged` and 0.37–0.51/h for `slack` at 25% across the
+1 h, 3.4 h and 10.2 h cutoffs. The gain
 survived setup costs of 250 and 1,500 ms and both
 [outside arrival assumptions](results/arrivals.tsv). These scenarios all
 reuse the same archive and cannot establish the real withdrawal frequency.

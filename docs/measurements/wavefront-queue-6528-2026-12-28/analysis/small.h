@@ -33,7 +33,7 @@ static void consider(Tiny* check, unsigned done, Tick now, Tick first_close, int
         const Tick latest = check->latest[i];
         if (i == 4)
         {
-            const Tick grant = larger(now, 10 * BUSTER_S);
+            const Tick grant = larger(now, w.outside[0].ready);
             if (grant <= latest)
             {
                 consider(check, more, grant + 17 * BUSTER_S, first_close, passes);
@@ -75,7 +75,7 @@ static void consider(Tiny* check, unsigned done, Tick now, Tick first_close, int
     }
 }
 
-static void exhaustive(void)
+static void enumerate_queues(bool nightly)
 {
     static Sequence original;
     static Result before;
@@ -101,17 +101,21 @@ static void exhaustive(void)
     int legal = 0;
     int attained = 0;
     int early = 0;
+    int flexible = 0;
     int tight = 0;
     Policy release = aged;
     release.release_early = true;
+    Policy slack = aged;
+    slack.outside_guard = 120 * BUSTER_S;
     for (int h = 0; h < 2; h++)
     {
-        reset((h ? 205 : 145) * BUSTER_S);
+        const int cutoff = nightly ? (h ? 205 : 145) : (h ? 145 : 75);
+        reset(cutoff * BUSTER_S);
         for (int i = 0; i < 4; i++)
         {
             add_job(&w, &tasks[i], i * BUSTER_S, BUSTER_S);
         }
-        add_outside(&w, 10 * BUSTER_S, 17 * BUSTER_S, true);
+        add_outside(&w, (nightly ? 10 : 3) * BUSTER_S, 17 * BUSTER_S, nightly);
         for (unsigned marks = 0; marks < 4096; marks++)
         {
             for (int i = 0; i < 4; i++)
@@ -138,9 +142,18 @@ static void exhaustive(void)
             compact(&w, &original, &before, release, &r, NULL);
             BUSTER_CHECK(r.qualified <= t.best);
             early += r.qualified == t.best;
+            compact(&w, &original, &before, slack, &r, NULL);
+            BUSTER_CHECK(r.qualified <= t.best);
+            flexible += r.qualified == t.best;
             tight += t.best == bound;
         }
     }
-    printf("%d tiny queues, %d legal orders, best count reached by aged %d and release %d, %d tight upper bounds passed\n",
-           cases, legal, attained, early, tight);
+    printf("%d tiny queues with %s request, %d legal orders, best count reached by aged %d, release %d, slack %d, %d tight upper bounds passed\n",
+           cases, nightly ? "nightly" : "ordinary", legal, attained, early, flexible, tight);
+}
+
+static void exhaustive(void)
+{
+    enumerate_queues(true);
+    enumerate_queues(false);
 }

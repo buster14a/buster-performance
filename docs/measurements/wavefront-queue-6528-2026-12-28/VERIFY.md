@@ -5,8 +5,10 @@
 The [initial plan](https://github.com/buster14a/buster-performance/commit/54c1c19f0a)
 and [holdout selection](https://github.com/buster14a/buster-performance/commit/d34cec9db6)
 were checkpointed before their respective comparisons. The
-[early-release test](https://github.com/buster14a/buster-performance/commit/906d58e53a)
-uses its own seed range. The final tables include the corrections below.
+[early-release test](https://github.com/buster14a/buster-performance/commit/906d58e53a),
+[outside priority change](https://github.com/buster14a/buster-performance/commit/f005861a8e)
+and [confirmation](https://github.com/buster14a/buster-performance/commit/243c9c58b8)
+each have a separate seed range. The final tables include the corrections below.
 
 Use a Linux checkout and a writable scratch directory outside both trees.
 The examples start in this directory. Set `BUSTER` and `PERFORMANCE` to the
@@ -68,6 +70,9 @@ The original study's virtual-clock and corruption suites also run. Its
 calls the pinned production `wfs_print` and indexes cells accepted by
 `wfs_read`. The wrapper receives a local directory with the original
 manifest. It cannot certify hardware provenance or authenticate a marker.
+For archives lacking the machine file, the earlier reproducer supplies
+the recorded processor label to that reader. This is a local metadata
+fixture. It neither contacts the original machine nor times a new build.
 
 * All three readers agreed byte-for-byte on the printed output and accepted
   index for each of 34 sets. Exit statuses agreed on 27 within, four over and
@@ -95,17 +100,22 @@ manifest. It cannot certify hardware provenance or authenticate a marker.
   30 s backoff, explicit resume under a different run, 121 and 122 s
   indivisible cells and the exact 120 s boundary. An appointment with one
   nanosecond less than 120 s of slack cannot be used to advance a turn.
+  A waiting ordinary job can yield to a sweep with exactly 120 s spare.
+  An extra reserve or a nightly job waiting behind it blocks that exception.
   [reject.sh](analysis/reject.sh) rejects 13 malformed input sets separately
   from the hash check.
 * [small.h](analysis/small.h) independently enumerates the interleavings
   of four one-turn jobs in three classes and a 17 s outsider over two cutoffs
-  and eight possible marker settings per job. It uses direct event arithmetic
+  per arrival pattern and eight possible marker settings per job. It uses direct event arithmetic
   for each selected order. No voluntary delay beyond the chosen job's
-  readiness is allowed. All 8,192 queues had a legal order, 76,320 in all.
-  The frozen and early-release replays each matched the best count in
-  7,693 cases. The price bound
-  covered them all and equaled the best count in 7,543. This is a finite
-  check of the calculation. It supplies no general optimality claim.
+  readiness is allowed. Each pattern had 8,192 queues and 76,320 legal orders.
+  The price bound covered all optima. These finite checks give no general
+  optimality guarantee.
+
+| Outside request | Cutoffs, s | Aged at best count | Release at best count | Slack at best count | Tight bounds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Nightly at 10 s | 145, 205 | 7,693 | 7,693 | 7,693 | 7,543 |
+| Ordinary at 3 s | 75, 145 | 7,702 | 7,702 | 7,967 | 7,404 |
 
 ## Review and disposition
 
@@ -131,5 +141,5 @@ qualified and completed results in the policy comparisons stayed the same.
 A separate audit found that a marker during the last cell had retained the
 cell count while omitting its final timestamp. The replay now always records
 that successful publication as obsolete when the marker wins. Qualification
-is a separate test. The [selection rule](FOLLOWUP.md) remained frozen
-throughout verification.
+is a separate test. The [selection rules](FOLLOWUP.md) remained fixed
+for their respective checks on new seeds.

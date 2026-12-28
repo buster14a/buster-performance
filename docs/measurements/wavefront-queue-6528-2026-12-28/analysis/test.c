@@ -344,20 +344,24 @@ static void appointments(void)
     w.outside[0].ready = 900 * BUSTER_MS;
     w.outside[0].nightly = false;
     Policy slack = aged;
-    slack.use_outside_slack = true;
+    slack.outside_guard = 120 * BUSTER_S;
     schedule(&w, keep, &before, &original);
     compact(&w, &original, &before, aged, &r, &revised);
     BUSTER_CHECK(!r.qualified && !r.advances && revised.grants[2].job == -1);
     compact(&w, &original, &before, slack, &r, &revised);
     BUSTER_CHECK(r.qualified == 1 && r.advances == 1 && revised.grants[2].job == 2);
     BUSTER_CHECK(revised.grants[3].job == -1 && revised.grants[3].start == 23 * BUSTER_S);
+    Policy buffer = slack;
+    buffer.outside_guard = 240 * BUSTER_S;
+    compact(&w, &original, &before, buffer, &r, &revised);
+    BUSTER_CHECK(!r.qualified && !r.advances && revised.grants[2].job == -1);
     add_outside(&w, 950 * BUSTER_MS, BUSTER_S, true);
     schedule(&w, keep, &before, &original);
     compact(&w, &original, &before, slack, &r, &revised);
     BUSTER_CHECK(!r.qualified && !r.advances && revised.grants[2].job == -1);
     BUSTER_CHECK(revised.grants[3].job == -2 && revised.grants[3].start == 7 * BUSTER_S);
     BUSTER_CHECK(r.nightly_served == 1 && r.nightly_wait <= before.nightly_wait);
-    puts("Outside slack, ordinary appointment and waiting nightly behind an earlier request passed");
+    puts("Outside slack, extra reserve, ordinary appointment and waiting nightly behind an earlier request passed");
 }
 
 static void archived(void)

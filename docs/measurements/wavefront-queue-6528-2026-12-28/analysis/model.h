@@ -33,7 +33,7 @@ struct Policy
     int weight;
     bool prefer_pair;
     bool release_early;
-    bool use_outside_slack;
+    Tick outside_guard; // Zero forbids crossing an older outside request.
 };
 
 typedef struct Key Key;

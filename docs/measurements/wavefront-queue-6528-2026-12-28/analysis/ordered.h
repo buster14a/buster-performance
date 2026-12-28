@@ -54,8 +54,8 @@ static Tick event(const Work* w, const Result* r, int job)
 
 // Consider only the first ready request in each sweep class. A later
 // appointment can go first if the entire conservative envelope fits
-// before the earliest outstanding grant. Only slack can cross an older
-// ordinary outside request. No extra bypass when a nightly job is ready.
+// before the earliest outstanding grant. Require explicit slack to cross
+// an older ordinary request. No extra bypass when a nightly job is ready.
 // No outcome, retirement time or realized duration is a scheduling key.
 static int fill(const Work* w, const Result* r, const Calendar* a, int first, Policy policy, Tick now)
 {
@@ -83,7 +83,7 @@ static int fill(const Work* w, const Result* r, const Calendar* a, int first, Po
     const bool retain = (barrier || mode == Fill) && at == due;
     if (!retain && (at < other || mode == Guarded) && at + 120 * BUSTER_S <= earliest.start)
     {
-        bool flexible = policy.use_outside_slack && other <= at;
+        bool flexible = policy.outside_guard > 0 && other <= at && earliest.start - at >= policy.outside_guard;
         if (flexible)
         {
             // External grants remain in arrival order. A nightly request
