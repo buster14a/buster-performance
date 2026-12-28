@@ -4,13 +4,13 @@ A macro's plan in the wavefront preprocessor wrote `G(NAME_ ## x)` out before an
 replaced too late: other values with exit 0, or valid code refused. The fix lets the plan end where a paste in an argument names a macro.
 This record has its timings, its checks and what the first version cost.
 
-- Base `1c4e6c05d`, head `c166ec0d5` of `buster14a/buster`. The review's fixes came later, so this sweep will be
-  repeated on the reviewed head.
+- The reviewed head is `940e5be71` of `buster14a/buster`, over `ae2a72ab9`. An earlier head was `c166ec0d5`, over `1c4e6c05d`.
 - The machine is `benchpress`, a Ryzen 7 9700X, under its lock. All timings are `wf_bench --sweep`'s.
 
 ## Speed
 
-`sweep-cc/report.md` is `buster-cc` on eight corpora: means 0.9991 to 1.0026 of main, slowest placement 1.0069 (gate: 1.01).
+`sweep-cc-reviewed/report.md` is the reviewed head's `buster-cc` on eight corpora: means 0.9995 to 1.0041 of main, slowest placement
+1.0077 (gate: 1.01). `sweep-cc/report.md` is the earlier head's, from before the review's fixes: means 0.9991 to 1.0026, slowest 1.0069.
 
 The first version (`first-version-report.md`, head `2a07640c3`) failed on RAD's `radbin`: mean 1.0084, slowest 1.0115. Counted
 instructions, not samples, found the causes. `perf record` was too noisy for 1%, and `step/step.c` (a single-stepper that
@@ -40,7 +40,7 @@ results.
   | 202 | warm, with `#` | 45,925 | 20 | 3 of them |
 
   The families that are wrong either way are buster#6635 (a macro stays hidden for longer than in clang and gcc). The other 17 of seed 202
-  have a macro whose own parentheses don't match, and the ones that I reduced are buster#6634. For comparison, on seed 1 (not warm) 36
+  have a macro whose own parentheses don't match. I didn't reduce these; eleven such families of other seeds that I did were buster#6634. For comparison, on seed 1 (not warm) 36
   families were wrong with main's rules for C, 26 with main's C++ mode and 2 with the reviewed head.
 - `scripts/cfuzz.py CC SEED UNITS` does it in C, with strings as results: four units with a common header, one by one and in one
   process, whose cache hands plans from unit to unit. Seed 41 has 35,234 strings in 600 groups, all clang's, and no object differs between the two ways.
