@@ -9,6 +9,8 @@ Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 i
 | `final-sweep-cc/` | `33170c211` | `1c4e6c05d` | `buster-cc`, C2's final head: within 1% on all eight; slowest placement 1.0083, on c-testsuite, where `main` against itself reads 1.0071 |
 | `final-sweep-opt/` | `249f78c93` | `62e879409` | `buster-opt`, the same change before `main` was merged in: within 1% on all eight; slowest placement 1.0091 |
 | `cleared-head-sweep-cc/` | `866346d98` | `11907de06` | `buster-cc`, after the review: **over 1%** on c-testsuite, 1.0091 on average and 1.0109 at the slowest placement; the others within 1% |
+| `last-sweep-cc/` | `2695ceef5` | `0800396d6` | `buster-cc`, after the fix: within 1%; slowest placement 1.0062, c-testsuite 0.9982 on average |
+| `last-sweep-opt/` | `2695ceef5` | `0800396d6` | `buster-opt -O2`, the same pair: within 1%; slowest placement 1.0048 |
 | `c3-first-sweep-cc/` | `c0a5db455` (C3) | `33170c211` (C2) | over 1% at one placement, Lua at p3696 with 1.0115 (1.0110 the first time); averages 1.0010 to 1.0042 |
 
 **What made the first one slow.** One unit of c-testsuite's 220, `00205.c`, had 598,987 of the 626,310 extra instructions
@@ -26,6 +28,10 @@ constant expressions up to 880, since each was walked a second time to see where
 counted with `-fprofile-instr-generate`. `00205.c` has 114,370 of the 117,303: the first item of each row of its table was typed to see whether it is a structure.
 `2695ceef5` asks the item's words first, and that unit runs 7% fewer blocks than on the base.
 
+**After the last merges of `main`.** `last-sweep-*` timed `2695ceef5`. The head that was queued, `40c1104d3`, has `main` at `02fd8c2d1` merged in. `functions-of-both.py` compares the functions:
+C2 changes the same 191 over both, and 12 of them have `main`'s lines too. `last-sweep-cc/blocks-after-the-merge.txt` has the basic blocks that `buster-cc` runs over `02fd8c2d1`: SQLite (`sq`) 1.0020,
+its shell (`sh`) 1.0058, Lua 0.9982, c-testsuite (`ct`) 0.9988. All 1,849 objects of the corpora and fixtures are the same as `main`'s at `-O0` and at `-O2`.
+
 **Scripts.** Each compares drivers on random programs; they take a seed, a time in seconds and the drivers.
 
 - `both.py`: initializers of integers, two builds against each other and against clang.
@@ -35,4 +41,6 @@ counted with `-fprofile-instr-generate`. `00205.c` has 114,370 of the 117,303: t
 - `strs.py`: `const` objects of functions that copy each other's string literals, with dead code; text and pointer identity.
 - `chain.py`: `const` objects of functions that need each other in any order.
 - `rows.py`: tables of structures with the braces left out. It found that `int t[] = { 1, (struct P){ 2, 3 }.b };` was all zeros.
+- `rows2.py`: `rows.py` without casts to a union (buster#6699) and `__builtin_choose_expr`, which C2 doesn't have.
+- `functions-of-both.py`: `BASE HEAD MAIN MERGED`; which functions a change and `main` both touch.
 - `refusals.txt`: 103 units, one a line. clang 23.1 and gcc 13 agree on each: 45 are valid and 58 aren't.

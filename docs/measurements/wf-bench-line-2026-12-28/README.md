@@ -33,14 +33,23 @@ the holds of those on the machine, six linker comparisons of 73 holds, one compa
 
 - **Everything gets faster,** the long comparisons too: jobs of equal length that take turns all end late, and one after another
   ends earlier on average.
-- **Two requests at `exclusive.sh` instead of one** made each kind slower. **No turns for the longest wait** made the
-  linker comparisons' 90th percentile worse (606 against 539 minutes at the lower traffic).
+- **Two requests at `exclusive.sh` instead of one** made each kind slower.
+- **Every fourth turn goes to the comparison that joined first,** until it's finished. `fair.py` compares that with giving it to the one
+  that has gone longest without a turn (`model-fourth-turn.txt`). A linker comparison then ends after 383 instead of 344 minutes on average, and 528
+  instead of 470 with more traffic, since the long ones share those turns and all end late. The price is that one of them can go
+  for hours without a turn before it's the oldest: 159 and 290 minutes in the middle, against 23 and 38. Without any such turn the 90th percentile of the
+  linker comparisons is worse (606 against 539 minutes).
 - **It's a model.** It leaves out CI, who comes when, and that a session may take minutes to look at its result.
 
-## A trial
+## Two trials
 
-Three real sweeps in a container with a stand-in lock, sent in this order: all of five corpora, two corpora, one. A fourth process
-asked the lock by itself as CI does (`trial.txt`, seconds):
+Real sweeps in a container with a stand-in lock. Seconds from the first request.
 
-- The long sweep held the machine for 96 s. Then the process that had asked at 8 s had it, then the sweep of one corpus, then that
-  of two. The fourth turn went to the long sweep, which had been in line longest.
+**Three with the line** (`trial.txt`), sent in this order: five corpora, two, one. A fourth process asked the lock by itself as CI does. The long
+sweep held the machine for 96 s. Then the process that had asked at 8 s had it, then the sweep of one corpus, then that of two. The
+fourth turn went to the long sweep, the oldest.
+
+**Two with the old gate and three with the line** (`trial-mixed.txt`), and the process that asks directly five times. The lock went
+round, and the three with the line had finished after 942 s, when I stopped the trial. The long sweep with the old gate was then at its retests, and the
+short one behind it had not had a turn. The direct requests waited 78 to 138 s, for holds of 28 to 97 s. The clocks of a sweep with three turns
+(`trial-clocks.tsv`) pass the reader of [the clock record](../benchpress-clocks-6528-2026-12-27/README.md), `turns.c`.
