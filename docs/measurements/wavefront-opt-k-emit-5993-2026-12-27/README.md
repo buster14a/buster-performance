@@ -78,9 +78,22 @@ The [counter medians](profile/medians.tsv) come from `perf stat` on 31 alternati
 
 User cycles fell 2.25% and instructions fell 3.72%. The separate user/kernel set also shows fewer user cycles, 188.87 to 184.92 M. The difference in whole-driver cycles need not equal the sum of changes attributed by IP.
 
-Using the [542,541 body-token reference](../wavefront-semantics-6202-5564-2026-12-26/events.tsv) for that corpus hash, the complete driver's medians give 726.7 to 699.7 instructions per token, 4.737 to 4.611 branch misses per token, and 2.09 to 2.06 instructions per user cycle. The fixed-period instruction samples put K-Emit at 68.9 to 39.7 instructions per body token and 2.38 to 1.95 instructions per user cycle. As a scale check, one dispatch slot per retired instruction and eight slots per cycle would give 4.67 to 2.69 M cycles for that instruction mix. Fusion, multi-op instructions and stalls limit that model. It is not a measured floor. The stage samples put branch misses at 0.417 to 0.303 per token. At the project's 25.6–35 cycle range that is 5.79–7.92 M versus 4.21–5.76 M cycles of branch pressure. This estimate overlaps execution and memory latency and cannot be added to them.
+Using the [542,541 body-token reference](../wavefront-semantics-6202-5564-2026-12-26/events.tsv) for that corpus hash, the complete driver's medians give 726.7 to 699.7 instructions per token, 4.737 to 4.611 branch misses per token, and 2.09 to 2.06 instructions per user cycle. The varied periods below put K-Emit at 66.4 to 39.3 instructions per body token and 2.29 to 1.93 instructions per user cycle. As a scale check, one dispatch slot per retired instruction and eight slots per cycle would give 4.51 to 2.67 M cycles for that instruction mix. Fusion, multi-op instructions and stalls limit that model. The measured cost includes all three effects. The stage samples put branch misses at 0.417 to 0.303 per token. At the project's 25.6–35 cycle range that is 5.79–7.92 M versus 4.21–5.76 M cycles of branch pressure. This estimate overlaps execution and memory latency and cannot be added to them.
 
 The stage's instruction-cache tag, op-cache and L2 data miss samples fell from 1.354 to 1.138 M, 2.068 to 1.550 M and 10.6 to 9.2 K respectively. These events count requests, not bytes. The two largest symbols together went from 65.4 to 63.7 KiB and still exceed the 32 KiB L1 instruction cache. Only part of that code is hot. These observations leave expansion and the control flow among short runs as plausible next places to measure. There is no K-Emit budget in #5993.
+
+## Sensitivity to the sampling interval
+
+Sampling every 570,007 instructions [estimated](profile/parts.tsv) 37.39 M instructions in K-Emit on the base and 21.52 M on the head. The same event period can repeatedly land on the same addresses in a deterministic compile. To check for this effect I made [96 more recordings](profile/vary.log) with different periods and two compiles per side in each recording. Weighting each hit by its own period gives the following [estimates](profile/instructions-varied.tsv) from the [per-period samples](profile/vary.tsv).
+
+| Millions of retired instructions per compile | Base | Head | Decrease |
+| --- | ---: | ---: | ---: |
+| K-Emit | 36.041 | 21.345 | 14.696 |
+| K-Match symbol | 20.085 | 19.866 | 0.219 |
+| Driver, sampled | 394.206 | 379.507 | 14.700 |
+| Driver, `perf stat` median | 394.270 | 379.615 | 14.655 |
+
+All 96 recordings put fewer instructions in K-Emit on the head. I use **14.70 M fewer instructions** as the stage estimate. It agrees more closely with the independent whole-driver reduction than the fixed period's 15.88 M. The stage and driver results come from different measurements. Small differences between the rows can reflect changes outside K-Emit as well as sampling error. This check is for retired instructions only. The cycle estimates above use the original cycle samples.
 
 ## Byte identity
 
@@ -98,4 +111,58 @@ The earlier [selected counts](profile/selected-census.tsv) and [part extract](pr
 
 ## Placement qualification
 
-`wf_bench --sweep` checks the whole driver on eight corpora at eight placements. The run for this pair uses [manifest](sweep/manifest) `5d2cec78acd09d7b`. Its report is outstanding. One placement cannot establish that the 1% gate passed.
+**Both sweeps are within the 1% gate.** `wf_bench --sweep` timed the whole `buster-opt -O2` driver on eight corpora at eight placements, once for the PR's own pair and once for GitHub's integration revision. Both ran on after the Codex session that started them had stopped, and were read with `wf_bench --sweep report` on December 28.
+
+| Corpus | PR pair, mean | PR pair, slowest | Integrated pair, mean | Integrated pair, slowest |
+| --- | ---: | ---: | ---: | ---: |
+| sqlite3 | 0.9757 | 0.9787 | 0.9744 | 0.9752 |
+| shell | 0.9786 | 0.9804 | 0.9781 | 0.9807 |
+| lua33 | 0.9880 | 0.9905 | 0.9872 | 0.9887 |
+| musl1336 | 0.9946 | 0.9990 | 0.9959 | **1.0095** |
+| ctest220 | 0.9929 | 0.9961 | 0.9916 | 0.9958 |
+| raddbg | 0.9819 | 0.9834 | 0.9807 | 0.9831 |
+| radbin | 0.9802 | 0.9836 | 0.9797 | 0.9823 |
+| lnk | 0.9793 | 0.9818 | 0.9787 | 0.9813 |
+
+- PR pair: `44984253b` and `c33ce4333`, manifest `5d2cec78acd09d7b`, [report](sweep/report.md), [samples](sweep/raw).
+- Integrated pair: `efa06771c` and `22a95ad53`, manifest `d501f30091d0c1b0`, [report](integration/sweep/report.md), [samples](integration/sweep/raw).
+
+musl1336 at pad 1584 of the integrated pair is the one cell of 128 above 1. It ran all 25 rounds and stayed under the 1.01 that asks for a retest. The integrated sweep's largest spread between copies of main's own driver was also on musl1336, 3.09%, and the same pad read 0.9944 in the PR pair.
+
+## Trials that led to the patch
+
+These are exploratory: one placement, 180 compiles an arm, two arms a hold, period 120,011 user cycles. Compare a trial with the other arm of its own hold first. [All twelve](profile/trials.tsv), with [logs and K-Emit symbols](profile/trials).
+
+| Trial | Built on | Change | K-Emit, M cycles |
+| --- | --- | --- | ---: |
+| `needs` | merge base | size the stream from headers in batches | 12.85 |
+| `edges` | `needs` | skip the search of edges into blocks without phis | 12.05 |
+| `lead` | `edges` | find where a run of plain ops ends, first version, kept | 11.25 |
+| `stop` | `edges` | the same, second version, dropped | 11.66 |
+| `pending` | `stop` | track pending register copies while the group is built, dropped | 11.95 |
+| `outline` | `stop` | `wf_ke_one` out of line | 11.51 |
+| `short` | `lead` | `wf_ke_one` out of line | 11.31 |
+| `foldcall` | `short` | handle calls together with argument setup, dropped | 11.42 |
+| `fixed` | `short` | place reachable labels directly | 11.25 |
+| `lean` | `fixed` | a further simplification | 11.25 |
+| `inline` | `lean` | `wf_ke_one` inline again, kept | 11.14 |
+| `compact` | `inline` | skip the four-op load and store when the first op needs expansion, kept | 10.98 |
+
+Two ideas did not pay. Tracking pending copies made `wf_ke_copies` cheaper and its callers dearer by more. Folding calls into argument setup gained nothing. The trials' sources were lost with the session's workspace, so the changes are described from its notes and the order of its file copies; `lead`, `fixed` and `lean` are the least certain. Only the last state was committed.
+
+## With main and the open pull requests that touch K-Emit
+
+On December 28 the patch was compared again on newer code: `main` at `653e79c27` and three open pull requests that change the same files. For each, the base is that revision and the head is the same with this patch merged in.
+
+| Base | Merge | Objects compared, each mode | Emitted ops, each mode | Result |
+| --- | --- | ---: | ---: | --- |
+| `main` `653e79c27` | clean, tree `0a6bfd4aa` | 1,594 | 1,576,419 | identical |
+| #6525 `814cf3b4d` (aggregate promotion) | two conflicts, resolved in [this patch](integration/later/onto-6525.patch), tree `f1e48bc0c` | 1,594 | 1,540,722 | identical |
+| #6609 `f226b1e70` (computed gotos) | clean, tree `0ccb1bf56` | 1,594 | 1,576,419 | identical |
+| #6603 `86c0dd739` (unwinding) | clean, tree `384c1bd98` | 1,594 | 1,576,419 | identical |
+
+Objects and emitter streams were compared with and without `--opt-verify` ([hashes](integration/later/comparisons.tsv), [revisions](integration/later/pairs.txt), [script](kit/pair.sh)). B2's self-test passed under ASan, UBSan and LeakSanitizer on both sides of all four. As a control, `main` against #6609 does show differences. These runs were in a cloud container with an Intel AVX-512 processor and Clang 23.1.8. They say nothing about speed, and `wf_gates` was not run on these four.
+
+The conflicts with #6525 are only neighbours in the text: `wf_ke_results` stands where `wf_ke_places` changes its parameters, and both add calls to B2's self-test list. The patch keeps all of them, and its added and removed lines in `emit.c` are the ones of `c33ce4333`. The first session found that an earlier head of #6525 (`a53284bb0`) failed B2's self-test under UBSan with and without this patch, because Clang reads eight bytes before a JIT page to check the function's type. #6525 has since fixed that itself in `814cf3b4d`.
+
+The first session also ran the 14 default gates and the comparison above on `22a95ad53`. It reported that all passed, but those logs were lost with its workspace. The [hosted run](https://github.com/buster14a/buster/actions/runs/52173656892) covers that revision.

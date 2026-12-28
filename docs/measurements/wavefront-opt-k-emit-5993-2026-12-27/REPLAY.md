@@ -206,6 +206,33 @@ log="$id.tsv"
 head -24 "$log"
 ```
 
+A fixed retired-instruction period can repeatedly land on the same instruction in a deterministic compile. The following separate check varies the period across 96 recordings, each with two compiles per arm in base, head, head, base order. Each hit has its own period as weight. The extra rows with IP zero give totals for the driver and the K-Match symbol. The remaining rows contain only K-Emit addresses.
+
+```bash
+id=measure-base-head-vary
+{
+    cat /proc/loadavg
+    ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | sed -n '1,10p'
+    date -uIs
+    sha256sum base head "$sq/sqlite3.c"
+    : > "$id.tsv"
+    for ((i=0;i<96;i++)); do
+        p=$((271003 + 2 * ((11927 + 84151 * i) % 76009)))
+        perf record --no-buildid -e instructions:u -c "$p" -o "$id.$i.data" -- bash -ec 'for arm in base head head base; do ./"$arm" "$@" -o /dev/shm/k-emit-6b317451-"$arm".o; done' loop "${args[@]}"
+        perf script -i "$id.$i.data" -F ip,sym,comm | awk -v p="$p" '$1=="base" || $1=="head"{d[$1]++; if ($3=="wf_b2_soa_match")m[$1]++; if ($3~/^wf_ke_|^wf_opt_emit_func/)e[$1"\t"$2"\t"$3]++}
+        END{for(i in d)printf "%d\t%s\t0\tdriver\t%d\n%d\t%s\t0\tmatch\t%d\n",p,i,d[i],p,i,m[i];for(i in e)printf "%d\t%s\t%d\n",p,i,e[i]}' >> "$id.tsv"
+        cmp /dev/shm/k-emit-6b317451-{base,head}.o
+    done
+    date -uIs
+    cat /proc/loadavg
+    ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | sed -n '1,10p'
+    sha256sum "$id".*.data "$id.tsv" /dev/shm/k-emit-6b317451-{base,head}.o
+    wc -l "$id.tsv"
+} > "$id.log" 2>&1
+tail -4 "$id.log"
+awk '$4~/^wf_ke_|^wf_opt_emit_func/{t[$2]+=$1*$5}END{for(a in t)print a,t[a]/192}' "$id.tsv"
+```
+
 To reproduce the published reductions locally use the preserved inputs.
 
 ```bash
@@ -214,6 +241,25 @@ clang -std=c17 -O2 -Wall -Wextra -Werror ../kit/parts.c -o "$K/parts"
 clang -std=c17 -O2 -Wall -Wextra -Werror ../kit/whole.c -o "$K/whole"
 "$K/parts" | cmp parts.tsv -
 "$K/whole" < stat.tsv | cmp medians.tsv -
+"$K/parts" --vary < vary.tsv | cmp instructions-varied.tsv -
+```
+
+The 96 recordings are concatenated in `profile/vary.tsv`. Check that the inferred K-Emit instruction count fell in each recording by grouping rows by period. Each recording has two compiles per side.
+
+```bash
+awk '$4 ~ /^wf_ke_|^wf_opt_emit_func/ {
+    n[$1,$2]+=$1*$5/2
+    periods[$1]=1
+}
+END {
+    for (p in periods) {
+        count++
+        reduced+=(n[p,"head"] < n[p,"base"])
+        saved+=n[p,"base"]-n[p,"head"]
+    }
+    printf "%d of %d lower, %.0f fewer instructions per compile\n",reduced,count,saved/count
+    exit (count!=96 || reduced!=96)
+}' vary.tsv
 ```
 
 ## Whole-driver placement check
@@ -232,3 +278,18 @@ build/wf_bench --sweep report "$d"
 ```
 
 The manifest identifies the tool, inputs and drivers. Each round measures main, head, head and main in fresh processes. First passes have four copies per build and 13 to 25 rounds. A first pass above 1.01 requires a 25-round retest with eight copies. For each corpus the slowest placement after these retests decides the gate. The report checks all receipts and the bounds on early finishes.
+
+The integrated pair was timed the same way with `BUSTER_SWEEP_BASE=efa06771c645c3a8c8e7e46de0f3f26d1d9bf397`, head `22a95ad5321bc102f9ee048e9598ae31f372b9cd` and the PR's link. `raw/`, `clocks.tsv` and `machine` beside each manifest come from the 9700X, and `report.md` is what `report` printed.
+
+## The patch on later revisions
+
+`kit/pair.sh NAME` takes `$K/p-NAME/base` and `$K/p-NAME/head`, two source trees, builds the stream driver and B2's sanitized self-test in both, and compares all eight corpora. `integration/later/pairs.txt` has the trees. The RAD units need `libxfixes-dev`, FreeType's headers and an empty `raddebugger/build` in the inputs, which the script makes.
+
+```bash
+git worktree add --detach "$K/p-main/base" 653e79c2766a3673a65f708c591d4e78c5148a8e
+git worktree add --detach "$K/p-main/head" 653e79c2766a3673a65f708c591d4e78c5148a8e
+(cd "$K/p-main/head" && git merge --no-commit --no-ff c33ce43333341ccb471ef68c267d802968b35ec0)
+K="$K" R="$R" bash "$R/kit/pair.sh" main
+```
+
+For #6525 apply `integration/later/onto-6525.patch` to `814cf3b4d0090c1ae90c91056972d13475e7f842` instead of merging.
