@@ -3,7 +3,30 @@
 `buster-opt` folds `x / 1` and leaves `x % 1` as a divide, also after inlining has made the divisor known. radbin's byte reader executes
 such a divide 10.8 million times. The change folds both remainders to 0.
 
-**No timing exists yet.** The lost session's counts say 1.91% fewer instructions in radbin. That is no prediction of cycles.
+**Qualified on December 28 for the exact head `64bedf7b9` of [buster#6611](https://github.com/buster14a/buster/pull/6611).** It passes the 1% cold-compile gate, and radbin runs
+1.6% faster at the median of eight placements.
+
+## The exact head
+
+Base `703deb72c`, head `64bedf7b9`, Ryzen 7 9700X. The [plan](exact-head/PLAN.md) was written before timing.
+
+**Cold compile** (`wf_bench --sweep`, `buster-opt`, manifest `7125a261fbb1da3a`): the slowest of 64 cells is **1.0075** (ctest220 at p3696, over all 25 rounds), and the eight corpora average 0.9991 to 1.0006
+([report](exact-head/sweep/report.md)). `buster-cc` is byte-identical, so it has no sweep.
+
+**Runtime.** Only `rad.o` and `link.o` change, so SQLite's and Lua's limits hold without a run. radbin's limit is 1.01 at 0, 3 and 6. 25 interleaved pairs, wall-time ratio of the medians, change over base:
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | Median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **radbin** | 0.9712 | 0.9859 | 0.9847 | 0.9831 | 0.9866 | 0.9274 | 0.9867 | 0.9828 | **0.9839** |
+| Pairs it lost, of 25 | 0 | 2 | 1 | 0 | 2 | 0 | 2 | 1 | |
+| radlink, the control | 0.9750 | | | 0.9949 | | | 0.9880 | | 0.9880 |
+
+radbin executes 1.8% fewer instructions and is faster at every placement. The geometric mean, 0.9759, is flattered by placement 5, where main itself is slow (152.6 ms, not about 143).
+radlink executes the same number of instructions with and without the change and still reads 0.5% to 2.5% faster, so code placement alone can move these programs that much,
+and part of radbin's gain may be that. The instruction count and the agreement of all eight placements are what the change can claim.
+
+`cd exact-head && python3 read.py` prints this and the cycles from [the samples](exact-head/data). RAD puts its build date into its outputs. A first try stopped there, before any sample: these programs were built a day
+after clang's reference. The date in the four objects' data was then set to the reference's, and every timed output matches clang's byte for byte.
 
 ## Where this comes from
 
@@ -27,7 +50,4 @@ All 16 changed RAD executables gave clang's outputs.
 
 ## What is left
 
-The patch is [buster#6611](https://github.com/buster14a/buster/pull/6611), on hold until both are done.
-
-1. **Runtime on the 9700X** by the [plan](PLAN.md): 25 pairs at each of eight placements, radbin first. [`checks/one-U`](checks/one-U) has the hashes of the executables that were staged for it.
-2. **The 1% cold-compile gate:** `wf_bench --sweep` with `BUSTER_SWEEP_DRIVER=buster-opt`. Two of the changed lines are on the path of every binary operation with a constant.
+YARPGen hasn't run. Csmith's 160 seeds, `tsan`, `number` and `gen` pass on this head as well.
