@@ -1,0 +1,107 @@
+// Draws linker comparisons from recorded cells and judges them with wf_bench's own functions, look by look.
+//   sim POOL.txt DRAWS LOOKS QUIET SHORT LONG LEAST [verbose]
+// POOL.txt: "equal|real DIRECTORY" a line. LOOKS: 4,6,8. QUIET, SHORT, LONG: seconds of a cell for three kinds of rows.
+#define _GNU_SOURCE
+#include <sys/mman.h>
+#define main wfb_main
+#include "bench.c"
+#undef main
+#define MOST_CELLS 128
+typedef struct { double (*times)[BUSTER_LINKER_RUNS]; uint32_t rounds; } Cell;
+static Cell cells[BUSTER_LINKER_ROWS][MOST_CELLS]; static uint32_t cell_count[BUSTER_LINKER_ROWS]; static double rounds_a_second[BUSTER_LINKER_ROWS];
+static const char* const quiet_rows[] = { "buster_self-one", "synth_g-one", "synth_o-one", "synthcpp_o-one", "synthcpp_g-one", "raddbg-one" };
+static double overhead(uint32_t row)
+{
+    static const struct { const char* name; double s; } known[] = {{"constant-buster_self",2.8},{"fde-buster_self",1.9},{"fde-synth_o",.9},{"grown-buster_self",3.5},{"grown-synth_o",3.2},{"grown-synthcpp_g",6},{"letter-buster_self",1.4},{"letter-synth_o",.8},{"letter-synthcpp_g",3.2},{"shared-buster_self",2.8},{"shared-synth_o",2.6},{"shared-synthcpp_g",5.5},{"text-buster_self",1.6},{"text-synth_o",.6},{"text-synthcpp_g",3.0}};
+    double s = .3; for (size_t i = 0; i < sizeof(known)/sizeof(known[0]); i++) if (!strcmp(known[i].name, linker_row_name(row))) s = known[i].s;
+    return s;
+}
+static double middle(const LinkerRow* row, uint32_t first, uint32_t end) { return log(linker_rounds(row, LINKER_HEAD, first, end).middle); }
+static void load(const char* directory, bool equal)
+{
+    LinkerSettings settings = { .only = "all" };
+    for (uint32_t which = 0; which < BUSTER_LINKER_ROWS; which++)
+    {
+        if (linker_is_relink(which) && (linker_row_edit(which)->nowhere & (1u << linker_row_edited(which)))) continue;
+        LinkerRow* row = calloc(1, sizeof(*row)); uint32_t n = 0; double mids[BUSTER_LINKER_TRIES];
+        for (uint32_t attempt = 0; attempt < BUSTER_LINKER_TRIES; attempt++)
+        {
+            LinkerCell cell = { .row = which, .attempt = attempt };
+            const char* last = wfb_corpora_ask(wfb_text("tail -n 1 '%s/raw/%s.raw' 2>/dev/null", directory, linker_cell_name(cell)));
+            char id[32], in[32]; if (sscanf(last, "complete linker=%16s inputs=%16s", id, in) != 2) continue;
+            settings.identity = wfb_text("%s", id); settings.linked = wfb_text("%s", in);
+            const uint32_t first = row->rounds;
+            if (!linker_read(row, directory, &settings, cell)) { fprintf(stderr, "unread %s %s\n", directory, linker_cell_name(cell)); continue; }
+            mids[n] = middle(row, first, row->rounds); row->ends[n++] = row->rounds;
+        }
+        if (n >= 4)
+        {
+            double mean = 0; for (uint32_t i = 0; i < n; i++) mean += mids[i] / n;
+            const double grow = equal ? 1 : sqrt((double)n / (n - 1));
+            for (uint32_t i = 0; i < n; i++)
+            {
+                const uint32_t first = i ? row->ends[i - 1] : 0, rounds = row->ends[i] - first; const double shift = equal ? 0 : -mean + (grow - 1) * (mids[i] - mean);
+                Cell* c = &cells[which][cell_count[which]++]; c->rounds = rounds; c->times = malloc(rounds * sizeof(*c->times));
+                const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
+                for (uint32_t r = 0; r < rounds; r++) for (uint32_t run = 0; run < runs; run++) c->times[r][run] = row->times[run][first + r] * (run / row->places % 2 ? exp(shift) : 1);
+            }
+        }
+        free(row);
+    }
+}
+static uint64_t seed;
+static uint32_t below(uint32_t n) { return linker_below(&seed, n); }
+int main(int argc, char** argv)
+{
+    (void)argc; char kind[16], path[512]; FILE* f = fopen(argv[1], "r"); while (fscanf(f, "%15s %511s", kind, path) == 2) load(path, !strcmp(kind, "equal")); fclose(f);
+    const uint32_t draws = atoi(argv[2]); uint32_t looks[20], look_count = 0; for (char* p = strtok(argv[3], ","); p; p = strtok(NULL, ",")) looks[look_count++] = atoi(p);
+    const double secs[3] = { atof(argv[4]), atof(argv[5]), atof(argv[6]) }; const uint32_t least = atoi(argv[7]); const bool verbose = argc > 8;
+    static const double deltas[4] = { 0, .01, .015, .02 };
+    int pipes[4][2]; const uint32_t workers = 4; double (*out)[14] = mmap(NULL, BUSTER_LINKER_ROWS * sizeof(*out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); uint32_t* next = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); (void)pipes;
+    for (uint32_t w = 0; w < workers; w++) if (fork() == 0)
+    {
+        LinkerRow* row = calloc(1, sizeof(*row)); uint32_t which;
+        while ((which = __atomic_fetch_add(next, 1, __ATOMIC_RELAXED)) < BUSTER_LINKER_ROWS)
+        {
+            if (!cell_count[which]) continue;
+            seed = 1000 + which; const char* name = linker_row_name(which); bool quiet = false; for (size_t i = 0; i < 6; i++) quiet |= !strcmp(quiet_rows[i], name);
+            const bool lng = linker_cell_ns(which) == BUSTER_LINKER_LONG_NS; const double old = getenv("OLD") ? (lng ? 60 : 20) : 1e-9 * (double)linker_cell_ns(which); double all = 0; for (uint32_t i = 0; i < cell_count[which]; i++) all += cells[which][i].rounds;
+            const double rate = all / cell_count[which] / old; const uint32_t block = linker_block(which);
+            uint32_t rounds = (uint32_t)(rate * secs[quiet ? 0 : lng ? 2 : 1] / block + .5) * block; const uint32_t fewest = (least + block - 1) / block * block; rounds = rounds < fewest ? fewest : rounds;
+            const double cell_s = rounds / rate + overhead(which); double pass[4] = { 0 }, time[4] = { 0 }, over[4] = { 0 };
+            row->places = linker_is_relink(which) ? 1 : BUSTER_LINKER_PLACES; row->block = block; row->ways = linker_ways(which); const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
+            for (uint32_t d = 0; d < draws; d++)
+            {
+                row->rounds = 0; bool done[4] = { false }; uint32_t have = 0; memset(row->ends, 0, sizeof(row->ends));
+                for (uint32_t l = 0; l < look_count && !(done[0] && done[1] && done[2] && done[3]); l++)
+                {
+                    for (; have < looks[l]; have++)
+                    {
+                        const Cell* c = &cells[which][below(cell_count[which])]; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
+                        for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][run];
+                        row->rounds += take; for (uint32_t i = have; i < BUSTER_LINKER_TRIES; i++) row->ends[i] = row->rounds;
+                    }
+                    const LinkerInterval head = linker_ask(row, LINKER_HEAD); const bool level = linker_level(linker_ask(row, LINKER_MAIN_AGAIN)) && linker_level(linker_ask(row, LINKER_HEAD_AGAIN));
+                    for (uint32_t k = 0; k < 4; k++) if (!done[k])
+                    {
+                        LinkerInterval moved = head; { const char* w = getenv("WIDE"); const double x = w ? atof(w) : 1; // on top of BUSTER_LINKER_WIDER
+ moved.upper = head.middle * pow(head.upper / head.middle, x); moved.lower = head.middle * pow(head.lower / head.middle, x); } moved.middle *= 1 + deltas[k]; moved.lower *= 1 + deltas[k]; moved.upper *= 1 + deltas[k];
+                        const LinkerVerdict v = linker_judge(false, level, moved); done[k] = v != LINKER_OPEN || l + 1 == look_count;
+                        pass[k] += v == LINKER_WITHIN; over[k] += v == LINKER_OVER; time[k] += done[k] ? have * cell_s : 0;
+                    }
+                }
+            }
+            double* o = out[which]; o[0] = 1; o[1] = cell_s; for (uint32_t k = 0; k < 4; k++) { o[2 + k] = pass[k] / draws; o[6 + k] = time[k] / draws; o[10 + k] = over[k] / draws; }
+        }
+        _exit(0);
+    }
+    while (wait(NULL) > 0) { }
+    double t0 = 0, t1 = 0, all = 1, worst0 = 1, w1 = 0, w15 = 0, w2 = 0, m1 = 0, f15 = 0; uint32_t n = 0;
+    for (uint32_t i = 0; i < BUSTER_LINKER_ROWS; i++) if (out[i][0] != 0)
+    {
+        double* o = out[i]; n++; t0 += o[6]; t1 += o[7]; all *= o[2]; worst0 = fmin(worst0, o[2]); w1 = fmax(w1, o[3]); m1 += o[3]; w15 = fmax(w15, o[4]); w2 = fmax(w2, o[5]); f15 += o[12];
+        if (verbose) printf("  %-22s %3u cells drawn from, %5.1f s | equal passes %.3f in %4.0f s | 1%% passes %.3f, 1.5%% %.4f, 2%% %.4f, found %.2f %.2f\n", linker_row_name(i), cell_count[i], o[1], o[2], o[6], o[3], o[4], o[5], o[12], o[13]);
+    }
+    printf("looks %u..%u cells %g/%g/%g s: %u rows, equal %.0f min, passes worst %.3f all %.2f | 1%%: worst %.3f mean %.3f | 1.5%%: %.4f | 2%%: %.4f | 1.5%% found %.2f\n", looks[0], looks[look_count - 1], secs[0], secs[1], secs[2], n, t0 / 60, worst0, all, w1, m1 / n, w15, w2, f15 / n);
+    return 0;
+}
