@@ -95,6 +95,8 @@ cd "$R"
 taskset -c 2 ./diff-opt "$R/opt-base/main-buster-opt" "$R/opt-test/eddy6-buster-opt" eddy 2048
 clang -O2 -D_GNU_SOURCE -march=native -Wno-undefined-internal -I"$R/base/src" "$E/oracle/actiontest.c" -o actiontest
 ./actiontest
+clang -O2 -D_GNU_SOURCE -march=native -Wno-undefined-internal -I"$R/base/src" "$E/oracle/beamtest.c" -o beamtest
+./beamtest
 ```
 
 `xoptshelf.c` also covers `shelf` and uses the same invocation.
@@ -104,6 +106,13 @@ also records the additional `buster-wf` builds. The action test
 enumerates the 256 token kinds, 256 relative depth values and both
 comma modes and compares operator payloads, thresholds and restart
 decisions. Both tables come from the compiler sources.
+
+`beamtest` tests the projected expression rules and both comma modes.
+Its alphabet includes one member of each class identical to both the
+independent parser and the vector lookup at that position. The
+classifier checks every token in the matched span. The `beam` series
+uses the `shelf10` layout. `spindle1` through `spindle3` keep an
+operand or eight operands in local state between reductions.
 
 ### Sanitized compiler checks
 
