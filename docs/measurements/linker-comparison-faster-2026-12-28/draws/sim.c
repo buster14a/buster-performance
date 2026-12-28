@@ -57,7 +57,7 @@ int main(int argc, char** argv)
     const uint32_t draws = atoi(argv[2]); uint32_t looks[20], look_count = 0; for (char* p = strtok(argv[3], ","); p; p = strtok(NULL, ",")) looks[look_count++] = atoi(p);
     const double secs[3] = { atof(argv[4]), atof(argv[5]), atof(argv[6]) }; const uint32_t least = atoi(argv[7]); const bool verbose = argc > 8;
     static const double deltas[4] = { 0, .01, .015, .02 };
-    int pipes[4][2]; const uint32_t workers = 4; double (*out)[14] = mmap(NULL, BUSTER_LINKER_ROWS * sizeof(*out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); uint32_t* next = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); (void)pipes;
+    int pipes[4][2]; const uint32_t workers = 4; double (*out)[14] = mmap(NULL, BUSTER_LINKER_ROWS * sizeof(*out), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); const uint32_t boots = getenv("BOOT") ? (uint32_t)atoi(getenv("BOOT")) : 1; float (*each)[128][9] = mmap(NULL, BUSTER_LINKER_ROWS * sizeof(*each), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); uint32_t* next = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); (void)pipes;
     for (uint32_t w = 0; w < workers; w++) if (fork() == 0)
     {
         LinkerRow* row = calloc(1, sizeof(*row)); uint32_t which;
@@ -70,6 +70,12 @@ int main(int argc, char** argv)
             uint32_t rounds = (uint32_t)(rate * secs[quiet ? 0 : lng ? 2 : 1] / block + .5) * block; const uint32_t fewest = (least + block - 1) / block * block; rounds = rounds < fewest ? fewest : rounds;
             const double cell_s = rounds / rate + overhead(which); double pass[4] = { 0 }, time[4] = { 0 }, over[4] = { 0 };
             row->places = linker_is_relink(which) ? 1 : BUSTER_LINKER_PLACES; row->block = block; row->ways = linker_ways(which); const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
+            // With BOOT, each of so many times the row's cells themselves are drawn again first, so that their small number shows too. The
+            // same cells for both tools, since this draw has a seed of its own.
+            for (uint32_t boot = 0; boot < boots; boot++)
+            {
+            uint32_t pick[MOST_CELLS]; uint64_t own = 77000 + 1000 * which + boot; for (uint32_t i = 0; i < cell_count[which]; i++) pick[i] = boots > 1 ? linker_below(&own, cell_count[which]) : i;
+            double before[9]; for (uint32_t k = 0; k < 4; k++) { before[k] = pass[k]; before[4 + k] = over[k]; } before[8] = time[0];
             for (uint32_t d = 0; d < draws; d++)
             {
                 row->rounds = 0; bool done[4] = { false }; uint32_t have = 0; memset(row->ends, 0, sizeof(row->ends));
@@ -77,7 +83,7 @@ int main(int argc, char** argv)
                 {
                     for (; have < looks[l]; have++)
                     {
-                        const Cell* c = &cells[which][below(cell_count[which])]; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
+                        const Cell* c = &cells[which][pick[below(cell_count[which])]]; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
                         for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][run];
                         row->rounds += take; for (uint32_t i = have; i < BUSTER_LINKER_TRIES; i++) row->ends[i] = row->rounds;
                     }
@@ -91,7 +97,9 @@ int main(int argc, char** argv)
                     }
                 }
             }
-            double* o = out[which]; o[0] = 1; o[1] = cell_s; for (uint32_t k = 0; k < 4; k++) { o[2 + k] = pass[k] / draws; o[6 + k] = time[k] / draws; o[10 + k] = over[k] / draws; }
+            for (uint32_t k = 0; k < 4; k++) { each[which][boot][k] = (float)((pass[k] - before[k]) / draws); each[which][boot][4 + k] = (float)((over[k] - before[4 + k]) / draws); } each[which][boot][8] = (float)((time[0] - before[8]) / draws);
+            }
+            double* o = out[which]; const double n = (double)draws * boots; o[0] = 1; o[1] = cell_s; for (uint32_t k = 0; k < 4; k++) { o[2 + k] = pass[k] / n; o[6 + k] = time[k] / n; o[10 + k] = over[k] / n; }
         }
         _exit(0);
     }
@@ -102,6 +110,8 @@ int main(int argc, char** argv)
         double* o = out[i]; n++; t0 += o[6]; t1 += o[7]; all *= o[2]; worst0 = fmin(worst0, o[2]); w1 = fmax(w1, o[3]); m1 += o[3]; w15 = fmax(w15, o[4]); w2 = fmax(w2, o[5]); f15 += o[12];
         if (verbose) printf("  %-22s %3u cells drawn from, %5.1f s | equal passes %.3f in %4.0f s | 1%% passes %.3f, 1.5%% %.4f, 2%% %.4f, found %.2f %.2f\n", linker_row_name(i), cell_count[i], o[1], o[2], o[6], o[3], o[4], o[5], o[12], o[13]);
     }
+    // A line for each row and drawing of its cells: its cells, then the shares that pass and that are over at 0, 1, 1.5 and 2% slower, and the seconds.
+    for (uint32_t i = 0; getenv("BOOT") && i < BUSTER_LINKER_ROWS; i++) for (uint32_t b = 0; out[i][0] != 0 && b < boots; b++) { printf("boot %s %u %u", linker_row_name(i), b, cell_count[i]); for (uint32_t k = 0; k < 9; k++) printf(" %g", (double)each[i][b][k]); printf("\n"); }
     printf("looks %u..%u cells %g/%g/%g s: %u rows, equal %.0f min, passes worst %.3f all %.2f | 1%%: worst %.3f mean %.3f | 1.5%%: %.4f | 2%%: %.4f | 1.5%% found %.2f\n", looks[0], looks[look_count - 1], secs[0], secs[1], secs[2], n, t0 / 60, worst0, all, w1, m1 / n, w15, w2, f15 / n);
     return 0;
 }

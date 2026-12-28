@@ -11,7 +11,7 @@ built on.
 | Relinks that count of a daemon that patches | 5 | 15 |
 | Time of a row in a hold | 20 s, 60 s for the 14 rows that scatter most | 5 s, 15 s |
 | Looks | after 4 and 8 holds | after 5, 8, 11, 14, 17 and 20 |
-| Interval | 95% for one look | a tenth wider |
+| Interval | 95% for one look | a fifth wider |
 
 ## The sleep before a link
 
@@ -45,23 +45,44 @@ The holds of a row differ by hardly more than their rounds explain (1.11 times t
 holds says more, and more looks end a row that is decided early.
 
 `draws/sim.c` draws whole comparisons from recorded cells and judges them with the tool's own functions. It is built against the
-tool's sources (`clang -O2 -march=native -I src/buster/tools/dev sim.c -lm`). The samples are those of seven comparisons (`pool.txt`):
-five of real changes, whose rows are moved to a ratio of 1, and two qualifications of equal builds. They are in
-[linker-mold-fixes-6363](../linker-mold-fixes-6363-2026-12-27) and [linker-sampling-6269](../linker-sampling-6269-2026-12-25). For the new
-rules `BUSTER_LINKER_PATCH_WAYS` was set to 3, since those daemons relinked five times. 2,000 draws a row, `final-old.log` and
-`final-new.log`:
+tool's sources (`clang -O2 -march=native -I src/buster/tools/dev sim.c -lm`), once with those of `9662e1a38` and once with the new ones.
+The samples are those of seven comparisons (`pool.txt`): five of real changes, whose rows are moved to a ratio of 1, and two
+qualifications of equal builds. They are in [linker-mold-fixes-6363](../linker-mold-fixes-6363-2026-12-27) and
+[linker-sampling-6269](../linker-sampling-6269-2026-12-25). For the new rules `BUSTER_LINKER_PATCH_WAYS` was set to 3, since those
+daemons relinked five times.
 
-| | Before | Now, with the old scatter |
-| --- | ---: | ---: |
-| A comparison of equal builds | 104 min | 51 min |
-| Equal builds pass, the worst row | 91.8% | 90.7% |
-| Equal builds pass all 35 rows, if they are independent | 76% | 65% |
-| A head 1% slower passes, the worst row | 7.1% | 6.9% |
-| A head 1% slower passes, the mean of the rows | 1.9% | 2.8% |
-| 1.5% slower, the worst row | 0 | 0.2% |
-| 2% slower, the worst row | 0 | 0.05% |
-| 1.5% slower is found, the mean of the rows | 76% | 66% |
+**What a draw keeps together.** It takes whole holds of a row at random, with replacement, out of that row's 24 to 48. From a hold it takes
+whole blocks that followed each other, as many as fit into the shorter cell. So rounds that share copies of the executables or sets of
+files stay together, and so do the four daemons of a round. A daemon is one number before anything is drawn, so its relinks never count
+one by one. What a hold does to all of its rounds stays in them.
 
-The interval's width was chosen from such draws: without the tenth, a head 1% slower passed the worst row in 9% to 10%.
+**What it leaves out.** What rows of the same hold have in common, a drift from hold to hold within one comparison, and that there is no
+sleep and that a daemon relinks 15 times now.
 
-**What this can't show:** the gain of the sleep and of the relinks. The draws use samples with the old scatter.
+**How many.** 4,000 comparisons for each row, each slowdown and each set of rules. In 40 groups of 100, and for each group the row's
+cells themselves are drawn again first, the same ones for both sets of rules. The ranges below are the 95% of those 40 groups. So they
+show the small number of recorded holds too, which matters more than the number of draws. `rows.py old.log new.log` makes the tables, and
+[`draws/rows.md`](draws/rows.md) has all 35 rows.
+
+| Mean of the 35 rows | Before | Now, with the old scatter | Difference |
+| --- | ---: | ---: | ---: |
+| Time for equal builds | 104 min | 55 min | -49 [-52, -46] |
+| Equal builds: pass | 99.0% | 97.2% | -1.8 [-2.8, 0.3] |
+| 1% slower: pass | 2.9% | 2.2% | -0.7 [-1.4, 0.3] |
+| 1% slower: over / undecided | 2.1% / 95.0% | 1.7% / 96.1% | |
+| 1.5% slower: pass | 0.01% | 0.02% | 0.01 [-0.03, 0.17] |
+| 1.5% slower: over / undecided | 74.7% / 25.3% | 58.5% / 41.5% | -16 [-19, -12] / +16 |
+| 2% slower: pass | 0 of 140,000 | 0 of 140,000 | |
+| 2% slower: over / undecided | 98.0% / 2.0% | 95.9% / 4.1% | -2.1 [-4.1, -0.6] / +2.1 |
+| 1% slower: pass, the worst row | 9.8% `synthcpp_o-one` | 5.0% `fde-buster_self` | |
+| Equal builds: all 35 rows pass, if they are independent | 68% | 35% | -33 [-58, 10] |
+
+*Undecided* is no pass: the command fails and names the row. *Over* is a verdict of its own, that the head is more than 1% slower.
+
+So the new rules let a slower head pass no more often. With the old scatter they pay for the shorter time with rows that stay undecided:
+a third of all comparisons of equal builds would pass, and not two thirds. Only the smaller scatter can make up for that, and only
+real comparisons show whether it does.
+
+**The width.** The first version of this change had intervals a tenth wider. The mean row then passed a head 1% slower in 2.8%, and in 1.9%
+before (1,000 to 2,000 draws a row, of the cells as they are). With a fifth it is 1.7% (`draws/widths.txt`). It's a number that fits these samples, and no bound for all looks
+that holds by itself.
