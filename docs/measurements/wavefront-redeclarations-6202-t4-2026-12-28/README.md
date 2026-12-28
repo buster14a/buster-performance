@@ -28,7 +28,7 @@ cycles for one compile of `sqlite3.c`, which takes 52,700:
 
 - **The comparison waits more than it works.** 190 instructions a call became 135, and 101 cycles became 86. Two misses on the stored
   prototype and the latency of the chain are the rest.
-- **314 of the 1,372 prototypes had been read already**, for a call. Those went through a general comparison by types, at about 280 cycles.
+- **314 of the 1,372 prototypes had been read already**, for a call. Those went through a general comparison by types, at about 270 cycles each with everything around it.
   They compare the parameters' words now and keep the binding.
 - **Lua's 33 units** at `8716b16bd` (`samples/lua33-8716b16bd.txt`): 1.0047 over four placements, 1.0081 at the slowest. main's own four
   differ by 0.8%, and the head's by 0.06%.
@@ -45,5 +45,5 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `late_matrix.py` | a function that names a tag, and another kind of the same tag before or behind it, for every way in which a function is read | 380 valid units of 1,000 refused by a head that every suite and a review had passed |
 | `lists_rand.py` | programs whose parameter lists declare tags and enumerators, run and compared by what they print | 603 of 1,028 wrong on main |
 | `batch_lists.py` | such units together in one process and alone | nothing |
-| `seqs.py`, `krs.py`, `pairs.py` | sequences of declarations, old-style definitions, all pairs of declarations | two missing refusals |
+| `seqs.py`, `krs.py`, `pairs.py` | sequences of declarations, old-style definitions, all pairs of declarations | the counts are in the pull request |
 | `scopes_rand.py` | functions and objects that blocks declare with linkage, for the third pull request | wrong conversions of a call, on main |
