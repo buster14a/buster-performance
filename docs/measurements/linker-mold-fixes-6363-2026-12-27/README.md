@@ -11,8 +11,9 @@ through the daemon. A row passes if the upper end of its interval is at most 1.0
 | [#6412](https://github.com/buster14a/buster/pull/6412), fixes that the suite showed | `c027263cb` over `4f7314b1d` | 0.999 | 1.000 | 1.000 | All 35 rows within 1% | [6412.md](6412.md) |
 | [#6411](https://github.com/buster14a/buster/pull/6411), objects with CREL and with clang's profile | `5827fcec9` over `85c57e1a8` | 1.000 | 1.001 | 1.001 | All 35 rows within 1% | [6411.md](6411.md) |
 | [#6462](https://github.com/buster14a/buster/pull/6462), lanes for links from archives | `ae4d833f5` over `5827fcec9` | 1.001 | 0.999 | 1.000 | All 35 rows within 1% | [6462.md](6462.md) |
+| [#6413](https://github.com/buster14a/buster/pull/6413), [#6446](https://github.com/buster14a/buster/pull/6446) and [#6545](https://github.com/buster14a/buster/pull/6545) together, first time | `823e8dc95` over `afae25a2c` | 1.003 | 1.001 | 1.000 | **Not passed:** 3 rows undecided | [three-1.md](three-1.md) |
 
-The three numbers are geometric means of head over base. #6413, #6446 and #6545 follow in the same way.
+The three numbers are geometric means of head over base. The last three are timed together, as David decided on December 27, with the tool's version after the move of all files (#6543). From the samples of #6411 and #6462 that gives the same tables as `2d6985737`.
 
 ## #6412
 
@@ -39,7 +40,30 @@ The three numbers are geometric means of head over base. #6413, #6446 and #6545 
   [linker-archive-lanes-6429-2026-12-25](../linker-archive-lanes-6429-2026-12-25/README.md).
 - **What was timed is what merges:** with `main` at `ea4024eaa` merged in, `buster-ld` is byte for byte the same at all four places.
 
+## #6413, #6446 and #6545, the first time
+
+**It didn't pass, and the reason was real.** Three links of many objects were undecided after eight holds each on the default lanes, and each interval lay
+above 1.000: 512 C objects at `-O2` 1.006 [1.001, 1.010] and with `-g` 1.007 [1.003, 1.012], 128 C++ objects at `-O2` 1.007 [1.002, 1.012]. On one lane the
+same links showed nothing.
+
+**The cause was in #6446.** It asked for each name whether it has a version, and read the name's hash for that. The conversion's names phase had not
+read the hashes before, and with several lanes they lie in other lanes' caches. `buster-ld --time` shows it:
+
+| `convert.names`, 8 lanes | main | #6446 | #6446 with a flag for the whole link |
+| --- | ---: | ---: | ---: |
+| 512 C objects `-O2` | 0.846 ms | +76 ± 17 µs | -2 ± 18 µs |
+| 512 C objects `-O2 -g` | 0.883 ms | +23 ± 19 µs, and +59 ± 17 µs in an earlier run | -21 ± 17 µs |
+
+- **A wrong guess first:** new fields had moved others in three structures that the lanes share. Moving them into gaps changed nothing
+  ([counters.txt](6446-cause/counters.txt)).
+- **What the flag doesn't change:** 7 to 11% more context switches than `main`. They aren't waits at barriers. The lanes take their first faults of the same page of
+  `buster-ld`'s code together, and which function that hits depends on the code's layout ([sleeps.txt](6446-cause/sleeps.txt),
+  [#6610](https://github.com/buster14a/buster/issues/6610)).
+- **How it was timed:** 172 timings from 15:39 to 22:00 UTC, with many others at the machine. #6446's cause was looked for the next morning, on the idle machine.
+
 ## Files
+
+- `6446-cause/`: the scripts of that search and their sums. `raw/6446-*` has what they were made of.
 
 - `NUMBER.md`: the tool's report. `raw/NUMBER-manifest.txt` has the executables' hashes, and `raw/NUMBER-revisions.txt` the commits with their trees.
 - `raw/NUMBER-samples.tar.xz`: every sample and the run's log. `ARCHIVED.tsv` says how to get them.
