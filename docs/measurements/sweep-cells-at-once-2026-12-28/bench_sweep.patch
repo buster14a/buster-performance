@@ -1,0 +1,650 @@
+diff --git a/docs/commands/wavefront-timing.md b/docs/commands/wavefront-timing.md
+index fdda8a865..0a4d5cad1 100644
+--- a/docs/commands/wavefront-timing.md
++++ b/docs/commands/wavefront-timing.md
+@@ -98,6 +98,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
+     (#6214).
+   - **The gate** reads the slowest placement. A corpus over 1.01 at a pad is timed there again for all 25 rounds with
+     eight copies a build, and that ratio decides. The report gives both, and the second one's own control and copy spread.
++  - **Four cells at once.** `raddbg`, `musl1336` and `lnk` take 70% of a sweep of all eight corpora. Their first pass runs four cells
++    at a time, each on a core of its own (CPUs 2 to 5) with both builds of the cell on it. For these three, two equal builds read
++    as close to each other that way as alone. The small corpora read up to four times as far apart, so they stay alone on CPU 2.
++    Beside others a cell can only be cleared: its ratio has to stay below @LIMIT@, since the same slowdown reads smaller there
++    ([the measurements][at-once]: @ATT@). A cell that isn't cleared is timed alone as any other, and only that
++    can put it over the gate. The report marks the cells that were cleared beside others with †.
++    A cell is rejected when the other thread of its core was over 2% busy, and a later hold times it.
+   - **Clear passes.** The first pass takes up to 25 rounds at every placement. After odd rounds 13 through 23, a cell can
+     finish if every possible completion would put the 25-round ratio strictly below 1.0075 and within 0.5 percentage
+     points of the current estimate. This leaves 0.25 percentage points clear of the 1% limit. Otherwise the same copies
+diff --git a/src/buster/tools/dev/bench_sweep.c b/src/buster/tools/dev/bench_sweep.c
+index bfe0d755f..ae15992a3 100644
+--- a/src/buster/tools/dev/bench_sweep.c
++++ b/src/buster/tools/dev/bench_sweep.c
+@@ -35,6 +35,7 @@
+ #include "driver_flags.h"
+ 
+ #include <sys/file.h>
++#include <sys/mman.h>
+ 
+ #define BUSTER_WFS_PADS 8u
+ #define BUSTER_WFS_ARMS 4u
+@@ -47,6 +48,16 @@
+ #define BUSTER_WFS_ROUNDS 25
+ #define BUSTER_WFS_MEDIAN (BUSTER_WFS_ROUNDS / 2 + 1)
+ #define BUSTER_WFS_HOLD_NS UINT64_C(100000000000)
++// The cells of a big corpus are timed four at once first. Beside others such a cell can only be cleared, below a limit of its own.
++#define BUSTER_WFS_BESIDE 4u
++// The CPU of a cell that runs alone, and the first of those that run beside others. A trial on four CPUs defines it as 0.
++#ifndef BUSTER_WFS_CPU
++#define BUSTER_WFS_CPU 2
++#endif
++#define BUSTER_WFS_BESIDE_LIMIT 1.005
++#define BUSTER_WFS_BESIDE_MARK "-beside "
++// wf_bench's exit status for a run beside a busy thread of the same core.
++#define BUSTER_WFS_REJECTED 3
+ 
+ static const char* const wfs_pads[BUSTER_WFS_PADS] = { "0", "528", "1056", "1584", "2112", "2640", "3168", "3696" };
+ static const char* const wfs_labels[BUSTER_WFS_ARMS] = { "main", "head", "head-again", "main-again" };
+@@ -68,6 +79,13 @@ struct WfsSamples
+     uint64_t self[BUSTER_WFS_ARMS][BUSTER_WFS_COPIES_AGAIN][BUSTER_WFS_ROUNDS];
+ };
+ 
++// The ratio that the bound of the cell with this receipt has to stay below for an early end: a quarter point clear of 1%, or
++// where others were timed beside it, the lower one that clears it at all.
++static double wfs_clear_limit(const char* receipt)
++{
++    return strstr(receipt, BUSTER_WFS_BESIDE_MARK) != NULL ? BUSTER_WFS_BESIDE_LIMIT : BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN;
++}
++
+ static bool wfs_checkpoint(int rounds)
+ {
+     return rounds >= BUSTER_WFS_MEDIAN && rounds < BUSTER_WFS_ROUNDS && rounds % 2 == 1;
+@@ -75,8 +93,8 @@ static bool wfs_checkpoint(int rounds)
+ 
+ // Each copy's final median is the 13th smallest AND the 13th largest of 25. Whatever times come next, it
+ // lies between the 13th largest and the 13th smallest so far. Bound the ratio of sums in both directions.
+-// Stay a quarter point clear of 1%. Even well below that, keep sampling if the estimate can move by over half a point.
+-static bool wfs_clear(const WfsSamples* samples, int rounds)
++// Stay below the cell's limit. Even well below that, keep sampling if the estimate can move by over half a point.
++static bool wfs_clear(const WfsSamples* samples, int rounds, double limit)
+ {
+     double low[2] = { 0 };
+     double now[2] = { 0 };
+@@ -97,7 +115,7 @@ static bool wfs_clear(const WfsSamples* samples, int rounds)
+     const double upper = high[1] / low[0];
+     const double lower = low[1] / high[0];
+     const double ratio = now[1] / now[0];
+-    return upper < BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN && upper - ratio <= BUSTER_WFS_MAX_SHIFT && ratio - lower <= BUSTER_WFS_MAX_SHIFT;
++    return upper < limit && upper - ratio <= BUSTER_WFS_MAX_SHIFT && ratio - lower <= BUSTER_WFS_MAX_SHIFT;
+ }
+ 
+ // The pair runner still has the same fresh files and the next round follows the last if the bound is inconclusive.
+@@ -118,16 +136,17 @@ static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* label
+             seen.self[arm][unit / BUSTER_WFS_ARMS][r - 1] = sample->wall_ns;
+         }
+     }
+-    return eligible && wfs_clear(&seen, rounds);
++    return eligible && wfs_clear(&seen, rounds, wfs_clear_limit(config->sweep_receipt));
+ }
+ 
+-// A corpus at a pad, the first time or again; `left` where wfs_next has one to time, the `index`th in the order of work.
++// A corpus at a pad, beside others, alone or again; `left` where wfs_next has one to time, the `index`th in the order of work.
+ typedef struct WfsCell WfsCell;
+ struct WfsCell
+ {
+     uint32_t index;
+     uint32_t pad;
+     uint32_t corpus;
++    bool beside;
+     bool again;
+     bool left;
+ };
+@@ -344,7 +363,7 @@ static int wfs_copies(WfsCell cell)
+ 
+ static const char* wfs_name(const WfsSettings* settings, WfsCell cell)
+ {
+-    return wfb_text("p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : "");
++    return wfb_text("p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : cell.beside ? "-beside" : "");
+ }
+ 
+ // The pair runner adds its actual round count and writes this last, only on success.
+@@ -401,7 +420,7 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
+         }
+     }
+     // Recompute the bound from the raw times. A short receipt alone never authorizes a pass.
+-    complete = complete && expected && ferror(file) == 0 && (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(&samples, rounds)));
++    complete = complete && expected && ferror(file) == 0 && (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(&samples, rounds, wfs_clear_limit(receipt))));
+     double sums[BUSTER_WFS_ARMS] = { 0 };
+     double slowest = 0.0;
+     double fastest = 0.0;
+@@ -437,17 +456,61 @@ static WfsRatio wfs_ratio(const char* directory, const WfsSettings* settings, Wf
+     return ratio;
+ }
+ 
+-// The first cell from the `index`th on without whole samples. The order of work is every corpus at every pad once, then
+-// those over the limit again.
++// Whether the corpus's cells are timed beside others first. For these three, two equal builds read as close to each other four at
++// once as alone, and they are most of a sweep. Small ones read up to four times as far apart (docs/commands/wavefront-timing.md).
++static bool wfs_beside(const WfsSettings* settings, uint32_t corpus)
++{
++    static const char* const big[] = { "raddbg", "musl1336", "lnk" };
++    bool found = false;
++    for (size_t i = 0u; i < sizeof(big) / sizeof(big[0]); i += 1u)
++    {
++        found = found || strcmp(settings->corpora[corpus], big[i]) == 0;
++    }
++    return found;
++}
++
++// Whether the samples of a cell that ran beside others clear it. Otherwise only its samples alone say anything.
++static bool wfs_cleared(WfsRatio beside)
++{
++    return beside.read && beside.ratio < BUSTER_WFS_BESIDE_LIMIT;
++}
++
++// The samples that decide about the corpus at the pad before any retest: those beside others where they clear it, else those alone.
++// `beside` says which.
++static WfsRatio wfs_first(const char* directory, const WfsSettings* settings, uint32_t pad, uint32_t corpus, bool* beside)
++{
++    const WfsRatio ratio = wfs_beside(settings, corpus) ? wfs_ratio(directory, settings, (WfsCell){ .pad = pad, .corpus = corpus, .beside = true }) : (WfsRatio){ 0 };
++    *beside = wfs_cleared(ratio);
++    return *beside ? ratio : wfs_ratio(directory, settings, (WfsCell){ .pad = pad, .corpus = corpus });
++}
++
++// The first cell from the `index`th on without whole samples. The order of work is the big corpora at every pad beside each other,
++// then every other corpus at every pad alone, with the big ones' cells that weren't cleared, then those over the limit again.
+ static WfsCell wfs_next(const char* directory, const WfsSettings* settings, uint32_t index)
+ {
+     const uint32_t count = BUSTER_WFS_PADS * settings->corpus_count;
+     WfsCell next = { 0 };
+-    for (uint32_t i = index; !next.left && i < 2u * count; i += 1u)
++    for (uint32_t i = index; !next.left && i < 3u * count; i += 1u)
+     {
+-        WfsCell cell = { .index = i, .pad = i % count / settings->corpus_count, .corpus = i % settings->corpus_count };
+-        const bool wanted = i < count || wfs_ratio(directory, settings, cell).ratio > BUSTER_WFS_LIMIT;
+-        cell.again = i >= count;
++        WfsCell cell = { .index = i, .pad = i % count / settings->corpus_count, .corpus = i % settings->corpus_count, .beside = i < count, .again = i >= 2u * count };
++        const bool big = wfs_beside(settings, cell.corpus);
++        bool wanted = false;
++        if (cell.beside)
++        {
++            // Samples alone are worth more. A sweep of an older wf_bench has nothing else.
++            wanted = big && !wfs_ratio(directory, settings, (WfsCell){ .pad = cell.pad, .corpus = cell.corpus }).read;
++        }
++        else if (cell.again)
++        {
++            bool beside = false;
++            wanted = wfs_first(directory, settings, cell.pad, cell.corpus, &beside).ratio > BUSTER_WFS_LIMIT;
++        }
++        else
++        {
++            // A big corpus's cell is timed alone only once its samples beside others are there and don't clear it.
++            const WfsRatio beside = big ? wfs_ratio(directory, settings, (WfsCell){ .pad = cell.pad, .corpus = cell.corpus, .beside = true }) : (WfsRatio){ 0 };
++            wanted = !big || (beside.read && !wfs_cleared(beside));
++        }
+         cell.left = wanted && !wfs_ratio(directory, settings, cell).read;
+         next = cell.left ? cell : next;
+     }
+@@ -760,18 +823,26 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell
+     return status;
+ }
+ 
+-// A short cell can be a poor guide to the next one. Use the same corpus at pad zero, or the first pass of a
+-// retest, allowing all 25 rounds, first runs, warm-up and the new copy count. Until then use this hold's longest.
++// A short cell can be a poor guide to the next one. Use the same corpus at pad zero, or what a cell read before it is timed
++// alone or again, allowing all 25 rounds, first runs, warm-up and the new copy count. Until then use this hold's longest.
+ static double wfs_budget_ns(const char* directory, const WfsSettings* settings, WfsCell cell, uint64_t longest)
+ {
+-    double budget = (double)longest;
+-    if (cell.again || cell.pad != 0u)
++    WfsCell prior = { .corpus = cell.corpus, .beside = cell.beside };
++    bool known = cell.pad != 0u;
++    if (cell.again)
++    {
++        prior.pad = cell.pad;
++        known = true;
++    }
++    else if (!cell.beside && wfs_beside(settings, cell.corpus))
+     {
+-        const WfsCell prior = { .pad = cell.again ? cell.pad : 0u, .corpus = cell.corpus };
+-        const WfsRatio first = wfs_ratio(directory, settings, prior);
+-        budget = first.round_ns * (BUSTER_WFS_ROUNDS + 2) * wfs_copies(cell) / BUSTER_WFS_COPIES;
++        // Alone it takes less time than it took beside others.
++        prior.pad = cell.pad;
++        prior.beside = true;
++        known = true;
+     }
+-    return budget;
++    const double round_ns = known ? wfs_ratio(directory, settings, prior).round_ns : 0.0;
++    return round_ns != 0.0 ? round_ns * (BUSTER_WFS_ROUNDS + 2) * wfs_copies(cell) / BUSTER_WFS_COPIES : (double)longest;
+ }
+ 
+ // A controller's local start tick and the number of its turn. A resume has a new start tick.
+@@ -809,18 +880,117 @@ struct WfsCellClock
+     int status;
+ };
+ 
++// What the workers of a group share: the cells that ran, in the order they were taken.
++typedef struct WfsBoard WfsBoard;
++struct WfsBoard
++{
++    uint32_t next;
++    uint64_t longest;
++    WfsCellClock clocks[BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
++};
++
++static bool wfs_pin(int cpu)
++{
++    cpu_set_t cpus;
++    CPU_ZERO(&cpus);
++    CPU_SET(cpu, &cpus);
++    return sched_setaffinity(0, sizeof(cpus), &cpus) == 0;
++}
++
++// One worker's part of a group, on a CPU of its own: the next cell that nobody has taken, while one still fits in the hold.
++static void wfs_work_beside(const char* directory, const WfsSettings* settings, const char* self, const WfsCell* cells, uint32_t count, uint64_t start, WfsBoard* board)
++{
++    for (uint32_t i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED); i < count; i = __atomic_fetch_add(&board->next, 1u, __ATOMIC_RELAXED))
++    {
++        const uint64_t before = wfb_now_ns();
++        const double budget = wfs_budget_ns(directory, settings, cells[i], __atomic_load_n(&board->longest, __ATOMIC_RELAXED));
++        // The first cell of each worker has nothing to go by, as a hold's first one.
++        if (i < BUSTER_WFS_BESIDE || (double)(before - start) + budget < BUSTER_WFS_HOLD_NS)
++        {
++            const int status = wfs_time(directory, settings, cells[i], self);
++            const uint64_t after = wfb_now_ns();
++            board->clocks[i] = (WfsCellClock){ .before = before, .after = after, .index = cells[i].index, .status = status };
++            uint64_t longest = __atomic_load_n(&board->longest, __ATOMIC_RELAXED);
++            while (after - before > longest && !__atomic_compare_exchange_n(&board->longest, &longest, after - before, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++            {
++            }
++        }
++    }
++}
++
++// Times the cells that are to run beside others, four at a time on the CPUs from CPU on, and puts their clocks in TIMES from *TAKEN on.
++// A cell whose core's other thread was busy is rejected, as anywhere, and left for a later hold. The group fails if a cell
++// fails in another way, or if none of its cells got samples.
++static int wfs_time_beside(const char* directory, const WfsSettings* settings, const char* self, int cpu, uint64_t start, WfsCellClock* times, uint32_t* taken, uint64_t* longest)
++{
++    WfsCell cells[BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
++    uint32_t count = 0u;
++    for (WfsCell cell = wfs_next(directory, settings, 0u); cell.left && cell.beside; cell = wfs_next(directory, settings, cell.index + 1u))
++    {
++        cells[count] = cell;
++        count += 1u;
++    }
++    WfsBoard* const board = mmap(NULL, sizeof(WfsBoard), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
++    if (board == MAP_FAILED)
++    {
++        wfb_corpora_die("out of memory");
++    }
++    board->longest = *longest;
++    fflush(NULL);
++    pid_t workers[BUSTER_WFS_BESIDE];
++    int status = 0;
++    for (uint32_t w = 0u; w < BUSTER_WFS_BESIDE; w += 1u)
++    {
++        workers[w] = fork();
++        if (workers[w] == 0)
++        {
++            const char* log = wfb_text("%s/raw/worker-%u.log", directory, w);
++            const bool ready = wfs_pin(cpu + (int)w) && freopen(log, "w", stdout) != NULL && dup2(STDOUT_FILENO, STDERR_FILENO) >= 0;
++            if (ready)
++            {
++                wfs_work_beside(directory, settings, self, cells, count, start, board);
++            }
++            fflush(NULL);
++            _exit(ready ? 0 : 1);
++        }
++    }
++    for (uint32_t w = 0u; w < BUSTER_WFS_BESIDE; w += 1u)
++    {
++        int ended = -1;
++        const bool waited = workers[w] > 0 && waitpid(workers[w], &ended, 0) == workers[w];
++        if (!waited || ended != 0)
++        {
++            fprintf(stderr, "sweep: the worker for CPU %d did not end well\n", cpu + (int)w);
++            status = 1;
++        }
++        (void)wfs_shell("cat '%s/raw/worker-%u.log' && rm -f '%s/raw/worker-%u.log'", directory, w, directory, w);
++    }
++    uint32_t whole = 0u;
++    for (uint32_t i = 0u; i < count; i += 1u)
++    {
++        const WfsCellClock* const clock = &board->clocks[i];
++        if (clock->after != 0u)
++        {
++            times[*taken] = *clock;
++            *taken += 1u;
++            whole += clock->status == 0 ? 1u : 0u;
++            status = clock->status == 0 || clock->status == BUSTER_WFS_REJECTED ? status : clock->status;
++        }
++    }
++    *longest = board->longest;
++    (void)munmap(board, sizeof(WfsBoard));
++    return whole == 0u && status == 0 ? 1 : status;
++}
++
+ static int wfs_hold(const char* directory, const char* self, const char* key)
+ {
+     const uint64_t start = wfb_now_ns();
+     const WfsSettings settings = wfs_settings(wfs_plain(directory));
+-    cpu_set_t cpus;
+-    CPU_ZERO(&cpus);
+-    CPU_SET(2, &cpus);
+     int status = 0;
+-    if (sched_setaffinity(0, sizeof(cpus), &cpus) != 0)
++    if (!wfs_pin(BUSTER_WFS_CPU))
+     {
+         // --corpora times on the first CPU it may use, which would be another one.
+-        fputs("sweep: can't pin to CPU 2\n", stderr);
++        fprintf(stderr, "sweep: can't pin to CPU %d\n", BUSTER_WFS_CPU);
+         status = 1;
+     }
+     else if (wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", directory, wfs_hashes(settings.only)) != 0)
+@@ -830,20 +1000,24 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
+     }
+     const uint64_t checking = wfb_now_ns() - start;
+     const int verify_status = status;
+-    WfsCellClock times[2u * BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
++    WfsCellClock times[3u * BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
+     uint64_t timing = 0u;
+     uint64_t longest = 0u;
+     uint32_t cells = 0u;
+     WfsCell cell = status == 0 ? wfs_next(directory, &settings, 0u) : (WfsCell){ 0 };
++    if (cell.left && cell.beside)
++    {
++        const uint64_t before = wfb_now_ns();
++        status = wfs_time_beside(directory, &settings, self, BUSTER_WFS_CPU, start, times, &cells, &longest);
++        timing += wfb_now_ns() - before;
++        cell = status == 0 ? wfs_next(directory, &settings, BUSTER_WFS_PADS * settings.corpus_count) : (WfsCell){ 0 };
++    }
+     while (status == 0 && cell.left && (cells == 0u || (double)(wfb_now_ns() - start) + wfs_budget_ns(directory, &settings, cell, longest) < BUSTER_WFS_HOLD_NS))
+     {
+         const uint64_t before = wfb_now_ns();
+         status = wfs_time(directory, &settings, cell, self);
+         const uint64_t took = wfb_now_ns() - before;
+-        if (key != NULL)
+-        {
+-            times[cells] = (WfsCellClock){ .before = before, .after = before + took, .index = cell.index, .status = status };
+-        }
++        times[cells] = (WfsCellClock){ .before = before, .after = before + took, .index = cell.index, .status = status };
+         timing += took;
+         longest = took > longest ? took : longest;
+         cells += 1u;
+@@ -962,7 +1136,7 @@ static int wfs_run(const char* directory, const char* self, bool clocks)
+ }
+ 
+ // Prints a corpus's row, and gives its slowest placement.
+-static double wfs_print_row(const char* corpus, const WfsRatio* first, const WfsRatio* again, bool* over, double* worst)
++static double wfs_print_row(const char* corpus, const WfsRatio* first, const bool* beside, const WfsRatio* again, bool* over, double* worst)
+ {
+     double sum = 0.0;
+     double control = 0.0;
+@@ -981,7 +1155,7 @@ static double wfs_print_row(const char* corpus, const WfsRatio* first, const Wfs
+         {
+             printf(" (%d rounds)", first[pad].rounds);
+         }
+-        printf(" |");
++        printf("%s |", beside[pad] ? "†" : "");
+         sum += ratio;
+         control += first[pad].control;
+         spread = first[pad].spread > spread ? first[pad].spread : spread;
+@@ -1018,18 +1192,26 @@ static int wfs_print(const char* results, const WfsSettings* settings)
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
+         double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
++        bool any_beside = false;
+         for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+         {
+             WfsRatio first[BUSTER_WFS_PADS];
++            bool beside[BUSTER_WFS_PADS];
+             for (uint32_t pad = 0u; pad < BUSTER_WFS_PADS; pad += 1u)
+             {
+-                first[pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
++                first[pad] = wfs_first(results, settings, pad, corpus, &beside[pad]);
++                any_beside = any_beside || beside[pad];
+                 if (first[pad].ratio > BUSTER_WFS_LIMIT)
+                 {
+                     again[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus, .again = true });
+                 }
+             }
+-            slowest[corpus] = wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
++            slowest[corpus] = wfs_print_row(settings->corpora[corpus], first, beside, again[corpus], &over, &worst);
++        }
++        if (any_beside)
++        {
++            printf("\n† Timed with up to three other cells beside it, on CPUs %d to %d. That only clears a cell, below %.4f. The others were timed alone.\n", BUSTER_WFS_CPU, BUSTER_WFS_CPU + (int)BUSTER_WFS_BESIDE - 1,
++                   BUSTER_WFS_BESIDE_LIMIT);
+         }
+         const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
+         for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
+@@ -1164,7 +1346,7 @@ static bool wfs_test_queue(const char* work)
+ static bool wfs_test_next(const char* work, const WfsSettings* settings, WfsCell wanted)
+ {
+     const WfsCell next = wfs_next(work, settings, 0u);
+-    return next.left && next.pad == wanted.pad && next.corpus == wanted.corpus && next.again == wanted.again;
++    return next.left && next.pad == wanted.pad && next.corpus == wanted.corpus && next.beside == wanted.beside && next.again == wanted.again;
+ }
+ 
+ // Exercise the live runner's indexing as well as the file reader. Only after-itself times are nonzero.
+@@ -1174,6 +1356,7 @@ static bool wfs_test_limits(void)
+         .reps = 25,
+         .repeat = 2,
+         .copies = 2,
++        .sweep_receipt = "complete sweep=0 cell=p0-lnk copies=2",
+     };
+     WfbPairSample samples[16 * 16] = { 0 };
+     for (uint32_t r = 1u; r <= 15u; r += 1u)
+@@ -1200,6 +1383,20 @@ static bool wfs_test_limits(void)
+     samples[16 + 15].wall_ns = 3900u;
+     head->wall_ns = 4029u;
+     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13);
++    // Beside others the same estimate of 1.00725 isn't clear, and one of 1.0045 is.
++    head->wall_ns = 4029u;
++    samples[16 + 15].wall_ns = 4000u;
++    config.sweep_receipt = "complete sweep=0 cell=p0-lnk-beside copies=2";
++    ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
++    for (uint32_t r = 1u; r <= 15u; r += 1u)
++    {
++        for (uint32_t unit = 0u; unit < 8u; unit += 1u)
++        {
++            WfbPairSample* const sample = &samples[16u * r + 2u * unit + 1u];
++            sample->wall_ns = sample->wall_ns == 4029u ? 4018u : sample->wall_ns;
++        }
++    }
++    ok = ok && wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
+     config.copies = 4;
+     return ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
+ }
+@@ -1224,6 +1421,61 @@ static bool wfs_test_corpus_hash(void)
+     return ok;
+ }
+ 
++// A group with a stand-in for wf_bench, which takes a cell's samples from `ready`, or ends with the status in its file there.
++// A rejected cell stays the next one and doesn't fail the group, one that fails does, and so does a group without any samples.
++static bool wfs_test_beside(const char* work, const WfsSettings* settings)
++{
++    const char* stand_in = wfb_text("%s/stand-in", work);
++    bool ok = wfs_shell("rm -rf '%s/raw' && mkdir -p '%s/raw' '%s/ready'", work, work, work) == 0 &&
++              wfs_test_file(stand_in, "#!/bin/sh\nname=$(basename \"$BENCH_WAVEFRONT_RAW\" .part)\nready=$(dirname \"$0\")/ready/$name\n[ ! -e \"$ready.status\" ] || exit \"$(cat \"$ready.status\")\"\n"
++                                      "cp \"$ready\" \"$BENCH_WAVEFRONT_RAW/$BENCH_WAVEFRONT_ONLY.raw\"\n") &&
++              chmod(stand_in, 0755) == 0;
++    const WfsFault none = { 0 };
++    for (uint32_t pad = 0u; ok && pad < BUSTER_WFS_PADS; pad += 1u)
++    {
++        const WfsCell cell = { .pad = pad, .corpus = 1u, .beside = true };
++        ok = wfs_test_samples(wfb_text("%s/ready/%s", work, wfs_name(settings, cell)), BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, none, wfs_receipt(settings, cell));
++    }
++    static const struct
++    {
++        const char* statuses[BUSTER_WFS_PADS]; // what each pad's cell ends with instead of leaving samples
++        int status;
++        uint32_t taken;
++        uint32_t next; // the pad that is next then
++    } groups[] = {
++        { { "3", "3", "3", "3", "3", "3", "3", "3" }, 1, 8u, 0u },
++        { { NULL, NULL, NULL, "7", NULL, "3", NULL, NULL }, 7, 8u, 3u },
++        { { NULL, NULL, NULL, NULL, NULL, "3", NULL, NULL }, 0, 2u, 5u }, // of the two that the group before left, one is whole
++        { { NULL }, 0, 1u, 8u },
++    };
++    for (size_t g = 0u; ok && g < sizeof(groups) / sizeof(groups[0]); g += 1u)
++    {
++        ok = wfs_shell("rm -f '%s'/ready/*.status", work) == 0;
++        for (uint32_t pad = 0u; ok && pad < BUSTER_WFS_PADS; pad += 1u)
++        {
++            const char* name = wfs_name(settings, (WfsCell){ .pad = pad, .corpus = 1u, .beside = true });
++            ok = groups[g].statuses[pad] == NULL || wfs_test_file(wfb_text("%s/ready/%s.status", work, name), groups[g].statuses[pad]);
++        }
++        WfsCellClock times[BUSTER_WFS_PADS * BUSTER_WFS_CORPORA];
++        uint32_t taken = 0u;
++        uint64_t longest = 0u;
++        fflush(stdout);
++        const int out = dup(STDOUT_FILENO);
++        ok = ok && out >= 0 && freopen("/dev/null", "w", stdout) != NULL;
++        const int status = ok ? wfs_time_beside(work, settings, stand_in, 0, wfb_now_ns(), times, &taken, &longest) : -1;
++        fflush(stdout);
++        ok = out >= 0 && dup2(out, STDOUT_FILENO) >= 0 && close(out) == 0 && ok;
++        const WfsCell next = wfs_next(work, settings, 0u);
++        const bool left = groups[g].next < BUSTER_WFS_PADS;
++        ok = ok && status == groups[g].status && taken == groups[g].taken && next.beside == left && (!left || next.pad == groups[g].next) && longest != 0u;
++        if (!ok)
++        {
++            fprintf(stderr, "wf_bench --self-test FAIL: --sweep's group %zu ends with %d after %u cells, and p%s is next\n", g, status, taken, wfs_pads[next.pad]);
++        }
++    }
++    return ok;
++}
++
+ static int wfb_self_test_sweep(void)
+ {
+     static const struct
+@@ -1300,31 +1552,85 @@ static int wfb_self_test_sweep(void)
+         fputs("wf_bench --self-test FAIL: the evidence needs both revisions and their trees\n", stderr);
+         ok = false;
+     }
+-    // The order of work with two corpora: each cell stays the next one until its samples are whole, then lnk at p2640, which is
+-    // over 1%, comes again until twice the copies are.
++    // The order of work with two corpora: lnk at every pad beside others, then shell at every pad alone, and lnk where that didn't
++    // clear it: at p2112, which is just over the limit there, and at p2640, which is over 1%, both beside others and alone. Then
++    // p2640 comes again until twice the copies are whole. Each cell stays the next one until its samples are.
+     const bool written = ok && wfs_test_file(wfb_text("%s/manifest", work), "shell,lnk - base head\n") && wfs_test_file(wfb_text("%s/owner", work), "me\n");
+     const WfsSettings settings = written ? wfs_settings(work) : (WfsSettings){ 0 };
+     const WfsFault none = { 0 };
+     const WfsFault cut = { 'd', { 25, 25 }, { 15, 15 } };
+     // Cold pad zero uses this hold's longest cell. Later pads use their own corpus at pad zero.
+-    const WfsCell cold = { .pad = 0u, .corpus = 1u };
++    const WfsCell cold = { .pad = 0u, .corpus = 1u, .beside = true };
+     bool ordered = written && wfs_budget_ns(work, &settings, cold, UINT64_C(987654321)) == 987654321.0;
+-    for (uint32_t i = 0u; ordered && i < 2u * BUSTER_WFS_PADS; i += 1u)
++    static const struct
+     {
+-        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
++        WfsCell cell;
++        int rounds;
++        unsigned head;
++    } work_order[] = {
++        { { .pad = 0u, .corpus = 1u, .beside = true }, 25, 5u },
++        { { .pad = 1u, .corpus = 1u, .beside = true }, 13, 4u },
++        { { .pad = 2u, .corpus = 1u, .beside = true }, 25, 0u },
++        { { .pad = 3u, .corpus = 1u, .beside = true }, 25, 0u },
++        { { .pad = 4u, .corpus = 1u, .beside = true }, 25, 6u },
++        { { .pad = 5u, .corpus = 1u, .beside = true }, 25, 9u },
++        { { .pad = 6u, .corpus = 1u, .beside = true }, 25, 0u },
++        { { .pad = 7u, .corpus = 1u, .beside = true }, 25, 0u },
++        { { .pad = 0u }, 13, 0u },
++        { { .pad = 1u }, 25, 0u },
++        { { .pad = 2u }, 25, 0u },
++        { { .pad = 3u }, 25, 0u },
++        { { .pad = 4u }, 25, 0u },
++        { { .pad = 4u, .corpus = 1u }, 25, 8u },
++        { { .pad = 5u }, 25, 0u },
++        { { .pad = 5u, .corpus = 1u }, 25, 11u },
++        { { .pad = 6u }, 25, 0u },
++        { { .pad = 7u }, 25, 0u },
++    };
++    for (size_t i = 0u; ordered && i < sizeof(work_order) / sizeof(work_order[0]); i += 1u)
++    {
++        const WfsCell cell = work_order[i].cell;
+         const char* samples = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, cell));
+         const char* receipt = wfs_receipt(&settings, cell);
+-        const unsigned head = i == 11u ? 11u : i == 1u ? 6u : 0u;
+-        ordered = wfs_test_next(work, &settings, cell) && wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, head, cut, receipt) && wfs_test_next(work, &settings, cell) &&
+-                  wfs_test_samples(samples, BUSTER_WFS_COPIES, i == 0u ? 13 : BUSTER_WFS_ROUNDS, head, none, receipt);
++        ordered = wfs_test_next(work, &settings, cell) && wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, work_order[i].head, cut, receipt) && wfs_test_next(work, &settings, cell) &&
++                  wfs_test_samples(samples, BUSTER_WFS_COPIES, work_order[i].rounds, work_order[i].head, none, receipt);
++        if (!ordered)
++        {
++            fprintf(stderr, "wf_bench --self-test FAIL: --sweep's %zuth cell isn't %s\n", i, wfs_name(&settings, cell));
++        }
+     }
+     const WfsCell over = { .pad = 5u, .corpus = 1u, .again = true };
+     const char* retest = ordered ? wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, over)) : "";
+     const char* receipt = ordered ? wfs_receipt(&settings, over) : "";
+     ordered = ordered && wfs_test_next(work, &settings, over);
+-    // Budget all rounds after a short first pad, and twice the copies for the retest.
++    // A cell beside others that has another one's name, or an early end that only the limit alone allows, isn't whole.
++    if (ordered)
++    {
++        const WfsCell beside = { .pad = 1u, .corpus = 1u, .beside = true };
++        const WfsCell alone = { .pad = 1u, .corpus = 1u };
++        const char* samples = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, beside));
++        ordered = wfs_test_samples(samples, BUSTER_WFS_COPIES, 13, 4u, none, wfs_receipt(&settings, alone)) && wfs_test_next(work, &settings, beside) &&
++                  wfs_test_samples(samples, BUSTER_WFS_COPIES, 13, 6u, none, wfs_receipt(&settings, beside)) && wfs_test_next(work, &settings, beside) &&
++                  wfs_test_samples(samples, BUSTER_WFS_COPIES, 13, 4u, none, wfs_receipt(&settings, beside)) && wfs_test_next(work, &settings, over);
++    }
++    // What decides about each: beside others only where that cleared it.
++    bool cleared = false;
++    ordered = ordered && wfs_first(work, &settings, 0u, 1u, &cleared).read && cleared && wfs_first(work, &settings, 4u, 1u, &cleared).read && !cleared &&
++              wfs_first(work, &settings, 0u, 0u, &cleared).read && !cleared;
++    // An older wf_bench timed every cell alone, and its sweep is whole without any beside others.
++    if (ordered)
++    {
++        const WfsCell alone = { .pad = 2u, .corpus = 1u };
++        const char* before = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, (WfsCell){ .pad = 2u, .corpus = 1u, .beside = true }));
++        const char* samples = wfb_text("%s/raw/%s.raw", work, wfs_name(&settings, alone));
++        ordered = unlink(before) == 0 && wfs_test_next(work, &settings, (WfsCell){ .pad = 2u, .corpus = 1u, .beside = true }) &&
++                  wfs_test_samples(samples, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, none, wfs_receipt(&settings, alone)) && wfs_test_next(work, &settings, over) &&
++                  wfs_first(work, &settings, 2u, 1u, &cleared).read && !cleared;
++    }
++    // Budget all rounds after a short first pad, and twice the copies for the retest. Alone, take what the cell read beside others.
+     ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 1u }, 1u) == 27 * 16 * (1008 + 250);
+-    ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 3u, .corpus = 1u }, 1u) == 27 * 16 * (1008 + 250 + 3);
++    ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 3u, .corpus = 1u, .beside = true }, 1u) == 27 * 16 * (1008 + 250 + 2.5);
++    ordered = ordered && wfs_budget_ns(work, &settings, (WfsCell){ .pad = 4u, .corpus = 1u }, 1u) == 27 * 16 * (1008 + 250 + 3);
+     ordered = ordered && wfs_budget_ns(work, &settings, over, 1u) == 27 * 32 * (1008 + 250 + 5.5);
+     ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, none, receipt) && wfs_test_next(work, &settings, over);
+     ordered = ordered && wfs_test_samples(retest, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_MEDIAN, 0u, none, receipt) && wfs_test_next(work, &settings, over);
+@@ -1334,10 +1640,21 @@ static int wfb_self_test_sweep(void)
+     {
+         fputs("wf_bench --self-test FAIL: --sweep's order of work\n", stderr);
+     }
++    cpu_set_t cpus;
++    CPU_ZERO(&cpus);
++    const bool four = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_ISSET(0, &cpus) && CPU_ISSET(1, &cpus) && CPU_ISSET(2, &cpus) && CPU_ISSET(3, &cpus);
++    if (ordered && four && !wfs_test_beside(work, &settings))
++    {
++        ordered = false;
++    }
++    else if (!four)
++    {
++        puts("wf_bench --self-test: --sweep's groups not run: it can't use CPUs 0 to 3");
++    }
+     // The same head and owner with another base: another directory on the 9700X, where none of these samples count.
+     bool apart = ordered && wfs_test_file(wfb_text("%s/manifest", work), "shell,lnk - other head\n");
+     const WfsSettings other = apart ? wfs_settings(work) : (WfsSettings){ 0 };
+-    apart = apart && strcmp(wfs_remote(work, "sweep", settings.identity), wfs_remote(work, "sweep", other.identity)) != 0 && wfs_test_next(work, &other, (WfsCell){ 0 });
++    apart = apart && strcmp(wfs_remote(work, "sweep", settings.identity), wfs_remote(work, "sweep", other.identity)) != 0 && wfs_test_next(work, &other, cold);
+     if (ordered && !apart)
+     {
+         fputs("wf_bench --self-test FAIL: --sweep takes another sweep's samples\n", stderr);
+@@ -1398,7 +1715,7 @@ static int wfb_self_test_sweep(void)
+     ok = ok && ordered && apart && flags_ok;
+     (void)wfs_shell("rm -rf '%s'", work);
+     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
+-           "with a retest cut short; two bases of one head stay apart; sweep queue admission and release; %zu per-revision buster-opt flag cases)\n",
++           "with a retest cut short; two bases of one head stay apart; sweep queue admission and release; cells beside each other, rejected and failing ones among them; %zu per-revision buster-opt flag cases)\n",
+            ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
+     return ok ? 0 : 1;
+ }
