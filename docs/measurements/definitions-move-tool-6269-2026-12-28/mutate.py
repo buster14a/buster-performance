@@ -1,9 +1,13 @@
 import subprocess,os,sys,concurrent.futures as F,tempfile
 S=open('src/buster/tools/ci/restructure.c').read(); CC=sys.argv[1]
 M=[
+("a lost static of a function is fine","const Text text = piece_text(code, piece, piece_is_bare(&place, piece), NULL);","const Text text = piece_text(code, piece, true, NULL);"),
+("a declared function may keep its static","const Text text = piece_text(code, piece, piece_is_bare(&place, piece), NULL);","const Text text = piece_text(code, piece, place.header.length != 0u || cuts->is_old == false, NULL);"),
+("static goes in every line","const bool in_head = bare && i <= head;","const bool in_head = bare;"),
+("an #include of <tests/...> stays",' || slice_starts(bracket, slice_of("tests/"))',''),
 ("known files are named again","else if (pairs_find(&left->homeless, path) == NULL)","else"),
 ("a static stays",'static const char* const restructure_static[] = { "static", "BUSTER_MAYBE_UNUSED" };','static const char* const restructure_static[] = { "stat1c", "BUSTER_MAYBE_UNUSED" };'),
-("no declaration is made","const bool declares = place.header.length != 0u && defines && pairs_find(&declared, piece.name) == NULL;","const bool declares = false;"),
+("no declaration is made","const bool declares = bare && piece_defines(&piece) && pairs_find(&declared, piece.name) == NULL;","const bool declares = false;"),
 ("a comment is lost","output_lines(output, code, lead, piece->first);\n    output->behind","output_lines(output, code, piece->first, piece->first);\n    output->behind"),
 ("words don't count in a merge","pairs_differ(&learned->lines, &dropped) + words_differ(&learned->words, &words)","pairs_differ(&learned->lines, &dropped)"),
 ("dropped lines don't count in a merge","pairs_differ(&learned->lines, &dropped) + words_differ(&learned->words, &words)","words_differ(&learned->words, &words)"),
