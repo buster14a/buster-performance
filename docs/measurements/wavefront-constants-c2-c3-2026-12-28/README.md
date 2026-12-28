@@ -1,11 +1,12 @@
 # One reader for constants: slices C2 and C3 of buster#6202
 
-Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 follows it.
+Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 is [buster#6672](https://github.com/buster14a/buster/pull/6672).
 
 | directory | head | base | result |
 | --- | --- | --- | --- |
 | `first-sweep/` | `0577da62` | see `revisions` | seven corpora within 1%, c-testsuite +1.18% on average (slowest placement 1.0188) |
 | `second-sweep/` | `da9e1a609` | `62e879409` | within 1% on all eight; slowest placement 1.0080 |
+| `final-sweep-cc/` | `33170c211` | `1c4e6c05d` | `buster-cc`, C2's final head: within 1% on all eight; slowest placement 1.0083, on c-testsuite, where `main` against itself reads 1.0071 |
 
 **What made the first one slow.** One unit of c-testsuite's 220, `00205.c`, had 598,987 of the 626,310 extra instructions
 (`first-sweep/instructions-by-unit.txt`, made by `cnt2.sh` and `cnt3.sh`): a table of about a thousand sums of integers, which the full
