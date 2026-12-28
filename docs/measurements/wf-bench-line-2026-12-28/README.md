@@ -82,3 +82,8 @@ percentile:
 - **It costs the others something:** runs that ask for themselves wait 1 to 7 minutes longer on average, and the comparisons from before the line two to
   three hours more. A limit on how many holds of the line may follow each other while others wait takes back a part of both, and slows the sweeps. It
   isn't in the tool.
+
+**`stress.c`** is built against buster's `src/buster/tools/dev` and runs that line with 2 to 6 made-up comparisons at a time: random delays before the
+lock, requests that fail, and controllers that come back late. Every 0.1 s or so it kills a process that is serving. Six copies of it ran at once
+for 45 s in a container (2026-12-28, buster#6713): 112 rounds and 2,020 killed servers. Every comparison got its holds, no two holds overlapped, and
+the longest round took 6.8 s.
