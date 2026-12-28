@@ -14,7 +14,7 @@ These correctness checks for [#6538](https://github.com/buster14a/buster/issues/
 
 Every sample had `rsp % 16 == 8`. A fixed frame per entry point gives a constant offset from the sampled pointer. The [instructions](probe.asm) explain why the range stays zero. At each transfer, saved registers are reloaded and `leave` sets the stack pointer back to the return address. The jump neither pushes a return address nor leaves any part of the frame allocated. Induction over the cycle bounds stack use by the largest individual frame plus the temporary call to the sampling function. In the control, each repeated pair of direct calls used 224 bytes and each indirect step used 192.
 
-- In `around`, the stores at 0x113 and 0x117 use 16 and 24 bytes above rbp. The indirect jump at 0x145 reads r11 after all five saved registers and rbp are restored. In `drive`, 0x1f2 reloads the spilled target before those restores. The caller of `drive` is a Clang-built Win64-to-SysV adapter. A separate ten-double call reverses both register and stack arguments.
+- In `around`, the stores at 0x113 and 0x117 use 16 and 24 bytes above rbp. The indirect jump at 0x145 reads r11 after all five saved registers and rbp are restored. In `drive`, 0x1f2 reloads the spilled target before those restores. The caller of `drive` is a [Clang-built Win64-to-SysV adapter](bridge.asm). It saves rsi, rdi and xmm6–xmm15 around the call, and the incoming stack arguments start after the 32-byte home space. A separate ten-double call reverses both register and stack arguments.
 - The [frame description entries](probe.frames) give the caller's row (CFA = rsp + 8) throughout the five bytes at 0x41 and three bytes at 0x145. They restore the body row at 0x46 and 0x148, respectively. A C++ throw crosses the indirect and direct transfers from `relay` and `transfer`, then unwinds through the ordinary call in `outer`. The handler caught 271, and the zero case returned 3.
 - Wavefront targets SysV here. [ms.c](ms.c) exercises five forms of the unsupported `ms_abi` attribute in callers, callees and function pointers. Each failed with a diagnostic and no object. This checks the existing Win64 boundary. It makes no claim of native Windows code generation.
 
@@ -31,6 +31,23 @@ Use the vector drivers and object checker from the repository's `wf_gates --arch
 ```sh
 bash verify.sh "$bin/buster-opt" "$bin/wf_objcheck" >result.txt 2>&1
 bash mixed.sh "$bin/buster-opt" "$bin/wf_objcheck" "$bin/buster-opt-san" "$repo" >mixed.txt 2>&1
+clang++ -O2 -fno-pie -c probe.cpp -o bridge.o
+objdump -dr --no-show-raw-insn bridge.o | sed -n '/<bridge>:/,/^$/p'
 ```
 
 The first two hashes in result.txt identify buster-opt and wf_objcheck in that order. Both scripts compile with `-O2 --opt-strict --opt-verify`. The assembly listings use `objdump -dr --no-show-raw-insn`, and the unwind rows use `readelf -wf`.
+
+## Default Wavefront gates
+
+The cloud machine exposed five logical CPUs with a four-CPU quota. The [logs](gates/) retain failures as well as successful resumes. Checkout and temporary path prefixes are shortened. The base and head releases of `buster-cc`, compiled with identical vector flags and Clang 23.1.4, were byte-identical (SHA-256 `c501df686cbf37c730c739e35e7cf53a30d2fe91af63dbb6c0c73b032212abb3`).
+
+| Log | Gates passed | Reason for resuming |
+| --- | --- | --- |
+| [gates.log](gates/gates.log) | build | Two disassembly readers missed jumps in the atomic helper and thread pointer tests. The final commit updates those readers. |
+| [gates2.log](gates/gates2.log) | self, tile, ctest, sqlite, lua, musl | Added the development library links in the temporary environment for RAD. |
+| [gates3.log](gates/gates3.log) | rad, libraries, skip, objcheck, opt | The sanitized B2 execution test exceeded the 120 second watchdog. |
+| [gates4.log](gates/gates4.log) | | With extra time for B2, the sanitized IR check hit its own watchdog. |
+| [gates5.log](gates/gates5.log) | san | A [local two-line patch](watchdog.patch) allows these two processes 360 seconds each. |
+| [cxx.log](gates/cxx.log) | cxx | Used the unmodified final runner. |
+
+All 14 default gates passed across the runs. Use `wf_gates --arch vector --inputs DIR --keep-tmp` and select the remaining gates with `--only`, pointing `--tmp` to the directory of built drivers. The timeout patch was used only in the scratch runner, with the original drivers, commands and input counts. The optional QEMU startup check was unavailable. The only function the object checker could not follow at either optimization level was the expected hand-written jump in musl's `__unmapself`.
