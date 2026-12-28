@@ -9,6 +9,8 @@
 
 Each directory has the table (`report.txt`), the hashes of what was compared (`manifest`), both revisions and the raw results (`raw-CORPUS.tar.xz`).
 
-`6555f-cc` is the exact head `75657431b` over the main it was merged with, `5f6794715`, on sqlite3 and shell: slowest placement 1.0045, within 1%. The one of `buster-opt` follows.
+`6555f-cc` is the exact head `75657431b` over the main it was merged with, `5f6794715`, on sqlite3 and shell: slowest placement 1.0045, within 1%.
 
 `6555g-cc` is `buster-cc` at `4166364d9` over `1c4e6c05d`, on sqlite3 and shell: slowest placement 1.0016, within 1%.
+
+`6555f-opt` is `buster-opt -O2` at `75657431b` over `5f6794715`, on sqlite3 and shell: slowest placement 1.0068, within 1%.
