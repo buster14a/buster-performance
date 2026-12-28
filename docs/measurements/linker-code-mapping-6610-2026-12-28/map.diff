@@ -1,0 +1,58 @@
+diff --git a/src/buster/linker/driver.c b/src/buster/linker/driver.c
+index a1bcc9c68..7573478c2 100644
+--- a/src/buster/linker/driver.c
++++ b/src/buster/linker/driver.c
+@@ -35,6 +35,8 @@
+ // session's start, the first inputs' opening with their objects' bytes, the resolution's phases (the slowest lane's),
+ // the conversion, the optional passes and the writer's phases (lane 0's).
+ 
++#include <elf.h>
++#include <sys/auxv.h>
+ #include "options.c"
+ #include "place.c"
+ 
+@@ -3986,6 +3988,33 @@ static int foreign_driver_link(ForeignDriverRun* run)
+     return succeeded ? 0 : 1;
+ }
+ 
++#ifndef MADV_POPULATE_READ
++#define MADV_POPULATE_READ 22
++#endif
++
++// Maps the executable's code before the first round (#6610): at the start of each phase all lanes enter the same code at once,
++// and where it isn't mapped yet they sleep on one page of the page cache, by turns. Lane 1 does it while lane 0 opens the
++// inputs. A kernel without the request (before Linux 5.14) maps the code as it is entered.
++static void foreign_driver_map_code(void)
++{
++    const Elf64_Phdr* headers = (const Elf64_Phdr*)getauxval(AT_PHDR);
++    const uint64_t count = headers != 0 ? getauxval(AT_PHNUM) : 0;
++    uint64_t bias = 0;
++    for (uint64_t i = 0; i < count; i += 1)
++    {
++        bias = headers[i].p_type == PT_PHDR ? (uint64_t)headers - headers[i].p_vaddr : bias;
++    }
++    for (uint64_t i = 0; i < count; i += 1)
++    {
++        if (headers[i].p_type == PT_LOAD && (headers[i].p_flags & PF_X) != 0)
++        {
++            const uint64_t begin = (bias + headers[i].p_vaddr) & ~4095ull;
++            const uint64_t end = (bias + headers[i].p_vaddr + headers[i].p_memsz + 4095) & ~4095ull;
++            madvise((void*)begin, end - begin, MADV_POPULATE_READ);
++        }
++    }
++}
++
+ // The link's flow, which every lane of its session runs (#905), a LaneFlow: lane 0 links alone, and each of its stages'
+ // wide parts is a round, which lane 0 runs its part of itself and the other lanes follow by its kind (ForeignFlowRound).
+ static void foreign_driver_flow(void* argument)
+@@ -4003,6 +4032,10 @@ static void foreign_driver_flow(void* argument)
+     }
+     else
+     {
++        if (lane_index() == 1)
++        {
++            foreign_driver_map_code();
++        }
+         void* operation = 0;
+         for (uint32_t round = lane_flow_next(&run->flow, &operation); round != FOREIGN_FLOW_END; round = lane_flow_next(&run->flow, &operation))
+         {
