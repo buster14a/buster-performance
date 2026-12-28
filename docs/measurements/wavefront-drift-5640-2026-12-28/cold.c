@@ -7,7 +7,7 @@ enum
     CORPORA = 8,
     PADS = 8,
     SWEEPS = 30,
-    LOOKS = 8
+    LOOKS = 24
 };
 
 static const char* const names[] = { "sqlite3", "shell", "lua33", "musl1336", "ctest220", "raddbg", "radbin", "lnk" };
@@ -20,6 +20,7 @@ struct Sweep
     int rev;
     char bench[65];
     char program[PADS][65];
+    bool identical;
     Cell cell[CORPORA][PADS];
 };
 
@@ -50,6 +51,7 @@ static void manifest(Sweep* sweep, const char* path)
     sweep->rev = revision(base);
     BUSTER_CHECK(line(f, buf) && sscanf(buf, "%64s %127s", sweep->bench, file) == 2);
     BUSTER_CHECK(hex_id(sweep->bench, 64) && strcmp(file, "wf_bench") == 0);
+    sweep->identical = true;
     for (int arm = 0; arm < 2; arm += 1)
     {
         bool seen[PADS] = { false };
@@ -64,6 +66,10 @@ static void manifest(Sweep* sweep, const char* path)
             if (!arm)
             {
                 strcpy(sweep->program[pad / 528], digest);
+            }
+            else if (strcmp(sweep->program[pad / 528], digest) != 0)
+            {
+                sweep->identical = false;
             }
         }
     }
@@ -333,11 +339,210 @@ static void trajectory(void)
     finish(spans);
 }
 
+
+// A noise draw moves all eight corpora and both slots together. The
+// fixed reference is one draw reused at every look in a trajectory.
+#include <stdint.h>
+
+typedef struct Noise Noise;
+struct Noise
+{
+    double slot[CORPORA][2];
+};
+
+static Noise split[SWEEPS];
+static Noise repeat[SWEEPS];
+
+static int controls(void)
+{
+    FILE* out = open_file("build/controls.tsv", "w");
+    fputs("kind\tleft\tright\tcorpus\tcentral_pct\tmain_pct\tagain_pct\tused_for_noise\n", out);
+    int pairs = 0, checks = 0;
+    for (int i = 0; i < SWEEPS; i += 1)
+    {
+        Sweep* s = &panel[i];
+        for (int u = 0; u < CORPORA; u += 1)
+        {
+            double ratio = 0;
+            for (int p = 0; p < PADS; p += 1)
+            {
+                Cell* c = &s->cell[u][p];
+                ratio += log(c->ratio) / PADS;
+                for (int k = 0; k < 2; k += 1)
+                {
+                    double* copies = c->self[3 * k];
+                    // Equal-variance independent log noise: a difference
+                    // divided by two has the variance of a two-copy mean.
+                    split[i].slot[u][k] += log(copies[1] / copies[0]) / (2 * PADS);
+                }
+            }
+            if (s->identical)
+            {
+                checks += 1;
+                fprintf(out, "identical_ABBA\t%s\t%s\t%s\t%+.5f\tNA\tNA\tno\n", s->id, s->id, names[u], pct(ratio));
+            }
+        }
+        // Only the first and last of each repeated binary set supply
+        // calibration data. Keep every pair for audit, including rebuilds.
+        for (int j = i + 1; j < SWEEPS; j += 1)
+        {
+            bool equal = same_program(i, j);
+            if (!equal && s->rev != panel[j].rev)
+            {
+                continue;
+            }
+            bool use = equal;
+            for (int k = 0; k < SWEEPS; k += 1)
+            {
+                if ((k < i || k > j) && same_program(i, k))
+                {
+                    use = false;
+                }
+            }
+            for (int u = 0; u < CORPORA; u += 1)
+            {
+                Estimate a = estimate(i, i + 1, u);
+                Estimate b = estimate(j, j + 1, u);
+                double x = b.log_time[MAIN] - a.log_time[MAIN];
+                double y = b.log_time[AGAIN] - a.log_time[AGAIN];
+                fprintf(out, "%s\t%s\t%s\t%s\t%+.5f\t%+.5f\t%+.5f\t%s\n", equal ? "identical_files" : "same_revision",
+                        s->id, panel[j].id, names[u], pct(b.log_time[SELF] - a.log_time[SELF]), pct(x), pct(y), use ? "yes" : "no");
+                if (use)
+                {
+                    repeat[pairs].slot[u][0] = x / sqrt(2);
+                    repeat[pairs].slot[u][1] = y / sqrt(2);
+                }
+            }
+            pairs += use;
+        }
+    }
+    finish(out);
+    BUSTER_CHECK(pairs == 3 && checks == CORPORA);
+    return pairs;
+}
+
+static uint32_t random_state;
+
+static uint32_t draw(void)
+{
+    random_state ^= random_state << 13;
+    random_state ^= random_state >> 17;
+    random_state ^= random_state << 5;
+    return random_state;
+}
+
+typedef struct Results Results;
+struct Results
+{
+    int single;
+    int persistent;
+    int first[LOOKS + 1];
+};
+
+static void simulate(FILE* out, const char* model, Noise* pool, int size, int horizon, double jump, double step, double common)
+{
+    enum { TRIALS = 20000 };
+    Results count[CORPORA] = { 0 };
+    int any_once = 0, any_twice = 0;
+    random_state = 5640;
+    // Each corpus in turn receives the sole injected change. The null
+    // family count is the union over all eight and all looks.
+    double effect[LOOKS + 1];
+    for (int t = 0; t <= horizon; t += 1)
+    {
+        effect[t] = log1p(jump / 100) + (t < 8 ? t : 8) * log1p(step / 100);
+    }
+    double bias = log1p(common / 100);
+    for (int trial = 0; trial < TRIALS; trial += 1)
+    {
+        const Noise* base = &pool[draw() % size];
+        double sign = draw() & 1 ? 1 : -1;
+        bool once[CORPORA] = { false };
+        bool prev[CORPORA] = { false };
+        int first[CORPORA] = { 0 };
+        for (int t = 1; t <= horizon; t += 1)
+        {
+            const Noise* now = &pool[draw() % size];
+            double direction = draw() & 1 ? 1 : -1;
+            for (int u = 0; u < CORPORA; u += 1)
+            {
+                double a = direction * now->slot[u][0] - sign * base->slot[u][0] + effect[t] + bias;
+                double b = direction * now->slot[u][1] - sign * base->slot[u][1] + effect[t] + bias;
+                bool hit = crossing(a, b);
+                once[u] |= hit;
+                if (prev[u] && hit && !first[u])
+                {
+                    first[u] = t;
+                }
+                prev[u] = hit;
+            }
+        }
+        bool one = false, two = false;
+        for (int u = 0; u < CORPORA; u += 1)
+        {
+            count[u].single += once[u];
+            count[u].persistent += first[u] != 0;
+            count[u].first[first[u]] += 1;
+            one |= once[u];
+            two |= first[u] != 0;
+        }
+        any_once += one;
+        any_twice += two;
+    }
+    for (int u = 0; u < CORPORA; u += 1)
+    {
+        Results* r = &count[u];
+        int median = 0, cumulative = 0;
+        for (int t = 1; t <= horizon && !median; t += 1)
+        {
+            cumulative += r->first[t];
+            if (2 * cumulative >= TRIALS)
+            {
+                median = t;
+            }
+        }
+        fprintf(out, "%s\t%d\t%.2f\t%.2f\t%.2f\t%s\t%d\t%d\t%d\t%d\n", model, horizon, jump, step, common,
+                names[u], TRIALS, r->single, r->persistent, median);
+    }
+    if (!step && !jump)
+    {
+        fprintf(out, "%s\t%d\t0.00\t0.00\t%.2f\tany\t%d\t%d\t%d\tNA\n", model, horizon, common, TRIALS, any_once, any_twice);
+    }
+}
+
+static void calibrate(void)
+{
+    int pairs = controls();
+    FILE* out = open_file("build/calibration.tsv", "w");
+    fputs("noise\tlooks\tjump_pct\tstep_pct\tcommon_pct\ttarget\ttrials\tone\ttwo\tmedian_look_or_0\n", out);
+    for (int i = 0; i < 2; i += 1)
+    {
+        const char* model = i ? "repeat" : "split";
+        Noise* pool = i ? repeat : split;
+        int n = i ? pairs : SWEEPS;
+        for (int t = 8; t <= LOOKS; t += 16)
+        {
+            for (int j = 0; j <= 4; j += 1)
+            {
+                simulate(out, model, pool, n, t, j * 0.5, 0, 0);
+            }
+            simulate(out, model, pool, n, t, 0, 0.10, 0);
+            simulate(out, model, pool, n, t, 0, 0.20, 0);
+            simulate(out, model, pool, n, t, 0, 0.25, 0);
+            simulate(out, model, pool, n, t, 0, 0.50, 0);
+            simulate(out, model, pool, n, t, 0, 0, 0.50);
+            simulate(out, model, pool, n, t, 0, 0, 1.25);
+        }
+    }
+    finish(out);
+}
+
 int main(void)
 {
     read_history();
     read_panel();
     historical();
     trajectory();
+    calibrate();
     return 0;
 }
