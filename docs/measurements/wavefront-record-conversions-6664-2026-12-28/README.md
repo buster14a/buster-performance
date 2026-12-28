@@ -67,3 +67,18 @@ name more literals. `cz.c` has complex objects from literals of other arithmetic
 | buster#6711 `b3ae1d99` with #6657 `40c1104d` | 0 to 399 | 386 | 14 | 0 | 0 |
 | buster#6711 `b3ae1d99` | 400 to 559 | 149 | 11 | 0 | 0 |
 | `main` at `9662e1a3` | 0 to 59 | 2 | 1 | 57 | 0 |
+
+## The tree with buster#6657 (`349c24bc`)
+
+`main` at `57eacc58`, which has #6657, against buster#6711 with it merged in. The same generators.
+
+| Compiler | invalid static units that it accepts | valid ones that it refuses | objects compared | with other bytes |
+| --- | --- | --- | --- | --- |
+| `buster-cc`, `main` | 4,560 | 21 | 944 | 19 |
+| `buster-opt -O2`, `main` | 4,617 | 16 | 865 | 10 |
+| `buster-cc`, #6711 | 790 | 4 | 961 | 2 |
+| `buster-opt -O2`, #6711 | 790 | 4 | 877 | 0 |
+
+No valid unit that `main` takes is refused by #6711, neither here nor among the 1,029 valid automatic ones, of which `main` refuses 18 and 2. gcc accepts
+all but 16 of the 790, and none of the 16 has a structure or an array for the whole object. `random/fz.py` for the seeds 1000 to 1299: 290 programs as with
+clang, 10 that clang refuses.
