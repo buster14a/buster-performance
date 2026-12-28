@@ -13,6 +13,17 @@ enum Retirement
     CellBoundary,
 };
 
+typedef enum Order Order;
+enum Order
+{
+    Dynamic,
+    Ordered,
+    Reserved,
+    Fill,
+    ShortFill,
+    Guarded,
+};
+
 typedef struct Policy Policy;
 struct Policy
 {
@@ -20,6 +31,8 @@ struct Policy
     Retirement retire;
     int passes;
     Tick age;
+    Order order;
+    int weight;
 };
 
 typedef struct Key Key;
@@ -126,6 +139,7 @@ struct Result
     int in_flight;
     int passes;
     int max_passes;
+    int advances;
     int drained;
     int drained_good;
     int drained_retired;
@@ -213,7 +227,7 @@ static int admit(const Work* w, Result* r, Policy policy, int i, Tick available)
         {
             s->retired = true;
             s->close = j->mark;
-            if (j->mark >= w->horizon)
+            if (j->mark > w->horizon)
             {
                 observe(&r->admission, j->arrival, j->mark, w->horizon);
             }
@@ -231,12 +245,12 @@ static int admit(const Work* w, Result* r, Policy policy, int i, Tick available)
 // Estimate only from visible work: first-pass cells left, or one known
 // pending repeat once the first grid is done. Fixed 4/12 s class weights.
 // Never look up the number, cost, result or index of a not-yet-run turn.
-static Ready ready_job(const Work* w, const Result* r, int i)
+static Ready ready_job(const Work* w, const Result* r, int i, int weight)
 {
     const Profile* p = w->jobs[i].key.profile;
     const State* s = &r->state[i];
     const int left = p->first_pass - s->cells;
-    const Tick unit = (p->lane & 1 ? 12 : 4) * BUSTER_S;
+    const Tick unit = (p->lane & 1 ? weight : 1) * 4 * BUSTER_S;
     return (Ready){
         .at = s->ready,
         .cost = (left > 0 ? left : 2) * unit,
@@ -309,7 +323,7 @@ static Tick execute(const Job* j, State* s, Policy policy, Tick start, Result* r
             s->stopped = s->failures == 3;
         }
     }
-    BUSTER_CHECK(end > start);
+    BUSTER_CHECK(end > start || (s->retired && !j->settle));
     if (!s->retired && !s->stopped && !s->receipt)
     {
         s->ready = end + (h.failed ? 30 : 1) * BUSTER_S;
@@ -395,10 +409,26 @@ static void score(const Work* w, Result* r)
     BUSTER_CHECK(r->busy + r->outside <= w->horizon && r->stale <= r->busy && r->in_flight <= 1);
 }
 
-static void run(const Work* w, Policy policy, Result* r)
+typedef struct Grant Grant;
+struct Grant
+{
+    int job; // Zero based, or -1 minus the outside index.
+    int previous_turns;
+    Tick request;
+    Tick start;
+    Tick end;
+};
+
+typedef struct Sequence Sequence;
+struct Sequence
+{
+    Grant grants[BUSTER_CAP + BUSTER_OUTSIDE];
+    int n;
+};
+
+static void begin(const Work* w, Policy policy, Result* r, int* front)
 {
     memset(r, 0, sizeof(*r));
-    int front[BUSTER_CLASSES];
     for (int i = 0; i < BUSTER_CLASSES; i++)
     {
         front[i] = -1;
@@ -413,6 +443,73 @@ static void run(const Work* w, Policy policy, Result* r)
     {
         front[c] = admit(w, r, policy, front[c], 0);
     }
+}
+
+static Grant serve_outside(const Work* w, int i, Tick now, Result* r)
+{
+    const Outside o = w->outside[i];
+    const Tick start = larger(now, o.ready);
+    observe(&r->other, o.ready, start, w->horizon);
+    if (start < w->horizon)
+    {
+        r->outside += smaller(o.service, w->horizon - start);
+        r->outside120 += start + o.service <= w->horizon && o.service > 120 * BUSTER_S;
+    }
+    if (o.nightly)
+    {
+        r->nightly_wait = larger(r->nightly_wait, start - o.ready);
+        r->nightly_served += start + o.service <= w->horizon;
+    }
+    return (Grant){
+        .job = -1 - i,
+        .request = o.ready,
+        .start = start,
+        .end = start + o.service,
+    };
+}
+
+static Grant serve_sweep(const Work* w, Policy policy, int* front, int i, Tick now, Result* r)
+{
+    const Job* j = &w->jobs[i];
+    State* s = &r->state[i];
+    const int lane = j->key.profile->lane;
+    BUSTER_CHECK(front[lane] == i);
+    Grant g = {
+        .job = i,
+        .previous_turns = s->turns,
+        .request = s->ready,
+        .start = larger(s->ready, now),
+    };
+    observe(&r->wait, s->ready, g.start, w->horizon);
+    s->passed = 0;
+    g.end = execute(j, s, policy, g.start, r, w->horizon);
+    r->attempts++;
+    BUSTER_CHECK(r->attempts <= BUSTER_CAP);
+    if (s->stopped || s->retired || s->receipt)
+    {
+        front[lane] = admit(w, r, policy, s->next, s->close);
+    }
+    return g;
+}
+
+static void record(Sequence* seq, Grant g)
+{
+    if (seq)
+    {
+        BUSTER_CHECK(seq->n < BUSTER_CAP + BUSTER_OUTSIDE);
+        seq->grants[seq->n++] = g;
+    }
+}
+
+static void schedule(const Work* w, Policy policy, Result* r, Sequence* seq)
+{
+    BUSTER_CHECK(policy.order == Dynamic);
+    int front[BUSTER_CLASSES];
+    begin(w, policy, r, front);
+    if (seq)
+    {
+        seq->n = 0;
+    }
     Tick now = 0;
     int outside = 0;
     for (;;)
@@ -423,7 +520,7 @@ static void run(const Work* w, Policy policy, Result* r)
         {
             if (front[c] >= 0)
             {
-                const Ready a = ready_job(w, r, front[c]);
+                const Ready a = ready_job(w, r, front[c], 3);
                 int k = n++;
                 while (k && (a.at < line[k - 1].at || (a.at == line[k - 1].at && a.job < line[k - 1].job)))
                 {
@@ -438,22 +535,10 @@ static void run(const Work* w, Policy policy, Result* r)
             break;
         }
         const Tick other = outside < w->others ? w->outside[outside].ready : BUSTER_NEVER;
+        Grant g;
         if (!n || other <= line[0].at)
         {
-            const Outside o = w->outside[outside++];
-            now = larger(now, o.ready);
-            observe(&r->other, o.ready, now, w->horizon);
-            if (now < w->horizon)
-            {
-                r->outside += smaller(o.service, w->horizon - now);
-                r->outside120 += now + o.service <= w->horizon && o.service > 120 * BUSTER_S;
-            }
-            if (o.nightly)
-            {
-                r->nightly_wait = larger(r->nightly_wait, now - o.ready);
-                r->nightly_served += now + o.service <= w->horizon;
-            }
-            now += o.service;
+            g = serve_outside(w, outside++, now, r);
         }
         else
         {
@@ -467,20 +552,16 @@ static void run(const Work* w, Policy policy, Result* r)
                 r->max_passes = (int)larger(s->passed, r->max_passes);
                 r->passes += now < w->horizon;
             }
-            const int i = line[best].job;
-            const Job* j = &w->jobs[i];
-            State* s = &r->state[i];
-            observe(&r->wait, s->ready, now, w->horizon);
-            s->passed = 0;
-            now = execute(j, s, policy, now, r, w->horizon);
-            r->attempts++;
-            BUSTER_CHECK(r->attempts <= BUSTER_CAP);
-            if (s->stopped || s->retired || s->receipt)
-            {
-                front[j->key.profile->lane] = admit(w, r, policy, s->next, s->close);
-            }
+            g = serve_sweep(w, policy, front, line[best].job, now, r);
         }
+        record(seq, g);
+        now = g.end;
     }
     r->last = now;
     score(w, r);
+}
+
+static inline void run(const Work* w, Policy policy, Result* r)
+{
+    schedule(w, policy, r, NULL);
 }

@@ -1,0 +1,49 @@
+# Follow-up decision before the second seed range
+
+The [initial plan](PLAN.md) predates the policy trials. The first six
+policies in [main.tsv](results/main.tsv) and the [overtaking grid](results/grid.tsv)
+use a fresh queue for each arm. At 25% markers even retirement without
+priority lost passes in six windows. I inspected those cases in
+[witness.tsv](results/witness.tsv). Additional full opt work consumed
+capacity before the cutoff in all six. I then explored a different
+constraint for **offline** use. No retained grant, outside job, wanted
+receipt or class admission may occur later than in the continuing reference.
+
+The appointment experiments use the *reference run's entire grant list*,
+including its drain. This is extra information, unavailable at live
+dispatch. The continuing reference is independent of the marker choices.
+The scheduling key still has no access to the pending turn's duration,
+outcome, future marker or future repeat count. Only the gap to the earliest
+unserved appointment can license another turn, with a fixed 120 s allowance.
+Check the premise across the whole archive and reject the comparison on any
+violation. No such cold-cell guarantee exists in general.
+
+The first simple compression preserved completions but moved long waits
+from admission into the machine queue. Retaining class positions avoided
+most of this. Advancing a ready turn into a spare interval helped throughput.
+Allowing an already older sweep to go ahead of a queued outside request,
+still protecting every reference appointment, reduced long waits further.
+
+## Freeze
+
+Use seeds 1–128 only for the [age and weighting search](results/appointments.tsv).
+At 25% markers the highest yield was 6,359. Of the tied choices take the
+one with the lowest maximum machine wait and then the smallest finite age.
+This is **aged**, opt weight four and age 600 s. This age changes priority
+among eligible advances. It cannot promise a maximum wait.
+
+For a separate check use seeds 129–1,152, the same eight arrival generators
+and four rates. Compare continuing, FCFS cell retirement and the frozen
+offline candidate. Test the same invariants, count individual delays and
+window losses, and distinguish full, subset and paired credit. Include
+a comparison against the highest-yielding member of the initial dynamic
+priority grid at 25% (eight passes, 600 s) to check its losses. Do not select
+between schedules based on their outcomes or re-tune the chosen rule on
+these seeds. These draws test repeatability under these assumptions. They
+are not a new host trace.
+
+Also bound the remaining opportunity analytically. Allow an optimistic
+scheduler to skip unwanted work for free and use the known service and
+outcomes only to bound the number of possible passes **after** replay.
+This calculation cannot drive dispatch. Keep the original caution about
+tail regressions or losses. No live change follows from a synthetic win.

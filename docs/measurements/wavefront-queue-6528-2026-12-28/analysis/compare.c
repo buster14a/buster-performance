@@ -2,6 +2,7 @@
 // Paired sweeps of the fixed queue fixtures. Execute every arm to exhaustion,
 // but score receipt times and occupancy at exactly the same elapsed cutoff.
 #include "workloads.h"
+#include "ordered.h"
 
 static const Policy policies[] = {
     { .name = "keep", .retire = Keep },
@@ -10,12 +11,21 @@ static const Policy policies[] = {
     { .name = "cell", .retire = CellBoundary },
     { .name = "short", .retire = Keep, .passes = 1, .age = 120 * BUSTER_S },
     { .name = "both", .retire = CellBoundary, .passes = 1, .age = 120 * BUSTER_S },
+    { .name = "ordered", .retire = CellBoundary, .order = Ordered },
+    { .name = "reserved", .retire = CellBoundary, .order = Reserved },
+    { .name = "fill", .retire = CellBoundary, .order = Fill },
+    { .name = "short_fill", .retire = CellBoundary, .order = ShortFill, .weight = 3 },
+    { .name = "guarded", .retire = CellBoundary, .order = Guarded, .age = -BUSTER_S, .weight = 3 },
+    { .name = "aged", .retire = CellBoundary, .order = Guarded, .age = 600 * BUSTER_S, .weight = 4 },
 };
+
+#define BUSTER_ARMS (int)(sizeof(policies) / sizeof(*policies))
 
 static const int rates[] = { 0, 10, 25, 50 };
 static Work w;
 static Result base;
 static Result candidate;
+static Sequence reference;
 
 typedef struct Pool Pool;
 struct Pool
@@ -49,6 +59,7 @@ struct Summary
     int nightly;
     int passes;
     int max_passes;
+    int advances;
     int drained;
     int drained_good;
     int wins;
@@ -156,6 +167,7 @@ static void accumulate(Summary* s, Result* r, int seed)
     s->nightly += r->nightly_served;
     s->max_nightly = larger(s->max_nightly, r->nightly_wait);
     s->passes += r->passes;
+    s->advances += r->advances;
     s->max_passes = (int)larger(s->max_passes, r->max_passes);
     s->max_hold = larger(s->max_hold, r->peak);
     s->busy += r->busy;
@@ -202,7 +214,7 @@ static void header(void)
         const char* k = i == 0 ? "machine" : i == 1 ? "admission" : "other";
         printf("\t%s_n\t%s_p50_s\t%s_p95_s\t%s_max_s\t%s_pending\t%s_pending_max_s", k, k, k, k, k, k);
     }
-    puts("");
+    puts("\tadvanced\topt_weight");
 }
 
 static void report(const Summary* s, const char* name, int pct, Tick settle, Policy policy, Policy ref)
@@ -222,7 +234,7 @@ static void report(const Summary* s, const char* name, int pct, Tick settle, Pol
     describe(&machine);
     describe(&admission);
     describe(&outside);
-    puts("");
+    printf("\t%d\t%d\n", s->advances, policy.passes ? 3 : policy.weight);
 }
 
 static void series(int first, int end, int percent, Policy policy, Policy ref, Tick horizon, Tick settle)
@@ -236,8 +248,17 @@ static void series(int first, int end, int percent, Policy policy, Policy ref, T
         for (int seed = 1; seed <= BUSTER_SEEDS; seed++)
         {
             generate(&w, i, percent, seed, horizon, settle);
-            run(&w, ref, &base);
-            run(&w, policy, &candidate);
+            if (policy.order != Dynamic)
+            {
+                BUSTER_CHECK(ref.retire == Keep && !ref.passes);
+                schedule(&w, ref, &base, &reference);
+                compact(&w, &reference, &base, policy, &candidate, NULL);
+            }
+            else
+            {
+                run(&w, ref, &base);
+                run(&w, policy, &candidate);
+            }
             accumulate(&s, &candidate, seed);
         }
     }
@@ -251,7 +272,7 @@ static void main_cases(void)
     {
         for (int j = 0; j < 4; j++)
         {
-            for (int k = 0; k < 6; k++)
+            for (int k = 0; k < BUSTER_ARMS; k++)
             {
                 const bool all = i == BUSTER_SCENARIOS;
                 series(all ? 0 : i, all ? i : i + 1, rates[j], policies[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
@@ -282,13 +303,32 @@ static void grid(void)
     }
 }
 
+static void appointments(void)
+{
+    const int ages[] = { -1, 0, 60, 120, 240, 360, 480, 600, 720, 900 };
+    for (int weight = 1; weight <= 4; weight++)
+    {
+        for (int i = 0; i < (int)(sizeof(ages) / sizeof(*ages)); i++)
+        {
+            const Policy trial = {
+                .name = "guarded",
+                .retire = CellBoundary,
+                .age = ages[i] * BUSTER_S,
+                .order = Guarded,
+                .weight = weight,
+            };
+            series(0, BUSTER_SCENARIOS, 25, trial, policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+        }
+    }
+}
+
 static void sensitivity(void)
 {
     const Tick horizon[] = { 3600 * BUSTER_S, 2 * BUSTER_PERIOD, 6 * BUSTER_PERIOD, BUSTER_PERIOD, BUSTER_PERIOD };
     const int settle[] = { 580, 580, 580, 250, 1500 };
     for (int j = 0; j < 5; j++)
     {
-        for (int k = 0; k < 6; k++)
+        for (int k = 0; k < BUSTER_ARMS; k++)
         {
             series(0, BUSTER_SCENARIOS, 25, policies[k], policies[0], horizon[j], settle[j] * BUSTER_MS);
         }
@@ -308,6 +348,10 @@ int main(int argc, char** argv)
     else if (same(argv[2], "grid"))
     {
         grid();
+    }
+    else if (same(argv[2], "appointments"))
+    {
+        appointments();
     }
     else
     {
