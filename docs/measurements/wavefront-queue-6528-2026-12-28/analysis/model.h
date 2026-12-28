@@ -107,7 +107,6 @@ struct Result
     Tick outside;
     Tick nightly_wait;
     Tick last;
-    Tick full_end;
     Tick peak;
     int nightly_served;
     int over120;
@@ -329,7 +328,10 @@ static Tick execute(const Job* j, State* s, Policy policy, Tick start, Result* r
     if (start < horizon)
     {
         r->busy += cut - start;
-        r->stale += larger(0, cut - larger(start, j->mark));
+        if (!s->receipt || j->mark <= s->receipt)
+        {
+            r->stale += larger(0, cut - larger(start, j->mark));
+        }
         r->served++;
         r->in_flight += end > horizon;
         if (end <= horizon)
