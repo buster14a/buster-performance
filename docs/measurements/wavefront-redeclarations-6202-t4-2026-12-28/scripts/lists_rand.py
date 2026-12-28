@@ -1,4 +1,5 @@
 # lists_rand.py BINDIR N SEED [SHOW]: tags and enumerators that parameter lists declare, values and refusals against clang and gcc.
+# With VM=1, two parameters of five have a size that a function's entry computes, with definitions in front of and behind the call.
 import random,subprocess,sys,tempfile,os
 B,N,SEED=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); SHOW=int(sys.argv[4]) if len(sys.argv)>4 else 5
 R=random.Random(SEED); D=tempfile.mkdtemp(dir='/dev/shm')
@@ -32,8 +33,19 @@ def mention(sc):
 def size(sc):
     c=[e for e in 'AB' if sc.has(e)]+['sizeof(%s %s)'%(sc.kind(t),t) for t in 'ST' if sc.full(t)]+['3']
     return R.choice(c)
+VM=os.environ.get('VM')=='1'
+def term(sc):
+    r=R.random()
+    if r<.4: return 'vf(%d)'%R.randint(1,5)
+    if r<.8: return 'sizeof(%s)'%define(sc)
+    return size(sc)
+def computed(sc):
+    if R.random()<.2:
+        c='vf(%d) > 2'%R.randint(1,4); a=term(sc); return '%s ? %s : %s'%(c,a,term(sc))
+    ts=[term(sc) for _ in range(R.randint(1,3))]; return ' + '.join(ts+(['vf(1)'] if R.random()<.5 else []))
 def param(i,sc,sized=True):
     r=R.random(); p='p%d'%i
+    if VM and R.random()<.4: return R.choice(['char (*%s)[%s]','int (*%s)[%s]','int %s[%s]'])%(p,computed(sc))
     if r<.4: return define(sc)+' *'+p
     if r<.55: return mention(sc)+' *'+p
     if r<.7: return 'char (*%s)[%s]'%(p,size(sc))
@@ -49,7 +61,7 @@ def use(sc):
     if r<.93: return '{ int g(%s); s += %s; }'%(param(5,Sc(sc)),size(sc))
     return '{ int (*h)(%s) = 0; s += h != 0; s += %s; }'%(param(6,Sc(sc)),size(sc))
 def unit():
-    top=Sc(); out=['typedef unsigned long W; W s;']; fs=[]
+    top=Sc(); out=['typedef unsigned long W; W s; int vf(int);']; fs=[]
     for i in range(R.randint(3,8)):
         r=R.random(); sc=Sc(top)
         if r<.25: out.append(define(top,True)+';')
@@ -64,7 +76,7 @@ def unit():
             else: out.append('%sint f%d(%s) { %s return 0; }'%(q,i,', '.join(ps),us))
             fs.append('f%d(%s);'%(i,', '.join('0' for _ in range(n))))
             if R.random()<.3: out.append('int c%d(void) { %s s += %s; return 0; }'%(i,fs[-1],size(top))); fs.append('c%d();'%i)
-    out.append('int printf(const char *, ...); int main(void) { %s s += %s; printf("%%lu", s); return 0; }'%(' '.join(fs+fs[:1]),size(top)))
+    out.append('int printf(const char *, ...); int vf(int a) { s += a; return a; } int main(void) { %s s += %s; printf("%%lu", s); return 0; }'%(' '.join(fs+fs[:1]),size(top)))
     return '\n'.join(out)+'\n'
 bad=differ=no=ran=loose=0
 from concurrent.futures import ThreadPoolExecutor
