@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/head.c" -o "$R/diff-test"
+clang -O2 "$E/checks/truth.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -75,6 +75,7 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" args 24576
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" hull 8192
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" links 12288
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" head 8192
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" truth 32768
 clang -O2 "$E/checks/vfsroll.c" -o vfsroll
 taskset -c 2 ./vfsroll "$R/a0" "$R/a1" 1088
 ```
@@ -181,6 +182,29 @@ breaks the type table down further. Its columns `line_92` through
 and redeclarations. `links` tests weak symbols, visibility, assembler
 names and growing identifier tables for `hull9`. `head` targets
 text, sections, symbols and name overflow in `hull10`.
+
+### Returning parser state
+
+The `courier` series starts with `shelf10` and successively removes
+the six-word shared exchange area from the native expression walker.
+`courier1` returns the direct call result. `courier2` also returns
+the atom and postfix results. **Reject `courier3`.** It loses the
+answer of the constant short-circuit evaluator. Compare the first
+two `truth` cases to reproduce a pair of different objects with
+successful status in case 1. `courier4` fixes the reduction result.
+`courier5` adds a parenthesis result and `courier6` returns the
+branch continuation as well. `courier7` and `courier8` change the
+private calling convention. The first has an identical compiler
+digest to `courier6`. `courier9` uses Clang's preserve_most for
+frequently called helpers. See [the generator](checks/truth.inc)
+for the constants, side effects, nested conditionals and errors.
+
+`post1` and `post2` are working private tail-call interpreters on
+top of `courier6`. The two- and three-stage versions return through
+an end handler. Each stage has the same preserve_none signature.
+`post3` retains one loop and uses regcall on the warm helper calls.
+The host compiler must implement these private calling conventions.
+The generated object's calling convention stays the same.
 
 ### Include resolution
 
