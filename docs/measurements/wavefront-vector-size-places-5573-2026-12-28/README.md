@@ -90,6 +90,29 @@ The same comparison (`sweep-6970ebb-opt/`, manifest `953a6f2f032fad38`):
 **`musl1336` is over the gate at `p1056`,** 1.0118 when timed again. Unlike with `buster-cc`, all eight corpora are slower on average, by
 0.13% to 0.46%. Placement doesn't do that. The executed blocks are up by 0.02% to 0.05% only.
 
-One cause is in the readers of a type's specifiers, `wf_parse_type_impl` and `wf_parse_type_flat_impl`. They called two cold functions that
-don't preserve registers, so they saved and restored more for every type, and grew from 3,633 and 2,060 bytes to 3,944 and 2,162. With
-one call that preserves them, and the vector's size in memory, they have 3,761 and 2,097.
+### It wasn't only placement
+
+I first put the cost down to where the code lies, from cycle samples and block counts. That was wrong. `perf stat -e instructions:u` over
+whole corpora shows real work, the same at every placement (`instructions/`), over main:
+
+| | first version | reader of attributes fixed | and the walk |
+| --- | ---: | ---: | ---: |
+| `buster-opt`, Lua | +0.44% | +0.19% | +0.19% |
+| `buster-opt`, musl | +0.42% | +0.14% | +0.14% |
+| `buster-opt`, SQLite | +0.15% | +0.11% | +0.11% |
+| `buster-cc`, Lua | +0.18% | +0.16% | +0.12% |
+| `buster-cc`, musl | +0.15% | +0.13% | +0.10% |
+| `buster-cc`, SQLite | +0.11% | +0.10% | +0.12% |
+
+The "first version" here already has the first repair of the two readers of specifiers, which called functions that don't preserve
+registers. The single-stepper of `wavefront-record-layout-6117-2026-12-23/run4` named the rest in minutes, one unit at a time:
+
+- **An attribute's reader** kept the vector's size live and had a second function around it, for each attribute of the headers.
+- **The loops over a type's specifiers** have no register left. The size stands above the qualifiers now, in a word that they keep anyway.
+- **`wf_eval_expr`** had one rare store of an operator's place. One more use of that place cost the loop a register: 2,312 instructions more
+  of 273,926 on `ldebug.c`. The check moved to the walk's end, and its loop is main's again, instruction for instruction.
+
+Blocks don't show this, since the same blocks run with more instructions in them, and samples of 0.4% are below their noise.
+
+`checks/lanefuzz.py` compares who refuses what with clang for random programs with vectors beside scalars: 8,900 of them, none refused that
+clang takes. It found five faults in the new check on the way, and that main types `sizeof(int) * d` as `unsigned long`.
