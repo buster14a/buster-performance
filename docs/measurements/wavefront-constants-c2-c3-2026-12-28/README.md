@@ -28,9 +28,9 @@ constant expressions up to 880, since each was walked a second time to see where
 counted with `-fprofile-instr-generate`. `00205.c` has 114,370 of the 117,303: the first item of each row of its table was typed to see whether it is a structure.
 `2695ceef5` asks the item's words first, and that unit runs 7% fewer blocks than on the base.
 
-**After the last merges of `main`.** `last-sweep-*` timed `2695ceef5`. The head that was queued, `40c1104d3`, has `main` at `02fd8c2d1` merged in. `functions-of-both.py` compares the functions:
-C2 changes the same 191 over both, and 12 of them have `main`'s lines too. `last-sweep-cc/blocks-after-the-merge.txt` has the basic blocks that `buster-cc` runs over `02fd8c2d1`: SQLite (`sq`) 1.0020,
-its shell (`sh`) 1.0058, Lua 0.9982, c-testsuite (`ct`) 0.9988. All 1,849 objects of the corpora and fixtures are the same as `main`'s at `-O0` and at `-O2`.
+**After the last merges of `main`.** `last-sweep-*` timed `2695ceef5`. The head that merged, `188788b9d`, has `main` at `5a089aa12` merged in. `functions-of-both.py` compares the functions:
+C2 changes the same 191 over both, and 12 of them have `main`'s lines too. `last-sweep-cc/blocks-after-the-merge.txt` has the basic blocks that `buster-cc` runs over `5a089aa12`: SQLite (`sq`) 1.0020,
+its shell (`sh`) 1.0058, Lua 0.9982, c-testsuite (`ct`) 0.9988. All 1,849 objects of the corpora and fixtures were the same as `main`'s at `-O0` and at `-O2`, at `6a51e747a` over `73bf657fa`.
 
 **Scripts.** Each compares drivers on random programs; they take a seed, a time in seconds and the drivers.
 
