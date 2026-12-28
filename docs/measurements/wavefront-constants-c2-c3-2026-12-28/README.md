@@ -18,6 +18,9 @@ reader reads more slowly than the evaluator of integers. Since `85005c944` an in
 synthetic file for each kind of constant (`gen.py`). A plain number took about 120 instructions more, `sizeof(...)` as an extent about 310, and long
 constant expressions up to 880, since each was walked a second time to see where it ends. Real units: 0.00% to 0.28% more.
 
+`cnt-fixed.txt` is the same count at `d6acb10e8`, which reads a plain number at once and walks nothing twice: Lua +0.013% in all, SQLite +0.007%.
+`cmp.py cnt-fixed.txt cnt.txt` prints both side by side. The two builds there come from the same flags, without the sweep's pads.
+
 **Scripts.** Each compares drivers on random programs; they take a seed, a time in seconds and the drivers.
 
 - `both.py`: initializers of integers, two builds against each other and against clang.
