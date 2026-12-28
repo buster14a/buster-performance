@@ -1,7 +1,8 @@
 #!/bin/bash
 # account.sh BUSTER PARENT HEAD MODULES RESTRUCTURE: whether HEAD, which has merged PARENT, is PARENT with Mod 3b's move and nothing lost.
 #   1. The move is made again on PARENT: 3b's list of names is merged with it, the tool moves the definitions, and 3b's later commits
-#      are applied one after another. That has to give HEAD's tree, so no merge has added or lost anything.
+#      are applied one after another. That has to give HEAD's tree, so no merge has added or lost anything. A file that a merge had to
+#      resolve by hand is named, and may not be one that the tool moves.
 #   2. Every definition of the files that 3b took apart is there again, once, where the list says, byte for byte, with PARENT as the
 #      old tree: on the commit that makes the modules build with the tests in the account (their text is still the old one there,
 #      but for three with a reason), and on HEAD without the tests, which have the framework around them by then.
@@ -22,8 +23,17 @@ later=$(git rev-list --no-merges --reverse "$parent..$head" ^"$moved") first=
 cd "$work/redo"
 git checkout -q --detach "$moved^" && git merge -q --no-edit "$parent" > /dev/null
 "$tool" apply --staged . > /dev/null && git add -A && git commit -qm "The move, made again"
+touched=$(git diff --no-renames --name-only HEAD^ HEAD)
 for commit in $later; do
-    git cherry-pick --allow-empty "$commit" > /dev/null
+    if ! git cherry-pick --allow-empty "$commit" > /dev/null 2>&1; then
+        # PARENT has changed the same lines since, and a merge of it into the branch has resolved that by hand. Only for a file that the tool leaves alone
+        # is HEAD's text taken, and it is named: the review has to have seen it. A definition that moves has no such way out.
+        for file in $(git diff --name-only --diff-filter=U); do
+            if grep -qxF -- "$file" <<< "$touched"; then echo "$(git log -1 --format='%h' "$commit") conflicts in $file, which the tool moves"; exit 1; fi
+            git checkout -q "$head" -- "$file"; echo "Resolved by hand in a merge, and taken from HEAD: $file"
+        done
+        git -c core.editor=true cherry-pick --continue > /dev/null
+    fi
     [ -n "$first" ] || { first=$(git rev-parse HEAD); git log -1 --format=%s | grep -q "^Make the base's modules build"; }
 done
 echo "The move again on $(git rev-parse --short "$parent"), and $(echo "$later" | wc -l) later commits on it: tree $(git rev-parse --short HEAD^{tree}), HEAD's $(git rev-parse --short "$head^{tree}")"

@@ -2,21 +2,21 @@
 
 December 28, 2026, in a container with 4 CPUs, with the pinned clang and libclang 23.1.4. The head is buster `653676038`, which contains `main` at
 `6eced83f3`. The mistakes in `faults.txt` were planted on `bf4027516`. The changes of source since then are `#include` lines, the table's language mode,
-the tool's exceptions and Develop's `--deal`.
+the tool's exceptions and Develop's `--deal`. `account.txt` and `faults-merge.txt` are of the later head `a97b3aa95`, which contains `main` at `56ac2836f`.
 
 **The question:** the base's six files are taken apart into modules. Is every definition still there, do the programs that ship have the same code, and
 does each new check refuse the mistake that it is for?
 
 | | |
 | --- | --- |
-| The move, made again on that `main` with 3b's later commits put on top one by one (`account.txt`) | Exactly the head's files, so no merge has added or lost anything |
-| Definitions, on the commit that makes the modules build, tests included (`account.txt`) | 5,864 over 26 builds, each there again once, where the list says, with its text byte for byte |
-| Definitions, on the head, the modules alone (`account.txt`) | 5,461 over 26 builds, the same result. 53 more had been in `buster-wf`, for its test of the CPU's selection alone, and are in that test's own program now (`given-up.txt`). The list names each of them, and the account fails if one is missing there or is still in the program. The tests have their framework around them by then, so they are in the first account only |
+| The move, made again on that `main` with 3b's later commits put on top one by one (`account.txt`) | Exactly the head's files, so no merge has added or lost anything. One line, of `src/tests/tools/ci/hosted-offline.c`, had to be resolved by hand in two merges |
+| Definitions, on the commit that makes the modules build, tests included (`account.txt`) | 5,873 over 26 builds, each there again once, where the list says, with its text byte for byte |
+| Definitions, on the head, the modules alone (`account.txt`) | 5,470 over 26 builds, the same result. 53 more had been in `buster-wf`, for its test of the CPU's selection alone, and are in that test's own program now (`given-up.txt`). The list names each of them, and the account fails if one is missing there or is still in the program. The tests have their framework around them by then, so they are in the first account only |
 | Code of the five programs that ship, against `main` (`same-code.txt`) | The same, by `same-code --strict`. `buster-cc`, `buster-opt`, `buster-cxx` and `buster-ldc` are the same files. `buster-ld` has the same functions at the same addresses, and its own file differs because `assert` prints file names. No function of any of them is at another address |
 | The 33 other open pull requests of that hour (`open-pull-requests.txt`) | 29 give the same tree whether `restructure merge` brings them over the move, or they merge with `main` first and are moved then. #6569, #6586 and #6672 conflict with `main` itself, and over the move they have the same conflicts, text by text. #6668 has a conflict of its own with 3b, not with the move: it changes a line of a shell script between two that 3b changes |
 | Mistakes planted in the tree (`faults.txt`) | Each of the nine is refused by its own check, with the place |
 | Mistakes planted in `module-tests` (`mutations.txt`) | Its self-test finds all 12 |
-| Mistakes planted for `account.sh` and `open.sh` (`faults-merge.txt`) | All six are found: a function that the merge or a later commit has lost, a parent that the head hasn't merged, and one conflict more in a branch that merges with `main` and in one that doesn't |
+| Mistakes planted for `account.sh` and `open.sh` (`faults-merge.txt`) | All seven are found: a function that the merge or a later commit has lost, a parent that the head hasn't merged, a merge that resolved by hand what the tool moves, and one conflict more in a branch that merges with `main` and in one that doesn't |
 
 **No program is timed,** because none of the five has a function that changed or moved.
 

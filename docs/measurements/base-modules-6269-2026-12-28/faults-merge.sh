@@ -30,6 +30,25 @@ drop src/buster/arena.c arena_untouched; plant; git commit -qm "a later commit l
 says "a later commit has lost a function" "arena_untouched" account HEAD
 git checkout -q --detach "$head"; other=$(git commit-tree "$parent^{tree}" -p "$parent" -m "a newer main")
 says "the parent is a main that the head hasn't merged" "hasn't merged" "$here/account.sh" "$work/r" "$other" "$head" "$modules" "$tool"
+# main changes a line of a file that the tool moves things out of, and a later commit of 3b changes the same line. A merge has resolved that by hand, for
+# better or worse, and account.sh may not take its word for such a file.
+moved=$(git log --no-merges --format=%H -1 --grep="^Move the base's definitions into modules" "$head") file= text=
+for later in $(git rev-list --no-merges --reverse "$parent..$head" "^$moved"); do
+    for f in $(comm -12 <(git diff --no-renames --name-only "$moved^" "$moved" | sort) <(git diff --name-only --diff-filter=M "$later^" "$later" -- 'src/*.c' 'src/*.h' | sort)); do
+        while IFS= read -r l; do
+            if [ -z "$text" ] && [ "$(git show "$parent:$f" 2> /dev/null | grep -cxF -- "$l")" = 1 ]; then file=$f text=$l; fi
+        done < <(git diff -U0 "$later^" "$later" -- "$f" | sed -n 's/^-\([^-].*[a-z].*\)/\1/p')
+    done
+done
+[ -n "$text" ] || echo "NOT PLANTED: no line that both change"
+git checkout -q --detach "$parent"; python3 -I - "$file" "$text" <<'P'
+import sys
+t=open(sys.argv[1]).read(); assert t.count(sys.argv[2]+'\n')==1; open(sys.argv[1],'w').write(t.replace(sys.argv[2]+'\n',sys.argv[2]+' // as main has it now\n'))
+P
+plant; git commit -qm "a newer main changes a line"; newer=$(git rev-parse HEAD)
+by_hand=$(git commit-tree "$head^{tree}" -p "$head" -p "$newer" -m "the merge, by hand")
+says "a merge that resolved a file of the move by hand" "conflicts in $file, which the tool moves" "$here/account.sh" "$work/r" "$newer" "$by_hand" "$modules" "$tool"
+git checkout -q --detach "$head"
 # A line that 3b changes too, on top of each of the two branches, in a file that PARENT hasn't changed since the branch.
 for n in $6 $7; do
     file= line=
