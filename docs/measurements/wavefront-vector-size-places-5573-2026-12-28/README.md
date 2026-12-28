@@ -33,4 +33,20 @@ adds up to 340,384 KiB for main's `buster-cc` and 340,376 KiB for the head's.
 
 ## Compile time on the 9700X
 
-Not finished: both sweeps, `buster-cc` and `buster-opt -O2` over all eight corpora, wait for the machine. The results follow here.
+Not finished: both sweeps, `buster-cc` and `buster-opt -O2` over all eight corpora at `6970ebb63`, are still running. The results follow
+here.
+
+**`lua33` is over the 1% gate at one placement** with `buster-cc`: 1.0151 at `p528`, and 1.0152 when timed again. Its mean over the eight
+placements is 1.0037.
+
+**It has no single cause.** `profile/samples.sh` took cycle samples of all sixteen builds in one hold (`cycles:u`, a period of 100,003, three
+times 25 compiles each), and `profile/lua33.tsv` has them by function. Head over main:
+
+| p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | all |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.0016 | 1.0139 | 0.9939 | 0.9979 | 1.0080 | 1.0142 | 1.0062 | 1.0010 | 1.0046 |
+
+- The functions that grew most are the preprocessor's and the lexer's, whose code didn't change: at most 0.12% of all samples each.
+- The new and changed functions of the change add up to less than 0.1%.
+- `profile/blocks.py` counts executed blocks of both builds: 0.035% fewer than main on `lua33`, 0.019% on SQLite, 0.040% on musl.
+- The head has 7.6 KB more of cold code, which stands in front of the hot code and moves it. `wf_eval_expr` grew from 4,068 to 4,095 bytes.
