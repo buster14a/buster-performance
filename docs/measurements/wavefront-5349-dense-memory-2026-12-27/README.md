@@ -1,11 +1,38 @@
-# Wavefront `#5349`: Dense 2 MiB Memory Front for Small, Medium, and Batch Tiers (2026-12-27)
+# Wavefront `#5349`: Dense 2 MiB Memory Front for Small, Medium, and Batch Tiers (2026-12-27 / 2026-12-28)
 
-Measurement record for [buster#5349](https://github.com/buster14a/buster/issues/5349), building directly on [buster#6519's completed handoff](../wavefront-6519-member-buckets-2026-12-27/) and [#5673's whole-core kernel census](https://github.com/buster14a/buster/issues/5673).
+Measurement record for [buster#5349](https://github.com/buster14a/buster/issues/5349) ([PR #6583](https://github.com/buster14a/buster/pull/6583)), building directly on [buster#6519's completed handoff](../wavefront-6519-member-buckets-2026-12-27/) and [#5673's whole-core kernel census](https://github.com/buster14a/buster/issues/5673).
 
 - **Host**: AMD Ryzen 7 9700X 8-Core Processor (`benchpress`, Linux, CPU 2 pinned, `/sys/kernel/mm/transparent_hugepage/enabled = [always]`, `defrag = [madvise]`, exclusive lock `~/buster-fast-bench/exclusive.sh`).
-- **Base commit**: `5160460ab17416493582f3a9b00ae73c2e239dc5` (tree `0f9199d029259374cc48bd3c98d416347e99dc1a`).
-- **Head commit**: `42f64eb45c766b2b3f0fba34a2b9b69ed81080b2` (tree `43c1b75579308f3e7893eb46a1281394d8c598b0`). Both official 8-pad qualification sweeps (`buster-cc` 8-corpus and `buster-opt -O2` 5-corpus) were measured on `42f64eb45`; the 4-pad fresh-0C / dense-header / whole-core PMU census below was measured on its parent `cb91b8f5a19057ef37af36db645d8118810fea65` (tree `d06e062c41fde839d20d3d5c44efc5ac559b9ada`) prior to the final `opt.c` / `WfInitNotes` `MADV_NOHUGEPAGE` / `wf_encode_flush` polish commit.
+- **Integrated PR head (exact-head qualification)**: `38fa374885a807824060707788827d5558e3b545` (tree `e06b2a04cf32561c62763957dcfc00efca2e2f6c`) over base `39a4d4c446a359cbac5834d936443cc18f957530` (tree `d48e1218fbbdc53bc620973ba89c81ec0fdb51d5`, post-#6564/#6506/#6533/#6603 M5 unwind). Both official 8-pad qualification sweeps (`buster-cc` 8-corpus and `buster-opt -O2` 5-corpus) ran directly on `38fa37488` with zero placement shims (`sweep-cc-38fa3748/`, `sweep-opt5-38fa3748/`).
+- **Initial standalone qualification & PMU/4-pad census**: `42f64eb45c766b2b3f0fba34a2b9b69ed81080b2` (tree `43c1b75579308f3e7893eb46a1281394d8c598b0`) over `5160460ab17416493582f3a9b00ae73c2e239dc5` (tree `0f9199d029259374cc48bd3c98d416347e99dc1a`, `sweep-cc/`, `sweep-opt5/`); the 4-pad fresh-0C / dense-header / whole-core PMU census below was measured on its parent `cb91b8f5a19057ef37af36db645d8118810fea65` (tree `d06e062c41fde839d20d3d5c44efc5ac559b9ada`).
 - **Constraints**: Strict `0C` — strictly single-threaded, cold fresh process per single-unit run, full C17 conformance, bit-for-bit identical `.o` outputs across every arm and workload, zero cache reuse, zero parallelism, and zero workloads regressing over `1%`.
+
+## Integrated Exact-Head 8-Corpus 8-Pad `wf_bench --sweep` (`buster-cc`, `38fa37488` vs `39a4d4c44`, manifest `eea6e40d747b2d1b`)
+
+**Verdict: PASS — Within the 1% gate: the slowest placement reads `1.0036`** (see [sweep-cc-38fa3748/report.txt](sweep-cc-38fa3748/report.txt), [sweep-cc-38fa3748/manifest](sweep-cc-38fa3748/manifest), and `sweep-cc-38fa3748/raw/`):
+
+| Corpus | `p0` | `p528` | `p1056` | `p1584` | `p2112` | `p2640` | `p3168` | `p3696` | **Mean** | Slowest | `main-again` | Main spread |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sqlite3` | 1.0004 | 0.9994 | 0.9976 | 1.0011 | 1.0011 | 1.0016 | 1.0017 | 1.0032 | **1.0008** | 1.0032 | 1.0013 | 1.82% |
+| `shell` | 1.0021 | 1.0036 | 0.9967 | 0.9978 | 0.9968 | 1.0016 | 0.9995 | 1.0010 | **0.9999** | 1.0036 | 1.0023 | 0.75% |
+| `lua33` | 0.9856 | 0.9952 | 0.9734 | 0.9825 | 0.9769 | 0.9877 | 0.9844 | 0.9844 | **0.9838** | 0.9952 | 1.0017 | 0.61% |
+| `musl1336` | 0.9849 | 0.9951 | 0.9834 | 0.9815 | 0.9843 | 0.9903 | 0.9891 | 0.9886 | **0.9872** | 0.9951 | 0.9991 | 0.50% |
+| `ctest220` | 0.9859 | 0.9883 | 0.9860 | 0.9857 | 0.9823 | 0.9896 | 0.9864 | 0.9845 | **0.9861** | 0.9896 | 1.0071 | 1.71% |
+| `raddbg` | 0.9993 | 0.9980 | 0.9970 | 1.0008 | 0.9945 | 0.9996 | 0.9970 | 1.0009 | **0.9984** | 1.0009 | 1.0011 | 0.79% |
+| `radbin` | 0.9945 | 0.9977 | 0.9946 | 0.9921 | 0.9959 | 1.0001 | 0.9982 | 0.9951 | **0.9960** | 1.0001 | 1.0004 | 1.08% |
+| `lnk` | 0.9973 | 1.0017 | 0.9984 | 0.9954 | 1.0002 | 0.9982 | 0.9987 | 0.9968 | **0.9984** | 1.0017 | 1.0009 | 0.68% |
+
+## Integrated Exact-Head 5-Corpus 8-Pad `wf_bench --sweep` (`buster-opt -O2`, `38fa37488` vs `39a4d4c44`, manifest `8fed8ccd50ca963e`)
+
+**Verdict: PASS — Within the 1% gate: the slowest placement reads `1.0028`** (see [sweep-opt5-38fa3748/report.txt](sweep-opt5-38fa3748/report.txt), [sweep-opt5-38fa3748/manifest](sweep-opt5-38fa3748/manifest), and `sweep-opt5-38fa3748/raw/`):
+
+| Corpus | `p0` | `p528` | `p1056` | `p1584` | `p2112` | `p2640` | `p3168` | `p3696` | **Mean** | Slowest | `main-again` | Main spread |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sqlite3` | 0.9981 | 0.9989 | 0.9968 | 0.9971 | 1.0009 | 0.9997 | 0.9979 | 0.9979 | **0.9984** | 1.0009 | 0.9994 | 0.51% |
+| `shell` | 0.9991 | 1.0012 | 0.9974 | 1.0028 | 1.0023 | 0.9985 | 0.9984 | 0.9973 | **0.9996** | 1.0028 | 0.9981 | 0.82% |
+| `lua33` | 0.9889 | 0.9910 | 0.9924 | 0.9890 | 0.9916 | 0.9882 | 0.9862 | 0.9896 | **0.9896** | 0.9924 | 1.0004 | 0.61% |
+| `musl1336` | 0.9860 | 0.9984 | 0.9978 | 0.9940 | 0.9822 | 0.9808 | 0.9834 | 0.9959 | **0.9898** | 0.9984 | 0.9992 | 0.89% |
+| `ctest220` | 0.9973 | 0.9961 | 0.9937 | 0.9937 | 0.9867 | 0.9908 | 0.9908 | 0.9962 | **0.9931** | 0.9973 | 0.9997 | 2.09% |
 
 ## Bottom-Up Zen 5 Whole-Core Accounting (`cw_5349.sh`, pad 0, `5160460ab` -> `cb91b8f5a`)
 
