@@ -8,8 +8,8 @@ release compiler to measure throughput.
 The [build script](../build-variant) accepts the names in
 [trees.tsv](trees.tsv) as well as ordinary variant names. It checks
 the full source tree for each probe. `instr-ledger1` includes the
-entire `ledger1` design and `chrono-harbor2` includes the `harbor2`
-design. The other probes describe the reference.
+entire `ledger1` design. The `chrono-` and `resident-` probes instrument
+the builds named after their prefixes. The other probes describe the pin.
 The readers here use relative includes. For instance, for `probek`
 build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 
@@ -30,6 +30,41 @@ build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 | instr-ledger1 | 9 | Definition registrations, reservations, publications, identifier and macro totals |
 | chrono-main | 9 | Entry time, phase durations and event counts, read with `analysis/phase.c` |
 | chrono-harbor2 | 9 | Same markers on the integrated design |
+| resident-harbor2 | 9 | General slab residency after producing the object |
+| resident-wake6 | 9 | Same census after removing four masks |
+| resident-shelf2 | 9 | Same census with four short columns and two masks |
+| resident-shelf3 | 9 | Same census with all six columns on one page |
+| resident-shelf4 | 9 | Same census with queues and indexes sharing the medium header mapping |
+
+## Resident pages
+
+The five `resident-` builds mark allocation ranges at initialization and
+call `mincore` on the general slab before exiting. Each report holds
+2,048 native 32-bit words. `pages.c` uses that build's instrumented
+`unit.c` for line numbers. It checks every tally and reports only
+columns that are present. Here is a cloud replay.
+
+```bash
+v=resident-shelf3
+"$E/build-variant" "$BUSTER" "$v" "$R/$v"
+clang -std=c17 -O2 -Wall -Wextra -Werror "$E/probes/pages.c" -o "$R/pages"
+cd "$R"
+taskset -c 2 ./cold2 "$INPUTS" time 1 all "$R/base/main" "$R/$v/$v" "$RES" "$GUI" 9>slab.bin
+./pages "$R/$v/src/buster/compiler/unit.c" <slab.bin >pages.tsv
+awk 'NR==1 {for(i=1;i<=NF;i++)if($i~/_lazy_tile$/)l=i} $2==0{a[$1]+=$22;t[$1]+=$l} END{for(g in a) print g,a[g],t[g]}' pages.tsv
+```
+
+In the recorded runs the two-arm runner was `cold`. The updated
+`cold2` has the same two-arm traversal. Use the zero pass to count
+each input once. Each page with multiple owners goes to the last
+overlapping allocation in the log. Interior columns registered on the
+primary tile take precedence. Later growth outside the initialization
+log is under `misc`. `resident` counts 4 KiB pages in that one slab
+including artificial population by the driver. This excludes the
+header slab, stack, executable and other mappings. It is not a
+fault count. Mappings can vary between launches. The `tier` column
+identifies dynamic (0), small static (1) and medium static (2) fronts.
+Do not use the probe timings for throughput.
 
 ## Driver and compiler phases
 

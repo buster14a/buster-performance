@@ -32,7 +32,7 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [probes](probes/) has 15 independent instrumentation patches, native
+  [probes](probes/) has 19 independent instrumentation patches, native
   record readers and a replay of the macro census. [pin](pin/) contains
   the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/eddy.c" -o "$R/diff-test"
+clang -O2 "$E/checks/shelf.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -66,6 +66,7 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" names 1024
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" wake 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" amp 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" eddy 16384
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" shelf 12288
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -92,6 +93,7 @@ clang -O2 -D_GNU_SOURCE -march=native -Wno-undefined-internal -I"$R/base/src" "$
 ./actiontest
 ```
 
+`xoptshelf.c` also covers `shelf` and uses the same invocation.
 `xopt` adds `-O1` to the same differential tests. No optimization
 timings enter the 0C comparisons. [drivers.sha256](checks/drivers.sha256)
 also records the additional `buster-wf` builds. The action test
