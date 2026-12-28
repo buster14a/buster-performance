@@ -32,7 +32,7 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [probes](probes/) has 27 independent instrumentation patches, native
+  [probes](probes/) has 34 independent instrumentation patches, native
   record readers and a replay of the macro census. [pin](pin/) contains
   the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/args.c" -o "$R/diff-test"
+clang -O2 "$E/checks/head.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -72,6 +72,11 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" rawbig 1008
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" overflow 1512
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" live 1024
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" args 24576
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" hull 8192
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" links 12288
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" head 8192
+clang -O2 "$E/checks/vfsroll.c" -o vfsroll
+taskset -c 2 ./vfsroll "$R/a0" "$R/a1" 1088
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -165,6 +170,17 @@ the first two projects when they diagnose musl `src/math/exp.c`
 at line 41. They restore a pointer after lowering even though a
 deferred inline definition can read the original brace depths
 later. `hull4` keeps those depths at their original location.
+`hull5` fails too because an empty refill still happens after EOF.
+The `hull` generator reproduces the error at index 1. `hull6`
+retains the final tile through late emission. `hull7` gives included
+files a 64-entry prefix. `vfsroll.c` exercises crossing it, including
+aliases, guards, dependency generation and failed lookups. `hull8`
+also holds lengths for direct lexing. The `resident-hull8x` probe
+breaks the type table down further. Its columns `line_92` through
+`line_96` correspond to heads, slots, linkage log, name linkage
+and redeclarations. `links` tests weak symbols, visibility, assembler
+names and growing identifier tables for `hull9`. `head` targets
+text, sections, symbols and name overflow in `hull10`.
 
 ### Include resolution
 
