@@ -66,7 +66,9 @@ Ubuntu's `libc6-dev` 2.43-2ubuntu2.9 and 2.44-1ubuntu3, and of the last one with
 
 - `account.sh BUSTER PARENT HEAD MODULES RESTRUCTURE` makes the move again on `PARENT` and both accounts, about 40 s.
 - `given-up.txt` are clang's rows, of the tree before the move, for the 53 definitions of `src/buster/cpu.h` in `buster-wf`.
-- `open.sh BUSTER HEAD MAIN N...` tries pull requests, about 1 s each.
+- `open.sh BUSTER HEAD MAIN N...` tries pull requests, about 1 s each. Until 23:36 UTC on December 28 it couldn't merge a file that a branch and 3b's
+  later commits both change, and called such a branch *different* (#6689, whose files are the same). A conflict with 3b's own edits, the same both ways,
+  has a line of its own now, and still fails.
 - `faults-merge.sh BUSTER PARENT HEAD MODULES RESTRUCTURE CLEAN CONFLICTING` plants mistakes for these two, about two minutes.
 - `candidate.sh BUSTER TIMED-BASE TIMED-HEAD PARENT CANDIDATE [TIMES]` judges build times, about 40 s for each commit.
 - `faults-candidate.sh BUSTER BASE HEAD` plants changes for it, about 15 minutes.

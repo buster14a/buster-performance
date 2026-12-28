@@ -65,5 +65,5 @@ import sys
 t=open(sys.argv[1]).read(); assert t.count(sys.argv[2]+'\n')==1; open(sys.argv[1],'w').write(t.replace(sys.argv[2]+'\n','A line that both have changed.\n'))
 P
     plant; git commit -qm "a line that 3b changes too"; git update-ref "refs/remotes/origin/pr-$n" HEAD
-    says "pull request $n with one conflict more" "DIFFERENT|OTHER CONFLICTS" "$here/open.sh" "$work/r" "$head" "$parent" "$n"
+    says "pull request $n with one conflict more" "DIFFERENT|CONFLICTS" "$here/open.sh" "$work/r" "$head" "$parent" "$n"
 done
