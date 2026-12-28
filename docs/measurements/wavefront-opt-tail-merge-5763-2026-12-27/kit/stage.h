@@ -24,7 +24,7 @@ static unsigned long stage_read(void)
             const unsigned shift = 64u - p->pmc_width;
             const unsigned long base = (unsigned long)p->offset;
             _mm_lfence();
-            const unsigned long count = index != 0u ? __rdpmc(index - 1u) : 0u;
+            const unsigned long count = index != 0u ? __builtin_ia32_rdpmc(index - 1u) : 0u;
             _mm_lfence();
             value = base + (unsigned long)((long)(count << shift) >> shift);
             __atomic_thread_fence(__ATOMIC_ACQUIRE);

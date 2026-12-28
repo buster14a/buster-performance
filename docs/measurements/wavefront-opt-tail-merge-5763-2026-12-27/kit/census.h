@@ -144,6 +144,19 @@ static void count_tails(const WfOptModule* mod, const WfOptFunc* fn, const WfOpt
             jmps += jump;
             falls += fall;
             paths += term == WF_IR_OP_INDIRECT_BR;
+#ifdef BUSTER_FETCH_ROWS
+            // A common opcode list need not imply common physical operands. Print the complete rows on each way in.
+            if (term == WF_IR_OP_INDIRECT_BR)
+            {
+                fprintf(stderr, "fetch\t%.*s\t%u\t%u\t%u", len, name, b, target, (uint32_t)(seq - start));
+                for (const WfOptPhysMop* v = start; v < seq; v += 1u)
+                {
+                    fprintf(stderr, "\t%u,%u,%u,%u,%u,%u,%u,%u,%d,%d", v->op, v->width, v->cc_scale, v->flags,
+                            v->dst_reg, v->src0_reg, v->src1_reg, v->idx_reg, v->disp, v->imm32);
+                }
+                fputc('\n', stderr);
+            }
+#endif
         }
     }
     count_limits(name, len, fn, out, arena, tails, n, protected_fn);
