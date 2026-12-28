@@ -11,7 +11,9 @@ make -s check
 GNU Make, Bash, GNU tar with xz/gzip, Git, coreutils, Clang and libc/libm on Linux suffice.
 `make -s replay` writes the tables under ignored `build/`. `check` also exercises the fixtures and
 compares the output byte for byte with [tables/](tables/). Use `make -sB check` to force extraction
-and rebuilding. A shallow or filtered checkout needs the historical Git objects locally before
+and rebuilding. Allow about 120 MB of temporary space for the restored samples. Run repository
+size checks in a clean checkout, since the local script includes ignored files in directory totals.
+A shallow or filtered checkout needs the historical Git objects locally before
 going offline. A regular unfiltered clone of this repository including main's history contains them.
 For a shallow unfiltered clone, `git fetch --unshallow origin main` is sufficient. No buster
 checkout is required to replay the frozen commit order.
