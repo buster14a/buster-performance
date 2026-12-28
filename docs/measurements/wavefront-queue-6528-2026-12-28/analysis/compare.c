@@ -329,15 +329,28 @@ static void series(int first, int end, int percent, Policy policy, Policy ref, T
                 BUSTER_CHECK(i == BUSTER_PAIRS && percent == 0);
                 generations();
             }
-            schedule(&w, ref, &base, &reference);
-            if (policy.order != Dynamic)
+            if (ref.order != Dynamic)
             {
-                BUSTER_CHECK(ref.retire == Keep && !ref.passes);
-                compact(&w, &reference, &base, policy, &candidate, &evaluated);
+                // Compare two protected alternatives directly. Both must
+                // protect the continuing run, never each other's calendar.
+                static Result continuing;
+                static Sequence calendar;
+                schedule(&w, policies[0], &continuing, &calendar);
+                compact(&w, &calendar, &continuing, ref, &base, &reference);
+                compact(&w, &calendar, &continuing, policy, &candidate, &evaluated);
             }
             else
             {
-                schedule(&w, policy, &candidate, &evaluated);
+                schedule(&w, ref, &base, &reference);
+                if (policy.order != Dynamic)
+                {
+                    BUSTER_CHECK(ref.retire == Keep && !ref.passes);
+                    compact(&w, &reference, &base, policy, &candidate, &evaluated);
+                }
+                else
+                {
+                    schedule(&w, policy, &candidate, &evaluated);
+                }
             }
             accumulate(&s, &candidate, seed);
         }
@@ -402,16 +415,23 @@ static void appointments(void)
     }
 }
 
-static void holdout(bool early)
+static void holdout(const char* variant)
 {
+    const bool early = same(variant, "release");
+    const bool slack = same(variant, "slack");
     const Policy chosen = policies[BUSTER_ARMS - 1];
     BUSTER_CHECK(same(chosen.name, "aged") && chosen.age == 600 * BUSTER_S && chosen.weight == 4);
     Policy release = chosen;
     release.name = "release";
     release.release_early = true;
-    const Policy arms[] = { policies[0], policies[3], bounded, chosen, release };
-    const int n = early ? 5 : 4;
-    first_seed = early ? 1665 : BUSTER_SEEDS + 1;
+    Policy flexible = chosen;
+    flexible.name = "slack";
+    flexible.use_outside_slack = true;
+    const Policy standard[] = { policies[0], policies[3], bounded, chosen, release };
+    const Policy outside_trial[] = { policies[0], chosen, flexible };
+    const Policy* arms = slack ? outside_trial : standard;
+    const int n = slack ? 3 : early ? 5 : 4;
+    first_seed = slack ? 3201 : early ? 1665 : BUSTER_SEEDS + 1;
     last_seed = first_seed + 1023;
     for (int j = 0; j < 4; j++)
     {
@@ -425,6 +445,10 @@ static void holdout(bool early)
                     series(i, i + 1, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
                 }
             }
+        }
+        if (slack)
+        {
+            series(0, BUSTER_SCENARIOS, rates[j], flexible, chosen, BUSTER_PERIOD, 580 * BUSTER_MS);
         }
     }
     if (early)
@@ -518,9 +542,9 @@ int main(int argc, char** argv)
     {
         appointments();
     }
-    else if (same(argv[2], "holdout"))
+    else if (same(argv[2], "holdout") || same(argv[2], "release") || same(argv[2], "slack"))
     {
-        holdout(false);
+        holdout(argv[2]);
     }
     else if (same(argv[2], "replacements"))
     {
@@ -529,10 +553,6 @@ int main(int argc, char** argv)
     else if (same(argv[2], "arrivals"))
     {
         arrivals();
-    }
-    else if (same(argv[2], "release"))
-    {
-        holdout(true);
     }
     else
     {

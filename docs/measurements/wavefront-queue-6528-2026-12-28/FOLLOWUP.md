@@ -88,3 +88,23 @@ same cutoff. Compare to `keep` and `aged` on these same draws. Report
 positive and negative evidence, losses, outside and machine waits and
 pairs. Do not choose different policies for individual windows. The
 earlier results and the two earlier seed ranges remain unchanged.
+
+## Confirmation and wait tradeoff
+
+With 25% markers the spare-time policy gave 52,602 passes against 51,134
+for the original protected policy and 46,491 continuing. The worst served
+wait increased to 1,411 s, and 78 windows lost passes relative to the
+original protected policy. Do two effects interact, and can preserving
+another turn of spare time reduce that cost?
+
+Use 8,192 new windows (seeds 4,225–5,248, 25% markers). Compare the four
+combinations of the original versus earlier class release and the original
+versus more flexible outside ordering. Also keep a spare 120 s when using
+the extra permission to cross a waiting ordinary outside request. Use
+the same class reservations as `slack` for this last alternative. All
+retain the regular 120 s guard and the same protection for nightly work.
+Check the new alternatives against `keep` and also against `slack`.
+
+Repeat the time and arrival sensitivity for `slack` on seeds 1–128.
+Stop policy selection here. Report the yield, the cost in waits, and
+any lost work under each comparison. The timetable remains retrospective.

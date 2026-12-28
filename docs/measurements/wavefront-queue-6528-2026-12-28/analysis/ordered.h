@@ -54,7 +54,8 @@ static Tick event(const Work* w, const Result* r, int job)
 
 // Consider only the first ready request in each sweep class. A later
 // appointment can go first if the entire conservative envelope fits
-// before the earliest outstanding grant. Never jump an older outsider.
+// before the earliest outstanding grant. Only slack can cross an older
+// ordinary outside request. No extra bypass when a nightly job is ready.
 // No outcome, retirement time or realized duration is a scheduling key.
 static int fill(const Work* w, const Result* r, const Calendar* a, int first, Policy policy, Tick now)
 {
@@ -82,6 +83,22 @@ static int fill(const Work* w, const Result* r, const Calendar* a, int first, Po
     const bool retain = (barrier || mode == Fill) && at == due;
     if (!retain && (at < other || mode == Guarded) && at + 120 * BUSTER_S <= earliest.start)
     {
+        bool flexible = policy.use_outside_slack && other <= at;
+        if (flexible)
+        {
+            // External grants remain in arrival order. A nightly request
+            // may already be waiting behind the first ordinary contender.
+            const int next = -1 - seq->grants[external].job;
+            BUSTER_CHECK(next >= 0 && next < w->others && mode == Guarded);
+            for (int q = next; q < w->others && w->outside[q].ready <= at; q++)
+            {
+                if (w->outside[q].nightly)
+                {
+                    flexible = false;
+                    break;
+                }
+            }
+        }
         Tick cost = BUSTER_NEVER;
         for (int c = 0; c < BUSTER_CLASSES; c++)
         {
@@ -90,7 +107,7 @@ static int fill(const Work* w, const Result* r, const Calendar* a, int first, Po
             {
                 const int i = seq->grants[k].job;
                 const State* s = &r->state[i];
-                if (!s->retired && s->ready <= at && s->ready < other)
+                if (!s->retired && s->ready <= at && (s->ready < other || flexible))
                 {
                     const Tick wait = at - s->ready;
                     const bool aged = mode == Guarded && policy.age >= 0 && wait >= policy.age;

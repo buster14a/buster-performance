@@ -4,9 +4,9 @@
 
 **Keep the live scheduler and packing as they are.** No withdrawal in the
 observed window was confirmed, so there is no measured saving. In the queue fixtures,
-**explicit retirement with protected appointments** delivered the most passes
-among the tested rules that preserved every reference result. It needs the
-original timetable, including later turns. Use it as an offline comparison.
+**explicit retirement with protected appointments** increased yield by
+**13.1%** at an assumed 25% chance of withdrawal. This required the original
+timetable, including later turns. Use it as an offline comparison.
 Even simple retirement in arrival order lost results in individual windows.
 
 The first useful signal for an owner is an explicit decision about one exact
@@ -57,13 +57,13 @@ and subsets count separately. A published result belongs only to its own
 revision. The stricter *current* count drops even a pass withdrawn later in the
 window. Over-limit reports count as completed evidence and never as passes.
 
-The [held-out comparison](results/holdout.tsv) fixes 8,192 windows per rate,
+The [first held-out comparison](results/holdout.tsv) fixes 8,192 windows per rate,
 **13,926.4 elapsed machine-hours per arm**, with the same 126,666 submissions,
 outside load and idle-time accounting. Each of eight synthetic workloads has
 equal weight. Percentages are probabilities of scheduling an explicit marker,
 including some after completion or cutoff. They are assumptions about churn.
 
-| Marker probability | Continue / h | Retire at cell / h | Bounded priority + retirement / h | Protected offline / h | Protected wins / ties / losses |
+| Marker probability | Continue / h | Retire at cell / h | Bounded priority + retirement / h | Protected (`aged`) / h | Protected wins / ties / losses |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 0% | 3.986 | 3.986 | 4.031 | 3.986 | 0 / 8,192 / 0 |
 | 10% | 3.734 | 3.844 | 3.893 | 3.863 | 1,299 / 6,893 / 0 |
@@ -99,6 +99,47 @@ room between the achieved rate and the bound.
 | Individual reference passes missing at cutoff | 0 | 75 | 145 | 0 |
 | Outside grants later, through drain | 0 | 67,993 | 76,440 | 0 |
 
+## More passes when ordinary outside jobs can wait for their own slots
+
+The [spare-time comparison](results/slack.tsv) uses 8,192 **new** windows
+per rate, 126,531 submissions and the same elapsed hours per arm. The
+original protected rule (`aged`) advances only sweeps older than waiting
+outside work. The new one (`slack`) can advance a ready sweep ahead of
+an older outside request if 120 s fit before the next original grant and
+no nightly request is waiting. Both preserve the start of every retained
+grant or move it earlier. Both need the continuing timetable through drain.
+
+| Assumed chance of a mark | Continue / h | Aged / h | Slack / h | Slack wins / ties / losses vs continue | Capacity bound / h |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0% | 3.977 | 3.977 | 3.977 | 0 / 8,192 / 0 | 3.977 |
+| 10% | 3.725 | 3.862 | 3.906 | 1,653 / 6,539 / 0 | 4.070 |
+| 25% | 3.338 | 3.672 | **3.777** | 3,437 / 4,755 / 0 | 4.154 |
+| 50% | 2.680 | 3.338 | 3.535 | 5,265 / 2,927 / 0 | 4.231 |
+
+With 25% markers, `slack` delivered **52,602 vs 46,491 passes** and
+54,476 vs 48,232 wanted completions. All 783,360 outside grants including
+16,384 simulated nightly jobs started by their original times. Passes
+still current rose from 41,891 to 46,604, full passes from 26,792 to
+30,599 and pairs from 777 to 791. Even excluding the dedicated family
+the increase was 36,894 vs 31,834 (+15.9%). The rule reached the
+[upper bound](results/bounds.tsv) in 4,576 windows.
+
+| 25% markers, seconds | Continue | Aged | Slack |
+| --- | ---: | ---: | ---: |
+| Mean service after withdrawal | 401.05 | 1.94 | 1.94 |
+| Machine p50 / p95 | 232 / 665 | 188 / 580 | 171 / 612 |
+| Oldest served / still queued | 963 / 849 | 1,213 / 1,017 | 1,411 / 1,229 |
+| Admission p95 | 3,041 | 2,623 | 2,580 |
+| Outside p95 | 714 | 612 | 650 |
+
+Compared **directly with aged**, `slack` added 1,468 passes, with 1,359
+winning windows, 6,755 ties and 78 losses. It started 159,231 outside
+requests later than `aged`. Neither candidate delayed one relative to
+continuing. The [longest served wait](results/tails.tsv) came in
+`saturated` seed 3442. Job 4 entered its class 1,798 s sooner and received
+the machine 1,050 s sooner. That first grant moved inside the cutoff.
+Of 225,676 grants served in both schedules, 10,403 waited longer.
+
 ## Why the safeguards matter
 
 **Advancing work can displace a result.** The [six initial losing windows](results/witness.tsv)
@@ -129,7 +170,7 @@ per-manifest improvement to merge throughput.
 appointments immediately cut mean idle time from 221 to 128 s. It shifted
 work toward full opt, raising completed pairs from 793 to 925. Total passes
 fell from 51,127 to 50,557 and the longest machine wait rose from 1,154 to
-2,165 s. Keep the frozen rule for the per-manifest objective. The paired
+2,165 s. The paired
 objective deserves its own comparison if it becomes the owner's priority.
 
 The [timing sensitivity](results/sensitivity.tsv) shows a protected gain of

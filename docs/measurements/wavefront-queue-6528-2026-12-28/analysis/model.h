@@ -33,6 +33,7 @@ struct Policy
     int weight;
     bool prefer_pair;
     bool release_early;
+    bool use_outside_slack;
 };
 
 typedef struct Key Key;

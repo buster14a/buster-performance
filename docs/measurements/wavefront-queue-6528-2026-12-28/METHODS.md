@@ -208,7 +208,7 @@ arrival explicitly withdraws both drivers of the same owner's preceding
 generation. In `replace=0` earlier work stays wanted. The roll probability
 is zero in these chain rows. Only the explicit replacements create marks.
 
-The final `release` experiment keeps the parameters of `aged` and the same
+The `release` experiment keeps the parameters of `aged` and the same
 reference protection. At each decision, process all empty head positions of
 already retired controllers before granting more work, including those
 farther down the original order. Only positions whose release has actually
@@ -216,6 +216,17 @@ occurred are eligible. Admit the next job in that class when the final
 position goes away. This allows more jobs to compete for the same slack.
 The [separate follow-up](FOLLOWUP.md#second-experiment-after-the-holdout)
 uses its own seed ranges. Its counts must be compared within that table.
+
+The [next experiment](FOLLOWUP.md#spare-time-before-outside-grants)
+keeps class reservations. In `slack`, allow a ready sweep to advance
+in front of even an earlier or simultaneous ordinary outside arrival
+when the 120 s guard holds. If a nightly request is already waiting
+anywhere in the outside queue, revert to the original priority rule.
+An older sweep can still go first. All outside jobs retain their order
+relative to one another and their original latest start. The experiment
+uses the `keep` timetable. Rows with `baseline=aged` compare the two
+outcomes directly on the same inputs. They do not give `slack` the
+other candidate's appointments to protect.
 
 ## Upper bound and uncertainty
 
@@ -251,13 +262,15 @@ no later than the continuing reference.
    It is a ceiling, with no promise that an order achieving it exists.
 
 [bounds.tsv](results/bounds.tsv) sums the bounds on separate windows.
-`equal_bound` counts windows where `aged` attained that bound.
-The paired gain at 25% on new seeds was 0.334760/h. For each seed sum the
+`equal_bound` counts windows where the named policy attained that bound.
+The paired gain at 25% for `aged` on seeds 129–1,152 was 0.334760/h. For each seed sum the
 differences over all eight families and divide by their combined 13.6 h.
 The median seed difference is 0.294118/h. Nearest-rank 5th and 95th
 percentiles are 0 and 0.808824/h. `seed_se` is the sample standard deviation
 of those differences divided by the square root of the seed count (0.007661/h).
-This describes variation under one synthetic generator. It says nothing
+For `slack` on seeds 3,201–4,224 the gain was 0.438807/h, with 5th, 50th
+and 95th percentiles 0.073529, 0.367647 and 1.029412/h, and standard
+error 0.009584/h. This describes variation under one synthetic generator. It says nothing
 about how often live submissions become unwanted.
 
 ## Reading the tables
@@ -274,6 +287,7 @@ about how often live submissions become unwanted.
 | [arrivals](results/arrivals.tsv) | Alternative outside request times, initial seeds at 25% |
 | [replacements](results/replacements.tsv) | Seeds 1,153–1,664, independent and linked pairs |
 | [release](results/release.tsv) | Seeds 1,665–2,688 for ordinary queues and 2,689–3,200 for replacement chains |
+| [slack](results/slack.tsv) | Seeds 3,201–4,224, all four rates and also by family at 25%. Check the baseline for direct comparisons |
 
 * `trials` counts windows. The denominator for `qualified_h`, `complete_h`
   and `pairs_h` is `seconds × trials / 3600`, even when idle. `jobs`
@@ -286,8 +300,7 @@ about how often live submissions become unwanted.
 * `obsolete` counts full receipts completed by the cutoff at or after their
   marker, including a withdrawal during the last indivisible cell.
   `retired` counts canceled jobs closed by then without a final receipt.
-  `open` covers
-  all remaining jobs without a counted status, including work in progress.
+  `open` covers all remaining jobs without a counted status, including work in progress.
   These three and `complete` sum to `jobs` in the policy tables.
 * `grants` counts sweep turns starting before the cut. For
   `turns_per_complete` count just turns belonging to wanted completions.
@@ -322,7 +335,7 @@ about how often live submissions become unwanted.
 initial windows, with one-based job numbers, statuses at the cutoff,
 admission, first start, final receipt and close through drain, plus in-window
 turns and busy seconds. A missing time is −1. [tails.tsv](results/tails.tsv)
-matches the same job and turn between `keep` and `aged`. `served` identifies
+matches the same job and turn between `keep` and the named candidate. `served` identifies
 the largest served wait, `pending` the largest unresolved age, `increase`
 the largest increase among grants served in both schedules. `common` and
 `longer` count those common grants and the ones whose waits grew. They
