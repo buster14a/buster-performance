@@ -34,9 +34,22 @@ Slowest placement across all 40 cells: **`1.0085`** (`cc/report.txt`, `cc/raw/*.
 Retested with 2x copies: `musl1336 at p2112` = `1.0096` (`main again` `0.9996`, spread `1.29%`).
 Slowest placement across all 40 cells: **`1.0100`** (`opt/report.txt`, `opt/raw/*.raw`, `opt/manifest`).
 
-## 2. Balanced fresh-output `sqlite3.c` check (`--pair --out-state new --core-cycles --copies 8 --reps 15`, `p0`)
+## 2. Balanced `sqlite3.c` paired wall-time and whole-core-cycle checks (`--pair --core-cycles --copies 8 --reps 15`, `p0`)
 
-Each run writes to a fresh non-existent output path in `/tmp` (deleted outside the timer), with an identical `base` copy (`ctrl`) interleaved as an A/A control (`pair/sqlite3_new.txt`, `pair/sqlite3_cc_new.raw`, `pair/sqlite3_opt_new.raw`):
+Each run interleaves 8 fresh copies per arm (`base`, `head`, and an identical `base` A/A `ctrl`) on CPU 2 with SMT sibling offline.
+
+### 2a. Existing output (`--out-state existing`: `pair/sqlite3_existing.txt`, `pair/sqlite3_cc_existing.raw`, `pair/sqlite3_opt_existing.raw`)
+
+| Driver | Metric | Base mean | Head mean | After-itself ratio | `copy-gmean` (95% CI) | `round-trim` (95% CI) | A/A `ctrl` `copy-gmean` |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- |
+| `buster-cc` (`-O0`) | Wall time | `9.191 ms` | `9.185 ms` | **`0.9994`** | `0.9994 [0.9976, 1.0012]` | `0.9995 [0.9977, 1.0014]` | `1.0016 [0.9974, 1.0059]` |
+| `buster-cc` (`-O0`) | Whole-core cycles | `50.961M` | `50.934M` | **`0.9995`** | `0.9995 [0.9975, 1.0014]` | `0.9996 [0.9978, 1.0014]` | `1.0018 [0.9974, 1.0063]` |
+| `buster-opt` (`-O2`) | Wall time | `36.742 ms` | `37.013 ms` | **`1.0074`** | `1.0074 [1.0059, 1.0088]` | `1.0075 [1.0070, 1.0080]` | `1.0006 [0.9990, 1.0023]` |
+| `buster-opt` (`-O2`) | Whole-core cycles | `203.777M` | `205.264M` | **`1.0073`** | `1.0073 [1.0058, 1.0088]` | `1.0075 [1.0070, 1.0080]` | `1.0006 [0.9990, 1.0023]` |
+
+### 2b. Fresh output (`--out-state new`: `pair/sqlite3_new.txt`, `pair/sqlite3_cc_new.raw`, `pair/sqlite3_opt_new.raw`)
+
+Each run writes to a fresh non-existent output path in `/tmp` (deleted outside the timer):
 
 | Driver | Metric | Base mean | Head mean | After-itself ratio | `copy-gmean` (95% CI) | `round-trim` (95% CI) | A/A `ctrl` `copy-gmean` |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- |
@@ -48,7 +61,7 @@ Each run writes to a fresh non-existent output path in `/tmp` (deleted outside t
 ## 3. `.eh_frame` size impact on `sqlite3.c` (`.text` byte-identical)
 
 | Driver | Base `.eh_frame` | Head `.eh_frame` | Delta | FDEs | Object size |
-| --- | ---: | ---: | ---: | ---: | ---: |
+| --- | ---: | ---: | ---: | ---: | --- |
 | `buster-cc` (`-O0`) | `86,868 B` | `112,588 B` | `+25,720 B` (`+9.88 B/fn`) | `2,602` | `1,601,800 B -> 1,627,520 B` |
 | `buster-opt` (`-O2`) | `55,704 B` | `97,620 B` | `+41,916 B` (`+23.98 B/fn`; `2,501` mid-ret transitions) | `1,748` | `1,344,408 B -> 1,386,328 B` |
 
@@ -57,11 +70,11 @@ Each run writes to a fresh non-existent output path in `/tmp` (deleted outside t
 1. **v1 (`7dc759d67`, failed 1% gate: `sqlite3` mean `1.0120`, slowest `1.0147`):** setting `label_off != NULL` on every mid-ret function forced `wf_opt_enc_places` to resolve all ~45K basic-block labels (`+2.95M` cycles, `+4.34M` insns, `+30.4K` branch misses).
 2. **v2 (`db946361c`, `sqlite3` mean `1.0076`, slowest `1.0124`):** stored `op_idx` directly in `WfOptEmitEh` with an 8-entry inline buffer, resolving only EH ops via `wf_opt_enc_offset`. Remaining overhead traced via `llvm-objdump` to: (a) `__attribute__((cold))` on `.eh_frame` writers emitting >10K `callq memmove`/`memset`/`wf_eh_emit_adv` calls, (b) `wf_ke_note_eh` inlined 7x into `wf_ke_ops`/`wf_opt_emit_func` plus hot-field offset shifts in `WfEmit`/`WfOptEmitOut`.
 3. **v3 (`226cc69e9`, `sqlite3` mean `1.0075`, 39/40 cells PASS, `p2112-sqlite3 = 1.0114`):** moved EH fields to struct tails, skipped zeroing `eh_inline`, marked `wf_ke_note_eh` `noinline`, batched `wf_eh_append_events`, added 16-byte SIMD `wf_eh_ret_cfi`/`wf_eh_mid_ret_cfi` templates and branchless `wf_eh_emit_adv`. Remaining `+3.80M` insns / `+1.23M` branches / `+25.9K` bmiss on `p2112-sqlite3` pinned via 9700X `perf stat` to `wf_eh_ev_range_cursor`: `sqlite3.c -O2` has 468 backwards `.text` jumps across its 1,748 symbols, causing 624,744 linear skip steps (~1.25M branches) across the two `.eh_frame` passes.
-4. **v4 (`3d3ec76fd`, PASS on both `buster-cc` and `buster-opt`):** replaced `wf_eh_ev_range_cursor` with branchless fixed-trip `cmov` lower-bound `wf_eh_ev_range`, bringing `buster-opt` `sqlite3` mean to `1.0068` (slowest `1.0100`, all 40 cells within 1%) and `buster-cc` `sqlite3` mean to `1.0007` (fresh-output `+0.07%` wall time and whole-core cycles).
+4. **v4 (`3d3ec76fd`, PASS on both `buster-cc` and `buster-opt`):** replaced `wf_eh_ev_range_cursor` with branchless fixed-trip `cmov` lower-bound `wf_eh_ev_range`, bringing `buster-opt` `sqlite3` mean to `1.0068` (slowest `1.0100`, all 40 cells within 1%) and `buster-cc` `sqlite3` mean to `1.0007` (existing `-0.06%`, fresh `+0.07%` wall time and whole-core cycles).
 
 ## Layout
 
 - `cc/`: `buster-cc` (`-O0`) 5-corpus × 8-placement sweep (`manifest`, `report.txt`, `raw/*.raw`)
 - `opt/`: `buster-opt` (`-O2`) 5-corpus × 8-placement sweep (`manifest`, `report.txt`, `raw/*.raw`)
-- `pair/`: balanced fresh-output `sqlite3.c` paired wall-time & whole-core-cycle runs (`sqlite3_new.txt`, `sqlite3_cc_new.raw`, `sqlite3_opt_new.raw`)
+- `pair/`: balanced `sqlite3.c` paired wall-time & whole-core-cycle runs, both existing output (`sqlite3_existing.txt`, `sqlite3_cc_existing.raw`, `sqlite3_opt_existing.raw`) and fresh output (`sqlite3_new.txt`, `sqlite3_cc_new.raw`, `sqlite3_opt_new.raw`)
 - `sha256sums.txt`: SHA-256 digests of all files in this record
