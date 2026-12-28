@@ -35,10 +35,14 @@ build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 | resident-shelf2 | 9 | Same census with four short columns and two masks |
 | resident-shelf3 | 9 | Same census with all six columns on one page |
 | resident-shelf4 | 9 | Same census with queues and indexes sharing the medium header mapping |
+| resident-shelf5 | 9 | Medium header mapping also holds short raw input windows |
+| resident-shelf6 | 9 | Remove redundant and speculative page population |
+| resident-shelf7 | 9 | Move the first 20 KiB of payloads onto the header page |
+| resident-shelf8 | 9 | Reduce the raw window and index footprint |
 
 ## Resident pages
 
-The five `resident-` builds mark allocation ranges at initialization and
+The nine `resident-` builds mark allocation ranges at initialization and
 call `mincore` on the general slab before exiting. Each report holds
 2,048 native 32-bit words. `pages.c` uses that build's instrumented
 `unit.c` for line numbers. It checks every tally and reports only

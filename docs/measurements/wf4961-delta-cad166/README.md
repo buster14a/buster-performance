@@ -32,7 +32,7 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [probes](probes/) has 19 independent instrumentation patches, native
+  [probes](probes/) has 24 independent instrumentation patches, native
   record readers and a replay of the macro census. [pin](pin/) contains
   the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/shelf.c" -o "$R/diff-test"
+clang -O2 "$E/checks/rawbig.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -67,6 +67,9 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" wake 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" amp 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" eddy 16384
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" shelf 12288
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" raw 3072
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" rawbig 1008
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" overflow 1512
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -100,6 +103,34 @@ also records the additional `buster-wf` builds. The action test
 enumerates the 256 token kinds, 256 relative depth values and both
 comma modes and compares operator payloads, thresholds and restart
 decisions. Both tables come from the compiler sources.
+
+### Sanitized compiler checks
+
+The [sanitizer receipts](checks/sanitized.tsv) were collected separately
+in the cloud. The compiler source is the corresponding trial. The local
+driver links with the system C runtime so AddressSanitizer can intercept
+memory operations. The checked build also enables UndefinedBehaviorSanitizer,
+bounds checks, nonrecovering errors and label consistency checks. It is
+excluded from performance comparisons. For example, after building the
+ordinary test tools as above, use a fresh destination.
+
+```bash
+"$E/build-variant" "$BUSTER" shelf8 "$R/checked"
+cd "$R/checked"
+"$E/checks/sanitize"
+export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1
+export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+taskset -c 2 "$R/cold2" "$INPUTS" verify 1 all "$R/base/main" "$PWD/sanitizer/cc"
+taskset -c 2 "$R/diff-test" "$R/base/main" "$PWD/sanitizer/cc" rawbig 56
+```
+
+The `raw` and `rawbig` modes feed macro and token windows through
+includes, including expansions across the full indexing capacity.
+`overflow` varies the locations of header text, deferred functions
+and type declarations around the payload boundary. Use an empty
+scratch directory for the generators, which rewrite their own input
+and object files. `xoptrawbig.c` exercises the same inputs through
+the optimizing compiler at `-O1`.
 
 ## Reproduce and inspect the measurements
 
