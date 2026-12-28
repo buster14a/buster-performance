@@ -8,3 +8,5 @@
 | `6555-opt` | `buster-opt -O2` | `afaa751fd` | the same | 1.0089 | within 1% |
 
 Each directory has the table (`report.txt`), the hashes of what was compared (`manifest`), both revisions and the raw results (`raw-CORPUS.tar.xz`).
+
+`6555f-cc` is the exact head `75657431b` over the main it was merged with, `5f6794715`, on sqlite3 and shell: slowest placement 1.0045, within 1%. The one of `buster-opt` follows.
