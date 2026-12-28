@@ -101,3 +101,10 @@ The static and automatic units of the sections above give the same counts as `34
 `sweep/cc` is `wf_bench --sweep` of `buster-cc` for the head that the review of buster#6711 cleared, `c3a4bc41be40bcd8fa468fa4d13bb779d0c8dc10`, over its
 merge base `d7d6075c3e5d7bd157021c6c7c8153ec508f2e3e`: manifest, raw samples, log and `report.txt`. Within the 1% gate: sqlite3 1.0006 and shell
 1.0007 on average, slowest placement 1.0055.
+
+`sweep/opt` is `buster-opt -O2` for the same head and base. Within the gate: sqlite3 0.9981 and shell 0.9985 on average, slowest placement
+1.0057.
+
+`sweep/same-code-df65cb54.txt` compares the timed head with `df65cb54`, which has `main` at `1c0dde19` (buster#6718) merged in. In each driver one
+function changed, #6718's, and one is new. Of the functions that `same-code` calls hot, `buster-cc`'s five in the main text and
+`buster-opt`'s other four stay at their addresses, and the rest lie 64 bytes further on.
