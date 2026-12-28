@@ -27,7 +27,6 @@ and the directory holding this note as RECORD.
 ```sh
 clang -std=gnu17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc "$RECORD/cells.c" -lm -o /tmp/jump-cells
 /tmp/jump-cells "$RECORD/cc"
-/tmp/jump-cells "$RECORD/opt"
 ```
 
 The program calls the official wfs_ratio reader and checks that its
@@ -65,6 +64,19 @@ new process has more minor faults. In the 9700X measurements
 SQLite had about 70 additional faults per run and RAD Debugger 220,
 averaging the differences in [cells.tsv](cc/cells.tsv).
 
-## Optimizing driver
+## Optimizing driver superseded before admission
 
-The second controller is waiting for its turn. No verdict yet.
+The first ordinary comparison ran on the reviewed head above.
+Further correctness testing found that a backward jump outside a
+GNU statement expression could add a temporary for an array inside.
+The ordinary driver's output now failed on a 1 MiB stack where the
+parent passed. The optimizer already emitted this extra copy.
+Neither result here qualifies a later fix.
+
+On that discovery the submitting session recorded [supersession](opt/clocks.tsv)
+and stopped controller 001d1c57c4df9ac7.00000000 while it was
+waiting for admission. This optimizing run had no holds or samples.
+The two preceding clock rows have the same manifest ID and run key.
+Do not resume the old controller. [Lifetime controls](../verified/lifetimes/)
+include the opposite case, where a jump in the final operand can
+read the previous array and the parent's ordinary driver loses it.
