@@ -6,6 +6,13 @@ as the reference. The [design notebook](https://github.com/buster14a/buster/blob
 explains the cost model, failures, coverage and tradeoffs. These are exploratory
 comparisons. Selection and qualification remain with the owner.
 
+The selected compiler is **`shelf10`**. The first example builds that
+release driver and the fixed reference. For its seven project medians,
+two timing comparisons, four counter comparisons and the conditional
+cost floor, see [the combined measurements](analysis/whole/).
+The [four supplemental lexer trials](edges/) start from `shelf10`.
+They are separate from the 235 entries in the main index.
+
 ## Find a result
 
 * [variants.tsv](variants.tsv) lists each compiler experiment by name,
@@ -53,14 +60,14 @@ from the pinned tree. The original host and tool digests are recorded in
 E=$PWD
 R=$(mktemp -d)
 "$E/build-variant" "$BUSTER" main "$R/base"
-"$E/build-variant" "$BUSTER" harbor2 "$R/test"
+"$E/build-variant" "$BUSTER" shelf10 "$R/test"
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/truth.c" -o "$R/diff-test"
+clang -O2 "$E/checks/edge.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
-cp --reflink=never test/harbor2 a1
+cp --reflink=never test/shelf10 a1
 taskset -c 2 ./cold2 "$INPUTS" verify 1 all ./a0 ./a1
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" names 1024
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" wake 16384
@@ -76,6 +83,7 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" hull 8192
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" links 12288
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" head 8192
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" truth 32768
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" edge 16384
 clang -O2 "$E/checks/vfsroll.c" -o vfsroll
 taskset -c 2 ./vfsroll "$R/a0" "$R/a1" 1088
 ```
@@ -314,16 +322,16 @@ cp -r "$E/pin" "$LAB"
 cd "$LAB"
 cp env.sample env
 cp "$R/base/main" main
-cp "$R/test/harbor2" harbor2
+cp "$R/test/shelf10" shelf10
 ln -s "$PIN_ROOT" pin
 mkdir out bb/units
 make -C bb COMPILER=clang CXX=clang++ obj-intel64/bb.so
 clang -O2 bb/p.c -o bb/p -lm
 clang -O2 bb/merge.c -o bb/merge
-for side in main harbor2; do
+for side in main shelf10; do
   taskset -c 2 bash ./collect "$side" sql raddbg radbin lnk
 done
-(cd bb && ./p harbor2 sql)
+(cd bb && ./p shelf10 sql)
 ```
 
 For a whole project, create a new `bb/units` directory per compiler.
@@ -336,10 +344,10 @@ executable.
 source ./env
 sed "s@/workspace/lab4961@$LAB@g" bb/capture.c > bb/local.c
 clang -std=c17 -O2 -I"$R/base/src/buster/tools/dev" bb/local.c -o bb/capture
-taskset -c 2 bb/capture "$IN" verify 1 lua33 ./main ./harbor2 "$RES" "$GUI" >bb/units/lua33.txt
+taskset -c 2 bb/capture "$IN" verify 1 lua33 ./main ./shelf10 "$RES" "$GUI" >bb/units/lua33.txt
 cd bb
-./merge units/lua33.*.bins >harbor2.lua33.bins 2>harbor2.lua33.per-unit
-./p harbor2 lua33
+./merge units/lua33.*.bins >shelf10.lua33.bins 2>shelf10.lua33.per-unit
+./p shelf10 lua33
 ```
 
 Changing the scratch path and environment can affect alignment and

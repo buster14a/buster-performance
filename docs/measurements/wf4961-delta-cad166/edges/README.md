@@ -23,15 +23,25 @@ checkpoint and compared with the edited text. The main index
 
 ## Checks
 
-From a clean disposable checkout of the compiler checkpoint and with
-`E` the absolute path of the parent of this directory, choose one patch.
-Run the ordinary driver build and comparison as described in the
-[measurement guide](../README.md). The additional checks below use
-`R/a0` for the pinned reference and `R/a1` for the selected build.
+Use the absolute paths and `R/a0`, `R/cold2` and input tree from
+[the measurement guide](../README.md). Extract an independent
+`shelf10` tree for each experiment. Change `arm` for another build.
+An ordinary `build-variant` invocation alone always reads its pinned
+tree, so recompile the edited driver explicitly.
 
-```sh
-git apply --check "$E/edges/edge2.patch"
-git apply "$E/edges/edge2.patch"
+```bash
+set -euo pipefail
+arm=edge2
+"$E/build-variant" "$BUSTER" shelf10 "$R/$arm"
+cd "$R/$arm"
+git apply --no-index --check "$E/edges/$arm.patch"
+git apply --no-index "$E/edges/$arm.patch"
+mapfile -t host < "$E/host.flags"
+read -r -a compile <<< "$(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)"
+read -r -a link <<< "$(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)"
+clang "${host[@]}" "${compile[@]}" -Isrc -c src/buster/app/cc.c -o candidate.o
+clang candidate.o "${link[@]}" -o candidate
+taskset -c 2 "$R/cold2" "$INPUTS" verify 1 all "$R/a0" "$PWD/candidate"
 clang -O3 "$E/edges/slotfind.c" -o "$R/slotfind"
 "$R/slotfind"
 for mode in 0 1
@@ -40,8 +50,8 @@ do
     "$R/edgetest"
 done
 clang -O2 "$E/checks/edge.c" -o "$R/diff-test"
-taskset -c 2 "$R/diff-test" "$R/a0" "$R/a1" edge 16384
-taskset -c 2 "$R/diff-test" "$R/a0" "$R/a1" lex 8192
+taskset -c 2 "$R/diff-test" "$R/a0" "$PWD/candidate" edge 16384
+taskset -c 2 "$R/diff-test" "$R/a0" "$PWD/candidate" lex 8192
 ```
 
 All four builds passed the seven project comparisons, 1,593 units each.
