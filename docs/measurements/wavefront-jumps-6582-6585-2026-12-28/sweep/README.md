@@ -12,7 +12,7 @@ Both arms cover the eight standard placements. Their code layouts
 differ. A single placement cannot show the effect. Each corpus at each
 placement uses fresh processes, in the order main, head, head, main,
 four executable copies of a revision. The ratio compares means of
-per-copy median times after themselves. Ratios above 1 indicate longer
+the per-copy median times when a binary runs immediately after itself. Ratios above 1 indicate longer
 compile times. The harness retests any first pass over 1.01 with eight
 copies of each build and 25 rounds. The retest then decides at that
 placement. Only the complete `wf_bench --sweep report` verdict counts.
@@ -40,6 +40,31 @@ resource use and controls independently of the gate. First and retest
 rows are separate. The program skips unmeasured placements and rejects
 any supplied file without a valid matching receipt.
 
-## Status
+## Ordinary driver
 
-Partial evidence. The two controllers are running. No gate verdict yet.
+[The report](cc/report.md) verified 64 placements and inputs with
+18,336 timed samples, 9,168 after the same executable. Of those
+64 cells, 62 finished early within the harness's bounds and two used
+all 25 rounds. None required a second pass. The three holds lasted
+97.79, 97.20 and 59.17 s. At entry to the second hold the runner
+reported a busy gzip on CPU 12. It did not report how long that
+process ran. The slowest ratio, SQLite at pad 2,112 in this hold,
+was 1.0084858 (8.9381 to 9.0139 ms). Its main control was 0.99908
+and its main copy spread was 0.238%. The next slowest, SQLite at pad
+3,168, was 1.0080709. Both ran all 25 rounds.
+
+The ordinary driver is within the 1% gate. At 58 of 64 placements
+and inputs the measured ratio exceeded one. The arithmetic mean of
+these 64 ratios, giving each cell equal weight, was 1.00314 after
+the same binary and 1.00309 after another binary. The control mean
+was 1.00124 and the largest individual main copy spread was 1.76%.
+This does not show a compile speedup on the standard inputs. The
+benefit is on the [scaling cases](../verified/final/) and in the
+generated code. The [separate probe](pages/) investigates why the
+new process has more minor faults. In the 9700X measurements
+SQLite had about 70 additional faults per run and RAD Debugger 220,
+averaging the differences in [cells.tsv](cc/cells.tsv).
+
+## Optimizing driver
+
+The second controller is waiting for its turn. No verdict yet.
