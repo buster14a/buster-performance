@@ -26,3 +26,11 @@ The [encoded stream](aligned.asm) promoted a conditional branch to rel32. `wf_op
 The body uses CFA = rbp + 16 with saved rbp at CFA − 16. The exit rows restore rbp. Each row keeps the return address at CFA − 8.
 
 Run `bash check.sh SOURCE_TREE BUSTER_OPT WF_OBJCHECK` in this directory for each tree. Build the optimizing driver with the vector flags in that revision's build.sh and drivers.flags, as in wf_gates. Use Clang 23.1.4 and GNU binutils. The fixtures and checks ran in the cloud.
+
+## Final combined checks
+
+[The final commit](https://github.com/buster14a/buster/commit/f06aa3dfc69aefe959c4a1636376b5f519c39895) adds the prototype cases to the permanent test and documents both review findings. It leaves the compiler unchanged. I also checked tree `10d118ebbf70649f904af4c12d7d3c9022c36a05` from merging that commit with main `6eced83f37dcca2084e334f1379b6988be1bfd46`, including #6661's change to declarations without prototypes.
+
+The [combined log](final-combined.log) shows all seven cross-unit cases, the aligned exits and the ordinary mid-return. The four assembly listings from `check.sh` were byte-identical to the earlier run. The [updated gate](../gates/self-final.log) checked the transfer instructions and compared the deep runs against Clang. [Source review](https://github.com/buster14a/buster/pull/6677#issuecomment-8152253035) cleared the new head.
+
+The final [tail.c](https://github.com/buster14a/buster/blob/f06aa3dfc69aefe959c4a1636376b5f519c39895/src/samples/compiler/opt/exec/tail.c) object has SHA-256 `3ace53c5f81e41975f22c90045331f06743288c73807572893faa292f5c9fc5b` in all three builds (release head, sanitized head, combined tree). Compile it with `-std=gnu17 -O2 --opt-strict --opt-verify -c`. The checker followed all 53 functions. The [disassembly](final-tail.asm) shows calls in `old_direct` and `old_indirect` with al=1 and `old_integer` with al=0. The fixed transfers at the same target use jumps. The [output on 256 KiB](final-tail.out) includes `4 -10 1 4 -10`, comparing the promoted and fixed argument pairs.

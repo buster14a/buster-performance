@@ -1,5 +1,7 @@
 # Sibling calls on Linux x86-64
 
+The [reviewed head](https://github.com/buster14a/buster/commit/f06aa3dfc69aefe959c4a1636376b5f519c39895) adds a permanent direct and indirect prototype test and updates the guide. It has the same compiler sources as the revision below. See the [final combined checks](review/#final-combined-checks) and [updated self gate](gates/self-final.log).
+
 These correctness checks for [#6538](https://github.com/buster14a/buster/issues/6538) ran on a cloud AMD EPYC host, away from Benchpress. The compiler source is [6025215e924f](https://github.com/buster14a/buster/commit/6025215e924fe818fa0946b9796f6ee18cfe0468). The last change on that revision only updates the checks for sibling jumps in two disassembly tests. The production compiler comes from the same source as [4fbd6c038](https://github.com/buster14a/buster/commit/4fbd6c038).
 
 ## Stack depth and unwind rows
@@ -20,7 +22,7 @@ Every sample had `rsp % 16 == 8`. A fixed frame per entry point gives a constant
 
 ## Independent fixtures and interoperability
 
-DeepSeek V4.1 Flash (job `261228-132822-4c82`) prepared the three standalone `sibling_flash_*.c` files on unmodified main at [1c4e6c05de10](https://github.com/buster14a/buster/commit/1c4e6c05de1031a2c9f0b822fff075fa416a6d90). The [mutual pair](sibling_flash_pair.asm) ran five million steps. The [indirect fixture](sibling_flash_indirect.asm) has three register-only edges and three with three stack arguments. Each ends in a jump through r11. Its register cycle runs one million steps. The [negative cases](sibling_flash_refuse.asm) keep calls where an escaped local or a return conversion matters. Each program matched both clang and GCC.
+DeepSeek V4.1 Flash prepared the three standalone `sibling_flash_*.c` files on unmodified main at [1c4e6c05de10](https://github.com/buster14a/buster/commit/1c4e6c05de1031a2c9f0b822fff075fa416a6d90). The [mutual pair](sibling_flash_pair.asm) ran five million steps. The [indirect fixture](sibling_flash_indirect.asm) has three register-only edges and three with three stack arguments. Each ends in a jump through r11. Its register cycle runs one million steps. The [negative cases](sibling_flash_refuse.asm) keep calls where an escaped local or a return conversion matters. Each program matched both clang and GCC.
 
 [mixed.py](mixed.py) generates 160 argument permutations of lengths 1 through 36, each as both a direct and an indirect call. They cover signed and unsigned integers, narrow arguments, float and double, including movement between register and stack positions. The caller and reference targets were built separately with clang and GCC. All 320 transfers were jumps when enabled and calls when disabled. There were zero mismatches in each mode. [mixed.txt](mixed.txt) includes the object checks and sanitizer results. The ASan+UBSan compiler and release compiler produced identical objects for all six sources. [tail.asm](tail.asm) includes the in-tree controls, including the first ordinary call then the sibling jump in `shuffle` and the retained call in `short_frame`.
 
