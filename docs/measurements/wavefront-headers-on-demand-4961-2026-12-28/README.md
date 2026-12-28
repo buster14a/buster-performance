@@ -1,0 +1,99 @@
+# Headers on demand and the parts of three designs, for buster#4961
+
+What the integration of three independent designs into `buster`'s Wavefront compiler was measured with. The code is on
+[`claude/relaxed-einstein-ylnb4l`](https://github.com/buster14a/buster/tree/claude/relaxed-einstein-ylnb4l) of buster14a/buster. The designs: headers on
+demand (this record's `prototype/`), [Astra's](https://github.com/buster14a/buster-performance/tree/codex/wf4961-delta-cad166/docs/measurements/wf4961-delta-cad166)
+(`codex/wf4961-delta-cad166`), and Neon's (`agy/wf0c-arch-0b243954`).
+
+All times are from the Ryzen 7 9700X under its lock, one thread on CPU 2, whole cold processes, objects written to tmpfs. These are runs for tuning.
+The sweep that decides the 1% gate comes after the review and is in the pull request.
+
+## Against `main`
+
+`main` at 57eacc582b against the integrated tree (db049ba6 of the branch), eight code placements, two file copies each, 49 rounds in one hold
+(`parts/fin-a.tsv`, table by `parts/final.py`). `:1` compiles each file in a process of its own, the others all files in one.
+
+| corpus | main, ms | this, ms | time | cycles | lowest to highest placement | instructions |
+|---|---:|---:|---:|---:|---:|---:|
+| ctest220 | 3.007 | 2.920 | 0.9717 | 0.9678 | 0.9164 to 1.0184 | 0.9608 |
+| lua33 | 7.877 | 6.569 | 0.8342 | 0.8334 | 0.8289 to 0.8363 | 0.7897 |
+| musl1336 | 25.101 | 18.693 | 0.7448 | 0.7421 | 0.7333 to 0.7519 | 0.6011 |
+| sqlite3 | 9.419 | 9.295 | 0.9868 | 0.9865 | 0.9735 to 0.9931 | 0.9784 |
+| shell | 3.691 | 3.589 | 0.9722 | 0.9710 | 0.9616 to 0.9802 | 0.9703 |
+| raddbg | 35.474 | 34.939 | 0.9849 | 0.9845 | 0.9755 to 0.9919 | 0.9520 |
+| radbin | 10.269 | 10.219 | 0.9951 | 0.9954 | 0.9846 to 1.0120 | 0.9858 |
+| lnk | 13.267 | 13.168 | 0.9926 | 0.9924 | 0.9887 to 1.0063 | 0.9859 |
+| ctest220:1 | 44.571 | 42.178 | 0.9463 | 0.9081 | 0.8968 to 0.9153 | 0.8534 |
+| lua33:1 | 27.931 | 26.961 | 0.9653 | 0.9603 | 0.9534 to 0.9662 | 0.9391 |
+| musl1336:1 | 396.982 | 364.117 | 0.9173 | 0.8965 | 0.8796 to 0.9138 | 0.9310 |
+
+The single placements have 6 runs or so each, so their spread is mostly noise.
+
+## What each part is worth
+
+Taking out one part at a time doesn't work at this size of effect: the code's layout alone moves a build by 0.3 to 0.5%. So 32 builds each have a different
+half of the parts (a 16-run Hadamard design, folded over, so that pairs of parts don't disturb the main effects), at two placements and in
+two file copies. Every build then measures every part. `+` means that a compile takes more cycles without the part. The interval is 90%.
+
+| part | from | batches, 8 corpora | one process a file, 3 cells | lines | decision |
+|---|---|---:|---:|---:|---|
+| `stride2`: the lexer writes tokens up to the first event | Astra | +0.30% ± 0.08 | +0.42% ± 0.18 | -222 | kept |
+| `weft2`: one test for a binary operator's fast path | Astra | +0.28% ± 0.08 | +0.12% ± 0.18 | +25 | kept |
+| `num2`: hexadecimal integers eight at a time | Astra | +0.17% ± 0.08 | +0.11% ± 0.18 | -48 | kept |
+| `press4`: register numbers placed by permutes | Astra | +0.13% ± 0.08 | -0.04% ± 0.18 | -39 | kept without its scatter |
+| `logic3`: `#if F(4, 3)` in the macro's body | Astra | +0.12% ± 0.08 | +1.25% ± 0.18 | +311 | kept |
+| `flat1`: one map for flat structures' rows | Astra | +0.01% ± 0.08 | 0.00% ± 0.18 | -129 | kept |
+| `seed2`: fingerprints of predefined names | Astra | -0.01% ± 0.08 | +1.72% ± 0.18 | +20 | kept |
+| `shelf10`: raw tokens behind the headers' text | Astra | -0.08% ± 0.08 | +1.07% ± 0.18 | +174 | kept |
+| `mesh1`: flat macro calls | Astra | 0.00% ± 0.08 | -0.01% ± 0.18 | +64 | left out |
+| `map3`: initializer rows | Astra | -0.08% ± 0.08 | +0.12% ± 0.18 | +229 | left out |
+| `wave1`: runs of `#if defined` | Astra | -0.11% ± 0.08 | +0.36% ± 0.18 (musl +1.8%, the others -0.3 and -0.5%) | +135 | left out |
+| `neon`: five small pieces | Neon | -0.12% ± 0.08 | -0.28% ± 0.18 | +19 | see below |
+
+`parts/effects-batches.txt` and `parts/effects-single.txt` have every corpus, user cycles, instructions, mispredictions and L1I misses, and beside the
+designed builds `main`, its earlier revision 1c4e6c05de (`pin`), Astra's own prototype on that (`astra`), and the tree with and without the
+scatter (`head`, `label`). Astra's `shuttle3` and `wake6` came earlier and carry later code, so they were not switched. Astra's own trials after
+`shelf10` (`quiver`, `hull`, `courier`, `post`, `edge`) didn't pay by its own measurements and were not taken.
+
+A second design switched the small pieces (`parts/effects-small-pieces.txt`, eight or nine cells):
+
+| piece | effect | decision |
+|---|---:|---|
+| skip over an untaken `#if` four blocks at a time | **-0.32% ± 0.06** (`sqlite3.c` -0.65%), with 0.2% fewer instructions | `main`'s loop |
+| shorter test for keywords' other spellings | -0.07% ± 0.06 | `main`'s |
+| clearing a buffer only when it is needed | -0.01% ± 0.06 | `main`'s |
+| 32-byte copies of names into the string table | -0.02% ± 0.06 | `main`'s |
+| `({ })` saves as many control frames as it has tokens | +0.06% ± 0.06 (`shell.c` +0.34%) | kept |
+| relocations written four at a time | +0.03% ± 0.07 | kept: one function for three loops |
+| ... and with plain instead of masked stores | -0.01% ± 0.09 | masked, which is shorter |
+
+## Findings for other work
+
+- **A masked scatter of 16 lanes takes 17 cycles on Zen 5 whatever its mask** (`parts/sc.c`), four stores from two registers under 5. A gather of
+  8 lanes takes 7, eight scalar loads 5.4 (`parts/ga.c`).
+- **Fewer instructions were no guide.** The loop over four blocks saves 1% of `sqlite3.c`'s instructions and costs 0.65% of its cycles.
+- **A scan with a guess per token is worth a vector.** Whether an `&` is an operator was a branch for each one. Decided for 64 tokens at once it took 0.4%
+  of `sqlite3.c`'s cycles away (`parts/profile.txt` has the functions before that).
+- **A harness that rotates its arms must drop the first process after a change of input.** That one finds the inputs cold, 2 M kernel cycles
+  more. With 15 arms and a step of 5 the same three were always first, and looked 2% slower.
+
+## Checks
+
+- Every object of all eight corpora is `main`'s byte for byte, in batches and one process a file, with `buster-cc`, and with `buster-opt` at `-O0`, `-O1`,
+  `-O2` and `-O2 -march=znver5`; and the AVX2 version's are the Zen 5 version's (`checks/ocmp.py`).
+- 5,100 random batches of the value fixtures, with other orders and repeated files, each object against the file's alone (`checks/shuffle.py`); 600 random projects
+  with their own headers against `main` (`prototype/tools/fuzz_headers.py`); 60,000 random functions full of `&` (`checks/ampf.py`).
+- All of `wf_gates`: the fifteen default ones, `msan,equiv`, `tsan,csmith,number,gen`, and the AVX2 version's two halves.
+- `checks/main-batch-bugs.sh` reproduces three mistakes of `main`'s batches that this work removes: silent wrong code when an included header changes a macro
+  for one file only, a refusal of more than 131,072 names in one batch, and bytes of source text in `.rodata`'s padding.
+
+## Files
+
+- `prototype/`: the report, tools and results of headers on demand as a prototype on 1c4e6c05de, with the measured ceiling of such designs.
+- `parts/`: the harness (`loo.c`, `loo4.sh`), the switches (`toggle.py`, `alt.py`), the designs and builds (`fact.py`, `fact2.py`, `facb.py`), the regression
+  (`facr.py`), the runs (`fac-a.tsv` batches, `fac-b.tsv` one process a file, `fac-c.tsv` small pieces, `fin-a.tsv` against `main`), and what split the
+  result into commits (`series2.sh`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
+  instructions:u branch-misses:u l1i-misses:u faults`.
+- `checks/`: what compared the compilers.
+
+The scripts name this session's directories. They are here to be read, not to be run as they are.
