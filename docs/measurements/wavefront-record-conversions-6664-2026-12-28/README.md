@@ -82,3 +82,16 @@ name more literals. `cz.c` has complex objects from literals of other arithmetic
 No valid unit that `main` takes is refused by #6711, neither here nor among the 1,029 valid automatic ones, of which `main` refuses 18 and 2. gcc accepts
 all but 16 of the 790, and none of the 16 has a structure or an array for the whole object. `random/fz.py` for the seeds 1000 to 1299: 290 programs as with
 clang, 10 that clang refuses.
+
+## The final form (`fe7642c2`)
+
+`random/fz.py` has complex numbers, vectors of two types, `__extension__`, empty lists and earlier declarations since then, and a fifth argument puts the objects
+into functions. `random/lines.sh < random/counts.txt` compares single lines with clang and gcc: what one value of a list fills.
+
+| Compiler | objects | seeds | same as clang | clang refuses the program | ours refuses it | different |
+| --- | --- | --- | --- | --- | --- | --- |
+| buster#6711 `fe7642c2` | static | 5000 to 5299 | 276 | 24 | 0 | 0 |
+| buster#6711 `fe7642c2` | in functions | 7000 to 7249 | 250 | 0 | 0 | 0 |
+| `main` at `57eacc58` | in functions | 7000 to 7039 | 29 | 0 | 11 | 0 |
+
+The static and automatic units of the sections above give the same counts as `349c24bc`: 790 and 4, no valid unit that `main` takes refused, and no other bytes.
