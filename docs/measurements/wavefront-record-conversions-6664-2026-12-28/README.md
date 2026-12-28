@@ -54,3 +54,16 @@ rows are that change on `main` at `9662e1a3` with buster#6657 (`29b5372c`) merge
 `automatic/gen.py DIR` needs `static/gen.py` beside it as `g0.py`, and the drivers of the base and the change in `DIR/newmm` and `DIR/new0`. 9,052
 functions with the same types. Of the 1,029 that clang takes, `main` refuses 18 (`buster-cc`) and 2 (`buster-opt`), and `new` none. The values are equal
 but for `char* = (char[4])`, which prints an address, and `int = (_Complex double)` with a designator, which buster#6656 repairs.
+
+## Literals inside literals (`random/`)
+
+`fz.py DIR FROM TO` writes a program for each seed, 40 static objects of random nested types whose initializers have compound literals wherever C
+allows them, and prints each object's size and what its pointers lead to. It compares `DIR/buster-cc` and `DIR/buster-opt -O1` and `-O2` with
+clang. A second object behind each shows an overlap. `ck.c` reads constants back from objects that literals made, and has open arrays whose elements
+name more literals. `cz.c` has complex objects from literals of other arithmetic types. Both need buster#6657.
+
+| Compiler | seeds | same as clang | clang refuses the program | ours refuses it | different |
+| --- | --- | --- | --- | --- | --- |
+| buster#6711 `b3ae1d99` with #6657 `40c1104d` | 0 to 399 | 386 | 14 | 0 | 0 |
+| buster#6711 `b3ae1d99` | 400 to 559 | 149 | 11 | 0 | 0 |
+| `main` at `9662e1a3` | 0 to 59 | 2 | 1 | 57 | 0 |
