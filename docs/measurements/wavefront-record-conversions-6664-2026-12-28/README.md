@@ -25,4 +25,32 @@ What is left on that branch:
 - **36 and the 40 valid ones, with `_Atomic` structures as members and elements:** the branch is from before buster#6649, which gave those
   types numbers of their own. `main` accepts the 40.
 - **15, `assign_call` and `assign_literal`:** a function's result or a literal of type `_Atomic struct A` for a `struct A`. clang
-  refuses these and C has no rule against them.
+  refuses these and gcc 13 accepts them.
+
+## Static objects from compound literals (`static/`)
+
+`static/gen.py` writes 10,137 units: a literal of each of 31 types for an object of each, as a whole object (file scope, `static` in a function and
+in an inline one, parentheses) and as a member or an element. `run.sh` above compiles them. `cmp.py COUNT NAME...` compares the verdicts with
+clang's and `vals.py NAME COMMAND...` the size and the bytes of the object. `new` is `f23f03eb`, the change for buster#6664, and the last
+rows are that change on `main` at `9662e1a3` with buster#6657 (`29b5372c`) merged in.
+
+| Compiler | invalid units that it accepts | valid ones that it refuses | objects compared | with other bytes than clang's |
+| --- | --- | --- | --- | --- |
+| `buster-cc`, `main` at `9662e1a3` | 4,336 | 560 | 405 | 19 |
+| `buster-opt -O2`, the same | 4,393 | 555 | 340 | 10 |
+| `buster-cc`, `new` | 566 | 551 | 414 | 2 |
+| `buster-opt -O2`, `new` | 566 | 551 | 344 | 0 |
+| `buster-cc`, `new` with #6657 | not counted | 4 | 961 | 2 |
+| `buster-opt -O2`, `new` with #6657 | not counted | 4 | 877 | 0 |
+
+- **The 566 invalid ones:** gcc 13 accepts all but 44 with `-w -flax-vector-conversions`. Those 44 give a static pointer or `long` in a function the
+  address of a literal, which is no conversion between records.
+- **The valid ones that `new` refuses** have a literal of a scalar or complex type for a value, which #6657 reads. The last four are
+  `{ (I4){ 1 } }` for a vector.
+- **The 2 objects** are GNU C's empty structure, 0 bytes with gcc and 1 with clang.
+
+## Automatic objects (`automatic/`)
+
+`automatic/gen.py DIR` needs `static/gen.py` beside it as `g0.py`, and the drivers of the base and the change in `DIR/newmm` and `DIR/new0`. 9,052
+functions with the same types. Of the 1,029 that clang takes, `main` refuses 18 (`buster-cc`) and 2 (`buster-opt`), and `new` none. The values are equal
+but for `char* = (char[4])`, which prints an address, and `int = (_Complex double)` with a designator, which buster#6656 repairs.
