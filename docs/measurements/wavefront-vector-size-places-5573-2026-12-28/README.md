@@ -114,5 +114,32 @@ registers. The single-stepper of `wavefront-record-layout-6117-2026-12-23/run4` 
 
 Blocks don't show this, since the same blocks run with more instructions in them, and samples of 0.4% are below their noise.
 
-`checks/lanefuzz.py` compares who refuses what with clang for random programs with vectors beside scalars: 8,900 of them, none refused that
-clang takes. It found five faults in the new check on the way, and that main types `sizeof(int) * d` as `unsigned long`.
+`checks/lanefuzz.py` compares who refuses what with clang for random programs with vectors beside scalars: 9,000 of them on `b3772e912`, none refused
+that clang takes. It found five faults in the new check on the way, and that main types `sizeof(int) * d` as `unsigned long`.
+
+## After the reviews and seven merges
+
+The tables above are the first version's. `fcd28c4a9` is the head after the reviews, with `main` at `5204aa485`, which has #6647, #6649,
+#6657, #6658 and #6687. The same programs, and those that came later:
+
+| Matrix | Rows | Not as clang or gcc | What these are |
+| --- | ---: | ---: | --- |
+| `positions` | 126 | 1 | `__builtin_types_compatible_p` with a vector |
+| `operands` | 3,568 | 9 (main: 1,354) | 5 undefined results, 3 sizes that ours refuses, 1 `enum` element |
+| `conversions` | 44 | 2 | two structures of different types (#6492) |
+| `unevaluated`, `conditional` | 42 | 0 | |
+| `d_places` | 390 | 0 (main: 201) | an attribute, a declarator and a place of the declaration |
+| `convert` | 1,100 | 26 (main: 416) | a value of each type for an object, a parameter and a result of each |
+| `convert2` | 3,225 | 54 (main: 768) | the same with more spellings, places and parameters |
+| `atomv` | 1,204 | 35 | `_Atomic` vectors, structures and numbers: 24 compile that clang refuses, 9 are refused that it takes, 2 are undefined |
+| `statini` | 4,200 | 377 (main: 447) | static initializers: 215 compile that clang refuses, 158 are refused that gcc refuses too, 4 have wrong bytes (#6664) |
+
+The rows count `buster-cc`; `buster-opt` has the same numbers but for one undefined result of `atomv`. In `convert`, `convert2` and `statini`
+"as clang" is clang alone. What is left in the first two is refused: vectors of one element that gcc refuses too, and `__builtin_abs`.
+`statini.txt` shows the first 420 characters of each list.
+
+`arity.sh` calls functions with too many and too few arguments, with vectors among them. `lanefuzz.py` over seeds 60,000 to 61,500 gives three
+differences, all of one kind: an `unsigned` value beside lanes of `int`, which gcc takes and clang refuses. The script asks gcc about the whole
+file, and in these three gcc stops at another line.
+
+`wf_gates --only build,objcheck` against `5204aa485`: 1,852 objects are the same at `-O0` and `-O2`.
