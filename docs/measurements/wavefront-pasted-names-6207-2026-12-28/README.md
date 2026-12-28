@@ -10,7 +10,8 @@ This record has its timings, its checks and what the first version cost.
 ## Speed
 
 `sweep-cc-reviewed/report.md` is the reviewed head's `buster-cc` on eight corpora: means 0.9995 to 1.0041 of main, slowest placement
-1.0077 (gate: 1.01). `sweep-cc/report.md` is the earlier head's, from before the review's fixes: means 0.9991 to 1.0026, slowest 1.0069.
+1.0077 (gate: 1.01). `sweep-opt-reviewed/report.md` is its `buster-opt -O2` on five: means 0.9990 to 1.0016, slowest 1.0075.
+`sweep-cc/report.md` is the earlier head's, from before the review's fixes: means 0.9991 to 1.0026, slowest 1.0069.
 
 The first version (`first-version-report.md`, head `2a07640c3`) failed on RAD's `radbin`: mean 1.0084, slowest 1.0115. Counted
 instructions, not samples, found the causes. `perf record` was too noisy for 1%, and `step/step.c` (a single-stepper that
