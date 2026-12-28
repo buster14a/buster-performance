@@ -207,6 +207,8 @@ pairs per window, cycling through 1, 2 or 4 owners. In `replace=1` each
 arrival explicitly withdraws both drivers of the same owner's preceding
 generation. In `replace=0` earlier work stays wanted. The roll probability
 is zero in these chain rows. Only the explicit replacements create marks.
+The `slack` rows were added after the confirmation to check the same
+chains with the highest-yielding rule. No parameters changed.
 
 The `release` experiment keeps the parameters of `aged` and the same
 reference protection. At each decision, process all empty head positions of

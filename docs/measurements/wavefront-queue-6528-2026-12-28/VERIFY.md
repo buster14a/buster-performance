@@ -34,9 +34,18 @@ SANITIZE=memory bash analysis/replay.sh "$SCRATCH/msan"
 
 Use Clang by default. The script records all compiler switches, including
 the warning and sanitizer flags. The sanitizer runs require the corresponding
-Clang runtimes. The offline replays used an EPYC Cloud guest with
-Clang 22.1.8 or GCC 14.2.0. No request was sent to the timing host. Wall
-times in the results come from pinned evidence and synthetic event clocks.
+Clang runtimes. The offline replays ran on a Cloud guest reporting AMD EPYC
+9V74, Linux 6.18.64 x86-64, Clang 22.1.8, GCC 14.2.0, Git 2.52.0 and
+Bash 5.2.37. No request was sent to the timing host. Wall times in the
+results come from pinned evidence and synthetic event clocks.
+
+The [build identities](checks/builds.tsv) give SHA-256 for both compiler
+executables and the local binaries from the four commands above and two
+below. The keys `raw-ordinary` and `raw-san` identify the plain and sanitized
+profile rebuilds. Paths are relative to each command's output directory.
+Use `sha256sum` there to identify an executable. Build paths and debug
+symbols can change binary bytes across checkouts. Compare the tables,
+reports and checks for exact reproducibility.
 
 ## Rebuild the profiles and audit the gate
 

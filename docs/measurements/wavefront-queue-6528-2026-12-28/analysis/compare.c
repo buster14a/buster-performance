@@ -503,13 +503,15 @@ static void replacements(void)
     Policy mate = frozen;
     mate.prefer_pair = true;
     mate.name = "mate";
-    const Policy arms[] = { policies[0], policies[1], policies[2], policies[3], frozen, mate };
+    const Policy arms[] = {
+        policies[0], policies[1], policies[2], policies[3], frozen, mate, protected_policy("slack", false, 120),
+    };
     const int streams[] = { 0, 2, 1, 2, 4 };
     for (int k = 0; k < 5; k++)
     {
         owners = streams[k];
         replace = k > 1;
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < (int)(sizeof(arms) / sizeof(*arms)); i++)
         {
             series(BUSTER_PAIRS, BUSTER_PAIRS + 1, owners ? 0 : 25, arms[i], policies[0],
                    owners ? 2 * BUSTER_PERIOD : BUSTER_PERIOD, 580 * BUSTER_MS);

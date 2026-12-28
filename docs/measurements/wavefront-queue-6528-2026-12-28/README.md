@@ -191,12 +191,13 @@ threshold provides no wait guarantee.
 
 **Single-driver throughput can hide a missing driver.** In the separate
 [replacement chains](results/replacements.tsv), two owners repeatedly
-withdrew both drivers when their next reviewed revision arrived. The protected
-arm produced 6,557 cc passes in 512 windows, just 473 still current and
-**zero completed pairs** at the cutoff. Giving the missing driver priority
-when its companion completed did not add a pair. With the same arrivals and
-no owner signals all arms delivered 1,024 pairs. Do not extrapolate a
-per-manifest improvement to merge throughput.
+withdrew both drivers when their next reviewed revision arrived. In 512
+windows, `slack` produced 6,666 cc passes, just 522 still current and
+**zero completed pairs** at the cutoff. The original `aged` policy produced
+6,557 cc passes, 473 still current and also no pairs. Giving the missing
+driver priority when its companion completed did not add a pair. With
+the same arrivals and no owner signals all arms delivered 1,024 pairs.
+Do not extrapolate a per-manifest improvement to merge throughput.
 
 **Using more of the machine can reduce yield.** In a separate
 [fresh-seed test](results/release.tsv) with 25% markers, dropping empty
