@@ -75,7 +75,8 @@ while read -r cc_id opt_id; do
                 print $3, $4
             }' "${files[0]}")")
     done
-    test -n "${pair[0]}" && test "${pair[0]}" = "${pair[1]}"
+    test -n "${pair[0]}"
+    test "${pair[0]}" = "${pair[1]}"
     checked=$((checked+1))
 done < <(awk -F '"' '/^ *\{ "[[:xdigit:]]+", "[[:xdigit:]]+" \},$/ {print $2,$4}' "$r/analysis/workloads.h")
 test "$checked" = 3

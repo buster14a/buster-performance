@@ -240,7 +240,7 @@ static void emit(const char* group, bool clock)
                 const bool last = j + 1 == h.limit;
                 const Tick spent = last ? h.held : cells[j + 1].begin;
                 const double estimate = cells[j + 1].estimate;
-                const bool release = spent + (estimate > 0 ? estimate : (double)longest) >= 100 * BUSTER_S;
+                const bool release = (double)spent + (estimate > 0 ? estimate : (double)longest) >= 100 * BUSTER_S;
                 different += release != last;
             }
         }

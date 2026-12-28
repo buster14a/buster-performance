@@ -176,7 +176,7 @@ static void replay(const char* scenario, Tick marker, bool stop, int endpoint)
         }
         gain += cut;
     }
-    qsort(waits, n, sizeof(*waits), order);
+    qsort(waits, (size_t)n, sizeof(*waits), order);
     BUSTER_CHECK(n && stale >= 0 && service + saved == recorded);
     // Keep the observed window closed. Never backfill from later reports.
     Table t = open_table("evidence.tsv");

@@ -34,6 +34,8 @@ static const Scenario scenarios[BUSTER_SCENARIOS] = {
 };
 
 static Outside background[BUSTER_WINDOW_COUNT];
+static Tick earliest_attempt[BUSTER_WINDOW_COUNT];
+static Tick latest_attempt[BUSTER_WINDOW_COUNT];
 static int nbackground;
 
 static Tick time_field(const char* field)
@@ -48,6 +50,7 @@ static void load_background(const char* path)
 {
     Table t = open_table(path);
     BUSTER_CHECK(next_row(&t) && t.n == 30);
+    int observed = 0;
     while (next_row(&t))
     {
         BUSTER_CHECK(t.n == 30);
@@ -57,13 +60,19 @@ static void load_background(const char* path)
             const Tick end = time_field(t.f[5]);
             const bool known = same(t.f[14], "blocked") || same(t.f[14], "direct");
             BUSTER_CHECK(nbackground < BUSTER_WINDOW_COUNT && end > start);
+            const Tick low = known ? time_field(t.f[17]) : 0;
+            const Tick high = known ? time_field(t.f[18]) : start;
+            BUSTER_CHECK(low <= high && high <= start);
+            observed += known;
+            earliest_attempt[nbackground] = low;
+            latest_attempt[nbackground] = high;
             background[nbackground++] = (Outside){
-                .ready = known ? (time_field(t.f[17]) + time_field(t.f[18])) / 2 : start,
+                .ready = known ? (low + high) / 2 : start,
                 .service = end - start,
             };
         }
     }
-    BUSTER_CHECK(nbackground == 107);
+    BUSTER_CHECK(nbackground == 107 && observed == 93);
 }
 
 // Independent draws for workload, mark eligibility and mark time. Never

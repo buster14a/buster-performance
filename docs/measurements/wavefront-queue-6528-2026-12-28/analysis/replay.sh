@@ -10,9 +10,14 @@ cd "$record"
 live=$record/../benchpress-clocks-6528-2026-12-27/live
 sha256sum --check inputs.sha256
 cc=${CC:-clang}
-flags=(-std=c17 -Wall -Wextra -Werror -O2)
+flags=(-std=c17 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion
+       -Wstrict-prototypes -Wmissing-prototypes -Wformat=2 -Wcast-qual -Werror -O2)
 if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=(-O1 -g -fno-sanitize-recover=all -fno-omit-frame-pointer -fsanitize=address,undefined)
+elif [[ ${SANITIZE:-0} == memory ]]; then
+    flags+=(-O1 -g -fno-omit-frame-pointer -fPIE -pie -fsanitize=memory)
+else
+    test "${SANITIZE:-0}" = 0
 fi
 for name in trace test compare witness bounds; do
     "$cc" "${flags[@]}" "analysis/$name.c" -lm -o "$out/$name"
@@ -22,8 +27,8 @@ done
 cat "$out/tests.txt"
 bash analysis/reject.sh "$out"
 "$out/witness" "$live/holds.tsv" >"$out/witness.tsv"
-"$out/bounds" "$live/holds.tsv" >"$out/bounds.tsv"
-for mode in main grid appointments sensitivity holdout replacements; do
+"$out/bounds" "$live/holds.tsv" "$out/tails.tsv" >"$out/bounds.tsv"
+for mode in main grid appointments sensitivity holdout replacements arrivals; do
     echo "Replaying $mode"
     "$out/compare" "$live/holds.tsv" "$mode" >"$out/$mode.tsv"
 done

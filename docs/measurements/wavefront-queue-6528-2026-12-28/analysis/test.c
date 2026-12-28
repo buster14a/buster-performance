@@ -45,6 +45,8 @@ static Profile trial(void)
     return p;
 }
 
+#include "small.h"
+
 static void boundaries(void)
 {
     const Profile p = trial();
@@ -393,6 +395,7 @@ int main(void)
     interruption();
     fairness();
     appointments();
+    exhaustive();
     archived();
     return 0;
 }

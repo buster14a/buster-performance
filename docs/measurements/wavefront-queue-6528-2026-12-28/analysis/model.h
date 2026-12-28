@@ -4,17 +4,15 @@
 #pragma once
 #include "profiles.h"
 
-typedef enum Retirement Retirement;
-enum Retirement
+typedef enum Retirement
 {
     Keep,
     Admission,
     Entry,
     CellBoundary,
-};
+} Retirement;
 
-typedef enum Order Order;
-enum Order
+typedef enum Order
 {
     Dynamic,
     Ordered,
@@ -22,7 +20,7 @@ enum Order
     Fill,
     ShortFill,
     Guarded,
-};
+} Order;
 
 typedef struct Policy Policy;
 struct Policy
@@ -244,8 +242,8 @@ static int admit(const Work* w, Result* r, Policy policy, int i, Tick available)
     return i;
 }
 
-// Estimate only from visible work: first-pass cells left, or one known
-// pending repeat once the first grid is done. Fixed 4/12 s class weights.
+// Estimate only from visible work, the first-pass cells left or one known
+// pending repeat once the first grid is done. One cc unit is four seconds.
 // Never look up the number, cost, result or index of a not-yet-run turn.
 static Ready ready_job(const Work* w, const Result* r, int i, int weight)
 {

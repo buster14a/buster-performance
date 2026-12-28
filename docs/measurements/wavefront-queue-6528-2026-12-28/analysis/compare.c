@@ -31,6 +31,7 @@ static int first_seed = 1;
 static int last_seed = BUSTER_SEEDS;
 static int owners;
 static bool replace;
+static const char* population = "all";
 
 typedef struct Pool Pool;
 struct Pool
@@ -122,7 +123,7 @@ static void clear(Pool* p)
 static void merge(Pool* p, const Sample* s)
 {
     BUSTER_CHECK(p->count + s->n <= (int)(sizeof(p->data) / sizeof(*p->data)));
-    memcpy(p->data + p->count, s->v, sizeof(Tick) * s->n);
+    memcpy(p->data + p->count, s->v, sizeof(Tick) * (size_t)s->n);
     p->count += s->n;
     p->pending += s->queued;
     p->pending_age = larger(p->pending_age, s->pending);
@@ -130,7 +131,7 @@ static void merge(Pool* p, const Sample* s)
 
 static void describe(Pool* p)
 {
-    qsort(p->data, p->count, sizeof(Tick), order);
+    qsort(p->data, (size_t)p->count, sizeof(Tick), order);
     printf("\t%d\t%.3f\t%.3f\t%.3f\t%d\t%.3f", p->count,
            p->count ? seconds(quantile(p->data, p->count, 50)) : -1,
            p->count ? seconds(quantile(p->data, p->count, 95)) : -1,
@@ -227,8 +228,8 @@ static void accumulate(Summary* s, Result* r, int seed)
     merge(&machine, &r->wait);
     merge(&admission, &r->admission);
     merge(&outside, &r->other);
-    qsort(r->wait.v, r->wait.n, sizeof(Tick), order);
-    qsort(base.wait.v, base.wait.n, sizeof(Tick), order);
+    qsort(r->wait.v, (size_t)r->wait.n, sizeof(Tick), order);
+    qsort(base.wait.v, (size_t)base.wait.n, sizeof(Tick), order);
     const int difference = r->qualified - base.qualified;
     s->net += difference;
     s->wins += difference > 0;
@@ -335,7 +336,7 @@ static void series(int first, int end, int percent, Policy policy, Policy ref, T
             accumulate(&s, &candidate, seed);
         }
     }
-    const char* name = first + 1 == end ? scenarios[first].name : "all";
+    const char* name = first + 1 == end ? scenarios[first].name : population;
     report(&s, name, percent, settle, policy, ref);
 }
 
@@ -441,6 +442,30 @@ static void replacements(void)
     }
 }
 
+// Stress the imputed attempt times. These extremes are different inputs,
+// never a confidence interval for the nonlinear queue outputs.
+static void arrivals(void)
+{
+    const Policy bounded = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
+    const Policy arms[] = { policies[0], policies[3], bounded, policies[BUSTER_ARMS - 1] };
+    const char* names[] = { "midpoints", "early", "late" };
+    for (int j = 0; j < 3; j++)
+    {
+        population = names[j];
+        if (j)
+        {
+            for (int i = 0; i < nbackground; i++)
+            {
+                background[i].ready = j == 1 ? earliest_attempt[i] : latest_attempt[i];
+            }
+        }
+        for (int k = 0; k < 4; k++)
+        {
+            series(0, BUSTER_SCENARIOS, 25, arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
+        }
+    }
+}
+
 static void sensitivity(void)
 {
     const Tick horizon[] = { 3600 * BUSTER_S, 2 * BUSTER_PERIOD, 6 * BUSTER_PERIOD, BUSTER_PERIOD, BUSTER_PERIOD };
@@ -479,6 +504,10 @@ int main(int argc, char** argv)
     else if (same(argv[2], "replacements"))
     {
         replacements();
+    }
+    else if (same(argv[2], "arrivals"))
+    {
+        arrivals();
     }
     else
     {
