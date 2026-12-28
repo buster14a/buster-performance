@@ -135,6 +135,14 @@ parses each later stream separately and binds its indices to the manifest.
 The observed analysis retains wrapper time. No unpaired kernel observation
 is silently assigned a wait, and an entry clock is never relabeled a grant.
 
+Clang and GCC static analysis of `extract.c` questioned whether the file
+pointer survived a read into another field of the same struct. Tracing
+`openat` and `close` across the 34 sets found all 66 table opens matched
+by successful closes, including eight clock files. The loader now passes
+the file separately from the row buffer, reports a failed open directly
+and closes even an empty file before rejecting it. Both analyzers cleared
+the extractor. Missing and empty index tests both exit 2.
+
 The owner of this study designed and evaluated the policies. DeepSeek
 `deepseek-v4.1-flash` supplied bounded, read-only feedback and fixtures.
 

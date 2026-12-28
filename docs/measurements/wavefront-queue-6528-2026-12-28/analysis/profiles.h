@@ -71,9 +71,10 @@ static void load_profiles(void)
 {
     int totals[BUSTER_PROFILES] = { 0 };
     int turns[BUSTER_PROFILES] = { 0 };
-    Table a = open_table("inputs/audit.tsv");
-    BUSTER_CHECK(next_row(&a) && a.n == 16);
-    while (next_row(&a))
+    Table a;
+    FILE* file = open_table(&a, "inputs/audit.tsv");
+    BUSTER_CHECK(next_row(&a, file) && a.n == 16);
+    while (next_row(&a, file))
     {
         char** f = a.f;
         BUSTER_CHECK(a.n == 16 && hex_id(f[0], 16));
@@ -101,9 +102,10 @@ static void load_profiles(void)
         nprofile++;
     }
     BUSTER_CHECK(nprofile == 31);
-    Table t = open_table("inputs/profiles.tsv");
+    Table t;
+    file = open_table(&t, "inputs/profiles.tsv");
     int i = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         char** f = t.f;
         BUSTER_CHECK(i < nprofile && t.n >= 9);

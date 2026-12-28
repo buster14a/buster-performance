@@ -19,7 +19,6 @@ typedef int64_t Tick;
 typedef struct Table Table;
 struct Table
 {
-    FILE* file;
     char line[8192];
     char* f[160];
     int n;
@@ -43,18 +42,24 @@ static bool same(const char* x, const char* y)
     return strcmp(x, y) == 0;
 }
 
-static Table open_table(const char* path)
+static FILE* open_table(Table* t, const char* path)
 {
     source = path;
     row_number = 0;
-    Table t = { .file = fopen(path, "r") };
-    BUSTER_CHECK(t.file);
-    return t;
+    *t = (Table){ 0 };
+    FILE* file = fopen(path, "r");
+    if (!file)
+    {
+        perror(path);
+        exit(2);
+    }
+    return file;
 }
 
-static bool next_row(Table* t)
+// Read through EOF. The final call closes the stream, even on an empty input.
+static bool next_row(Table* t, FILE* file)
 {
-    const bool present = fgets(t->line, sizeof(t->line), t->file) != NULL;
+    const bool present = fgets(t->line, sizeof(t->line), file) != NULL;
     if (present)
     {
         t->row++;
@@ -75,7 +80,8 @@ static bool next_row(Table* t)
     }
     else
     {
-        BUSTER_CHECK(feof(t->file) && !ferror(t->file) && t->row && fclose(t->file) == 0);
+        const bool valid = feof(file) && !ferror(file) && t->row;
+        BUSTER_CHECK(fclose(file) == 0 && valid);
     }
     return present;
 }

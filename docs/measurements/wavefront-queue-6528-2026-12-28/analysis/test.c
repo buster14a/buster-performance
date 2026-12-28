@@ -50,9 +50,10 @@ static Profile trial(void)
 static void boundaries(void)
 {
     const Profile p = trial();
-    Table t = open_table("inputs/retirement.tsv");
-    BUSTER_CHECK(next_row(&t) && t.n == 6);
-    while (next_row(&t))
+    Table t;
+    FILE* file = open_table(&t, "inputs/retirement.tsv");
+    BUSTER_CHECK(next_row(&t, file) && t.n == 6);
+    while (next_row(&t, file))
     {
         BUSTER_CHECK(t.n == 6);
         reset(30 * BUSTER_S);

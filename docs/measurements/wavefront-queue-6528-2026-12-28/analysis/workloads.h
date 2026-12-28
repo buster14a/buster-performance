@@ -48,10 +48,11 @@ static Tick time_field(const char* field)
 
 static void load_background(const char* path)
 {
-    Table t = open_table(path);
-    BUSTER_CHECK(next_row(&t) && t.n == 30);
+    Table t;
+    FILE* file = open_table(&t, path);
+    BUSTER_CHECK(next_row(&t, file) && t.n == 30);
     int observed = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         BUSTER_CHECK(t.n == 30);
         if (same(t.f[2], "-"))

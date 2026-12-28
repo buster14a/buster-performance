@@ -40,8 +40,9 @@ static Tick marked;
 
 static void read_index(void)
 {
-    Table t = open_table("base.tsv");
-    while (next_row(&t))
+    Table t;
+    FILE* file = open_table(&t, "base.tsv");
+    while (next_row(&t, file))
     {
         char** f = t.f;
         BUSTER_CHECK(result < 0 && t.n >= 2 && same(f[1], id));
@@ -92,12 +93,13 @@ static void read_index(void)
 // leaving every measured first run, warm-up and sample in its original cell.
 static void logged(void)
 {
-    Table t = open_table("log.tsv");
+    Table t;
+    FILE* file = open_table(&t, "log.tsv");
     int first = 0;
     int next = 0;
     bool done = false;
     Tick process = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         char** f = t.f;
         BUSTER_CHECK(!done);
@@ -148,14 +150,15 @@ static void logged(void)
 // observation stays censored and contributes neither service nor a verdict.
 static void clocked(void)
 {
-    Table t = open_table("clocks.tsv");
+    Table t;
+    FILE* file = open_table(&t, "clocks.tsv");
     int next = 0;
     int first = 0;
     Tick request = 0;
     Tick entry = 0;
     Tick verified = 0;
     char run[17] = { 0 };
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         char** f = t.f;
         BUSTER_CHECK(t.n == 8 && same(f[0], "sweep-clock-v1") && same(f[1], id) && strlen(f[2]) == 25);

@@ -37,10 +37,11 @@ static Tick stamp(const char* s)
 
 static void load(void)
 {
-    Table t = open_table("holds.tsv");
-    BUSTER_CHECK(next_row(&t) && t.n == 30);
+    Table t;
+    FILE* file = open_table(&t, "holds.tsv");
+    BUSTER_CHECK(next_row(&t, file) && t.n == 30);
     int i = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         char** f = t.f;
         i++;
@@ -60,10 +61,10 @@ static void load(void)
         BUSTER_CHECK(!w->known || (w->wait[0] >= 0 && w->wait[1] >= w->wait[0]));
     }
     BUSTER_CHECK(i == BUSTER_WINDOW && windows[i].end == 6120 * BUSTER_S);
-    t = open_table("events.tsv");
-    BUSTER_CHECK(next_row(&t) && t.n == 7);
+    file = open_table(&t, "events.tsv");
+    BUSTER_CHECK(next_row(&t, file) && t.n == 7);
     int receipts = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         BUSTER_CHECK(t.n == 7);
         Window* w = &windows[count(t.f[4], BUSTER_WINDOW)];
@@ -84,10 +85,10 @@ static void load(void)
         }
     }
     BUSTER_CHECK(receipts == 214);
-    t = open_table("accounts.tsv");
-    BUSTER_CHECK(next_row(&t) && t.n == 16);
+    file = open_table(&t, "accounts.tsv");
+    BUSTER_CHECK(next_row(&t, file) && t.n == 16);
     int last = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         BUSTER_CHECK(t.n == 16);
         const int turn = count(t.f[0], BUSTER_WINDOW);
@@ -179,12 +180,13 @@ static void replay(const char* scenario, Tick marker, bool stop, int endpoint)
     qsort(waits, (size_t)n, sizeof(*waits), order);
     BUSTER_CHECK(n && stale >= 0 && service + saved == recorded);
     // Keep the observed window closed. Never backfill from later reports.
-    Table t = open_table("evidence.tsv");
-    BUSTER_CHECK(next_row(&t) && t.n == 37);
+    Table t;
+    FILE* file = open_table(&t, "evidence.tsv");
+    BUSTER_CHECK(next_row(&t, file) && t.n == 37);
     int good = 0;
     int controls = 0;
     int total_turns = 0;
-    while (next_row(&t))
+    while (next_row(&t, file))
     {
         char** f = t.f;
         BUSTER_CHECK(t.n == 37);
