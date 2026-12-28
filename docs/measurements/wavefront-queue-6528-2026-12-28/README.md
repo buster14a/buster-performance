@@ -118,6 +118,8 @@ outside work. The new one (`slack`) can advance a ready sweep ahead of
 an older outside request if 120 s fit before the next original grant and
 no nightly request is waiting. Both preserve the start of every retained
 grant or move it earlier. Both need the continuing timetable through drain.
+Changing only the [outcome labels or later withdrawal decisions](VERIFY.md#check-what-dispatch-can-see)
+left the relevant grant sequences unchanged.
 
 | Assumed chance of a mark | Continue / h | Aged / h | Slack / h | Slack wins / ties / losses vs continue | Capacity bound / h |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -40,12 +40,37 @@ Bash 5.2.37. No request was sent to the timing host. Wall times in the
 results come from pinned evidence and synthetic event clocks.
 
 The [build identities](checks/builds.tsv) give SHA-256 for both compiler
-executables and the local binaries from the four commands above and two
-below. The keys `raw-ordinary` and `raw-san` identify the plain and sanitized
+executables, the replay tools, the dispatch check and the raw rebuilds.
+The keys `raw-ordinary` and `raw-san` identify the plain and sanitized
 profile rebuilds. Paths are relative to each command's output directory.
 Use `sha256sum` there to identify an executable. Build paths and debug
 symbols can change binary bytes across checkouts. Compare the tables,
 reports and checks for exact reproducibility.
+
+## Check what dispatch can see
+
+The [dispatch check](analysis/dispatch.c) uses the 25% spare-time
+experiment, seeds 3,201–4,224. Run it from this directory after checking
+the inputs. This is a separate check on the frozen policy.
+
+```sh
+mkdir "$SCRATCH/dispatch"
+clang -std=c17 -O2 -Wall -Wextra -Werror analysis/dispatch.c -lm -o "$SCRATCH/dispatch/dispatch"
+"$SCRATCH/dispatch/dispatch" ../benchpress-clocks-6528-2026-12-27/live/holds.tsv >"$SCRATCH/dispatch/dispatch.txt"
+cmp "$SCRATCH/dispatch/dispatch.txt" checks/dispatch.txt
+```
+
+The GCC, ASan + UBSan and MSan versions used the corresponding compiler
+and flags from [replay.sh](analysis/replay.sh), with the same output.
+
+Changing the synthetic outcome labels while retaining the entire cost
+profile left [all 1,355,486 grants](checks/dispatch.txt) identical through
+drain. No sample or archived report was changed. At each distinct owner
+decision time, drop that decision and every later one. Compare all earlier
+grants, including job, turn, request, start and elapsed service through the
+tick before that decision. The 29,898 cuts matched, with 2,143,476 grant
+comparisons including repeated prefixes. Both checks retain the continuing
+timetable. The timetable itself can reveal information about future service.
 
 ## Rebuild the profiles and audit the gate
 
@@ -141,7 +166,9 @@ pointer survived a read into another field of the same struct. Tracing
 by successful closes, including eight clock files. The loader now passes
 the file separately from the row buffer, reports a failed open directly
 and closes even an empty file before rejecting it. Both analyzers cleared
-the extractor. Missing and empty index tests both exit 2.
+the extractor. Missing and empty index tests both exit 2. Both scripts
+rejected an existing output directory without overwriting its contents.
+A changed report index failed the hash check before compilation.
 
 The owner of this study designed and evaluated the policies. DeepSeek
 `deepseek-v4.1-flash` supplied bounded, read-only feedback and fixtures.
