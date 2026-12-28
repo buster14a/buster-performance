@@ -27,3 +27,6 @@ BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=26eed78a321f702485760b73c74c60c
 `100934651f685136b7fdc3593431f3b2d56f5768`. `main` had changed 967 functions and objects of `buster-cc` since the first sweeps
 (`same-code`), so those don't measure this binary. Within the gate: sqlite3 1.0000 and shell 0.9983 on average, slowest
 placement 1.0027.
+
+`sweep/opt-merged` is `buster-opt -O2` for the same head and base. Within the gate: sqlite3 1.0003 and shell 0.9996 on average,
+slowest placement 1.0027.
