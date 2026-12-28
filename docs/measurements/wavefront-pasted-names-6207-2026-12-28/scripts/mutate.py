@@ -30,6 +30,9 @@ M=[("a marked paste ends no plan","ok = ((closes >> t) & 1u) == 0u || !(have && 
 ("compose loses marks","run, BUSTER_WF_PP_SPACE | BUSTER_WF_PP_PASTE_OPENS | BUSTER_WF_PP_PASTE_CLOSES, nhs","run, BUSTER_WF_PP_SPACE, nhs"),
 ("fold over a close","((closed >> (an - 1u)) & 1u) == 0u &&","true &&"),
 ("object's last name","!(on > on0 && wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u]) &&\n                               wf_pp_plan_may_open(sa,","!(false && on > on0 &&\n                               wf_pp_plan_may_open(sa,"),
+("a plan taken over with hidden names","!(st_has_paste && wf_pp_tmpl_hides_names(eng, st))","true"),
+("a name left in an argument","(on > on0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, end_i, src_is_body))","false"),
+("the counter of a plan that ends","eng->pp_counter = next_i != UINT32_MAX ? eng->pp_counter : counter0;","")
 ]
 sel=sys.argv[1:]
 ref=None

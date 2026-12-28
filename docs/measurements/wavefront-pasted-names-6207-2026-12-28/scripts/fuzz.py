@@ -74,6 +74,8 @@ class Fam:
                 kinds = ["G", "G"]; va = False; body = "p0 ## p1" if r.random() < 0.4 else "p0 p1"
             elif style < 0.2:
                 kinds = ["G", "G"]; va = True; body = "p1"
+            elif os.environ.get("FZ_WARM") and style < 0.5 and s.funcs:  # hands its arguments on to the one before
+                f0 = list(s.funcs)[-1]; kinds, va = s.funcs[f0]; body = f"{f0} ( " + " , ".join([f"p{j}" for j in range(len(kinds))] + (["__VA_ARGS__"] if va else [])) + " )"
             elif style < 0.25 and s.funcs:
                 kinds = ["G"]; va = False; body = f"{r.choice(list(s.funcs))} p0"
             else:
@@ -96,6 +98,11 @@ class Fam:
         uses = r.choice([1, 2, 3])
         fn = list(s.funcs)
         n = 0
+        if os.environ.get("FZ_WARM"):  # each macro once, the first ones first: later plans take over the plans that are there
+            for f in fn:
+                kinds, va = s.funcs[f]
+                a = [s.arg(kd, [], 1) for kd in kinds] + ([s.arg("G", [], 1)] if va else [])
+                L.append(f"T_{s.k}_{n}_B {f} ( " + " , ".join(a) + f" ) T_{s.k}_{n}_E"); n += 1
         for u in range(uses):
             f = r.choice(fn[-2:])
             for rep in range(r.choice([1, 1, 2])):

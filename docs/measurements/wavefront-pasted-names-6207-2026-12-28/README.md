@@ -4,7 +4,8 @@ A macro's plan in the wavefront preprocessor wrote `G(NAME_ ## x)` out before an
 replaced too late: other values with exit 0, or valid code refused. The fix lets the plan end where a paste in an argument names a macro.
 This record has its timings, its checks and what the first version cost.
 
-- Base `1c4e6c05d`, head `c166ec0d5` of `buster14a/buster`. Later commits of the pull request change fixtures and documents only.
+- Base `1c4e6c05d`, head `c166ec0d5` of `buster14a/buster`. The review's fixes came later, so this sweep will be
+  repeated on the reviewed head.
 - The machine is `benchpress`, a Ryzen 7 9700X, under its lock. All timings are `wf_bench --sweep`'s.
 
 ## Speed
@@ -25,19 +26,26 @@ A reduced copy of `DumpSubset` gave no hint of its cost. It showed only in the r
 
 ## Checks
 
+The first head was reviewed, and the tests that the review asked for found two more wrong expansions. `940e5be71` has both fixed. These are its
+results.
+
 - `scripts/fuzz.py CXX SEED UNITS` makes random macros that hand on pasted names, calls, commas and parentheses, and compares the
-  tokens with clang's and gcc's where these agree. `scripts/reduce.py` shrinks a failure. Families that were wrong:
+  tokens with clang's and gcc's where these agree. `scripts/reduce.py` shrinks a failure. With `FZ_WARM=1` each macro is used once
+  first, so later plans take over plans that are there. `scripts/cmpgen.sh` compares the driver with one that makes no plans:
 
-  | seed | expansions | main's rules for C | main's C++ mode | head |
+  | seed | macros | expansions | families wrong | without plans |
   | --- | --- | --- | --- | --- |
-  | 1 | 24,917 | 36 | 26 | 2 |
-  | 777 | 25,288 | not run | not run | 5 |
-  | 5 | 23,917 | not run | not run | 4 |
-  | 11, with `#` | 26,262 | not run | not run | 3 |
+  | 201 | warm, all parentheses match | 128,218 | 17 | the same 17 |
+  | 203 | with `#`, all parentheses match | 78,571 | 7 | the same 7 |
+  | 202 | warm, with `#` | 45,925 | 20 | 3 of them |
 
-  The reduced ones of the head are buster#6634 (a dropped argument with parentheses that don't match) or buster#6635 (a macro stays
-  hidden for longer than in clang and gcc). Without any plan 4 of seed 777's and 1 of seed 5's are wrong too.
+  The families that are wrong either way are buster#6635 (a macro stays hidden for longer than in clang and gcc). The other 17 of seed 202
+  have a macro whose own parentheses don't match, and the ones that I reduced are buster#6634. For comparison, on seed 1 (not warm) 36
+  families were wrong with main's rules for C, 26 with main's C++ mode and 2 with the reviewed head.
+- `scripts/cfuzz.py CC SEED UNITS` does it in C, with strings as results: four units with a common header, one by one and in one
+  process, whose cache hands plans from unit to unit. Seed 41 has 35,234 strings in 600 groups, all clang's, and no object differs between the two ways.
+  With `__COUNTER__` in the arguments there are differences, all of one kind, which main has too: a dropped argument takes no number (buster#6634).
 - `scripts/corp.py objects A B`: the eight corpora's 1,722 objects are the same bytes with base and head. `census` shows no more calls that leave
   their plan.
-- `planted-faults.txt` (`scripts/mutate.py`): 29 faults in the new code, one at a time. The fixtures `values/pp_tmpl.c` and
-  `values/macro_nest.c` see each of them. `wf_cxx_check --generate` with 1,000 units sees four.
+- `planted-faults.txt` (`scripts/mutate.py`): 32 faults, one at a time. The fixtures `values/pp_tmpl.c` and `values/macro_nest.c` see each
+  of them, and `wf_cxx_check --generate` with 1,000 units sees 7.
