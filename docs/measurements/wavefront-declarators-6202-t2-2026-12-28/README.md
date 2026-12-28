@@ -9,6 +9,7 @@ in a cloud container with clang 23.1.8 and gcc 13.3. Nothing here is a timing. T
 | `trace.py TREE` | makes the engine print every local, member and file-scope name with its whole type, by structure | equal in 2,294 of 2,296 units. The two are fixes: a member's `const` behind an attribute, and a function that a statement expression declares |
 | `sizes.py DRIVER...` | 15 type names with a variable size in 27 places: how often `f()` in them runs | 403 programs, none differs from clang and gcc. The base differs in 105 |
 | `random.py SEED N DRIVER...` | random types in 17 places, once as a declarator and once as a chain of typedefs, and broken declarators | no valid one is refused and no type is wrong. Of the broken ones, some are accepted: see below |
+| `defer.py DRIVER...` | sizes in 18 parameter lists and bodies, by how the function is defined and called | at `d5606d563`, 1,200 programs for each driver: `buster-cc` differs from clang and gcc in 74 and `buster-opt -O2` in 76, all the refusal in [#6695](https://github.com/buster14a/buster/issues/6695) |
 | `units.sh units.txt` | short units against clang, gcc and both drivers | what is left is named below |
 
 **Invalid code that is still accepted,** each by its owner: negative sizes and mistakes in a size's expression, `int a[1 *]` (C3); `restrict` on
