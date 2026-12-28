@@ -29,6 +29,7 @@ and the directory holding this note as RECORD.
 ```sh
 clang -std=gnu17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -Isrc "$RECORD/cells.c" -lm -o /tmp/jump-cells
 /tmp/jump-cells "$RECORD/cc"
+/tmp/jump-cells "$RECORD/opt"
 ```
 
 The program calls the official wfs_ratio reader and checks that its
@@ -67,3 +68,40 @@ storage experiment](../verified/storage/) for the packed identifier
 rows. The sweep does not isolate a cause for any individual ratio.
 The benefit here is the [jump work and generated code](../verified/updated/).
 These measurements do not show a general compile speedup.
+
+## Optimizing driver
+
+[The 9700X report](opt/report.md) for `f22143f8aafc6fbd` is within
+the 1% gate on all 64 comparisons. All 64 reached the bounded early
+stop, with 16,704 samples, 8,352 after the same executable. No retest
+was needed. The 9 holds timed 7, 8, 6, 8, 8, 8, 8, 8 and 3 cells.
+All were at most 90.01 seconds. One logged a 0.64-second settle
+before timing and a quiet last window. There was no busy entry.
+
+The largest ratio was 1.0045116 on ctest220 at pad 1,056, from
+5.93311 to 5.95987 ms. The two main arms had ratio 1.00827 and
+copy spread 1.12%. The difference here is within the variation
+between controls. The second largest ratio was 1.0032680 on SQLite
+at 2,112. The largest main spread anywhere was 1.17% on musl1336 at
+2,112. No pair of main arms differed by more than 1%.
+
+The arithmetic mean with equal weight per cell was 0.99566 after
+the same binary, 0.99549 after another binary and 1.00033 for the
+main control. At 10 of 64 positions the change took longer. On average
+the head added 31.6 minor faults and 53.6 KiB peak memory per cell
+after itself. The largest mean increase in peak memory across eight
+placements was 260.5 KiB on raddbg. The two drivers differ in the
+sign of the small mean timing change. The work bounds and the
+eliminated run-time copies are the reasons for the change.
+
+## CI module registration after the measurements began
+
+The reviewed source above is the one the machine timed. The subsequent
+[review](https://github.com/buster14a/buster/pull/6688#issuecomment-8162666950) cleared
+40c6434634ff8c741930a237330bf9f2edb9ed0e, which changes only two
+lines of the CI module catalog to avoid a conflict with #6649.
+No compiled source, build setting or benchmark input changed. The
+merge base remains 0800396d67240272638ae0c0e5b7d95c96e309ba. Cloud's
+[`same-code --strict --file`](same-code.txt) found identical files for both drivers.
+Neither the trial merge nor a new hash for the head is substituted
+in the timing data.
