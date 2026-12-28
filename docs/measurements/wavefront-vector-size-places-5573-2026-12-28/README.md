@@ -34,7 +34,7 @@ adds up to 340,384 KiB for main's `buster-cc` and 340,376 KiB for the head's.
 ## Compile time on the 9700X
 
 `wf_bench --sweep` of `6970ebb63` over `7ea5acc44` with `buster-cc`, all eight corpora, head over main (`sweep-6970ebb-cc/`, manifest
-`788cc3b9bb48d449`). The sweep with `buster-opt -O2` is still running.
+`788cc3b9bb48d449`).
 
 | corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -71,3 +71,25 @@ times 25 compiles each), and `profile/lua33.tsv` has them by function. Head over
   and the code that is the same takes 0.434% more.
 - `profile/blocks.py` counts executed blocks of both builds: 0.035% fewer than main on `lua33`, 0.019% on SQLite, 0.040% on musl.
 - The head has 7.6 KB more of cold code, which stands in front of the hot code and moves it. `wf_eval_expr` grew from 4,068 to 4,095 bytes.
+
+### `buster-opt -O2`
+
+The same comparison (`sweep-6970ebb-opt/`, manifest `953a6f2f032fad38`):
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0028 | 1.0055 | 1.0039 | 1.0002 | 1.0022 | 0.9962 | 0.9998 | 0.9999 | **1.0013** | 1.0055 | 0.9996 | 0.75% |
+| shell | 1.0035 | 1.0012 | 1.0050 | 1.0028 | 1.0014 | 0.9981 | 1.0053 | 1.0007 | **1.0022** | 1.0053 | 0.9999 | 0.81% |
+| lua33 | 1.0041 | 1.0009 | 1.0027 | 1.0007 | 1.0027 | 1.0010 | 0.9998 | 1.0016 | **1.0017** | 1.0041 | 0.9994 | 0.91% |
+| musl1336 | 1.0067 | 1.0044 | 1.0118 (first 1.0128) | 1.0046 | 1.0087 | 1.0052 | 0.9977 | 0.9982 | **1.0046** | 1.0118 | 0.9990 | 1.09% |
+| ctest220 | 0.9968 | 1.0036 | 1.0018 | 1.0034 | 1.0014 | 1.0091 | 1.0087 | 1.0044 | **1.0036** | 1.0091 | 1.0019 | 3.12% |
+| raddbg | 1.0008 | 1.0034 | 1.0031 | 1.0003 | 1.0002 | 1.0028 | 1.0049 | 1.0045 | **1.0025** | 1.0049 | 1.0003 | 0.71% |
+| radbin | 1.0014 | 1.0016 | 1.0038 | 1.0059 | 1.0046 | 1.0030 | 1.0097 (first 1.0105) | 1.0052 | **1.0044** | 1.0097 | 1.0001 | 0.39% |
+| lnk | 1.0016 | 1.0037 | 1.0024 | 1.0040 | 1.0028 | 1.0016 | 1.0085 | 1.0017 | **1.0033** | 1.0085 | 1.0014 | 0.67% |
+
+**`musl1336` is over the gate at `p1056`,** 1.0118 when timed again. Unlike with `buster-cc`, all eight corpora are slower on average, by
+0.13% to 0.46%. Placement doesn't do that. The executed blocks are up by 0.02% to 0.05% only.
+
+One cause is in the readers of a type's specifiers, `wf_parse_type_impl` and `wf_parse_type_flat_impl`. They called two cold functions that
+don't preserve registers, so they saved and restored more for every type, and grew from 3,633 and 2,060 bytes to 3,944 and 2,162. With
+one call that preserves them, and the vector's size in memory, they have 3,761 and 2,097.
