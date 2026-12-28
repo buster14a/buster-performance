@@ -100,7 +100,10 @@ static void exhaustive(void)
     int cases = 0;
     int legal = 0;
     int attained = 0;
+    int early = 0;
     int tight = 0;
+    Policy release = aged;
+    release.release_early = true;
     for (int h = 0; h < 2; h++)
     {
         reset((h ? 205 : 145) * BUSTER_S);
@@ -132,8 +135,12 @@ static void exhaustive(void)
             cases++;
             legal += t.legal;
             attained += r.qualified == t.best;
+            compact(&w, &original, &before, release, &r, NULL);
+            BUSTER_CHECK(r.qualified <= t.best);
+            early += r.qualified == t.best;
             tight += t.best == bound;
         }
     }
-    printf("%d tiny queues, %d legal orders, %d at best count and %d tight upper bounds passed\n", cases, legal, attained, tight);
+    printf("%d tiny queues, %d legal orders, best count reached by aged %d and release %d, %d tight upper bounds passed\n",
+           cases, legal, attained, early, tight);
 }

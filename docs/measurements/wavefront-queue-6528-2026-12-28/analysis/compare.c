@@ -22,6 +22,12 @@ static const Policy policies[] = {
 #define BUSTER_ARMS (int)(sizeof(policies) / sizeof(*policies))
 
 static const int rates[] = { 0, 10, 25, 50 };
+static const Policy bounded = {
+    .name = "bounded",
+    .retire = CellBoundary,
+    .passes = 8,
+    .age = 600 * BUSTER_S,
+};
 static Work w;
 static Result base;
 static Result candidate;
@@ -396,17 +402,20 @@ static void appointments(void)
     }
 }
 
-static void holdout(void)
+static void holdout(bool early)
 {
-    const Policy strongest = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
     const Policy chosen = policies[BUSTER_ARMS - 1];
     BUSTER_CHECK(same(chosen.name, "aged") && chosen.age == 600 * BUSTER_S && chosen.weight == 4);
-    const Policy arms[] = { policies[0], policies[3], strongest, chosen };
-    first_seed = BUSTER_SEEDS + 1;
-    last_seed = BUSTER_SEEDS + 1024;
+    Policy release = chosen;
+    release.name = "release";
+    release.release_early = true;
+    const Policy arms[] = { policies[0], policies[3], bounded, chosen, release };
+    const int n = early ? 5 : 4;
+    first_seed = early ? 1665 : BUSTER_SEEDS + 1;
+    last_seed = first_seed + 1023;
     for (int j = 0; j < 4; j++)
     {
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < n; k++)
         {
             series(0, BUSTER_SCENARIOS, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
             if (rates[j] == 25)
@@ -415,6 +424,19 @@ static void holdout(void)
                 {
                     series(i, i + 1, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
                 }
+            }
+        }
+    }
+    if (early)
+    {
+        first_seed = 2689;
+        last_seed = 3200;
+        replace = true;
+        for (owners = 1; owners <= 4; owners *= 2)
+        {
+            for (int k = 0; k < n; k++)
+            {
+                series(BUSTER_PAIRS, BUSTER_PAIRS + 1, 0, arms[k], policies[0], 2 * BUSTER_PERIOD, 580 * BUSTER_MS);
             }
         }
     }
@@ -446,7 +468,6 @@ static void replacements(void)
 // never a confidence interval for the nonlinear queue outputs.
 static void arrivals(void)
 {
-    const Policy bounded = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
     const Policy arms[] = { policies[0], policies[3], bounded, policies[BUSTER_ARMS - 1] };
     const char* names[] = { "midpoints", "early", "late" };
     for (int j = 0; j < 3; j++)
@@ -462,42 +483,6 @@ static void arrivals(void)
         for (int k = 0; k < 4; k++)
         {
             series(0, BUSTER_SCENARIOS, 25, arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
-        }
-    }
-}
-
-static void early_release(void)
-{
-    const Policy frozen = policies[BUSTER_ARMS - 1];
-    Policy release = frozen;
-    release.name = "release";
-    release.release_early = true;
-    const Policy bounded = { .name = "bounded", .retire = CellBoundary, .passes = 8, .age = 600 * BUSTER_S };
-    const Policy arms[] = { policies[0], policies[3], bounded, frozen, release };
-    first_seed = 1665;
-    last_seed = 2688;
-    for (int j = 0; j < 4; j++)
-    {
-        for (int k = 0; k < 5; k++)
-        {
-            series(0, BUSTER_SCENARIOS, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
-            if (rates[j] == 25)
-            {
-                for (int i = 0; i < BUSTER_SCENARIOS; i++)
-                {
-                    series(i, i + 1, rates[j], arms[k], policies[0], BUSTER_PERIOD, 580 * BUSTER_MS);
-                }
-            }
-        }
-    }
-    first_seed = 2689;
-    last_seed = 3200;
-    replace = true;
-    for (owners = 1; owners <= 4; owners *= 2)
-    {
-        for (int k = 0; k < 5; k++)
-        {
-            series(BUSTER_PAIRS, BUSTER_PAIRS + 1, 0, arms[k], policies[0], 2 * BUSTER_PERIOD, 580 * BUSTER_MS);
         }
     }
 }
@@ -535,7 +520,7 @@ int main(int argc, char** argv)
     }
     else if (same(argv[2], "holdout"))
     {
-        holdout();
+        holdout(false);
     }
     else if (same(argv[2], "replacements"))
     {
@@ -547,7 +532,7 @@ int main(int argc, char** argv)
     }
     else if (same(argv[2], "release"))
     {
-        early_release();
+        holdout(true);
     }
     else
     {

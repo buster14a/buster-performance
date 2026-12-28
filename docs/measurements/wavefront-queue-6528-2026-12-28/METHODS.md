@@ -208,6 +208,15 @@ arrival explicitly withdraws both drivers of the same owner's preceding
 generation. In `replace=0` earlier work stays wanted. The roll probability
 is zero in these chain rows. Only the explicit replacements create marks.
 
+The final `release` experiment keeps the parameters of `aged` and the same
+reference protection. At each decision, process all empty head positions of
+already retired controllers before granting more work, including those
+farther down the original order. Only positions whose release has actually
+occurred are eligible. Admit the next job in that class when the final
+position goes away. This allows more jobs to compete for the same slack.
+The [separate follow-up](FOLLOWUP.md#second-experiment-after-the-holdout)
+uses its own seed ranges. Its counts must be compared within that table.
+
 ## Upper bound and uncertainty
 
 [ceiling.h](analysis/ceiling.h) is called only **after** both schedules have
@@ -264,6 +273,7 @@ about how often live submissions become unwanted.
 | [sensitivity](results/sensitivity.tsv) | Cutoffs of 3,600, 12,240 or 36,720 s, or setup of 250 or 1,500 ms, on the initial seeds at 25% |
 | [arrivals](results/arrivals.tsv) | Alternative outside request times, initial seeds at 25% |
 | [replacements](results/replacements.tsv) | Seeds 1,153–1,664, independent and linked pairs |
+| [release](results/release.tsv) | Seeds 1,665–2,688 for ordinary queues and 2,689–3,200 for replacement chains |
 
 * `trials` counts windows. The denominator for `qualified_h`, `complete_h`
   and `pairs_h` is `seconds × trials / 3600`, even when idle. `jobs`

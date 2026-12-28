@@ -28,7 +28,7 @@ cat "$out/tests.txt"
 bash analysis/reject.sh "$out"
 "$out/witness" "$live/holds.tsv" >"$out/witness.tsv"
 "$out/bounds" "$live/holds.tsv" "$out/tails.tsv" >"$out/bounds.tsv"
-for mode in main grid appointments sensitivity holdout replacements arrivals; do
+for mode in main grid appointments sensitivity holdout replacements arrivals release; do
     echo "Replaying $mode"
     "$out/compare" "$live/holds.tsv" "$mode" >"$out/$mode.tsv"
 done

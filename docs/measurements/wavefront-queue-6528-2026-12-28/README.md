@@ -122,6 +122,20 @@ when its companion completed did not add a pair. With the same arrivals and
 no owner signals all arms delivered 1,024 pairs. Do not extrapolate a
 per-manifest improvement to merge throughput.
 
+**Using more of the machine can reduce yield.** In a separate
+[fresh-seed test](results/release.tsv) with 25% markers, dropping empty
+appointments immediately cut mean idle time from 221 to 128 s. It shifted
+work toward full opt, raising completed pairs from 793 to 925. Total passes
+fell from 51,127 to 50,557 and the longest machine wait rose from 1,154 to
+2,165 s. Keep the frozen rule for the per-manifest objective. The paired
+objective deserves its own comparison if it becomes the owner's priority.
+
+The [timing sensitivity](results/sensitivity.tsv) shows a protected gain of
+0.28–0.42/h at 25% across the 1 h, 3.4 h and 10.2 h cutoffs. The gain
+survived setup costs of 250 and 1,500 ms and both
+[outside arrival assumptions](results/arrivals.tsv). These scenarios all
+reuse the same archive and cannot establish the real withdrawal frequency.
+
 No sweep in the measured workloads or synthetic comparisons exceeded 120 s.
 The cold and final oversize fixtures explicitly report the indivisible exceptions.
 A real policy would need owner-authenticated withdrawal, fresh evidence of

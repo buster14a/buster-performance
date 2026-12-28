@@ -25,7 +25,7 @@ SANITIZE=memory bash analysis/replay.sh "$SCRATCH/msan"
 
 Use Clang by default. The script records all compiler switches, including
 the warning and sanitizer flags. The sanitizer runs require the corresponding
-Clang runtimes. All computation in this record used an EPYC Cloud guest,
+Clang runtimes. The offline replays used an EPYC Cloud guest with
 Clang 22.1.8 or GCC 14.2.0. No request was sent to the timing host. Wall
 times in the results come from pinned evidence and synthetic event clocks.
 
@@ -92,7 +92,8 @@ manifest. It cannot certify hardware provenance or authenticate a marker.
   and eight possible marker settings per job. It uses direct event arithmetic
   for each selected order. No voluntary delay beyond the chosen job's
   readiness is allowed. All 8,192 queues had a legal order, 76,320 in all.
-  The frozen replay matched the best count in 7,693 cases. The price bound
+  The frozen and early-release replays each matched the best count in
+  7,693 cases. The price bound
   covered them all and equaled the best count in 7,543. This is a finite
   check of the calculation. It supplies no general optimality claim.
 
