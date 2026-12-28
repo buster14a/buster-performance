@@ -27,7 +27,7 @@ All 16 changed RAD executables gave clang's outputs.
 
 ## What is left
 
-The patch isn't on a branch yet. `git am code/change.patch` applies it to buster's main at `703deb72c`, with its message and sign-off.
+The patch is [buster#6611](https://github.com/buster14a/buster/pull/6611), on hold until both are done.
 
 1. **Runtime on the 9700X** by the [plan](PLAN.md): 25 pairs at each of eight placements, radbin first. [`checks/one-U`](checks/one-U) has the hashes of the executables that were staged for it.
 2. **The 1% cold-compile gate:** `wf_bench --sweep` with `BUSTER_SWEEP_DRIVER=buster-opt`. Two of the changed lines are on the path of every binary operation with a constant.
