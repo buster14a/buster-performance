@@ -57,3 +57,5 @@ Notice `probes == calls - 1`, `ret_probes == retires`, and `rehash == 0`: every 
 | `comdat-2048` | 6,298,627 | 34,247,879 | 2,108,258 | 4,099 / 2,057 / 0 / 4,064 | 1.999× | **MATCH** (16.2× less DA) |
 
 `RELINK_MERGED_ALONE` and `SHT_GROUP` sections bypass probing (`2,057` probes for `4,099` calls at `N=2048`) and stay out of the bucket table, eliminating the quadratic scan over group members on subsequent non-group lookups while keeping byte-identical output.
+
+**Scope note:** These `minipc` `llvm-cov` DA counts measure work reduction on the five workloads above, not 9700X wall-clock timing. `relink_index_rebuild` still scans `state->merged[]` (including retired and `RELINK_MERGED_ALONE` entries) when a bucket resize occurs; repeated same-key `.eh_frame` retirement above triggers 0 rebuilds, so these counts establish linear scaling for the five measured workloads rather than a general mixed-key adversarial retirement bound.
