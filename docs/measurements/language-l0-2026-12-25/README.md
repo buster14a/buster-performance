@@ -10,6 +10,7 @@ step of L0 gets a directory here.
 | Colab as the GPU of the second part ([buster#6439](https://github.com/buster14a/buster/issues/6439)) | [`gpu-colab/`](gpu-colab) | Set-up and a smoke test, not yet run on a GPU |
 | [Step 2, test programs](https://github.com/buster14a/buster/issues/6432) | [Grammar](spec/grammar.md), [programs](programs), [control](control) | 8,118 functions, 1,660,554 Buster body tokens, 77.61% fill. Inputs fixed before timing |
 | [Step 3, text and names](https://github.com/buster14a/buster/issues/6433) | [Text stage](text) | Passed at all four placements. The shared scanner took 13.19–13.28 cycles/token |
+| [Step 4, scalar compiler](https://github.com/buster14a/buster/issues/6434) | [Fast-mode rules](spec/code.md), [CPU handoff](handoff.md) | Rules recorded before implementation. Compiler and checks pending |
 
 ## The census
 
