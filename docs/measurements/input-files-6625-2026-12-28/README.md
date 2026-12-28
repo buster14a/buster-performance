@@ -4,6 +4,8 @@ Timings of [buster#6625](https://github.com/buster14a/buster/pull/6625) (#6575, 
 
 **Result:** the final head, `8307a938c`, is over the 1% gate at one of eight placements: musl's batch 1.0141 (mean 1.0066) and Lua 1.0101
 (mean 1.0015). The cause is the read that confirms the end of each small source, which is #6517's fix. David accepted it for that pull request.
+`buster-opt -O2` was timed later, at the same head: c-testsuite reads 1.0189 at one placement (p1584), mean 1.0021, and all other
+corpora are within the gate. David's acceptance was given before that and doesn't cover it. Its cause has not been looked for.
 
 | sweep | head | base | slowest | what it led to |
 | --- | --- | --- | --- | --- |
@@ -11,8 +13,9 @@ Timings of [buster#6625](https://github.com/buster14a/buster/pull/6625) (#6575, 
 | `sweep2` | `4a4ff8826` | `9c1d795e1` | 1.0098 | within the gate |
 | `sweep3` | `94f6e1b40` | `1bdb438aa` | musl 1.0127 | after #6583. Two ways to pay for the read were tried and taken out again. |
 | `sweep4` | `8307a938c` | `1c4e6c05d` | musl 1.0141 | the reviewed head |
+| `sweep5-opt` | `8307a938c` | `1c4e6c05d` | c-testsuite 1.0189 | `buster-opt -O2`, the reviewed head |
 
-Each sweep is `wf_bench --sweep` of `buster-cc` over sqlite3, shell, lua33, musl1336 and ctest220. `report.md` is its output, `manifest` has
+Each sweep is `wf_bench --sweep` of `buster-cc` (`sweep5-opt`: `buster-opt`) over sqlite3, shell, lua33, musl1336 and ctest220. `report.md` is its output, `manifest` has
 the hashes of what was compared, and `raw-*.tar.xz` its samples, by placement.
 
 **Counters**, `perf stat` interleaved, user and kernel cycles and instructions of musl's batch and of c-testsuite:
