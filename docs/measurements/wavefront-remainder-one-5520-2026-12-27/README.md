@@ -16,6 +16,7 @@ and lost its machine. The [plan](PLAN.md), [edge cases](code/edges.c) and [repro
 - All 284 functions of `rad.o` and all 835 of `link.o` have the same bytes as in the lost session's `unit.rad.0` and `unit.link.0`, relocated fields aside. Of the 61 objects only these two change.
 - Divide instructions: radbin 427 to 403, radlink 712 to 710.
 - [`edges.c`](code/edges.c) passes with clang, clang's ASan and UBSan, `buster-cc`, and `buster-opt -O2` before and after. Its divides go from 22 to 10.
+- `wf_gates` passes in full, with `san`, `msan` and `equiv`, on main at `703deb72c`. Csmith and YARPGen haven't run.
 - The new B1 test fails on main at a signed and an unsigned row and passes with the change.
 
 ## Reported by the lost session, not checked again
@@ -25,6 +26,8 @@ Callgrind on radbin at layout 0: 17,894,435 divides executed became 6,532,265 (-
 All 16 changed RAD executables gave clang's outputs.
 
 ## What is left
+
+The patch isn't on a branch yet. `git am code/change.patch` applies it to buster's main at `703deb72c`, with its message and sign-off.
 
 1. **Runtime on the 9700X** by the [plan](PLAN.md): 25 pairs at each of eight placements, radbin first. [`checks/one-U`](checks/one-U) has the hashes of the executables that were staged for it.
 2. **The 1% cold-compile gate:** `wf_bench --sweep` with `BUSTER_SWEEP_DRIVER=buster-opt`. Two of the changed lines are on the path of every binary operation with a constant.

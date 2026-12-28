@@ -67,7 +67,8 @@ Only Lua's executables changed. The other rows show the noise.
 
 1. **The 1% cold-compile gate:** `wf_bench --sweep` over eight corpora and eight pads with `BUSTER_SWEEP_DRIVER=buster-opt`. It was built and never sent.
 2. **The placement question:** time main and head over a dozen or so shuffled layouts of `lvm.o`, and compare the two spreads. If main moves as much, the change can go in on its mean.
-3. **Random programs:** the lost session passed the full `wf_gates` with its own commit, 160 Csmith seeds and seeds 161 to 1,000 but for 803, which crashes main too (fixed by buster#6602). YARPGen seeds 1 to 1,400 were started and have no recorded result.
+3. **Random programs:** the patch written again passes `wf_gates` in full, with `san`, `msan` and `equiv`, on main at `703deb72c` ([buster#6609](https://github.com/buster14a/buster/pull/6609)).
+   Csmith and YARPGen haven't run on it. The lost session passed 160 Csmith seeds and seeds 161 to 1,000 but for 803, which crashes main too (fixed by buster#6602). YARPGen seeds 1 to 1,400 were started and have no recorded result.
 
 ## Reproduce
 
