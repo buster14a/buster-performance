@@ -32,7 +32,7 @@ comparisons. Selection and qualification remain with the owner.
 * [checks](checks/) has the project object and diagnostic comparison
   receipts and a differential C generator. [oracle](oracle/) contains
   independent finite enumerations and bit-level checks.
-  [probes](probes/) has 24 independent instrumentation patches, native
+  [probes](probes/) has 26 independent instrumentation patches, native
   record readers and a replay of the macro census. [pin](pin/) contains
   the diagnostic Pin tools. [analysis](analysis/)
   includes the statistics code, the four-copy pooling filter and the
@@ -57,7 +57,7 @@ R=$(mktemp -d)
 git -C "$BUSTER" show 5f09f8cfd8d8a82b5c6d3edf483d4d29740b6ac5:src/buster/tools/dev/cold.c > "$R/cold.c"
 clang -std=c17 -O2 -Wall -Wextra -Werror -I"$R/base/src/buster/tools/dev" "$R/cold.c" -o "$R/cold2"
 clang -O2 "$E/analysis/stats.c" -lm -o "$R/stats"
-clang -O2 "$E/checks/rawbig.c" -o "$R/diff-test"
+clang -O2 "$E/checks/live.c" -o "$R/diff-test"
 cd "$R"
 cp --reflink=never base/main a0
 cp --reflink=never test/harbor2 a1
@@ -70,6 +70,7 @@ taskset -c 2 ./diff-test "$R/a0" "$R/a1" shelf 12288
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" raw 3072
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" rawbig 1008
 taskset -c 2 ./diff-test "$R/a0" "$R/a1" overflow 1512
+taskset -c 2 ./diff-test "$R/a0" "$R/a1" live 1024
 ```
 
 The build script uses a private Git index and checks the tree hash before
@@ -131,6 +132,46 @@ and type declarations around the payload boundary. Use an empty
 scratch directory for the generators, which rewrite their own input
 and object files. `xoptrawbig.c` exercises the same inputs through
 the optimizing compiler at `-O1`.
+
+### Include resolution
+
+The `port` series is based on `shelf8`. The unmodified handoff
+between lexing and the filesystem is the control for this series.
+**Reject `port3`.** It crashed on the first input in the ordinary
+driver because its libc error path needed thread-local storage before
+startup. The archive retains that failed experiment for comparison.
+`port4` uses the project's raw system call. `port5` probes existence.
+All measurements use successful, fully compared drivers.
+
+[dirs.c](checks/dirs.c) generates a fresh tree with 64 include
+directories. It varies missing directories, search order, quotes,
+`-iquote`, `-isystem`, `-idirafter`, dot components, directory
+collisions, symlinks, repeated `#pragma once`, header queries and
+`#include_next`. It compares the status, diagnostics, object and
+dependency file at the same path. Use absolute paths to both binaries.
+
+```bash
+cd "$R"
+"$E/build-variant" "$BUSTER" port1 "$R/port1"
+clang -O2 "$E/checks/dirs.c" -o dirs
+taskset -c 2 ./dirs "$R/base/main" "$R/port1/port1" 1088
+clang -O2 "$E/analysis/lookup.c" -o lookup
+taskset -c 2 strace -f -qq -o trace.txt -s 0 \
+  -e trace=execve,open,openat,stat,fstat,newfstatat,statx,getdents64,close,read,faccessat,faccessat2,access \
+  ./cold2 "$INPUTS" verify 1 all "$R/base/main" "$R/port1/port1"
+./lookup < trace.txt > lookup.tsv
+```
+
+Files named `cloud/lookup-*.tsv` are one such cloud traversal per
+experiment. Each child starts a new compiler. Slot 0 is the pin.
+The reader records calls after exec, excluding the parent. It counts
+all read-only file opens separately from directory opens. An anchored
+open uses a directory descriptor. The two miss columns for these opens
+count ENOENT and the subset containing a slash. An access or status
+query can come from the driver or the compiler. Directory entry
+counts include dot entries. The byte counts cover read calls only.
+Different filesystem layouts can move these counts. No duration from
+these traces enters a performance table.
 
 ## Reproduce and inspect the measurements
 

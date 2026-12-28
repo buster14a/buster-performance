@@ -39,10 +39,12 @@ build into `$R/probek` and compile `hk.c` with `-I"$R"`.
 | resident-shelf6 | 9 | Remove redundant and speculative page population |
 | resident-shelf7 | 9 | Move the first 20 KiB of payloads onto the header page |
 | resident-shelf8 | 9 | Reduce the raw window and index footprint |
+| resident-shelf9 | 9 | Reuse the constant-expression stack for the raw payload |
+| resident-shelf10 | 9 | Also use the empty micro-op ring for interning |
 
 ## Resident pages
 
-The nine `resident-` builds mark allocation ranges at initialization and
+The eleven `resident-` builds mark allocation ranges at initialization and
 call `mincore` on the general slab before exiting. Each report holds
 2,048 native 32-bit words. `pages.c` uses that build's instrumented
 `unit.c` for line numbers. It checks every tally and reports only
