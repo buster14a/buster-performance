@@ -12,6 +12,7 @@ through the daemon. A row passes if the upper end of its interval is at most 1.0
 | [#6411](https://github.com/buster14a/buster/pull/6411), objects with CREL and with clang's profile | `5827fcec9` over `85c57e1a8` | 1.000 | 1.001 | 1.001 | All 35 rows within 1% | [6411.md](6411.md) |
 | [#6462](https://github.com/buster14a/buster/pull/6462), lanes for links from archives | `ae4d833f5` over `5827fcec9` | 1.001 | 0.999 | 1.000 | All 35 rows within 1% | [6462.md](6462.md) |
 | [#6413](https://github.com/buster14a/buster/pull/6413), [#6446](https://github.com/buster14a/buster/pull/6446) and [#6545](https://github.com/buster14a/buster/pull/6545) together, first time | `823e8dc95` over `afae25a2c` | 1.003 | 1.001 | 1.000 | **Not passed:** 3 rows undecided | [three-1.md](three-1.md) |
+| The same three, with #6446's cause fixed | `0ce2c1e0e` over `703deb72c` | 1.003 | 1.000 | 1.001 | 33 rows within 1%, **2 undecided:** 1.005 [1.000, 1.011] and 1.006 [1.003, 1.010]. Accepted by David | [three-2.md](three-2.md) |
 
 The three numbers are geometric means of head over base. The last three are timed together, as David decided on December 27, with the tool's version after the move of all files (#6543). From the samples of #6411 and #6462 that gives the same tables as `2d6985737`.
 
@@ -61,9 +62,26 @@ read the hashes before, and with several lanes they lie in other lanes' caches. 
   [#6610](https://github.com/buster14a/buster/issues/6610)).
 - **How it was timed:** 172 timings from 15:39 to 22:00 UTC, with many others at the machine. #6446's cause was looked for the next morning, on the idle machine.
 
+## The same three, the second time
+
+- **What was timed:** `0ce2c1e0e` is `main` at `703deb72c` with #6413 (`d6890d301`), #6446 (`f076ad3e6`, with the flag) and #6545 (`ce21f1673`).
+- **No row is over 1%, and two are undecided** after eight holds each, both on the default lanes: `buster`'s 45 objects with `-g`, 1.0055 [1.0002, 1.0111], and 128 C++ objects
+  at `-O2`, 1.0064 [1.0027, 1.0104]. The other 18 links and all 15 relinks are within 1%. On one lane the same two links read 0.999 and 1.000.
+- **Highest upper ends of the rows that pass:** 1.009 on the default lanes, one lane and for the relinks.
+- **What is left of the cost is on eight lanes alone.** The likely part of it is [#6610](https://github.com/buster14a/buster/issues/6610): lanes that sleep on each other's first
+  faults of the code's pages ([linker-code-mapping-6610-2026-12-28](../linker-code-mapping-6610-2026-12-28/README.md)).
+- **It isn't a pass by the rule** that undecided is none. David decided on December 28 that #6446 and #6545 may merge with such rows if their averages are below 1.01.
+- **#6413 merged before the end,** after a comparison of its own in which every row passed
+  ([linker-options-6413-2026-12-28](../linker-options-6413-2026-12-28/README.md)).
+- **What was timed isn't byte for byte what merges.** #6692 changed the linker in `main` meanwhile, and #6446 was joined with it (`cdaed494a`). Of `buster-ld`'s 1,463 functions and other
+  pieces 35 differ from the timed state: 33 only in numbers, as one structure is 8 bytes smaller, `foreign_link_build_finish`, which has three instructions fewer and runs once a
+  link, and `foreign_relink_write`, which only `-r` runs ([joined-functions.txt](three-2-joined/joined-functions.txt), made by [functions.py](three-2-joined/functions.py) from
+  `same-code`'s texts of buster `66811e94a`, which has the timed files' bytes, and `f86b7adf5`). The joined state wasn't timed. David decided that this comparison counts for it.
+- **172 timings** from 06:35 to 17:07 UTC, 114 minutes of the lock in all, with many others at the machine.
+
 ## Files
 
-- `6446-cause/`: the scripts of that search and their sums. `raw/6446-*` has what they were made of.
+- `6446-cause/`: the scripts of that search and their sums. `three-2-joined/`: what differs between the timed code and the joined one. `raw/6446-*` has what they were made of.
 
 - `NUMBER.md`: the tool's report. `raw/NUMBER-manifest.txt` has the executables' hashes, and `raw/NUMBER-revisions.txt` the commits with their trees.
 - `raw/NUMBER-samples.tar.xz`: every sample and the run's log. `ARCHIVED.tsv` says how to get them.
