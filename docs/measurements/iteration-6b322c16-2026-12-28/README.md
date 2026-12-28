@@ -1,8 +1,8 @@
 # Buster iteration time, December 28, 2026
 
-[Base 5f6794715e](https://github.com/buster14a/buster/tree/5f6794715e) · [Review head 1d29f6e3da](https://github.com/buster14a/buster/tree/1d29f6e3da)
+[Base 5f6794715e](https://github.com/buster14a/buster/tree/5f6794715e) · [Vector change and tools](https://github.com/buster14a/buster/tree/1d29f6e3da) · [AVX2 follow-up](https://github.com/buster14a/buster/tree/45bb767db1)
 
-These are local tool measurements and a replay of GitHub history. The tests ran
+This record covers local tests, a replay of GitHub history and hosted timings. The local tests ran
 on a Cloud AMD EPYC 9V74 guest with four CPU equivalents and Buster's Clang
 23.1.4. The tests made no requests for the 9700X. There is no estimate of
 compiler throughput or of PR time saved per developer.
@@ -85,9 +85,9 @@ The gate steps took medians of 294 s (w1) and 199 s (w2). **w2 finished
 228 s earlier** at the median. The last other job doing work finished 78 s
 before w1 at the median. w1 finished last in 35 runs.
 
-The change moves only the generated calls. It adds two static C driver builds
-to w2. Both items still run the build gate. The AVX2 split and the cross-host
-comparison are unchanged. The earlier gap sets a limit on recoverable time.
+The first change moves only the generated calls. It adds two static C driver builds
+to w2. Both items still run the build gate. At this point the AVX2 split and the
+cross-host comparison were unchanged. The earlier gap sets a limit on recoverable time.
 The sample predates the change, and the runner mix varies.
 
 The two local invocations covered all 15 default gates. [w1.log](w1.log)
@@ -111,6 +111,67 @@ diagnostic and C++ outputs. The ISA comparison passed all 4,087,520 checks.
 Adding the separately observed steps gives 516.64 s for the two w1 gate
 invocations and 450.06 s for w2's build and remaining gates. Those sums
 exclude setup, the failed opt attempt and hosted scheduling.
+
+## Hosted vector split and the AVX2 jobs
+
+[Attempt 1 of run 52275126455](https://github.com/buster14a/buster/actions/runs/52275126455/attempts/1)
+tested [1d29f6e3da](https://github.com/buster14a/buster/tree/1d29f6e3da).
+The [four job extracts](vector-first.log) include the gate clocks. The
+workflow step times below use the jobs API, with whole-second precision.
+
+| Job | Gate step | Extra comparison step | Job ended, UTC |
+| --- | ---: | ---: | --- |
+| [w1](https://github.com/buster14a/buster/actions/runs/52275126455/job/161661885348) | 203 s | 117 s | 10:30:37 |
+| [w2](https://github.com/buster14a/buster/actions/runs/52275126455/job/161661885234) | 259 s | | 10:29:36 |
+| [v3-1](https://github.com/buster14a/buster/actions/runs/52275126455/job/161661885093) | 427 s | | 10:32:27 |
+| [v3-2](https://github.com/buster14a/buster/actions/runs/52275126455/job/161661885012) | 291 s | | 10:30:25 |
+
+The 70.52 s generated-call gate fit on w2. w1 finished 61 s later.
+All four jobs passed. The separate [linker test](daemon/README.md)
+failed, then passed on a retry of the failed jobs. The AVX2 split was still
+the old one, and v3-1 finished 110 s after w1. This one run cannot establish
+a median or an improvement in the whole workflow.
+
+[AVX2 job timings](avx-sample.tsv) use the same 37 runs as [ci-sample.tsv](ci-sample.tsv).
+Here a job's duration includes setup. The gap columns compare job end times.
+The remaining work column excludes w1, w2, v3-1, v3-2, assignments, verdicts,
+qualification and coverage records. The median durations were 405 s and 281 s.
+**v3-1 finished later in 35 runs. The median gap was 113 s.** In
+[every sixth run starting with the first](avx-extract.log), the C++ gate
+itself took 25.14 to 34.09 s, median 29.35 s. This excludes the three
+compilations, which overlap other builds.
+
+[45bb767db1](https://github.com/buster14a/buster/tree/45bb767db1) moves
+`cxx` from v3-1 to v3-2. Only `cxx` needs the static and sanitized C++ drivers
+and the checker. The AVX2 generated-call tests stay with the two C drivers.
+The [workflow selector](ci-policy-avx.log) rejects missing and repeated C++
+checks. The comparison on w1 still builds all 24 secondary products.
+
+The local AVX2 gate runs used separate clean directories, the pinned Clang
+headers and the same inputs as the vector test. Run these with `BUSTER_HOST_ARCH=v3`
+and `BUSTER_HOSTED_LLVM_LIBRARIES=0` set in the environment.
+
+```sh
+taskset -c 0-3 build/wf_gates --only build,opt,san,cxx --arch v3 --linker clang \
+  --inputs "$inputs" --clang "$(command -v clang)" --tmp "$second" --require-qemu --rad-system-headers --keep-tmp
+taskset -c 0-3 build/wf_gates --except opt,san,cxx --arch v3 --linker clang \
+  --inputs "$inputs" --clang "$(command -v clang)" --tmp "$first" --require-qemu --rad-system-headers --keep-tmp
+```
+
+[v3-2](new-v3-2.log) ran 15 compiles, optimizer tests, sanitizers and C++
+in 435.59 s. [v3-1](new-v3-1.log) ran 5 compiles and the other gates
+in 302.87 s. [The inventory](avx-coverage.tsv) compares these runs with the
+[original build lists](before-avx-builds.log) and [gate logs](vector-first.log).
+The two jobs retain 20 compiles in total, with only
+`wf_opt_corpus_test` in both. [Product hashes](avx-products.tsv) compare the
+executables of both build gates to those with the same names in the local
+24-compile standalone AVX2 build above. All 20 matched byte for byte.
+This check is specific to these files on this guest. Each hosted job
+continues to build its own binaries.
+
+The runs checked coverage. They ran one at a
+time on the guest, with some concurrent linker testing. Use the actual
+hosted jobs to assess how the work divides there.
 
 ## Input verification during a sweep
 
