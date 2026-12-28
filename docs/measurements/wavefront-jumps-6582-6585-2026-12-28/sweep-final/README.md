@@ -40,3 +40,30 @@ per-copy medians from the corresponding run. These figures describe
 resource use and controls independently of the gate. First and retest
 rows are separate. The program skips unmeasured placements and rejects
 any supplied file without a valid matching receipt.
+
+## Ordinary driver
+
+[The 9700X report](cc/report.md) for `9c9b7e2bd19251cc` is within
+the 1% gate on all 64 placements and inputs. There are 17,856 samples,
+8,928 after the same executable. All 64 receipts are complete, 60 at
+the bounded early stop and four at 25 rounds. No retest was needed.
+The three holds ran 96.94, 92.42 and 58.44 seconds. Their clocks
+account for 27, 24 and 13 measurements respectively. The controller
+reported no busy process on entry.
+
+The largest ratio was 1.0083120 on SQLite at pad 3,696, from 8.96258
+to 9.03707 ms. The two main arms had ratio 0.99968 and copy spread
+0.165%. The next largest was 1.0081669 on lnk at 1,056. The largest
+main spread anywhere was 1.74% on ctest220 at 2,112, with a main
+control of 0.98560. The control varies more there than the measured
+change. The mean main control over all 64 cells was 1.00087.
+
+Giving each cell equal weight, the arithmetic mean of head/base ratios
+was 1.00143 after itself and 1.00181 after another binary. At 44 of 64
+positions the change took longer. It added on average 26.2 minor faults
+and 33.5 KiB of peak memory in the after-itself measurements. SQLite
+averaged 17.25 extra faults across eight placements. See the [earlier
+storage experiment](../verified/storage/) for the packed identifier
+rows. The sweep does not isolate a cause for any individual ratio.
+The benefit here is the [jump work and generated code](../verified/updated/).
+These measurements do not show a general compile speedup.
