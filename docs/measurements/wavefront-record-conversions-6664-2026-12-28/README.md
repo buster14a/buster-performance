@@ -95,3 +95,9 @@ into functions. `random/lines.sh < random/counts.txt` compares single lines with
 | `main` at `57eacc58` | in functions | 7000 to 7039 | 29 | 0 | 11 | 0 |
 
 The static and automatic units of the sections above give the same counts as `349c24bc`: 790 and 4, no valid unit that `main` takes refused, and no other bytes.
+
+## Compile time on the 9700X (`sweep/`)
+
+`sweep/cc` is `wf_bench --sweep` of `buster-cc` for the head that the review of buster#6711 cleared, `c3a4bc41be40bcd8fa468fa4d13bb779d0c8dc10`, over its
+merge base `d7d6075c3e5d7bd157021c6c7c8153ec508f2e3e`: manifest, raw samples, log and `report.txt`. Within the 1% gate: sqlite3 1.0006 and shell
+1.0007 on average, slowest placement 1.0055.
