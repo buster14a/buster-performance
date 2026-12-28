@@ -5,7 +5,7 @@ Timings of [buster#6625](https://github.com/buster14a/buster/pull/6625) (#6575, 
 **Result:** the final head, `8307a938c`, is over the 1% gate at one of eight placements: musl's batch 1.0141 (mean 1.0066) and Lua 1.0101
 (mean 1.0015). The cause is the read that confirms the end of each small source, which is #6517's fix. David accepted it for that pull request.
 `buster-opt -O2` was timed later, at the same head: c-testsuite reads 1.0189 at one placement (p1584), mean 1.0021, and all other
-corpora are within the gate. David's acceptance was given before that and doesn't cover it. Its cause has not been looked for.
+corpora are within the gate. Its cause has not been looked for. David accepted this too, asked with these numbers.
 
 | sweep | head | base | slowest | what it led to |
 | --- | --- | --- | --- | --- |
