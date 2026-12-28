@@ -1,0 +1,49 @@
+# Redeclarations at file scope (buster#6202, T4, buster#6665), 2026-12-28
+
+The wavefront compiler had no rule for a file-scope name that is declared again. buster#6665 adds one, and most of its work is to compare a
+function's definition with its prototype: 1,372 times in `sqlite3.c`. This record has what that cost and how the cost was found. The final
+sweep comes after the review and gets a directory of its own here.
+
+All times are from `benchpress`, a Ryzen 7 9700X, under its lock.
+
+## Sweeps of `buster-cc` from before the review ended
+
+| Head over base | Report | `sqlite3.c` mean | Slowest placement of all |
+| --- | --- | ---: | --- |
+| `1f4400d16` over `5f6794715` | `sweep-cc-first/report.md` | 1.0051 | 1.0112, Lua at p528, twice |
+| `8e897b542` over `1c4e6c05d` | `sweep-cc-second/report.md` | 1.0062 | 1.0109, `sqlite3.c` at p2112, twice |
+
+Both are over the gate of 1.01. Between them the instructions on `lobject.c`, counted one by one, had gone from +0.18% to +0.10%, and the
+times didn't follow.
+
+## Where the time went
+
+Cycle samples (`scripts/sample2.sh`, `perf record -e cycles -c 200003` over 4 file copies of each program) by function, in thousands of
+cycles for one compile of `sqlite3.c`, which takes 52,700:
+
+| Head | New functions together | `wf_declare_fn_by_tokens` | All, over main |
+| --- | ---: | ---: | ---: |
+| `fde0ee916` (`samples/sqlite3-fde0ee916.txt`, one placement) | 236 | 139 | 1.0057 |
+| `f7412e7f0`, both lists in one vector, four placements | 181 | 118 | 1.0039 (1.0030 to 1.0053) |
+
+- **The comparison waits more than it works.** 190 instructions a call became 135, and 101 cycles became 86. Two misses on the stored
+  prototype and the latency of the chain are the rest.
+- **314 of the 1,372 prototypes had been read already**, for a call. Those went through a general comparison by types, at about 280 cycles.
+  They compare the parameters' words now and keep the binding.
+- **Lua's 33 units** at `8716b16bd` (`samples/lua33-8716b16bd.txt`): 1.0047 over four placements, 1.0081 at the slowest. main's own four
+  differ by 0.8%, and the head's by 0.06%.
+
+A single placement misled twice here: the unchanged functions move by up to 90 thousand cycles each, more than most new ones cost.
+Instructions sampled at a fixed period (`instructions:u`) are right in total and wrong by function, since every run takes the same samples.
+
+## Checks
+
+`scripts/` has the generators that found what the suites didn't. Each compares with clang and gcc and counts what it compared.
+
+| Script | What it makes | Found |
+| --- | --- | --- |
+| `late_matrix.py` | a function that names a tag, and another kind of the same tag before or behind it, for every way in which a function is read | 380 valid units of 1,000 refused by a head that every suite and a review had passed |
+| `lists_rand.py` | programs whose parameter lists declare tags and enumerators, run and compared by what they print | 603 of 1,028 wrong on main |
+| `batch_lists.py` | such units together in one process and alone | nothing |
+| `seqs.py`, `krs.py`, `pairs.py` | sequences of declarations, old-style definitions, all pairs of declarations | two missing refusals |
+| `scopes_rand.py` | functions and objects that blocks declare with linkage, for the third pull request | wrong conversions of a call, on main |
