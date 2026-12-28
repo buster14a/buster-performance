@@ -9,5 +9,6 @@ python3 src/make_probe.py "$REPO" "$OUT/probe-tree" || exit 1
 (cd "$REPO" && "$CLANG" "${zen5[@]}" "${CF[@]}" -Isrc src/buster/app/cc.c -o "$OUT/buster-cc" "${LF[@]}") & a=$!
 "$CLANG" "${zen5[@]}" "${CF[@]}" -I"$OUT/probe-tree/src" "$OUT/probe-tree/src/buster/app/cc.c" -o "$OUT/probe" "${LF[@]}" & b=$!
 "$CLANG" -O2 -Wall -Wextra -Werror -ffreestanding -fno-stack-protector -fno-pie -static -nostdlib "-DSTUB_REF=\"${STUB_REF:-/dev/shm/step0/ref}\"" src/stub.c -o "$OUT/stub" & c=$!
-if [ -f src/arms.c ]; then "$CLANG" -O2 -Wall -Wextra -Werror src/arms.c -o "$OUT/arms" -lpthread & d=$!; else d=$a; fi
-s=0; for p in $a $b $c $d; do wait $p || s=1; done; [ $s = 0 ] && "$CLANG" --version | head -1 && cat "$REPO/REVISION" && sha256sum "$OUT"/buster-cc "$OUT"/probe "$OUT"/stub && echo "build ok"; exit $s
+"$CLANG" -O2 -Wall -Wextra -Werror src/arms.c -o "$OUT/arms" -lpthread & d=$!
+"$CLANG" -O2 -Wall -Wextra -Werror src/thp.c -o "$OUT/thp" & e=$!
+s=0; for p in $a $b $c $d $e; do wait $p || s=1; done; [ $s = 0 ] && "$CLANG" --version | head -1 && cat "$REPO/REVISION" && sha256sum "$OUT"/buster-cc "$OUT"/probe "$OUT"/stub && echo "build ok"; exit $s

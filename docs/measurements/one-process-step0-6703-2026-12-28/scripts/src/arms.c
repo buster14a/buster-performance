@@ -188,7 +188,7 @@ int main(int argc, char** argv)
             p[i] = vfork();
             if (p[i] == 0)
             {
-                if (sched_setaffinity(0, sizeof s, &s) || (a->thp_off && prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0)) || dup2(null, 0) || dup2(null, 1) != 1 || (!a->stamps && close(9))) _exit(120);
+                if (sched_setaffinity(0, sizeof s, &s) || prctl(PR_SET_THP_DISABLE, a->thp_off, 0, 0, 0) /* always: a vfork child changes its parent, too */ || dup2(null, 0) || dup2(null, 1) != 1 || (!a->stamps && close(9))) _exit(120);
                 execv(a->c[i].argv[0], a->c[i].argv); _exit(127);
             }
             if (p[i] < 0) die("vfork");

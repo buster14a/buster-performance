@@ -7,6 +7,7 @@
 // it in .ninja_deps. A lane's engine starts anew when a directory that the unit writes into is newer than its cache.
 #include <pthread.h>
 #include <stdatomic.h>
+#include <sys/prctl.h>
 #include <sched.h>
 
 #ifndef F_DUPFD_CLOEXEC
@@ -38,7 +39,9 @@ typedef struct PbLane
     uint64_t birth;    // the last number given when the engine started
     int64_t born_ns;   // the file system's time then
     uint32_t id;
-    uint32_t log_used, dep_used, listed;
+    uint32_t log_used, dep_used, listed, finished_count;
+    int log_fd, list_fd, deps_fd;
+    uint32_t finished[64]; // units whose lines in the log are written or buffered, but not yet in the list
     int32_t* ids;
     char* arena;
     uint32_t arena_used;
@@ -73,7 +76,7 @@ static struct
     PbStamps* stamps;
     uint32_t lane_count;
     // settings
-    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs, table_first, own_files;
+    uint32_t pin, queue, fresh, deps, giveback, log_batch, steal_min, list_batch, run_min, run_max, logs, table_first, own_files, own_cred, own_logs;
     _Atomic bool failed;
 } pb;
 
@@ -294,7 +297,7 @@ static int32_t pb_path_record(PbLane* l, const char* text, uint32_t len)
     const uint32_t check = ~(uint32_t)id;
     if (l->dep_used + size + 4u > sizeof(l->dep))
     {
-        pb_write(pb.deps_fd, l->dep, l->dep_used);
+        pb_write(l->deps_fd, l->dep, l->dep_used);
         l->dep_used = 0u;
     }
     char* const at = l->dep + l->dep_used;
@@ -357,7 +360,7 @@ static int32_t pb_path_id(PbLane* l, const char* text, uint32_t len)
         if (p == NULL)
         {
             p = pb_path_new(l, text, len, hash);
-            pb_write(pb.deps_fd, l->dep, l->dep_used);
+            pb_write(l->deps_fd, l->dep, l->dep_used);
             l->dep_used = 0u;
             pb_path_show(p);
         }
@@ -392,7 +395,7 @@ static void pb_unit_ids(PbLane* l, uint32_t first, uint32_t end)
             __atomic_store_n(&pb.obj_id[u], pb_path_record(l, obj, (uint32_t)strlen(obj)), __ATOMIC_RELEASE);
         }
     }
-    pb_write(pb.deps_fd, l->dep, l->dep_used);
+    pb_write(l->deps_fd, l->dep, l->dep_used);
     l->dep_used = 0u;
     for (uint32_t i = 0u; i < made; i += 1u)
     {
@@ -404,10 +407,14 @@ static void pb_unit_ids(PbLane* l, uint32_t first, uint32_t end)
 // "a/./b" and "a/../b" as Ninja's CanonicalizePath leaves them. In place, returns the length.
 static uint32_t pb_canonical(char* path, uint32_t len)
 {
-    bool plain = true;
-    for (uint32_t i = 0u; i + 1u < len && plain; i += 1u)
+    bool plain = path[0] != '.';
+    for (uint32_t i = 0u; i + 1u < len && plain; i += 63u)
     {
-        plain = !(path[i] == '/' && (path[i + 1u] == '.' || path[i + 1u] == '/')) && !(i == 0u && path[0] == '.');
+        const uint32_t n = len - i < 64u ? len - i : 64u;
+        const __m512i v = _mm512_maskz_loadu_epi8(_cvtu64_mask64(n == 64u ? ~UINT64_C(0) : (UINT64_C(1) << n) - 1u), path + i);
+        const uint64_t slash = _cvtmask64_u64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('/')));
+        const uint64_t dot = _cvtmask64_u64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('.')));
+        plain = (slash & ((slash | dot) >> 1)) == 0u;
     }
     if (!plain)
     {
@@ -465,11 +472,12 @@ static void pb_record_deps(PbLane* l, uint32_t u)
     const PbUnit* const unit = &pb.units[u];
     const char* const path = pb_text(unit->dep);
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    const long got = fd >= 0 ? wf_sys_read_raw(fd, l->text, sizeof(l->text) - 1u) : -1;
-    if (got <= 0 || got == (long)sizeof(l->text) - 1)
+    const long got = fd >= 0 ? wf_sys_read_raw(fd, l->text, sizeof(l->text) - 65u) : -1;
+    if (got <= 0 || got == (long)sizeof(l->text) - 65)
     {
         pb_die("cannot read the depfile", path);
     }
+    memset(l->text + got, '\n', 64u);
     (void)close(fd);
     if (__atomic_load_n(&pb.obj_id[u], __ATOMIC_ACQUIRE) < 0)
     {
@@ -486,6 +494,25 @@ static void pb_record_deps(PbLane* l, uint32_t u)
         while (at < end && (*at == ' ' || *at == '\n' || (*at == '\\' && at + 1 < end && at[1] == '\n')))
         {
             at += *at == '\\' ? 2 : 1;
+        }
+        for (;;)
+        {
+            // 64 bytes at a time up to the next byte that needs a look. The text's buffer is longer than its text.
+            const __m512i v = _mm512_loadu_si512(at);
+            const uint64_t stop = _cvtmask64_u64(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(' ')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\n')) |
+                                                 _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\')) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('$')));
+            const uint32_t run = (uint32_t)_tzcnt_u64(stop);
+            if (n + 64u > sizeof(name))
+            {
+                pb_die("a name in a depfile is too long", path);
+            }
+            _mm512_storeu_si512(name + n, v);
+            n += run;
+            at += run;
+            if (run != 64u)
+            {
+                break;
+            }
         }
         while (at < end && *at != ' ' && *at != '\n')
         {
@@ -537,7 +564,7 @@ static void pb_record_deps(PbLane* l, uint32_t u)
     r[2] = (uint32_t)mtime;
     r[3] = (uint32_t)(mtime >> 32);
     memcpy(&r[4], l->ids, (size_t)count * 4u);
-    pb_write(pb.deps_fd, l->dep, 4u * (4u + count));
+    pb_write(l->deps_fd, l->dep, 4u * (4u + count));
 }
 
 static void pb_log_mark(PbLane* l, uint32_t u)
@@ -567,11 +594,21 @@ static void pb_log_real(PbLane* l, uint32_t u, uint64_t start_ns, uint64_t end_n
     l->log_used = (uint32_t)(at - l->log);
 }
 
-// The list of unfinished outputs in .buster_lock: a lane notes its next units together.
-static void pb_note_list(uint32_t at, uint32_t end)
+// The list of unfinished outputs in .buster_lock: a lane notes its next units together, and in the same call which of the
+// earlier ones have ended. Their lines are in the log by then.
+static void pb_note_list(PbLane* l, uint32_t at, uint32_t end)
 {
     char buffer[8192];
     uint32_t used = 0u;
+    for (uint32_t i = 0u; i < l->finished_count; i += 1u)
+    {
+        char number[24];
+        char* const last = pb_put_u64(number, l->finished[i]);
+        used = wf_str_put(buffer, sizeof(buffer), used, "-", 1u);
+        used = wf_str_put(buffer, sizeof(buffer), used, number, (uint32_t)(last - number));
+        used = wf_str_put(buffer, sizeof(buffer), used, "\n", 1u);
+    }
+    l->finished_count = 0u;
     for (uint32_t i = at; i < end && i < at + pb.list_batch; i += 1u)
     {
         used = wf_str_put(buffer, sizeof(buffer), used, "+", 1u);
@@ -579,7 +616,7 @@ static void pb_note_list(uint32_t at, uint32_t end)
         used = wf_str_put(buffer, sizeof(buffer), used, obj, (uint32_t)strlen(obj));
         used = wf_str_put(buffer, sizeof(buffer), used, "\n", 1u);
     }
-    pb_write(pb.list_fd, buffer, used);
+    pb_write(l->list_fd, buffer, used);
 }
 
 // The next unit of a lane: from its own share, else half of what the fullest other lane has left, or from the queue.
@@ -673,7 +710,20 @@ static void* pb_lane_main(void* argument)
     stamp->start_ns = pb_now();
     if (pb.own_files != 0u)
     {
-        (void)wf_sys_call3(SYS_unshare, 0x400, 0, 0); // CLONE_FILES, diagnostic: a table of descriptors for each lane
+        (void)wf_sys_call3(SYS_unshare, 0x600, 0, 0); // CLONE_FILES | CLONE_FS, diagnostic: a table of descriptors for each lane
+    }
+    if (pb.own_cred != 0u)
+    {
+        (void)wf_sys_call3(SYS_prctl, PR_SET_KEEPCAPS, 0, 0); // changes nothing, but gives the thread its own struct cred
+    }
+    l->log_fd = pb.log_fd;
+    l->list_fd = pb.list_fd;
+    l->deps_fd = pb.deps_fd;
+    if (pb.own_logs != 0u && pb.logs != 0u)
+    {
+        l->log_fd = open(".ninja_log", O_WRONLY | O_APPEND | O_CLOEXEC);
+        l->list_fd = open(".buster_lock", O_WRONLY | O_APPEND | O_CLOEXEC);
+        l->deps_fd = pb.deps != 0u ? open(".ninja_deps", O_WRONLY | O_APPEND | O_CLOEXEC) : -1;
     }
     if (pb.pin != 0u)
     {
@@ -697,16 +747,17 @@ static void* pb_lane_main(void* argument)
         const uint64_t need = pb_directory(unit->dir);
         if (pb.logs != 0u)
         {
-            if (pb.list_batch != 0u && at >= l->listed)
-            {
-                pb_note_list(at, at + left);
-                l->listed = at + pb.list_batch;
-            }
+            const bool note = pb.list_batch != 0u && at >= l->listed;
             pb_log_mark(l, u);
-            if (done % pb.log_batch == 0u)
+            if (done % pb.log_batch == 0u || note)
             {
-                pb_write(pb.log_fd, l->log, l->log_used);
+                pb_write(l->log_fd, l->log, l->log_used);
                 l->log_used = 0u;
+            }
+            if (note)
+            {
+                pb_note_list(l, at, at + left);
+                l->listed = at + pb.list_batch;
             }
         }
         const bool other_set = l->has_engine && l->set != unit->set;
@@ -755,6 +806,8 @@ static void* pb_lane_main(void* argument)
                 pb_record_deps(l, u);
             }
             pb_log_real(l, u, t0, t1);
+            l->finished[l->finished_count % 64u] = u;
+            l->finished_count += pb.list_batch != 0u && l->finished_count < 64u;
         }
         (void)atomic_fetch_add_explicit(&pb.number, 1u, memory_order_acq_rel);
         done += 1u;
@@ -766,7 +819,7 @@ static void* pb_lane_main(void* argument)
     }
     if (pb.logs != 0u)
     {
-        pb_write(pb.log_fd, l->log, l->log_used);
+        pb_write(l->log_fd, l->log, l->log_used);
     }
     if (pb.giveback != 0u && l->has_engine)
     {
@@ -811,6 +864,7 @@ static int wf_probe_main(int argc, char** argv)
     pb.log_batch = 1u;
     pb.steal_min = 4u;
     pb.list_batch = 16u;
+    pb.own_logs = 1u;
     pb.run_min = 4u;
     pb.run_max = 32u;
     pb.trace_fd = -1;
@@ -824,7 +878,7 @@ static int wf_probe_main(int argc, char** argv)
         const struct { const char* name; uint32_t* value; } keys[] = {
             { "pin", &pb.pin }, { "queue", &pb.queue }, { "fresh", &pb.fresh }, { "deps", &pb.deps }, { "giveback", &pb.giveback },
             { "logbatch", &pb.log_batch }, { "stealmin", &pb.steal_min }, { "list", &pb.list_batch }, { "runmin", &pb.run_min },
-            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "table", &pb.table_first }, { "files", &pb.own_files }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
+            { "runmax", &pb.run_max }, { "logs", &pb.logs }, { "table", &pb.table_first }, { "files", &pb.own_files }, { "cred", &pb.own_cred }, { "ownlogs", &pb.own_logs }, { "lanes", &lanes_wanted }, { "maplimit", &wf_probe_map_limit },
         };
         bool known = false;
         for (uint32_t k = 0u; k < sizeof(keys) / sizeof(keys[0]); k += 1u)
