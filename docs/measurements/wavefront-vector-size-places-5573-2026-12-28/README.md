@@ -47,6 +47,7 @@ times 25 compiles each), and `profile/lua33.tsv` has them by function. Head over
 | 1.0016 | 1.0139 | 0.9939 | 0.9979 | 1.0080 | 1.0142 | 1.0062 | 1.0010 | 1.0046 |
 
 - The functions that grew most are the preprocessor's and the lexer's, whose code didn't change: at most 0.12% of all samples each.
-- The new and changed functions of the change add up to less than 0.1%.
+- 73 functions have other code than main's or are new, by their disassembly without addresses. They take 0.022% more of all samples together,
+  and the code that is the same takes 0.434% more.
 - `profile/blocks.py` counts executed blocks of both builds: 0.035% fewer than main on `lua33`, 0.019% on SQLite, 0.040% on musl.
 - The head has 7.6 KB more of cold code, which stands in front of the hot code and moves it. `wf_eval_expr` grew from 4,068 to 4,095 bytes.
