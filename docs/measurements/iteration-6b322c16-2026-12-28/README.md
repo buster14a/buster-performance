@@ -7,6 +7,35 @@ on a Cloud AMD EPYC 9V74 guest with four CPU equivalents and Buster's Clang
 23.1.4. The tests made no requests for the 9700X. There is no estimate of
 compiler throughput or of PR time saved per developer.
 
+## Final hosted checks
+
+The [iteration changes](https://github.com/buster14a/buster/actions/runs/52279871139)
+and the [daemon test change](https://github.com/buster14a/buster/actions/runs/52279108294)
+both used base `5f6794715e`. The latter changes only a linker test and retains
+the original Wavefront schedule. These independent PR runs started five
+minutes apart. The [job records](hosted-jobs.tsv) are from attempt 1 of each
+run, including setup and cleanup. The [gate extracts](hosted-gates.log)
+show all 15 default gates passing on each target, with 24 secondary compiles
+on w1. The table gives job durations. The gaps are absolute differences
+between finish times, so they also reflect staggered starts.
+
+| PR | w1 | w2 | Vector gap | v3-1 | v3-2 | AVX2 gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| #6663, original split | 522 s | 322 s | 200 s | 361 s | 371 s | 12 s |
+| #6662, revised split | 458 s | 438 s | 20 s | 397 s | 399 s | 1 s |
+
+In #6662 the generated calls took 95.91 s on w2 and the C++ tests took
+32.00 s on v3-2. w1 finished last, 64 s sooner relative to its own start
+than w1 in #6663. The slower AVX2 job took 28 s longer in #6662. Both workflows passed.
+
+[Workflow start to last successful job](hosted-runs.tsv) took 9 min 39 s
+on #6662 and 11 min 37 s on #6663. Of that 118 s gap, 54 s elapsed before
+w1 started (64 s after the start of #6662 and 118 s after the start of
+#6663). Runner speeds vary and the jobs overlap. These are single
+observations on separate runners. They establish coverage and show
+the split in use. They cannot isolate the effect of scheduling or
+predict PR latency.
+
 ## A local edit and test
 
 [edits.tsv](edits.tsv) gives wall seconds on CPU 3. The quick path ran
