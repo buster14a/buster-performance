@@ -7,6 +7,7 @@
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [Scalar integer builtin type, folding and execution controls](controls/bits/README.md)
+- [Branch selection by elifdef and elifndef at 5b460ebbe](gates/6741/README.md)
 
 ## Existing suites run at the source pin
 
