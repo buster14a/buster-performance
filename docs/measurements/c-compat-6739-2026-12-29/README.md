@@ -16,6 +16,7 @@
 - [Pragma behavior and weak aliases](controls/pragmas/README.md)
 - [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
 - [Public unwind header and 100 cross-compiler calls](gates/6788/README.md)
+- [SSE2 packed dword shifts, constant counts and initializer differences](gates/6787/README.md)
 - [Hosted and freestanding standard headers and C23 bit utilities](controls/headers/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [SysV variadic calls, copies and register exhaustion](controls/va-copy/README.md)
