@@ -1,0 +1,167 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 717dfcd..b199ef9 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -32712,6 +32712,33 @@ static inline __m512i wf_param_pointers(__m512i t, uint32_t ptrs, uint32_t voids
+     return _mm512_mask_blend_epi32((__mmask16)ptrs, t, out);
+ }
+
++// Resolve the typedefs of up to sixteen parameter or result types.
++// The low half of a binding supplies the type word. A code other than
++// the rank mark (including any type row) requires ordinary type reading.
++static inline __attribute__((always_inline)) bool wf_named_columns(const WfEngine* eng, __m512i ids, uint32_t named,
++                                                                   __m512i* words, __m512i* codes, uint32_t* records)
++{
++    const __m512i zero = _mm512_setzero_si512();
++    const __m512i x = _mm512_mask_i32gather_epi32(zero, (__mmask16)named, ids, eng->binds, 8);
++    const __m512i t = _mm512_srli_epi32(x, 8);
++    const uint32_t missing = _mm512_cmpeq_epi32_mask(ids, zero);
++    // Gather in the high half so the last name does not read past ident_ty_extra.
++    const __m512i extras = _mm512_mask_i32gather_epi32(zero, (__mmask16)(named & ~missing), _mm512_sub_epi32(ids, _mm512_set1_epi32(1)),
++                                                       eng->ident_ty_extra, 2);
++    *codes = _mm512_and_si512(_mm512_srli_epi32(extras, 16), _mm512_set1_epi32(BUSTER_WF_TYPE_CODE_MASK));
++    *records = _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_STRUCT));
++    const uint32_t scalar = BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT;
++    const __m512i allowed = _mm512_mask_blend_epi32((__mmask16)*records, _mm512_set1_epi32(scalar),
++                                                   _mm512_set1_epi32(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
++    // As in wf_bind_sym_kind.
++    const __m512i sym = _mm512_and_si512(x, _mm512_set1_epi32(0x8f));
++    const uint32_t bad = missing | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
++                         _mm512_test_epi32_mask(*codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
++                         _mm512_test_epi32_mask(t, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
++    *words = t;
++    return (bad & named) == 0u;
++}
++
+ // Read [const] type [*] [name] columns before a new declaration can
+ // change any binding. Return zero for the general parser. Only a
+ // definition whose body will wait needs a name in every lane here.
+@@ -32747,25 +32774,11 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
+             const __m512i hi = _mm512_loadu_si512(d + 16u);
+             const uint32_t named = _pext_u32(ids, types);
+             const __m512i indexes = wf_param_pick(lo, hi, types);
+-            const __m512i x = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)named, indexes, eng->binds, 8);
+-            __m512i t = _mm512_srli_epi32(x, 8);
+-            const uint32_t zero = _mm512_cmpeq_epi32_mask(indexes, _mm512_setzero_si512());
+-            // Gather the code in the high half so the last name does not read past ident_ty_extra.
+-            const __m512i extras = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)(named & ~zero),
+-                                                               _mm512_sub_epi32(indexes, _mm512_set1_epi32(1)), eng->ident_ty_extra, 2);
+-            const __m512i codes = _mm512_and_si512(_mm512_srli_epi32(extras, 16), _mm512_set1_epi32(BUSTER_WF_TYPE_CODE_MASK));
+-            const uint32_t records = _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_STRUCT));
+-            const uint32_t scalar = BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT;
+-            const __m512i allowed = _mm512_mask_blend_epi32((__mmask16)records, _mm512_set1_epi32(scalar),
+-                                                           _mm512_set1_epi32(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+-            // As in wf_bind_sym_kind. Accept the rank mark of an integer,
+-            // leaving an existing qualifier or a type row to the parser.
+-            const __m512i sym = _mm512_and_si512(x, _mm512_set1_epi32(0x8f));
+-            const uint32_t bad = zero | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
+-                                 _mm512_test_epi32_mask(codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
+-                                 _mm512_test_epi32_mask(t, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
++            __m512i t;
++            __m512i codes;
++            uint32_t records;
++            uint32_t invalid = !wf_named_columns(eng, indexes, named, &t, &codes, &records);
+             uint32_t voids = 0u;
+-            uint32_t invalid = bad & named;
+             if (keywords != 0u)
+             {
+                 const __m512i kinds = _mm512_castsi256_si512(k);
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index ceef894..0d3bb8c 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1082,7 +1082,7 @@ static inline __attribute__((always_inline)) void wf_fs_list_block(WfEngine* eng
+ // declarations. Every ')' at depth zero must immediately precede the
+ // declaration's ';'. Leave the first unrecognized declaration untouched.
+ BUSTER_WF_WARM_FE
+-static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
++static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t attr)
+ {
+     const WfTile* const tile = eng->tile;
+     const uint8_t* const k = tile->kind;
+@@ -1108,7 +1108,18 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         const uint64_t heads = names & (opens >> 1);
+         const uint64_t plain = bases & ((heads >> 1) | ((heads >> 2) & (stars >> 1)));
+         const uint64_t begins = (ends << 1) | 1u;
+-        const uint64_t bad = (ends & ~_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_SEMI))) | (ends ^ (closes << 1)) | (begins & ~(plain | (storage & (plain >> 1)))) |
++        uint64_t suffix = 0u;
++        if (attr != 0u)
++        {
++            const uint64_t attrs = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_ATTRIBUTE));
++            const uint64_t rps = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RPAREN));
++            const uint64_t tails = attrs & (closes << 1) & (opens >> 1) & (opens >> 2) & (names >> 3) & (rps >> 4) & (rps >> 5) & (ends >> 6);
++            const uint32_t active = (1u << __builtin_popcountll(tails)) - 1u;
++            const __m512i index = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(tails, _mm512_load_si512(wf_iota64))));
++            const __m512i a = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)active, index, data + p + 3u, 4);
++            suffix = _pdep_u64(_mm512_cmpeq_epi32_mask(a, _mm512_set1_epi32((int)attr)), tails);
++        }
++        const uint64_t bad = (ends & ~_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_SEMI))) | ((ends | suffix) ^ (closes << 1)) | (begins & ~(plain | (storage & (plain >> 1)))) |
+                              _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_STR)) |
+                              _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_LBRACE));
+         ends &= (bad & (0u - bad)) - 1u;
+@@ -1123,6 +1134,8 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         const uint64_t types = (starts & ~storage) | ((starts & storage) << 1);
+         const uint64_t name_pos = ((types << 1) & ~stars) | ((types << 2) & (stars << 1));
+         const uint64_t param_pos = name_pos << 2;
++        suffix &= ends >> 6;
++        const uint64_t after = (ends ^ (suffix << 6)) | suffix;
+         const uint32_t live = (1u << n) - 1u;
+         const uint32_t named = (uint32_t)_pext_u64(names, types);
+         const uint32_t ptrs = (uint32_t)_pext_u64(stars >> 1, types);
+@@ -1130,7 +1143,7 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         const __m512i zero = _mm512_setzero_si512();
+         const __m512i order = _mm512_load_si512(wf_iota64);
+         const __m512i picks = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(name_pos, order)));
+-        const __m512i last = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(ends, order)));
++        const __m512i last = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(after, order)));
+         const __m512i lens = _mm512_sub_epi32(_mm512_sub_epi32(last, picks), _mm512_set1_epi32(3));
+         if ((_mm512_test_epi32_mask(lens, _mm512_set1_epi32(-32)) & live) != 0u)
+         {
+@@ -1143,21 +1156,7 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         {
+             const __m512i pos = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(_mm512_maskz_compress_epi8(types, order)));
+             const __m512i keys = _mm512_mask_i32gather_epi32(zero, (__mmask16)named, pos, data + p, 4);
+-            const __m512i x = _mm512_mask_i32gather_epi32(zero, (__mmask16)named, keys, eng->binds, 8);
+-            base = _mm512_srli_epi32(x, 8);
+-            const uint32_t missing = _mm512_cmpeq_epi32_mask(keys, zero);
+-            const __m512i extras = _mm512_mask_i32gather_epi32(zero, (__mmask16)(named & ~missing), _mm512_sub_epi32(keys, _mm512_set1_epi32(1)),
+-                                                              eng->ident_ty_extra, 2);
+-            codes = _mm512_and_si512(_mm512_srli_epi32(extras, 16), _mm512_set1_epi32(BUSTER_WF_TYPE_CODE_MASK));
+-            records = _mm512_test_epi32_mask(base, _mm512_set1_epi32(BUSTER_WF_TY_STRUCT));
+-            const uint32_t scalar = BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT;
+-            const __m512i allowed = _mm512_mask_blend_epi32((__mmask16)records, _mm512_set1_epi32(scalar),
+-                                                           _mm512_set1_epi32(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+-            const __m512i sym = _mm512_and_si512(x, _mm512_set1_epi32(0x8f));
+-            const uint32_t invalid = missing | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
+-                                     _mm512_test_epi32_mask(codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
+-                                     _mm512_test_epi32_mask(base, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
+-            if ((invalid & named) != 0u)
++            if (!wf_named_columns(eng, keys, named, &base, &codes, &records))
+             {
+                 break;
+             }
+@@ -1168,9 +1167,9 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         const __m512i t = _mm512_mask_mov_epi32(base, (__mmask16)(live & ~named), _mm512_sub_epi32(raw, _mm512_set1_epi32(1)));
+         const __m512i ty = wf_param_pointers(_mm512_mask_set1_epi32(t, (__mmask16)voids, BUSTER_WF_TY_VOID), ptrs, voids);
+         const uint32_t special = (records | _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_FLOAT))) & ~ptrs & ~voids;
+-        const uint64_t no_args = (ends >> 2) & param_pos & _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_VOID));
++        const uint64_t no_args = (after >> 2) & param_pos & _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_VOID));
+         const uint32_t omit = (uint32_t)_pext_u64(no_args, param_pos) & ~special;
+-        uint64_t take = ((ends >> 1) - param_pos) & ~_pdep_u64(omit, param_pos);
++        uint64_t take = ((after >> 1) - param_pos) & ~_pdep_u64(omit, param_pos);
+         const uint32_t off = eng->lazy_tok_used;
+         const __m512i ids = _mm512_mask_i32gather_epi32(zero, (__mmask16)live, picks, data + p, 4);
+         const __m512i upper = _mm512_mask_blend_epi64((__mmask8)local,
+@@ -1377,9 +1376,10 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                         {
+                             room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
+                             next = end + 1u;
+-                            if ((tail_len | f->around_mask | vis) == 0u && __builtin_popcountll(ends) >= 4)
++                            if ((f->around_mask | file_vis) == 0u && __builtin_popcountll(ends) >= 3 &&
++                                (tail_len == 0u || (tail_len == 6u && kinds[tail + 3u] == WF_TOK_IDENT)))
+                             {
+-                                next = wf_fs_proto_blocks(eng, next, limit);
++                                next = wf_fs_proto_blocks(eng, next, limit, tail_len == 6u ? datas[tail + 3u] : 0u);
+                                 room = wf_fs_room(eng);
+                             }
+                         }

@@ -1,0 +1,212 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 8c63eb8..569118b 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -34903,16 +34903,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+                                 !(fn_prev_is_fn && wf_bind_fn_needs_extdef(fn_prev_b));
+                             const uint32_t ps = p + 1u;
+                             const uint32_t plen = rp - ps;
+-                            if (BUSTER_UNLIKELY(eng->lazy_static_fns) && pk_after == WF_TOK_LBRACE && by_phrase && decl_flags == 1u &&
+-                                !has_trailing_meta && !eng->emitting_deferred)
+-                            {
+-                                const uint32_t next = wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits);
+-                                if (next != 0u)
+-                                {
+-                                    p = next;
+-                                    continue;
+-                                }
+-                            }
+                             const bool is_lazy_inline =
+                                 (pk_after == WF_TOK_LBRACE && !eng->emitting_deferred && !has_trailing_asm &&
+                                  (decl_flags & 4u) != 0u &&
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index d04b098..510371b 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1363,6 +1363,68 @@ static uint32_t wf_fs_alias_run(WfEngine* eng, uint32_t p, uint32_t limit, uint3
+
+ // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
+ // token of one left to wf_lower_tile, or a position from limit on.
++// Let a static definition supply a pending prototype's parameter words (#6506).
++// Its queue entry owns the words until wf_flush_queued_fns moves them to the
++// deferred definition or lowers it. Only a use builds a call signature. Capture
++// the typedefs here so that names hidden at a call have the definition's meaning.
++//
++// Anything that can allocate a type row, declare a tag or require adjustment stays
++// with wf_parse_fn_params_cold. It also handles the plain integer call convention.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t id, uint32_t ty,
++                                  uint32_t body, uint32_t count, uint64_t linkage)
++{
++    const uint32_t pi = eng->fn_proto_idx[id];
++    uint32_t next = 0u;
++    if (pi != 0u && n > 1u && n <= 31u && eng->qfn_count < BUSTER_WF_MAX_QFN && eng->ident_sym_idx[id] == 0u &&
++        !eng->decl_keep_fn && !eng->decl_is_weak && eng->decl_alias_target_id == 0u && eng->decl_link_attrs == 0u &&
++        !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL &&
++        eng->qfn_pused + BUSTER_WF_MAX_PARAMS <= BUSTER_WF_MAX_QFN_PARAMS && eng->lazy_protos[pi].tok_len != 0u &&
++        (eng->lazy_protos[pi].tok_off & BUSTER_WF_LAZY_IN_DEF_BIT) == 0u && eng->lazy_protos[pi].ret_type == ty &&
++        linkage == BUSTER_WF_FUNC_STATIC_BIT && eng->binds[id] == (wf_bind_func(ty, 0u, true, 0u) | linkage))
++    {
++        WfParamColumns c;
++        const uint32_t np = wf_param_columns(eng, ps, n, true, &c);
++        if (np != 0u)
++        {
++            WfFnParamRes pr;
++            wf_classify_columns(&c, np, ty, &pr);
++            if (pr.has_special || pr.record_sig)
++            {
++                // Classifying a record can complete a lazy type or issue a diagnostic.
++                if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
++                {
++                    wf_check_definition_result(eng, ty);
++                    (void)wf_ret_struct_needs_full(eng, ty);
++                }
++                eng->vm_params = false;
++                const uint32_t at = eng->qfn_pused;
++                const uint32_t end = wf_next_bit_long(eng->tile->rbrace_b0_mask, body + 1u, count);
++                _mm512_mask_storeu_epi32(eng->qfn_pids + at, (__mmask16)c.live, c.idents);
++                _mm512_mask_storeu_epi32(eng->qfn_ptys + at, (__mmask16)c.live, c.types);
++                if (c.records != 0u)
++                {
++                    wf_check_definition_params(eng, eng->qfn_ptys + at, np);
++                }
++                eng->lazy_protos[pi].tok_off = at | BUSTER_WF_LAZY_QUEUE;
++                eng->lazy_protos[pi].tok_len = np;
++                eng->qfn_pused += np;
++                eng->qfn[eng->qfn_count++] = (WfFnJob){
++                    .name_id = id,
++                    .ret_ty = ty,
++                    .fn_flags = (np << 2) | (pr.has_special ? 2u : 0u) | 1u,
++                    .body_start = body,
++                    .body_end = end,
++                    .p_off = at,
++                    .nparams = (uint16_t)np,
++                };
++                next = end < count ? end + 1u : count;
++            }
++        }
++    }
++    return next;
++}
++
+ BUSTER_WF_WARM_FE
+ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t count)
+ {
+@@ -1393,18 +1455,22 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+             vis = m->vis;
+             b = p + m->len;
+         }
+-        if (BUSTER_LIKELY(ends != 0u && kinds[end] == WF_TOK_SEMI && room != 0u))
++        const bool semi = ends != 0u && kinds[end] == WF_TOK_SEMI;
++        const bool definition = !semi && eng->lazy_static_fns && file_vis == 0u && kinds[p] == WF_TOK_KW_STATIC &&
++                                kinds[p + 1u] != WF_TOK_KW_INLINE && !eng->emitting_deferred;
++        if (BUSTER_LIKELY((semi && room != 0u) || definition))
+         {
+             // The first `(`, or the `;` that ends a typedef.
+             const __m128i k = _mm_loadu_si128((const __m128i*)(const void*)(kinds + b));
+             const uint32_t lp = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_LPAREN));
+-            const uint64_t stops = (uint64_t)(lp & 0xffu) | (UINT64_C(1) << ((end - b) & 63u));
++            const uint64_t stops = (uint64_t)(lp & 0xffu) | (semi ? UINT64_C(1) << ((end - b) & 63u) : 0u);
+             const uint32_t names = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT));
+             const uint32_t open = (uint32_t)_tzcnt_u64(stops);
+             if (BUSTER_LIKELY(open < 8u && names != 0u))
+             {
+                 const uint64_t key = (uint64_t)_mm_cvtsi128_si64(k);
+-                const uint32_t first = datas[b + (uint32_t)_tzcnt_u32(names)];
++                const uint32_t first_pos = (uint32_t)_tzcnt_u32(names);
++                const uint32_t first = definition && first_pos + 1u == open ? 0u : datas[b + first_pos];
+                 const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
+                 const uint32_t at = b + open;
+                 uint32_t around;
+@@ -1420,7 +1486,15 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                         const uint32_t tail = ps + close + 1u;
+                         const uint32_t tail_len = end - tail;
+                         // `noreturn` in a list behind it goes the longer way, too.
+-                        if (BUSTER_LIKELY((close | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
++                        if (definition)
++                        {
++                            if (close < 32u && tail < limit && kinds[tail] == WF_TOK_LBRACE && f->around_mask == 0u &&
++                                eng->binds[id] == f->bind[0] && eng->ident_ty_extra[id] == f->code)
++                            {
++                                next = wf_fs_queue_typed(eng, ps, close, id, f->ty, tail, count, BUSTER_WF_FUNC_STATIC_BIT);
++                            }
++                        }
++                        else if (BUSTER_LIKELY((close | tail_len) < 32u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u &&
+                                           (tail_len == 0u || wf_fs_tail_effect(eng, kinds, datas, tail, end, count) == 0u)))
+                         {
+                             room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
+@@ -1432,7 +1506,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                             }
+                         }
+                     }
+-                    else if (BUSTER_LIKELY(eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u))
++                    else if (BUSTER_LIKELY(semi && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u))
+                     {
+                         wf_fs_bind_new(eng, id, f->bind[0], f->code, 0u);
+                         next = end + 1u;
+@@ -1491,65 +1565,3 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+     while (next != 0u && next < limit);
+     return next != 0u ? next : p;
+ }
+-
+-// Let a static definition supply a pending prototype's parameter words (#6506).
+-// Its queue entry owns the words until wf_flush_queued_fns moves them to the
+-// deferred definition or lowers it. Only a use builds a call signature. Capture
+-// the typedefs here so that names hidden at a call have the definition's meaning.
+-//
+-// Anything that can allocate a type row, declare a tag or require adjustment stays
+-// with wf_parse_fn_params_cold. It also handles the plain integer call convention.
+-BUSTER_WF_PRESERVE_UNLIKELY
+-static uint32_t wf_fs_queue_typed(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t id, uint32_t ty,
+-                                  uint32_t body, uint32_t count, uint64_t linkage)
+-{
+-    const uint32_t pi = eng->fn_proto_idx[id];
+-    uint32_t next = 0u;
+-    if (pi != 0u && n > 1u && n <= 31u && eng->qfn_count < BUSTER_WF_MAX_QFN && eng->ident_sym_idx[id] == 0u &&
+-        !eng->decl_keep_fn && !eng->decl_is_weak && eng->decl_alias_target_id == 0u && eng->decl_link_attrs == 0u &&
+-        !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL &&
+-        eng->qfn_pused + BUSTER_WF_MAX_PARAMS <= BUSTER_WF_MAX_QFN_PARAMS && eng->lazy_protos[pi].tok_len != 0u &&
+-        (eng->lazy_protos[pi].tok_off & BUSTER_WF_LAZY_IN_DEF_BIT) == 0u && eng->lazy_protos[pi].ret_type == ty &&
+-        linkage == BUSTER_WF_FUNC_STATIC_BIT && eng->binds[id] == (wf_bind_func(ty, 0u, true, 0u) | linkage))
+-    {
+-        WfParamColumns c;
+-        const uint32_t np = wf_param_columns(eng, ps, n, true, &c);
+-        if (np != 0u)
+-        {
+-            WfFnParamRes pr;
+-            wf_classify_columns(&c, np, ty, &pr);
+-            if (pr.has_special || pr.record_sig)
+-            {
+-                // Classifying a record can complete a lazy type or issue a diagnostic.
+-                if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+-                {
+-                    wf_check_definition_result(eng, ty);
+-                    (void)wf_ret_struct_needs_full(eng, ty);
+-                }
+-                eng->vm_params = false;
+-                const uint32_t at = eng->qfn_pused;
+-                const uint32_t end = wf_next_bit_long(eng->tile->rbrace_b0_mask, body + 1u, count);
+-                _mm512_mask_storeu_epi32(eng->qfn_pids + at, (__mmask16)c.live, c.idents);
+-                _mm512_mask_storeu_epi32(eng->qfn_ptys + at, (__mmask16)c.live, c.types);
+-                if (c.records != 0u)
+-                {
+-                    wf_check_definition_params(eng, eng->qfn_ptys + at, np);
+-                }
+-                eng->lazy_protos[pi].tok_off = at | BUSTER_WF_LAZY_QUEUE;
+-                eng->lazy_protos[pi].tok_len = np;
+-                eng->qfn_pused += np;
+-                eng->qfn[eng->qfn_count++] = (WfFnJob){
+-                    .name_id = id,
+-                    .ret_ty = ty,
+-                    .fn_flags = (np << 2) | (pr.has_special ? 2u : 0u) | 1u,
+-                    .body_start = body,
+-                    .body_end = end,
+-                    .p_off = at,
+-                    .nparams = (uint16_t)np,
+-                };
+-                next = end < count ? end + 1u : count;
+-            }
+-        }
+-    }
+-    return next;
+-}

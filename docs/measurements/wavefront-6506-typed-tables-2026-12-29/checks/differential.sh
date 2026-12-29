@@ -12,7 +12,8 @@ lo=${5:-0}
 hi=${6:-127}
 rows=${7:-87}
 case "$suite" in
-    offsets|enums|series|wide|matrix|aliases|records|protos|queue) src=generate-$suite ;;
+    integer) src=generate ;;
+    strings|template|decls|offsets|enums|series|wide|matrix|aliases|records|protos|queue) src=generate-$suite ;;
     *) echo "unknown generator $suite" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-6506.XXXXXX")

@@ -1,0 +1,141 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 5c5b96a..9320976 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -6228,6 +6228,7 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
+ #define BUSTER_WF_INL_KR_PROMOTED 0x10u // an old-style definition with a float or _Bool parameter that arrives promoted (#5882)
+ #define BUSTER_WF_INL_ALWAYS 0x20u   // `always_inline` (#5830)
+ #define BUSTER_WF_INL_IN_TILE 0x40u  // body and parameter tokens stay zero-copy in eng->main_tile->kind_buf0/data_buf0 (#6506)
++#define BUSTER_WF_INL_IN_LIST 0x80u  // body follows the parameters in lazy_tok_k/d
+ #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
+ #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x7fffffff)
+
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 9a449ee..9d85d7a 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -32829,7 +32829,7 @@ static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint
+ // The first lines of a kept body and of its parameter list, asked for one body ahead of its lowering.
+ static inline void wf_inl_prefetch_body(const WfEngine* eng, const WfDeferredInline* d)
+ {
+-    if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) == 0u)
++    if ((d->inl_flags & (BUSTER_WF_INL_IN_TILE | BUSTER_WF_INL_IN_LIST)) == 0u)
+     {
+         if (BUSTER_LIKELY((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u))
+         {
+@@ -37146,7 +37146,15 @@ static void wf_emit_one_deferred_inline_cold(
+         }
+         if (!in_tile && far_store)
+         {
+-            if (BUSTER_LIKELY(data_packed))
++            if ((d->inl_flags & BUSTER_WF_INL_IN_LIST) != 0u)
++            {
++                memcpy(own_kind, eng->lazy_tok_k + d->tok_off, d->tok_count);
++                memcpy(own_data, eng->lazy_tok_d + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
++                memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
++                tile->kind = own_kind;
++                tile->data = own_data;
++            }
++            else if (BUSTER_LIKELY(data_packed))
+             {
+                 // Expand unified packed body (`kind` + payload-only `data` in `eng->inl_data`) into L1/L2-hot
+                 // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
+diff --git a/src/buster/compiler/lower_always_inline.c b/src/buster/compiler/lower_always_inline.c
+index 60bdb31..92008c0 100644
+--- a/src/buster/compiler/lower_always_inline.c
++++ b/src/buster/compiler/lower_always_inline.c
+@@ -209,6 +209,11 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
+         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
+         memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+     }
++    else if ((d->inl_flags & BUSTER_WF_INL_IN_LIST) != 0u)
++    {
++        memcpy(lt->kind + base, eng->lazy_tok_k + d->tok_off, d->tok_count);
++        memcpy(lt->data + base, eng->lazy_tok_d + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
++    }
+     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
+     {
+         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 3603da4..72fb59e 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -585,7 +585,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
+ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine* eng)
+ {
+     const uint32_t protos = eng->lazy_proto_cap > eng->lazy_proto_count + 1u ? eng->lazy_proto_cap - eng->lazy_proto_count - 1u : 0u;
+-    const uint32_t lists = eng->in_tile_lazy ? protos : (eng->lazy_tok_cap - eng->lazy_tok_used) / 32u;
++    const uint32_t lists = eng->in_tile_lazy ? protos : (eng->lazy_tok_cap - eng->lazy_tok_used) / 64u;
+     return protos < lists ? protos : lists;
+ }
+
+@@ -638,6 +638,22 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
+ // Stores a deferred `static inline` function body and binds its name. `(void)` inlines consume no lazy_protos slot;
+ // all others store their parameter tokens lazily. When eng->in_tile_lazy is set, tokens stay zero-copy in main_tile
+ // (#6506). Returns 1 if a lazy_protos slot was consumed.
++static inline void wf_fs_copy_slice(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t off, uint32_t ps, uint32_t np)
++{
++    if (np <= 32u)
++    {
++        wf_fs_copy_params(eng, kinds, datas, off, ps, np);
++    }
++    else
++    {
++        _mm512_storeu_si512(eng->lazy_tok_k + off, _mm512_loadu_si512(kinds + ps));
++        for (uint32_t i = 0u; i < 64u; i += 16u)
++        {
++            _mm512_storeu_si512(eng->lazy_tok_d + off + i, _mm512_loadu_si512(datas + ps + i));
++        }
++    }
++}
++
+ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+     WfEngine* eng, const WfTile* tile, const uint8_t* kinds, const uint32_t* datas, uint32_t id, uint32_t ty,
+     uint16_t code, uint64_t bind0, uint64_t bind1, uint16_t kept1, uint32_t ps, uint32_t np, uint32_t tail,
+@@ -647,6 +663,8 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+     uint32_t data_off = 0u;
+     uint32_t tok_off;
+     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
++    const uint32_t span = np + 1u + body;
++    const bool joined = !eng->in_tile_lazy && eng->lazy_static_fns && span <= 64u;
+     if (eng->in_tile_lazy)
+     {
+         tok_off = tail;
+@@ -654,6 +672,12 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+         base_inl |= BUSTER_WF_INL_IN_TILE;
+         eng->has_in_tile_lazy = true;
+     }
++    else if (joined)
++    {
++        tok_off = eng->lazy_tok_used + np + 1u;
++        data_off = tok_off;
++        base_inl |= BUSTER_WF_INL_IN_LIST;
++    }
+     else
+     {
+         tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+@@ -663,6 +687,12 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+     uint32_t used_slot = 0u;
+     if (BUSTER_UNLIKELY(is_void))
+     {
++        if (joined)
++        {
++            wf_fs_copy_slice(eng, kinds, datas, eng->lazy_tok_used, ps, span);
++            eng->lazy_tok_used += span;
++            used_slot = 1u;
++        }
+         defs[eng->inl_def_count] = (WfDeferredInline){
+             .name_id = id,
+             .ret_ty = ty,
+@@ -698,8 +728,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+         else
+         {
+             off = eng->lazy_tok_used;
+-            wf_fs_copy_params(eng, kinds, datas, off, ps, np);
+-            eng->lazy_tok_used = off + np;
++            const uint32_t length = joined ? span : np;
++            wf_fs_copy_slice(eng, kinds, datas, off, ps, length);
++            eng->lazy_tok_used = off + length;
+         }
+         defs[eng->inl_def_count] = (WfDeferredInline){
+             .name_id = id,

@@ -1,0 +1,126 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 5243f75..b64f55f 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -24185,8 +24185,10 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                                 const uint64_t* const i64_pool = eng->i64_pool;
+                                 const uint64_t imm_bits = BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM;
+                                 const uint32_t nfields = nf * inner_k;
+-                                if (outer_stride <= 16u && nfields <= 32u)
++                                uint32_t last_fields = 0u;
++                                if (outer_stride <= 32u && nfields <= 32u)
+                                 {
++                                    last_fields = (_bzhi_u32(UINT32_MAX, nfields) / _bzhi_u32(UINT32_MAX, nf)) << (nf - 1u);
+                                     for (uint32_t f = nf; f < nfields; f += 1u)
+                                     {
+                                         fields[f] = (uint16_t)(fields[f - nf] + elem_bits);
+@@ -24194,7 +24196,16 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                                 }
+                                 while (p < stop_at && idx < max_lim && kinds[p] == WF_TOK_LBRACE)
+                                 {
+-                                    const uint32_t begin = p;
++                                    if (last_fields != 0u)
++                                    {
++                                        const uint32_t run = wf_table_array(eng, base_off + idx * outer_stride, outer_stride, fields, nfields,
++                                                                            p, last_fields, stop_at, max_lim - idx, &p);
++                                        if (run != 0u)
++                                        {
++                                            idx += run;
++                                            continue;
++                                        }
++                                    }
+                                     uint32_t q = p + 1u;
+                                     bool ok = true;
+                                     uint64_t row_word = 0u;
+@@ -24372,12 +24383,6 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                                     {
+                                         break;
+                                     }
+-                                    if (outer_stride <= 16u && nfields <= 32u && max_lim - idx >= 2u)
+-                                    {
+-                                        const uint32_t n = wf_table_array(eng, base_off + idx * outer_stride, outer_stride, fields, nfields,
+-                                                                          begin, p - begin, stop_at, max_lim - idx, &p);
+-                                        idx += n;
+-                                    }
+                                 }
+                                 if (idx != start_idx)
+                                 {
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 1980376..5d7bd3d 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -406,12 +406,11 @@ static bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_
+     return valid;
+ }
+
+-// A flat array, or an array of short arrays of flat records. The field positions are
+-// already checked by the type walk. In two dimensions the ordinary reader has just
+-// accepted the first row. Require all its fields so an omission cannot shift a later value.
++// 'last_fields' is zero for a flat row. In a row of records its bits mark the
++// last field of each record. Missing fields or braces must not shift later values.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, const uint16_t* fields, uint32_t nf,
+-                               uint32_t p, uint32_t first_len, uint32_t stop_at, uint32_t remaining, uint32_t* next)
++                               uint32_t p, uint32_t last_fields, uint32_t stop_at, uint32_t remaining, uint32_t* next)
+ {
+     WfTableRow row;
+     row.first = p;
+@@ -428,8 +427,9 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         const __m512i k = _mm512_loadu_si512(kinds);
+         const uint64_t rb = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE));
+         const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
+-        uint32_t close = first_len == 0u ? (uint32_t)_tzcnt_u64(rb) : first_len - 2u;
+-        if (close > 64u || p + start + close + 2u > stop_at)
++        const uint64_t closing = last_fields == 0u ? rb : rb & (rb << 1);
++        uint32_t close = (uint32_t)_tzcnt_u64(closing);
++        if (p + start + close + 2u > stop_at)
+         {
+             break;
+         }
+@@ -439,7 +439,7 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         {
+             close = 63u - (uint32_t)__builtin_clzll(commas | UINT64_C(1));
+         }
+-        if (close < 2u || (last ? kinds[close + 1u] != WF_TOK_COMMA : first_len != 0u || block != 0u))
++        if (close < 2u || (last ? kinds[close + 1u] != WF_TOK_COMMA : last_fields != 0u || block != 0u))
+         {
+             break;
+         }
+@@ -454,7 +454,7 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         const uint32_t count = (uint32_t)__builtin_popcountll(ends);
+         const uint64_t minus = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_MINUS)) & before;
+         bool valid;
+-        if (first_len == 0u)
++        if (last_fields == 0u)
+         {
+             const uint64_t sep = ((commas | ors) & before) | 1u;
+             const uint64_t small = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT));
+@@ -464,8 +464,15 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         }
+         else
+         {
+-            const uint64_t braces = rb | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+-            valid = count == nf && (before & ~(atoms | ors | commas | braces)) == 0u;
++            const uint64_t left = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) & before & ~UINT64_C(1);
++            const uint64_t right = rb & before;
++            const uint64_t between = commas & before;
++            valid = count == nf && (right >> (close - 1u)) != 0u &&
++                    left == (2u | ((right << 2) & before)) &&
++                    ((right << 1) & before & ~between) == 0u &&
++                    (((values | right) << 1) & before) == (between | ors | right) &&
++                    ((left | between | ors) << 1) == (values | (left & ~UINT64_C(2))) &&
++                    _pext_u64(right >> 1, ends) == last_fields;
+         }
+         const __m512i tags = _mm512_mask_mov_epi8(k, minus << 1, _mm512_set1_epi8(WF_TOK_MINUS));
+         if (!valid || __builtin_popcountll(values) > 32 ||
+@@ -476,8 +483,8 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         if (last)
+         {
+             row.step = start + close + 2u;
+-            n = wf_table_repeat(eng, &row, p + first_len, stop_at, base, stride, remaining);
+-            *next = p + first_len + n * row.step;
++            n = wf_table_repeat(eng, &row, p, stop_at, base, stride, remaining);
++            *next = p + n * row.step;
+             break;
+         }
+         field += count;

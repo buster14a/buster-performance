@@ -1,0 +1,116 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 9a449ee..81d46c2 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -23456,6 +23456,73 @@ static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain
+     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
+     int64_t* out_val, uint32_t* out_next);
+
++// Eight independent records per vector, one typed field per column. Caller has validated the first row.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_init_flat_columns(const WfEngine* eng, const uint8_t* k, const uint32_t* data, uint8_t* dst,
++                                 uint32_t stride, const uint16_t* f_sb, uint32_t terms, uint32_t commas)
++{
++    const uint32_t step = 2u * terms + 2u;
++    const __m512i pattern = _mm512_loadu_si512(k);
++    uint64_t diff = k[step - 1u] != WF_TOK_COMMA;
++    const __mmask64 used = _bzhi_u64(~UINT64_C(0), step);
++    for (uint32_t i = 1u; i < 8u; i += 1u)
++    {
++        const uint8_t* const row = k + i * step;
++        diff |= _mm512_mask_cmpneq_epi8_mask(used, pattern, _mm512_loadu_si512(row));
++        if (step > 64u)
++        {
++            diff |= row[64] != WF_TOK_RBRACE || row[65] != WF_TOK_COMMA;
++        }
++    }
++    bool ok = diff == 0u;
++    if (ok)
++    {
++        const __m256i offsets = _mm256_mullo_epi32(_mm256_set1_epi32((int)step), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
++        const __m512i imm = _mm512_set1_epi64(BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM);
++        __m512i flags = imm;
++        __m512i lo = _mm512_setzero_si512();
++        __m512i hi = _mm512_setzero_si512();
++        for (uint32_t j = 0u; j < terms; j += 1u)
++        {
++            const uint32_t field = (uint32_t)__builtin_popcount(_bzhi_u32(commas, j));
++            const uint32_t spec = f_sb[field];
++            const uint32_t pos = spec & 255u;
++            const uint32_t t = j * 2u + 1u;
++            const __m256i raw = _mm256_i32gather_epi32((const int*)(data + t), offsets, 4);
++            __m512i values;
++            if (k[t] == WF_TOK_IDENT)
++            {
++                const __m512i b = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->binds, 8);
++                flags = _mm512_and_si512(flags, b);
++                values = _mm512_srai_epi64(b, 32);
++            }
++            else if (k[t] == WF_TOK_INT64)
++            {
++                values = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->i64_pool, 8);
++            }
++            else
++            {
++                values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
++            }
++            const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), spec >> 8)));
++            lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
++            hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
++            hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(pos == 64u ? 64u : 64u - pos)));
++        }
++        ok = _mm512_cmpeq_epi64_mask(flags, imm) == 255u;
++        if (ok)
++        {
++            const __m512i a = _mm512_permutex2var_epi64(lo, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), hi);
++            const __m512i b = _mm512_permutex2var_epi64(lo, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), hi);
++            const uint64_t take = _bzhi_u64(~UINT64_C(0), stride) * UINT64_C(0x0001000100010001);
++            const uint64_t write = _bzhi_u64(~UINT64_C(0), stride * 4u);
++            _mm512_mask_storeu_epi8(dst, write, _mm512_maskz_compress_epi8(take, a));
++            _mm512_mask_storeu_epi8(dst + stride * 4u, write, _mm512_maskz_compress_epi8(take, b));
++        }
++    }
++    return ok;
++}
++
+ // Register-resident 1-or-2-word (<=16 B, <=32 fields) fixed-shape flat struct array loop (#5234):
+ // 1-ZMM separator/kind validation + branchless split-word GPR accumulation with 64-byte f_sb[32] + _bzhi_u64.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -23497,6 +23564,14 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
+         const uint32_t int_m = valid_m & ~(id_m | i64_m);
+         const uint32_t* const rd = datas + p + 1u;
+
++        if (nf > 8u && max_lim - idx >= 8u && stop_at - p >= 8u * (row_toks + 1u) &&
++            wf_init_flat_columns(eng, kinds + p, datas + p, dst_base + idx * stride, stride, f_sb, nf, UINT32_MAX))
++        {
++            p += 8u * (row_toks + 1u);
++            idx += 8u;
++            continue;
++        }
++
+         uint64_t r0 = 0u;
+         uint64_t r1 = 0u;
+         uint64_t all_eb = imm_bits;
+@@ -23823,6 +23898,13 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
+                     const uint32_t nvals = row_end >> 1;
+                     const uint32_t valid_m = (UINT32_C(1) << nvals) - 1u;
+                     const uint32_t int_m = valid_m & ~(id_m | i64_m);
++                    if (nvals > 8u && max_lim - idx >= 8u && stop_at - p >= 8u * (row_end + 2u) &&
++                        wf_init_flat_columns(eng, kinds + p, datas + p, dst_base + idx * stride, stride, f_sb, nvals, cm_m))
++                    {
++                        p += 8u * (row_end + 2u);
++                        idx += 8u;
++                        continue;
++                    }
+                     uint32_t w0_jm;
+                     if (split_probe != 0u)
+                     {
+@@ -24090,7 +24172,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
+                                     f_w[nf] = (uint8_t)w;
+                                     f_sh[nf] = (uint8_t)sh;
+                                     f_hi_sh[nf] = (sh + bw > 64u) ? (uint8_t)(64u - sh) : 0u;
+-                                    f_sb[nf] = (uint16_t)((bw << 8) | sh);
++                                    f_sb[nf] = (uint16_t)((bw << 8) | bit_pos);
+                                     nf += 1u;
+                                 }
+                                 if (!done)

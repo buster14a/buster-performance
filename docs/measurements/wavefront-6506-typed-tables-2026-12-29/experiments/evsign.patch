@@ -1,0 +1,209 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 120ccee..b758c27 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -4346,8 +4346,7 @@ typedef struct WfEnumRows WfEnumRows;
+ struct WfEnumRows
+ {
+     uint32_t tokens;
+-    int32_t low;
+-    int32_t high;
++    bool negative;
+     int32_t last;
+ };
+
+@@ -4366,7 +4365,7 @@ static WfEnumRows wf_enum_rows(WfEngine* eng, uint32_t p, uint32_t limit, __int1
+     const uint32_t available = (limit - p) >> (given ? 2u : 1u);
+     const uint32_t first = data[0];
+     WfEnumRows r = { 0 };
+-    if (first != 0u && (bad & 3u) == 0u && (given || (next >= INT32_MIN && next <= INT32_MAX - 7)))
++    if (first != 0u && (bad & 3u) == 0u)
+     {
+         const __m512i a = _mm512_loadu_si512(data);
+         const __m512i pairs = given ? _mm512_permutex2var_epi32(a,
+@@ -4378,41 +4377,26 @@ static WfEnumRows wf_enum_rows(WfEngine* eng, uint32_t p, uint32_t limit, __int1
+         const uint32_t n = _tzcnt_u32(bad | ~(uint32_t)_bzhi_u32(equal, available));
+         const uint32_t live = (1u << n) - 1u;
+         const __m512i old = _mm512_maskz_loadu_epi64((__mmask8)live, eng->binds + first);
+-        if (n >= 2u && _mm512_cmpeq_epi64_mask(old, _mm512_setzero_si512()) == 255u)
+-        {
+-            __m256i values;
+-            if (given)
+-            {
+-                values = _mm512_extracti64x4_epi64(pairs, 1);
+-                const __m512i wide = _mm512_castsi256_si512(values);
+-                r.low = (int32_t)_mm512_reduce_min_epu32(_mm512_mask_mov_epi32(_mm512_set1_epi32(-1), (__mmask16)live, wide));
+-                r.high = (int32_t)_mm512_reduce_max_epu32(_mm512_maskz_mov_epi32((__mmask16)live, wide));
+-                r.last = (int32_t)data[n * 4u - 2u];
+-                r.tokens = r.high >= 0 ? 4u * n : 0u;
++        if (n >= 2u && (given || (next >= INT32_MIN && next + (n - 1u) <= INT32_MAX)) &&
++            _mm512_cmpeq_epi64_mask(old, _mm512_setzero_si512()) == 255u)
++        {
++            const __m256i values = given ? _mm512_extracti64x4_epi64(pairs, 1) :
++                                          _mm256_add_epi32(_mm256_set1_epi32((int)next), inc);
++            r.tokens = n << (given ? 2u : 1u);
++            r.last = given ? (int32_t)data[r.tokens - 2u] : (int32_t)(next + (n - 1u));
++            r.negative = ((uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(values)) & live) != 0u;
++            const WfBind tag = wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
++            const __m512i high = _mm512_slli_epi64(_mm512_cvtepu32_epi64(values), 32);
++            _mm512_mask_storeu_epi64(eng->binds + first, (__mmask8)live, _mm512_or_si512(_mm512_set1_epi64((long long)tag), high));
++            const uint32_t dirty = eng->bind_dirty_count;
++            if (dirty <= 4096u - n)
++            {
++                _mm512_mask_storeu_epi32(eng->bind_dirty_ids + dirty, (__mmask16)live, _mm512_castsi256_si512(ids));
++                eng->bind_dirty_count = dirty + n;
+             }
+             else
+             {
+-                values = _mm256_add_epi32(_mm256_set1_epi32((int)next), inc);
+-                r.low = (int32_t)next;
+-                r.high = (int32_t)next + (int32_t)(n - 1u);
+-                r.last = r.high;
+-                r.tokens = 2u * n;
+-            }
+-            if (r.tokens != 0u)
+-            {
+-                const WfBind tag = wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+-                const __m512i high = _mm512_slli_epi64(_mm512_cvtepu32_epi64(values), 32);
+-                _mm512_mask_storeu_epi64(eng->binds + first, (__mmask8)live, _mm512_or_si512(_mm512_set1_epi64((long long)tag), high));
+-                const uint32_t dirty = eng->bind_dirty_count;
+-                if (dirty <= 4096u - n)
+-                {
+-                    _mm512_mask_storeu_epi32(eng->bind_dirty_ids + dirty, (__mmask16)live, _mm512_castsi256_si512(ids));
+-                    eng->bind_dirty_count = dirty + n;
+-                }
+-                else
+-                {
+-                    eng->bind_dirty_count = 4097u;
+-                }
++                eng->bind_dirty_count = 4097u;
+             }
+         }
+     }
+@@ -4467,10 +4451,15 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+         p += 1u;
+         const uint32_t enum_start = p;
+         __int128 next_val = 0;
+-        __int128 min_val = 0;
+-        __int128 max_val = 0;
++        bool negative = false;
++        bool fits_int = true;
++        bool above_uint = false;
++        bool above_long = false;
+         bool have_any = false;
+         bool batch = !local;
++#if BUSTER_WF_ENABLE_TRACE
++        batch = batch && eng->census == NULL;
++#endif
+ #if BUSTER_WF_OPT
+         batch = batch && eng->opt == NULL;
+ #endif
+@@ -4478,23 +4467,24 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+         {
+             const uint32_t old_p = p;
+             wf_expect_item(eng, enum_start, p);
+-            if (batch && p + 8u <= limit && kinds[p] == WF_TOK_IDENT &&
+-                (kinds[p + 1u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_INT) &&
+-                datas[p + (kinds[p + 1u] == WF_TOK_COMMA ? 2u : 4u)] == datas[p] + 1u)
+-            {
+-                const WfEnumRows rows = wf_enum_rows(eng, p, limit, next_val);
+-                if (rows.tokens != 0u)
+-                {
+-                    min_val = !have_any || min_val > rows.low ? rows.low : min_val;
+-                    max_val = !have_any || max_val < rows.high ? rows.high : max_val;
+-                    next_val = (__int128)rows.last + 1;
+-                    have_any = true;
+-                    p += rows.tokens;
+-                    continue;
+-                }
+-            }
+             if (kinds[p] == WF_TOK_IDENT)
+             {
++                if (batch && p + 8u <= limit)
++                {
++                    const uint32_t step = kinds[p + 1u] == WF_TOK_COMMA ? 2u : 4u;
++                    if (kinds[p + step] == WF_TOK_IDENT && datas[p + step] == datas[p] + 1u)
++                    {
++                        const WfEnumRows rows = wf_enum_rows(eng, p, limit, next_val);
++                        if (rows.tokens != 0u)
++                        {
++                            negative |= rows.negative;
++                            next_val = (__int128)rows.last + 1;
++                            have_any = true;
++                            p += rows.tokens;
++                            continue;
++                        }
++                    }
++                }
+                 const uint32_t eid = datas[p++];
+                 if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
+                 {
+@@ -4516,23 +4506,11 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+                     wf_fail_cold(eng, "enumerator value is outside the 64-bit range");
+                     val = 0;
+                 }
+-                if (!have_any)
+-                {
+-                    min_val = val;
+-                    max_val = val;
+-                    have_any = true;
+-                }
+-                else
+-                {
+-                    if (val < min_val)
+-                    {
+-                        min_val = val;
+-                    }
+-                    if (val > max_val)
+-                    {
+-                        max_val = val;
+-                    }
+-                }
++                have_any = true;
++                negative |= val < 0;
++                fits_int &= val >= INT32_MIN && val <= INT32_MAX;
++                above_uint |= val > UINT32_MAX;
++                above_long |= val > INT64_MAX;
+                 const WfBind pb = wf_enum_provisional_bind(eng, val);
+                 if (local)
+                 {
+@@ -4567,33 +4545,23 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+         {
+             p += 1u;
+         }
+-        if (!have_any)
++        if (!negative)
+         {
+-            min_val = 0;
+-            max_val = 0;
++            enum_ty = wf_ty_scalar(above_uint ? 3u : 2u, true);
+         }
+-        if (min_val >= 0)
+-        {
+-            enum_ty = max_val <= (__int128)UINT32_MAX ? wf_ty_scalar(2u, true) : wf_ty_scalar(3u, true);
+-        }
+-        else if (max_val > (__int128)INT64_MAX)
++        else if (above_long)
+         {
+             wf_fail_cold(eng, "enumeration mixes negative and above-LONG_MAX enumerator values");
+             enum_ty = wf_ty_scalar(3u, false);
+         }
+-        else if (min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX)
+-        {
+-            enum_ty = wf_ty_scalar(2u, false);
+-        }
+         else
+         {
+-            enum_ty = wf_ty_scalar(3u, false);
++            enum_ty = wf_ty_scalar(fits_int ? 2u : 3u, false);
+         }
+-        const bool all_fit_int = min_val >= (__int128)INT32_MIN && max_val <= (__int128)INT32_MAX;
+-        const uint32_t const_ty = all_fit_int ? wf_ty_scalar(2u, false) : enum_ty;
++        const uint32_t const_ty = fits_int ? wf_ty_scalar(2u, false) : enum_ty;
+         result = wf_enum_complete_cold(eng, number, enum_ty);
+         // wf_enum_provisional_bind made every constant an int already when all values fit int.
+-        uint32_t q = all_fit_int ? enum_end : enum_start;
++        uint32_t q = fits_int ? enum_end : enum_start;
+         while (q < enum_end)
+         {
+             if (kinds[q] != WF_TOK_IDENT)

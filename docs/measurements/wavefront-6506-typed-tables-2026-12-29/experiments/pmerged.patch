@@ -1,0 +1,172 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index e0a4236..1fad635 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -3706,6 +3706,7 @@ struct WfEngine
+     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
+     bool pp_pragma_pending;
+     uint8_t pp_before_chunk; // Kind before the pipe front end's first token, for _Pragma placement.
++    bool pp_has_pragmas;     // PP has produced a pragma that can still be in the tile or its carry.
+     bool pre_pool_off;
+     bool pre_trace;
+     bool pre_capturing;
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 5635076..6cc5b59 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -5126,10 +5126,14 @@ BUSTER_WF_COLD
+ static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
+ {
+     const uint8_t* const kinds = eng->tile->kind + body_start;
+-    for (uint32_t i = 0u; i < count; i += 1u)
++    const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
++    for (uint32_t base = 0u; base < count; base += 64u)
+     {
+-        if (kinds[i] == WF_TOK_PRAGMA_PACK)
++        const __mmask64 in = _bzhi_u64(UINT64_MAX, count - base < 64u ? count - base : 64u);
++        uint64_t hits = _mm512_mask_cmpeq_epi8_mask(in, _mm512_loadu_si512((const void*)(kinds + base)), pragma);
++        for (; hits != 0u; hits &= hits - 1u)
+         {
++            const uint32_t i = base + (uint32_t)_tzcnt_u64(hits);
+             const uint32_t code = datas[i];
+             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
+             const bool weak = !vis && (code & BUSTER_WF_PRAGMA_WEAK_BIT) != 0u;
+@@ -35269,7 +35273,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+         if (!done)
+         {
+             const WfBind* const binds = eng->binds;
+-            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
++            // The pipe back end can receive tokens from a different preprocessor.
++            const bool body_pragmas = BUSTER_UNLIKELY(eng->pp_has_pragmas || eng->pipe_active) &&
++                                      wf_pragma_in_braces_cold(tile, safe_limit);
+             eng->tile->body_pragmas = body_pragmas;
+             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
+                                 !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&
+diff --git a/src/buster/compiler/pp.c b/src/buster/compiler/pp.c
+index 0b4b54e..0d999f2 100644
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -14953,6 +14953,7 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
+                 if (code != UINT32_MAX)
+                 {
+                     k[w] = ok_kind;
++                    eng->pp_has_pragmas = true;
+                     d[w] = code;
+                     l[w] = 0u;
+                     w += 1u;
+@@ -14994,6 +14995,29 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
+     return r_out;
+ }
+
++// Mark the tile here and at _Pragma expansion. A replay cannot contain this token.
++// wf_hdr_rec_capture_tokens_cold rejects kinds from WF_TOK_MACRO_IDENT on.
++_Static_assert(WF_TOK_PRAGMA_PACK >= WF_TOK_MACRO_IDENT, "a replayed pragma needs a tile marker");
++static inline void wf_pp_emit_pragma(WfEngine* eng, uint32_t code, const char* reason)
++{
++    WfTile* const tile = eng->tile;
++    if (tile != NULL)
++    {
++        if (BUSTER_LIKELY(tile->count < BUSTER_WF_TILE_MAX))
++        {
++            const uint32_t ti = tile->count++;
++            tile->kind[ti] = WF_TOK_PRAGMA_PACK;
++            tile->tok_len[ti] = 0u;
++            tile->data[ti] = code;
++            eng->pp_has_pragmas = true;
++        }
++        else
++        {
++            wf_fail_cold(eng, reason);
++        }
++    }
++}
++
+ BUSTER_WF_WARM_FE
+ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
+ {
+@@ -15120,17 +15144,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
+                 const uint32_t code = wf_pp_pragma_pack_code_cold(eng, p, next);
+                 if (code != UINT32_MAX)
+                 {
+-                    if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
+-                    {
+-                        const uint32_t ti = eng->tile->count++;
+-                        eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
+-                        eng->tile->tok_len[ti] = 0u;
+-                        eng->tile->data[ti] = code;
+-                    }
+-                    else if (eng->tile != NULL)
+-                    {
+-                        wf_fail_cold(eng, "tile token capacity exceeded at pragma pack");
+-                    }
++                    wf_pp_emit_pragma(eng, code, "tile token capacity exceeded at pragma pack");
+                 }
+             }
+             else
+@@ -15139,19 +15153,9 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
+                 if (kw_len == 4u && memcmp(src + kw_s, "STDC", 4u) == 0)
+                 {
+                     const uint32_t scode = wf_opt_pragma_stdc_code_cold(eng, p, next);
+-                    if (scode != 0u && eng->tile != NULL)
++                    if (scode != 0u)
+                     {
+-                        if (BUSTER_LIKELY(eng->tile->count < BUSTER_WF_TILE_MAX))
+-                        {
+-                            const uint32_t ti = eng->tile->count++;
+-                            eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
+-                            eng->tile->tok_len[ti] = 0u;
+-                            eng->tile->data[ti] = scode;
+-                        }
+-                        else
+-                        {
+-                            wf_fail_cold(eng, "tile token capacity exceeded at pragma STDC");
+-                        }
++                        wf_pp_emit_pragma(eng, scode, "tile token capacity exceeded at pragma STDC");
+                     }
+                 }
+                 else
+@@ -15160,17 +15164,7 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
+                     const uint32_t code = wf_pp_pragma_object_cold(eng, kw_s, kw_len, p, next);
+                     if (code != 0u)
+                     {
+-                        if (BUSTER_LIKELY(eng->tile != NULL && eng->tile->count < BUSTER_WF_TILE_MAX))
+-                        {
+-                            const uint32_t ti = eng->tile->count++;
+-                            eng->tile->kind[ti] = WF_TOK_PRAGMA_PACK;
+-                            eng->tile->tok_len[ti] = 0u;
+-                            eng->tile->data[ti] = code;
+-                        }
+-                        else if (eng->tile != NULL)
+-                        {
+-                            wf_fail_cold(eng, "tile token capacity exceeded at pragma object");
+-                        }
++                        wf_pp_emit_pragma(eng, code, "tile token capacity exceeded at pragma object");
+                     }
+                 }
+             }
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index 1adcf9f..acb147c 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -3906,6 +3906,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
+     eng->pp_dyn_unit_bound = false;
+     eng->pp_pragma_pending = false;
+     eng->pp_before_chunk = WF_TOK_SEMI;
++    eng->pp_has_pragmas = false;
+     eng->saw_stray = false;
+     eng->lex_hash_pos = 0u;
+     eng->pragma_weak_count = 0u;
+@@ -5213,6 +5214,13 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
+         const uint64_t t3 = timed ? wf_now_ns() : 0u;
+         wf_perf_pop(eng, ps_st);
+         const uint32_t consumed = wf_lower_tile(eng, true_eof && !has_defer);
++        // Before moving an incomplete declaration, check just the remaining tokens.
++        // A deferred macro or a pending spill can still bring more of this tile back.
++        if (BUSTER_UNLIKELY(eng->pp_has_pragmas) && !has_defer && eng->pp_spill_head == eng->pp_spill_tail &&
++            eng->tile == tile && consumed <= lower_end && !eng->failed)
++        {
++            eng->pp_has_pragmas = wf_has_pragma(tile->kind + consumed, lower_end - consumed);
++        }
+ #endif
+         const uint64_t t4 = timed ? wf_now_ns() : 0u;
+ #if BUSTER_WF_M21_MODE == 2 || BUSTER_WF_M21_MODE == 3

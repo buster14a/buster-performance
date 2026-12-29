@@ -1,0 +1,110 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 5d7bd3d..2a55b53 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -406,6 +406,34 @@ static bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_
+     return valid;
+ }
+
++// Closing braces identify which fields were omitted. Compress only the initialized
++// destinations so that a short record cannot shift the next record into its holes.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_table_omitted(const uint16_t* fields, uint16_t* packed, uint32_t nf, uint32_t last, uint32_t actual)
++{
++    const uint32_t each = (uint32_t)__builtin_ctz(last) + 1u;
++    uint32_t at = 0u;
++    uint32_t prev = 0u;
++    uint32_t mask = 0u;
++    bool ok = true;
++    for (uint32_t bits = actual; bits != 0u; bits &= bits - 1u)
++    {
++        const uint32_t end = (uint32_t)__builtin_ctz(bits) + 1u;
++        if (at >= nf || end - prev > each)
++        {
++            ok = false;
++            break;
++        }
++        mask |= _bzhi_u32(UINT32_MAX, end - prev) << at;
++        prev = end;
++        at += each;
++    }
++    const __m512i data = _mm512_maskz_loadu_epi8(_bzhi_u64(UINT64_MAX, 2u * nf), fields);
++    const uint64_t take = _pdep_u64(mask, UINT64_C(0x5555555555555555)) * 3u;
++    _mm512_storeu_si512(packed, _mm512_maskz_compress_epi8(take, data));
++    return ok;
++}
++
+ // 'last_fields' is zero for a flat row. In a row of records its bits mark the
+ // last field of each record. Missing fields or braces must not shift later values.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -427,7 +455,7 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         const __m512i k = _mm512_loadu_si512(kinds);
+         const uint64_t rb = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE));
+         const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
+-        const uint64_t closing = last_fields == 0u ? rb : rb & (rb << 1);
++        const uint64_t closing = last_fields == 0u ? rb : rb & ((rb << 1) | ((rb << 2) & (commas << 1)));
+         uint32_t close = (uint32_t)_tzcnt_u64(closing);
+         if (p + start + close + 2u > stop_at)
+         {
+@@ -453,30 +481,42 @@ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, co
+         const uint64_t ends = values & ~(ors >> 1);
+         const uint32_t count = (uint32_t)__builtin_popcountll(ends);
+         const uint64_t minus = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_MINUS)) & before;
+-        bool valid;
+-        if (last_fields == 0u)
+-        {
+-            const uint64_t sep = ((commas | ors) & before) | 1u;
+-            const uint64_t small = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT));
+-            valid = field + count <= nf && (values >> (close - 1u)) != 0u &&
+-                    (sep & ~UINT64_C(1)) == ((values << 1) & before) &&
+-                    ((sep | minus) << 1) == (minus | values) && ((minus << 1) & ~small) == 0u;
+-        }
+-        else
++        const uint64_t top = before ^ (before >> 1);
++        uint64_t skip = minus | (commas & top);
++        const uint16_t* dest = fields + field;
++        uint16_t packed[32];
++        if (last_fields != 0u)
+         {
+             const uint64_t left = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) & before & ~UINT64_C(1);
+             const uint64_t right = rb & before;
+-            const uint64_t between = commas & before;
+-            valid = count == nf && (right >> (close - 1u)) != 0u &&
+-                    left == (2u | ((right << 2) & before)) &&
+-                    ((right << 1) & before & ~between) == 0u &&
+-                    (((values | right) << 1) & before) == (between | ors | right) &&
+-                    ((left | between | ors) << 1) == (values | (left & ~UINT64_C(2))) &&
+-                    _pext_u64(right >> 1, ends) == last_fields;
++            const uint64_t trailing = (right >> 1) & commas;
++            const uint64_t final = ((right >> 1) & ~commas) | (trailing >> 1);
++            if ((right & (top | ((commas & top) >> 1))) == 0u || left != (2u | ((right << 2) & before)) ||
++                ((right << 1) & before & ~commas) != 0u || (final & ~ends) != 0u)
++            {
++                break;
++            }
++            const uint32_t actual = (uint32_t)_pext_u64(final, ends);
++            if (actual != last_fields)
++            {
++                if (!wf_table_omitted(fields, packed, nf, last_fields, actual))
++                {
++                    break;
++                }
++                dest = packed;
++            }
++            skip |= left | right | trailing;
+         }
++        const uint64_t keep = before & ~skip;
++        const uint32_t terms = (uint32_t)__builtin_popcountll(values);
++        const uint64_t used = _bzhi_u64(UINT64_MAX, 2u * terms);
++        const uint64_t small = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT));
++        const bool valid = field + count <= nf && terms > 0u && terms <= 32u &&
++                           __builtin_popcountll(keep) == (int)(2u * terms) && ((minus << 1) & ~small) == 0u &&
++                           _pext_u64(values, keep) == (used & UINT64_C(0xaaaaaaaaaaaaaaaa)) &&
++                           _pext_u64((commas | ors) & ~UINT64_C(1), keep) == (used & UINT64_C(0x5555555555555554));
+         const __m512i tags = _mm512_mask_mov_epi8(k, minus << 1, _mm512_set1_epi8(WF_TOK_MINUS));
+-        if (!valid || __builtin_popcountll(values) > 32 ||
+-            !wf_table_columns(&row, tags, start, values, ends, fields + field, count))
++        if (!valid || !wf_table_columns(&row, tags, start, values, ends, dest, count))
+         {
+             break;
+         }

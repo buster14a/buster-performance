@@ -1,0 +1,95 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 87692a7..67f7986 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -75,30 +75,74 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     __m512i flags = imm;
+     __m512i lo = _mm512_set1_epi64((long long)initial_lo);
+     __m512i hi = _mm512_set1_epi64((long long)initial_hi);
+-    for (uint32_t j = 0u; j < n; j += 1u)
++    if (rows <= 4u && n >= 4u)
+     {
+-        const WfTableColumn c = columns[j];
+-        const __m256i raw = _mm256_i32gather_epi32((const int*)(data + c.token), offsets, 4);
+-        __m512i values;
+-        if (c.kind == WF_TOK_IDENT)
++        const uint32_t shift = rows >= 3u ? 2u : rows - 1u;
++        const uint32_t group = 8u >> shift;
++        const __m256i r = _mm256_and_si256(lanes, _mm256_set1_epi32((1 << shift) - 1));
++        const __m256i ro = _mm256_and_si256(_mm256_mullo_epi32(_mm256_set1_epi32((int)step), r),
++                                            _mm256_cmpgt_epi32(_mm256_set1_epi32((int)rows), r));
++        const __m256i pick = _mm256_srlv_epi32(lanes, _mm256_set1_epi32((int)shift));
++        const __m256i byte = _mm256_set1_epi32(255);
++        const __m512i mid = _mm512_set1_epi64(64);
++        for (uint32_t j = 0u; j < n; j += group)
+         {
+-            const __m512i b = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->binds, 8);
++            const __mmask16 m = (__mmask16)_bzhi_u32(255u, n - j);
++            const __m256i src = _mm512_castsi512_si256(_mm512_maskz_loadu_epi32(m, columns + j));
++            const __m256i terms = _mm256_permutevar8x32_epi32(src, pick);
++            const __m256i token = _mm256_and_si256(terms, byte);
++            const __m256i kind = _mm256_and_si256(_mm256_srli_epi32(terms, 8), byte);
++            const __m256i raw = _mm256_i32gather_epi32((const int*)data, _mm256_add_epi32(ro, token), 4);
++            const __m512i pos = _mm512_cvtepu32_epi64(_mm256_and_si256(_mm256_srli_epi32(terms, 16), byte));
++            const __m512i width = _mm512_cvtepu32_epi64(_mm256_srli_epi32(terms, 24));
++            const __m256i names = _mm256_cmpeq_epi32(kind, _mm256_set1_epi32(WF_TOK_IDENT));
++            const __m256i wide = _mm256_cmpeq_epi32(kind, _mm256_set1_epi32(WF_TOK_INT64));
++            const __mmask8 id = (__mmask8)_mm256_movemask_ps(_mm256_castsi256_ps(names));
++            const __mmask8 pool = (__mmask8)_mm256_movemask_ps(_mm256_castsi256_ps(wide));
++            const __m512i b = _mm512_mask_i32gather_epi64(imm, id, raw, eng->binds, 8);
+             flags = _mm512_and_si512(flags, b);
+-            values = _mm512_srai_epi64(b, 32);
++            const __m512i i32 = _mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32);
++            const __m512i v = _mm512_srai_epi64(_mm512_mask_blend_epi64(id, i32, b), 32);
++            const __m512i values = _mm512_mask_i32gather_epi64(v, pool, raw, eng->i64_pool, 8);
++            const __m512i bits = _mm512_andnot_si512(_mm512_sllv_epi64(_mm512_set1_epi64(-1), width), values);
++            lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, pos));
++            hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_sub_epi64(pos, mid)));
++            hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_sub_epi64(mid, pos)));
+         }
+-        else if (c.kind == WF_TOK_INT64)
++        for (uint32_t s = 4u; s >= rows; s >>= 1)
+         {
+-            values = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->i64_pool, 8);
++            const __m512i index = _mm512_xor_si512(_mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7), _mm512_set1_epi64(s));
++            lo = _mm512_or_si512(lo, _mm512_permutex2var_epi64(lo, index, lo));
++            hi = _mm512_or_si512(hi, _mm512_permutex2var_epi64(hi, index, hi));
+         }
+-        else
++    }
++    else
++    {
++        for (uint32_t j = 0u; j < n; j += 1u)
+         {
+-            values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
++            const WfTableColumn c = columns[j];
++            const __m256i raw = _mm256_i32gather_epi32((const int*)(data + c.token), offsets, 4);
++            __m512i values;
++            if (c.kind == WF_TOK_IDENT)
++            {
++                const __m512i b = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->binds, 8);
++                flags = _mm512_and_si512(flags, b);
++                values = _mm512_srai_epi64(b, 32);
++            }
++            else if (c.kind == WF_TOK_INT64)
++            {
++                values = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->i64_pool, 8);
++            }
++            else
++            {
++                values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
++            }
++            const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
++            const uint32_t pos = c.bit;
++            lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
++            hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
++            hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
+         }
+-        const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
+-        const uint32_t pos = c.bit;
+-        lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
+-        hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
+-        hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
+     }
+     const bool ok = _mm512_cmpeq_epi64_mask(flags, imm) == 255u;
+     if (ok)

@@ -1,0 +1,397 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 9a449ee..2ce9209 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -23456,11 +23456,206 @@ static inline __attribute__((always_inline)) bool wf_try_parse_init_int_or_chain
+     const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit,
+     int64_t* out_val, uint32_t* out_next);
+
++// The first row is read by the ordinary initializer. Remember the locations of simple integer leaves
++// in that row. A different shape, any effect other than a union note, or overlapping stores end a run.
++typedef struct WfTableColumn WfTableColumn;
++struct WfTableColumn
++{
++    uint8_t token;
++    uint8_t kind;
++    uint8_t bit;
++    uint8_t width;
++};
++
++typedef struct WfTableRow WfTableRow;
++struct WfTableRow
++{
++    uint32_t first;
++    uint32_t base;
++    uint32_t count;
++    uint32_t end;
++    uint32_t notes;
++    WfTableColumn columns[32];
++};
++
++static inline void wf_table_leaf(WfTableRow* row, uint32_t p, uint8_t k, uint32_t byte, uint32_t ty)
++{
++    if (row->count < 32u)
++    {
++        const uint32_t bit = (byte - row->base) * 8u + (wf_ty_is_bitfield(ty) ? wf_ty_bf_off(ty) : 0u);
++        const uint32_t width = wf_ty_is_bitfield(ty) ? wf_ty_bf_width(ty) : 8u << wf_ty_size_log2(ty);
++        if (p - row->first >= 64u || bit < row->end || width == 0u || bit + width > 128u ||
++            (k != WF_TOK_INT && k != WF_TOK_IDENT && k != WF_TOK_INT64) || wf_ty_is_bool(ty))
++        {
++            row->count = UINT32_MAX;
++        }
++        else
++        {
++            row->columns[row->count++] = (WfTableColumn){ (uint8_t)(p - row->first), k, (uint8_t)bit, (uint8_t)width };
++            row->end = bit + width;
++        }
++    }
++    else
++    {
++        row->count = UINT32_MAX;
++    }
++}
++
++// One lane per record. Inactive lanes read the first record. A bad binding rejects the entire group before
++// any store. The shifts past bit 63 give zero, including in the low word for fields placed in the high word.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uint32_t n,
++                          const uint32_t* data, uint32_t step, uint8_t* dst, uint32_t stride, uint32_t rows)
++{
++    const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
++    const __m256i offsets = _mm256_and_si256(_mm256_mullo_epi32(_mm256_set1_epi32((int)step), lanes),
++                                              _mm256_cmpgt_epi32(_mm256_set1_epi32((int)rows), lanes));
++    const __m512i imm = _mm512_set1_epi64(BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM);
++    __m512i flags = imm;
++    __m512i lo = _mm512_setzero_si512();
++    __m512i hi = _mm512_setzero_si512();
++    for (uint32_t j = 0u; j < n; j += 1u)
++    {
++        const WfTableColumn c = columns[j];
++        const __m256i raw = _mm256_i32gather_epi32((const int*)(data + c.token), offsets, 4);
++        __m512i values;
++        if (c.kind == WF_TOK_IDENT)
++        {
++            const __m512i b = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->binds, 8);
++            flags = _mm512_and_si512(flags, b);
++            values = _mm512_srai_epi64(b, 32);
++        }
++        else if (c.kind == WF_TOK_INT64)
++        {
++            values = _mm512_mask_i32gather_epi64(_mm512_setzero_si512(), 255u, raw, eng->i64_pool, 8);
++        }
++        else
++        {
++            values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
++        }
++        const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
++        const uint32_t pos = c.bit;
++        lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
++        hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
++        hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
++    }
++    const bool ok = _mm512_cmpeq_epi64_mask(flags, imm) == 255u;
++    if (ok)
++    {
++        const __m512i a = _mm512_permutex2var_epi64(lo, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), hi);
++        const uint64_t take = _bzhi_u64(~UINT64_C(0), stride) * UINT64_C(0x0001000100010001);
++        _mm512_mask_storeu_epi8(dst, _bzhi_u64(~UINT64_C(0), stride * (rows > 4u ? 4u : rows)), _mm512_maskz_compress_epi8(take, a));
++        if (rows > 4u)
++        {
++            const __m512i b = _mm512_permutex2var_epi64(lo, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), hi);
++            _mm512_mask_storeu_epi8(dst + stride * 4u, _bzhi_u64(~UINT64_C(0), stride * (rows - 4u)), _mm512_maskz_compress_epi8(take, b));
++        }
++    }
++    return ok;
++}
++
++// Try the next complete rows of this array, up to the tile's safe limit.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t step, uint32_t stop_at,
++                                uint32_t stride, uint32_t remaining, uint32_t skip)
++{
++    const uint8_t* const kinds = eng->tile->kind + row->first;
++    const uint32_t* const data = eng->tile->data + row->first;
++    const uint32_t base = row->base;
++    uint32_t n = 0u;
++    const __m512i vk = _mm512_loadu_si512(kinds);
++    const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
++    const uint64_t names = ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_DOT)) & used) << 1) & used;
++    const uint32_t note_end = eng->init_note_count;
++    const uint32_t max_cap = (eng->data_cap - base) / stride - skip;
++    const uint32_t room = remaining < max_cap ? remaining : max_cap;
++    const uint32_t limit = stop_at - row->first;
++    uint32_t p = skip * step;
++    while (n < room && p + step <= limit)
++    {
++        uint32_t rows = 0u;
++        uint32_t q = p;
++        while (rows < 8u && n + rows < room && q + step <= limit)
++        {
++            if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
++                (step > 64u && (kinds[q + 64u] != WF_TOK_RBRACE || kinds[q + 65u] != WF_TOK_COMMA)))
++            {
++                break;
++            }
++            uint32_t diff = 0u;
++            for (uint64_t ids = names; ids != 0u; ids &= ids - 1u)
++            {
++                const uint32_t at = (uint32_t)__builtin_ctzll(ids);
++                diff |= data[at] ^ data[q + at];
++            }
++            if (diff != 0u)
++            {
++                break;
++            }
++            rows += 1u;
++            q += step;
++        }
++        const uint32_t start = base + (n + skip) * stride;
++        if (rows < 2u || !wf_table_pack(eng, row->columns, row->count, data + p, step, eng->data_sec + start, stride, rows))
++        {
++            break;
++        }
++        if (row->notes != note_end)
++        {
++            for (uint32_t i = 0u; i < rows; i += 1u)
++            {
++                for (uint32_t k = row->notes; k < note_end; k += 1u)
++                {
++                    const WfInitNote note = eng->init_notes->at[k];
++                    wf_init_note(eng, (int32_t)(start + i * stride + (uint32_t)note.base - base), note.sid, note.fi);
++                }
++            }
++        }
++        n += rows;
++        p = q;
++        if (rows != 8u)
++        {
++            break;
++        }
++    }
++    return n;
++}
++
++// The fixed and OR readers have checked one row of alternating values and separators.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_table_flat(WfEngine* eng, uint8_t* dst, uint32_t stride, const uint16_t* f_sb,
++                              uint32_t terms, uint32_t commas, uint32_t p, uint32_t stop_at, uint32_t remaining)
++{
++    const uint32_t step = 2u * terms + 2u;
++    const uint8_t* const kinds = eng->tile->kind + p;
++    uint32_t n = 0u;
++    const __m512i k = _mm512_loadu_si512(kinds);
++    const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
++    if (kinds[step - 1u] == WF_TOK_COMMA &&
++        _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + step)) == 0u &&
++        _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + 2u * step)) == 0u)
++    {
++        WfTableRow row;
++        row.first = p;
++        row.base = (uint32_t)(dst - eng->data_sec);
++        row.notes = eng->init_note_count;
++        row.count = terms;
++        for (uint32_t j = 0u; j < terms; j += 1u)
++        {
++            const uint32_t spec = f_sb[(uint32_t)__builtin_popcount(_bzhi_u32(commas, j))];
++            const uint32_t at = j * 2u + 1u;
++            row.columns[j] = (WfTableColumn){ (uint8_t)at, kinds[at], (uint8_t)spec, (uint8_t)(spec >> 8) };
++        }
++        n = wf_table_repeat(eng, &row, step, stop_at, stride, remaining, 0u);
++    }
++    return n;
++}
++
+ // Register-resident 1-or-2-word (<=16 B, <=32 fields) fixed-shape flat struct array loop (#5234):
+ // 1-ZMM separator/kind validation + branchless split-word GPR accumulation with 64-byte f_sb[32] + _bzhi_u64.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_init_flat_struct_u128_rows_cold(
+-    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
++    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
+     uint32_t stride, uint32_t nf, uint32_t row_toks,
+     const uint16_t* f_sb, uint32_t w0_mask, uint32_t w1_mask,
+     uint32_t straddle_f, uint64_t st_msk, uint32_t st_lsh, uint32_t st_rsh,
+@@ -23497,6 +23692,17 @@ static uint32_t wf_init_flat_struct_u128_rows_cold(
+         const uint32_t int_m = valid_m & ~(id_m | i64_m);
+         const uint32_t* const rd = datas + p + 1u;
+
++        if (nf > 8u && max_lim - idx >= 3u && stop_at - p >= 3u * (row_toks + 1u))
++        {
++            const uint32_t rows = wf_table_flat(eng, dst_base + idx * stride, stride, f_sb, nf, UINT32_MAX, p, stop_at, max_lim - idx);
++            if (rows != 0u)
++            {
++                p += rows * (row_toks + 1u);
++                idx += rows;
++                continue;
++            }
++        }
++
+         uint64_t r0 = 0u;
+         uint64_t r1 = 0u;
+         uint64_t all_eb = imm_bits;
+@@ -23775,7 +23981,7 @@ static bool wf_init_flat_struct_bitor_scalar_row_cold(
+ // Uses distributive-OR AVX-512 row validation + _pdep_u64 w0/w1 split + _bzhi_u32/popcnt field index + branchless tzcnt loops.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_init_flat_struct_bitor_rows_cold(
+-    const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
++    WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint8_t* dst_base,
+     uint32_t stride, uint32_t nf, uint32_t split_f,
+     const uint16_t* f_sb,
+     uint32_t* idx_io, uint32_t max_lim, uint32_t p, uint32_t stop_at, uint32_t limit)
+@@ -23823,6 +24029,16 @@ static uint32_t wf_init_flat_struct_bitor_rows_cold(
+                     const uint32_t nvals = row_end >> 1;
+                     const uint32_t valid_m = (UINT32_C(1) << nvals) - 1u;
+                     const uint32_t int_m = valid_m & ~(id_m | i64_m);
++                    if (nvals > 8u && max_lim - idx >= 3u && stop_at - p >= 3u * (row_end + 2u))
++                    {
++                        const uint32_t rows = wf_table_flat(eng, dst_base + idx * stride, stride, f_sb, nvals, cm_m, p, stop_at, max_lim - idx);
++                        if (rows != 0u)
++                        {
++                            p += rows * (row_end + 2u);
++                            idx += rows;
++                            continue;
++                        }
++                    }
+                     uint32_t w0_jm;
+                     if (split_probe != 0u)
+                     {
+@@ -24090,7 +24306,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
+                                     f_w[nf] = (uint8_t)w;
+                                     f_sh[nf] = (uint8_t)sh;
+                                     f_hi_sh[nf] = (sh + bw > 64u) ? (uint8_t)(64u - sh) : 0u;
+-                                    f_sb[nf] = (uint16_t)((bw << 8) | sh);
++                                    f_sb[nf] = (uint16_t)((bw << 8) | bit_pos);
+                                     nf += 1u;
+                                 }
+                                 if (!done)
+@@ -25859,7 +26075,7 @@ static inline bool wf_try_match_narrow_str_ptr(
+ static inline bool wf_try_pack_small_struct_u64(
+     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas,
+     uint32_t root_sid, uint32_t sub_off, uint32_t sub_sz, uint32_t p, uint32_t limit,
+-    uint64_t* out_word, uint32_t* out_next)
++    uint64_t* out_word, uint32_t* out_next, WfTableRow* row)
+ {
+     uint32_t stk_sid[4];
+     uint32_t stk_off[4];
+@@ -25920,6 +26136,10 @@ static inline bool wf_try_pack_small_struct_u64(
+             uint32_t mfi = 0u;
+             if (qk == WF_TOK_DOT)
+             {
++                if (stk_ovl[top] == 0u || stk_cnt[top] != 0u)
++                {
++                    row->count = UINT32_MAX;
++                }
+                 if (q + 3u >= limit || kinds[q + 1u] != WF_TOK_IDENT || kinds[q + 2u] != WF_TOK_ASSIGN)
+                 {
+                     ok = false;
+@@ -25984,6 +26204,11 @@ static inline bool wf_try_pack_small_struct_u64(
+                     ok = false;
+                     break;
+                 }
++                if (nq != q + 1u)
++                {
++                    row->count = UINT32_MAX;
++                }
++                wf_table_leaf(row, q, kinds[q], sub_off + m_off, mty);
+                 const uint64_t v = wf_ty_is_bool(mty) ? (uint64_t)(siv != 0) : (uint64_t)siv;
+                 if (wf_ty_is_bitfield(mty))
+                 {
+@@ -26096,9 +26321,17 @@ static uint32_t wf_init_global_struct_burst_cold(
+     uint32_t zeroed_end = max_end;
+     bool row_fresh = false;
+     bool scalar_failed = false;
++    const bool can_record = first_fi != 0u && !st_has_union && !st_has_anon && st_stride <= 16u &&
++                            parent_arr->rep == 0u && parent_arr->seen_hi == 0u;
+
+     for (;;)
+     {
++        WfTableRow row;
++        row.first = p - 1u;
++        row.base = st_base;
++        row.count = can_record && fi == first_fi && p != 0u && kinds[p - 1u] == WF_TOK_LBRACE ? 0u : UINT32_MAX;
++        row.end = 0u;
++        row.notes = eng->init_note_count;
+         uint32_t bf_off = UINT32_MAX;
+         uint8_t bf_acc = 0u;
+         uint8_t bf_msk = 0u;
+@@ -26120,6 +26353,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                 bool field_inlined = false;
+                 if ((fty & BUSTER_WF_TY_PTR_MASK) != 0u && (fty & BUSTER_WF_TY_ARRAY) == 0u)
+                 {
++                    row.count = UINT32_MAX;
+                     __m512i sv;
+                     uint32_t slen = 0u;
+                     uint32_t np = 0u;
+@@ -26178,6 +26412,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                                     break;
+                                 }
+                                 const uint8_t ek = kinds[q];
++                                wf_table_leaf(&row, q, ek, abase + cnt * estr, ety);
+                                 if (ek == WF_TOK_INT)
+                                 {
+                                     vals[cnt++] = (uint64_t)(int64_t)(int32_t)datas[q++];
+@@ -26272,7 +26507,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                             {
+                                 uint64_t word = 0u;
+                                 uint32_t np = p;
+-                                if (wf_try_pack_small_struct_u64(eng, kinds, datas, sub_sid, sbase, sub_sz, p, limit, &word, &np))
++                                if (wf_try_pack_small_struct_u64(eng, kinds, datas, sub_sid, sbase, sub_sz, p, limit, &word, &np, &row))
+                                 {
+                                     if (bf_off != UINT32_MAX)
+                                     {
+@@ -26295,6 +26530,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                                      (ssi->overlap_flags & (BUSTER_WF_STRUCT_HAS_OVERLAP | BUSTER_WF_STRUCT_HAS_ANON)) == 0u &&
+                                      ssi->first_field != 0u)
+                             {
++                                row.count = UINT32_MAX;
+                                 // Inline 2-field `{ ptr_str, int_len }` sub-struct (e.g. String8 / ZydisShortString):
+                                 const WfStructField sf0 = eng->struct_fields[ssi->first_field];
+                                 if (sf0.next_field != 0u &&
+@@ -26383,6 +26619,11 @@ static uint32_t wf_init_global_struct_burst_cold(
+                 break;
+             }
+             const uint32_t foff = st_base + f.byte_off;
++            if (next_p != p + 1u)
++            {
++                row.count = UINT32_MAX;
++            }
++            wf_table_leaf(&row, p, pk, foff, fty);
+             uint32_t fsz = 1u << wf_ty_size_log2(fty);
+             if (wf_ty_is_bitfield(fty))
+             {
+@@ -26458,6 +26699,36 @@ static uint32_t wf_init_global_struct_burst_cold(
+         {
+             break;
+         }
++        const uint32_t step = p + 2u - row.first;
++        if (row.count <= 32u && row.count != 0u && fi == 0u && step <= 64u && row.end <= st_stride * 8u &&
++            (row.notes != eng->init_note_from || row.notes == eng->init_note_count) &&
++            st_base >= data_off && st_base < eng->data_cap && st_stride <= eng->data_cap - st_base &&
++            st_base - data_off + st_stride >= max_end &&
++            (eng->data_reloc_count == 0u || st_base > eng->data_reloc_max_off) &&
++            !wf_label_data_ahead(eng, st_base) && !eng->failed &&
++            (parent_arr->count == 0u || parent_arr->idx < parent_arr->count) &&
++            parent_arr->base_off >= 0 && (uint64_t)parent_arr->base_off + (uint64_t)parent_arr->idx * st_stride == st_base + st_stride)
++        {
++            const uint32_t remaining = parent_arr->count == 0u ? UINT32_MAX : parent_arr->count - parent_arr->idx;
++            const uint32_t run = wf_table_repeat(eng, &row, step, stop_at, st_stride, remaining, 1u);
++            if (run != 0u)
++            {
++                if (root_unbounded && st_base - data_off + st_stride > zeroed_end)
++                {
++                    memset(eng->data_sec + data_off + zeroed_end, 0, st_base - data_off + st_stride - zeroed_end);
++                }
++                parent_arr->idx += run;
++                st_base += run * st_stride;
++                fr->base_off = (int32_t)st_base;
++                max_end = st_base - data_off + st_stride;
++                zeroed_end = zeroed_end < max_end ? max_end : zeroed_end;
++                p += run * step;
++                if (p + 3u >= stop_at || kinds[p + 2u] != WF_TOK_LBRACE)
++                {
++                    break;
++                }
++            }
++        }
+         const uint32_t next_idx = parent_arr->idx;
+         if (parent_arr->count != 0u && next_idx >= parent_arr->count)
+         {

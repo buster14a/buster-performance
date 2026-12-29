@@ -1,0 +1,215 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index 6d8e21b..0709f0b 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -99,6 +99,8 @@ struct WfTablePart
+     uint32_t n;
+     uint64_t ids;
+     uint64_t operands;
++    uint32_t sid;
++    uint32_t member;
+     uint32_t last;
+     uint64_t value;
+ };
+@@ -109,6 +111,7 @@ struct WfTableTemplate
+     uint32_t step;
+     uint32_t count;
+     uint32_t strings;
++    bool projects;
+     uint8_t select[128];
+     WfTablePart parts[15];
+ };
+@@ -140,6 +143,77 @@ static bool wf_table_expr(WfTablePart* part, const uint8_t* k, uint32_t room)
+     return n < room && n < 64u && part->operands != 0u && (use & ~(operators | part->operands)) == 0u;
+ }
+
++// If the only varying operand is a direct member, an additive column is
++// the layout's byte offset plus one invariant amount, modulo the destination
++// width. Let the constant evaluator supply that amount from the first row.
++// An unsigned cast can drop only bits that are not stored.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_table_projection(WfEngine* eng, WfTablePart* part, uint32_t start, uint32_t stop)
++{
++    const uint8_t* const k = eng->tile->kind + start;
++    const uint32_t* const d = eng->tile->data + start;
++    const uint32_t at = k[0] == WF_TOK_LPAREN ? 3u : 0u;
++    bool ok = false;
++    if (start + at + 6u < stop && k[at] == WF_TOK_KW_BUILTIN_OFFSETOF && k[at + 1u] == WF_TOK_LPAREN &&
++        k[at + 2u] == WF_TOK_IDENT && k[at + 3u] == WF_TOK_COMMA && k[at + 4u] == WF_TOK_IDENT && k[at + 5u] == WF_TOK_RPAREN)
++    {
++        const WfBind rec = eng->binds[d[at + 2u]];
++        const uint32_t word = wf_val_type(rec);
++        const uint32_t sid = (word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
++        ok = wf_bind_sym_kind(rec) == WF_SYM_TYPEDEF && (word & ~BUSTER_WF_TY_SID_MASK) == BUSTER_WF_TY_STRUCT &&
++             wf_type_record_complete(eng, word) && !eng->structs[sid].has_lazy;
++        if (at != 0u)
++        {
++            ok = ok && k[1] == WF_TOK_IDENT && k[2] == WF_TOK_RPAREN;
++            if (ok)
++            {
++                const WfBind b = eng->binds[d[1]];
++                const uint32_t ty = wf_val_type(b);
++                ok = wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && (ty & ~BUSTER_WF_TY_SIZE_MASK) == BUSTER_WF_TY_UNSIGNED &&
++                     wf_ty_size_log2(ty) >= wf_ty_size_log2(part->type);
++            }
++        }
++        uint32_t j = at + 6u;
++        while (ok && j < 59u && start + j + 1u < stop && (k[j] == WF_TOK_PLUS || k[j] == WF_TOK_MINUS))
++        {
++            if (k[j + 1u] == WF_TOK_INT && d[j + 1u] <= 65535u)
++            {
++                j += 2u;
++            }
++            else if (start + j + 5u < stop && k[j + 1u] == WF_TOK_KW_SIZEOF && k[j + 2u] == WF_TOK_LPAREN &&
++                     k[j + 3u] == WF_TOK_IDENT && k[j + 4u] == WF_TOK_RPAREN)
++            {
++                const WfBind b = eng->binds[d[j + 3u]];
++                ok = wf_bind_sym_kind(b) == WF_SYM_TYPEDEF &&
++                     (wf_val_type(b) & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED)) == 0u;
++                j += 5u;
++            }
++            else
++            {
++                ok = false;
++            }
++        }
++        ok = ok && start + j < stop && (k[j] == WF_TOK_RBRACE || k[j] == WF_TOK_COMMA);
++        if (ok)
++        {
++            const __m512i vk = _mm512_loadu_si512(k);
++            const uint64_t terms = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_IDENT)) |
++                                   _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_INT));
++            part->operands = _bzhi_u64(terms, j) & ~(UINT64_C(1) << (at + 4u));
++            part->n = j;
++            part->sid = sid;
++            part->member = at + 4u;
++            uint32_t end;
++            bool typed;
++            const WfConst value = wf_const_by_integers_cold(eng, start, start + j + 1u, &end, &typed);
++            const WfVal field = wf_member_lookup(eng, sid, d[part->member]);
++            ok = typed && wf_const_is_integer(&value) && end == start + j && !eng->failed;
++            part->value = (uint64_t)value.integer - (uint64_t)wf_val_disp(field);
++        }
++    }
++    return ok;
++}
++
+ typedef struct WfTableDepth WfTableDepth;
+ struct WfTableDepth
+ {
+@@ -148,7 +222,7 @@ struct WfTableDepth
+ };
+
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32_t p, uint32_t stop, WfTableTemplate* plan)
++static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p, uint32_t stop, WfTableTemplate* plan)
+ {
+     const uint8_t* const kinds = eng->tile->kind;
+     const uint32_t* const data = eng->tile->data;
+@@ -159,6 +233,8 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+     uint32_t q = p;
+     bool ok = false;
+     plan->strings = 0u;
++    plan->projects = false;
++    uint32_t overlap = 0u;
+     plan->count = 0u;
+     memset(plan->select, 0, sizeof(plan->select));
+     while (q < stop && q - p < 192u && plan->count < 15u)
+@@ -171,7 +247,13 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+                 break;
+             }
+             const WfStructInfo* const si = &eng->structs[sid];
+-            if (si->has_lazy || si->is_vector || si->overlap_flags != 0u || si->first_field == 0u ||
++            if (depth == 0u && (si->overlap_flags & BUSTER_WF_STRUCT_IS_UNION) != 0u &&
++                eng->init_note_from == eng->init_note_count)
++            {
++                overlap = sid;
++            }
++            if (si->has_lazy || si->is_vector || (overlap == 0u && (si->overlap_flags & ~BUSTER_WF_STRUCT_MEMBERS_INDEXED) != 0u) ||
++                (overlap != 0u && depth != 0u) || si->first_field == 0u ||
+                 at > fr->stride || si->size == 0u || si->size > fr->stride - at)
+             {
+                 break;
+@@ -185,7 +267,7 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+             WfTablePart part = { .at = at, .arg = q - p, .type = ty };
+             uint32_t width = 0u;
+             uint32_t pos = at;
+-            if (wf_table_char_pointer(ty) && at + 8u <= fr->stride)
++            if (overlap == 0u && wf_table_char_pointer(ty) && at + 8u <= fr->stride)
+             {
+                 uint32_t arg;
+                 const uint32_t end = wf_init_pointer_expr(eng, kinds, data, q, stop, &arg);
+@@ -222,8 +304,16 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+                     q = after;
+                 }
+             }
+-            else if ((ty & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED)) == 0u && wf_table_expr(&part, kinds + q, stop - q))
++            else if ((ty & ~(BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED)) == 0u)
+             {
++                if (!wf_table_expr(&part, kinds + q, stop - q))
++                {
++                    if (!wf_table_projection(eng, &part, q, stop))
++                    {
++                        break;
++                    }
++                    plan->projects = true;
++                }
+                 width = 1u << wf_ty_size_log2(ty);
+                 q += part.n;
+             }
+@@ -261,7 +351,7 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+             if (depth == 0u)
+             {
+                 plan->step = q - p;
+-                ok = plan->strings != 0u && q - p <= 192u;
++                ok = (plan->projects || plan->strings != 0u) && q - p <= 192u;
+                 break;
+             }
+         }
+@@ -276,7 +366,7 @@ static bool wf_table_template(const WfEngine* eng, const WfInitFrame* fr, uint32
+         }
+         at = stack[depth].at + f.byte_off;
+         ty = f.field_type;
+-        stack[depth].field = f.next_field;
++        stack[depth].field = overlap == 0u ? f.next_field : wf_init_field_after_cold(eng, overlap, stack[depth].field);
+     }
+     return ok;
+ }
+@@ -359,6 +449,20 @@ static bool wf_table_read_row(WfEngine* eng, WfTableTemplate* plan, uint32_t p,
+                  (part->size == 0u || token == data[q + part->size + 2u]) &&
+                  prev != 'L' && prev != 'U' && prev != 'u' && prev != '8';
+         }
++        else if (part->sid != 0u)
++        {
++            for (uint32_t t = 0u; ok && t < part->n; t += 16u)
++            {
++                ok = _mm512_mask_cmpneq_epi32_mask((__mmask16)(part->operands >> t), _mm512_loadu_si512(data + arg + t),
++                                                    _mm512_loadu_si512(data + p + part->arg + t)) == 0u;
++            }
++            if (ok)
++            {
++                const WfVal m = wf_member_lookup(eng, part->sid, data[arg + part->member]);
++                values[j] = part->value + (uint64_t)wf_val_disp(m);
++                ok = !wf_ty_is_bitfield(wf_val_type(m)) && !eng->failed;
++            }
++        }
+         else if (part->n == 1u)
+         {
+             int64_t value = 0;
+@@ -395,10 +499,13 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
+ static inline bool wf_table_may_have_strings(const WfInitFrame* fr, const uint8_t* k)
+ {
+     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
+-    if (k[0] == WF_TOK_LBRACE && fr->stride > 8u && fr->stride <= 128u)
++    if (k[0] == WF_TOK_LBRACE && fr->stride > 0u && fr->stride <= 128u)
+     {
+-        const uint8_t first = k[1] == WF_TOK_LBRACE ? k[2] : k[1];
+-        possible = first == WF_TOK_STR || first == WF_TOK_LPAREN;
++        const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
++        const uint8_t first = start[0];
++        possible = first == WF_TOK_KW_BUILTIN_OFFSETOF || first == WF_TOK_STR ||
++                   (first == WF_TOK_LPAREN && (start[1] == WF_TOK_STR || start[4] == WF_TOK_STR ||
++                                               start[4] == WF_TOK_LPAREN || start[3] == WF_TOK_KW_BUILTIN_OFFSETOF));
+     }
+     return possible;
+ }

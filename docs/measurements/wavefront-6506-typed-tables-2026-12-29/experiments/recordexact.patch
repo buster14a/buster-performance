@@ -1,0 +1,193 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 2067095..99850f4 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -6258,6 +6258,35 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
+ }
+
+ // Iterative nested/anonymous struct/union body parser (zero recursion, defers eligible file-scope bodies lazily!).
++// A deferred body must not withhold an enumerator, tag definition or
++// directive from later declarations, or borrow a literal from this tile.
++// Anonymous records have no tag. Check a brace against the token before
++// it even if those tokens straddle the end of a mask.
++static inline bool wf_can_keep_record(const uint8_t* kinds, uint32_t first, uint32_t end)
++{
++    bool ok = true;
++    for (uint32_t p = first; p < end; p += 64u)
++    {
++        const __m512i k = _mm512_loadu_si512(kinds + p);
++        const uint64_t opening = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LBRACE));
++        const __m512i prev = _mm512_loadu_si512(kinds + p - 1u);
++        const uint64_t anon = _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)) |
++                              _mm512_cmpeq_epi8_mask(prev, _mm512_set1_epi8((char)WF_TOK_KW_UNION));
++        const uint64_t active = _bzhi_u64(UINT64_MAX, end - p < 64u ? end - p : 64u);
++        const uint64_t bad = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_ENUM)) |
++                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
++                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) |
++                             _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)) |
++                             (opening & ~anon);
++        if ((bad & active) != 0u)
++        {
++            ok = false;
++            break;
++        }
++    }
++    return ok;
++}
++
+ BUSTER_WF_COLD
+ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, bool top_is_union)
+ {
+@@ -6406,46 +6435,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
+                 }
+                 if (use_in_tile || eng->lazy_tok_used + blen <= eng->lazy_tok_cap)
+                 {
+-                    bool defer_ok = true;
+-                    const __m512i v_enum = _mm512_set1_epi8((char)WF_TOK_KW_ENUM);
+-                    const __m512i v_ppack = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+-                    const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
+-                    const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
+-                    const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+-                    uint32_t si = p + 1u;
+-                    while (si < body_end)
+-                    {
+-                        const uint32_t rem = body_end - si;
+-                        const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
+-                        const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + si);
+-                        const uint64_t bad = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_enum) |
+-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_ppack) |
+-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
+-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_complex));
+-                        if (bad != 0u)
+-                        {
+-                            defer_ok = false;
+-                            break;
+-                        }
+-                        uint64_t lbm = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb);
+-                        while (lbm != 0u)
+-                        {
+-                            const uint32_t lp = si + (uint32_t)__builtin_ctzll(lbm);
+-                            lbm &= lbm - 1u;
+-                            const uint8_t pk = kinds[lp - 1u];
+-                            if (pk != WF_TOK_KW_STRUCT && pk != WF_TOK_KW_UNION)
+-                            {
+-                                defer_ok = false;
+-                                break;
+-                            }
+-                        }
+-                        if (!defer_ok)
+-                        {
+-                            break;
+-                        }
+-                        si += 64u;
+-                    }
+-                    if (defer_ok)
++                    if (wf_can_keep_record(kinds, p + 1u, body_end))
+                     {
+                         uint32_t q = body_end + 1u;
+                         uint32_t post_align = 0u;
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index c0eb31b..89ab89f 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1001,6 +1001,80 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
+     return keep_going;
+ }
+
++// The forward typedef of a tagged record and the matching definition
++// share one tag. Keep their deferred bodies in order. Only a new tag and a new name (if present) can enter the run.
++BUSTER_WF_WARM_FE
++static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
++{
++    const WfTile* const tile = eng->tile;
++    const uint8_t* const kinds = tile->kind;
++    const uint32_t* const data = tile->data;
++    const bool borrow = eng->in_tile_lazy;
++    uint32_t next = 0u;
++    while (p < limit && eng->struct_count + 1u < eng->struct_cap && eng->local_scope_depth == 0u)
++    {
++        const bool alias = kinds[p] == WF_TOK_KW_TYPEDEF;
++        const uint32_t q = p + (uint32_t)alias;
++        const uint8_t kind = kinds[q];
++        if ((kind != WF_TOK_KW_STRUCT && kind != WF_TOK_KW_UNION) || kinds[q + 1u] != WF_TOK_IDENT)
++        {
++            break;
++        }
++        const uint32_t tid = data[q + 1u];
++        const bool pair = alias && kinds[q + 2u] == WF_TOK_IDENT && kinds[q + 3u] == WF_TOK_SEMI &&
++                          kinds[q + 4u] == kind && kinds[q + 5u] == WF_TOK_IDENT && data[q + 5u] == tid;
++        const uint32_t open = q + (pair ? 6u : 2u);
++        if (open >= limit || kinds[open] != WF_TOK_LBRACE || tile->brace_depth[open] != 1u ||
++            tid == 0u || eng->tag_struct_id[tid] != 0u)
++        {
++            break;
++        }
++        const uint32_t body = open + 1u;
++        const uint32_t close = wf_next_bit_inbounds(tile->rbrace_b0_mask, body, limit);
++        const uint32_t semi = close + 1u + (uint32_t)(alias && !pair);
++        const uint32_t name = pair ? q + 2u : close + 1u;
++        const uint32_t id = alias && semi < limit && kinds[name] == WF_TOK_IDENT ? data[name] : 0u;
++        if (semi >= limit || kinds[close] != WF_TOK_RBRACE || kinds[semi] != WF_TOK_SEMI ||
++            (alias && (id == 0u || eng->binds[id] != 0u || eng->ident_ty_extra[id] != 0u)))
++        {
++            break;
++        }
++        if ((!borrow && close + 1u - body > eng->lazy_tok_cap - eng->lazy_tok_used) || !wf_can_keep_record(kinds, body, close))
++        {
++            break;
++        }
++        const uint32_t sid = ++eng->struct_count;
++        const uint32_t off = borrow ? body | BUSTER_WF_LAZY_IN_TILE_BIT : eng->lazy_tok_used;
++        if (borrow)
++        {
++            eng->has_in_tile_lazy = true;
++        }
++        else
++        {
++            const uint32_t n = close + 1u - body;
++            memcpy(eng->lazy_tok_k + off, kinds + body, n);
++            memcpy(eng->lazy_tok_d + off, data + body, (size_t)n * sizeof(uint32_t));
++            eng->lazy_tok_used = off + n;
++        }
++        eng->lazy_structs[sid] = (WfLazyStruct){
++            .tok_off = off,
++            .tok_len = close + 1u - body,
++            .pragma_pack = eng->pragma_pack,
++            .is_union = kind == WF_TOK_KW_UNION,
++        };
++        eng->structs[sid] = (WfStructInfo){ .align = 1u, .has_lazy = true };
++        wf_set_tag_struct_id(eng, tid, wf_tag_pack_struct(sid));
++        if (alias)
++        {
++            const uint32_t word = BUSTER_WF_TY_STRUCT | (sid << BUSTER_WF_TY_ID_SHIFT);
++            wf_fs_bind_new(eng, id, wf_bind_sym(WF_SYM_TYPEDEF, word), 0u, 0u);
++        }
++        next = semi + 1u;
++        p = next;
++    }
++    return next;
++}
++
+ // A run of pointer typedefs shares its return type and declarator.
+ // The prefix cannot contain any names. Compare all its kinds on each
+ // repetition, then bind fresh names in order with the usual interner.
+@@ -1137,11 +1211,17 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_ATTRIBUTE)) |
+                                     (kinds[p] == WF_TOK_KW_STRUCT && kinds[p + 2u] == WF_TOK_STAR ? 1u : 0u);
+             const uint32_t lps = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8(WF_TOK_LPAREN));
+-            if (kinds[p] == WF_TOK_KW_TYPEDEF && (lps & 0xffu) != 0u)
++            const uint8_t tag = kinds[p + (kinds[p] == WF_TOK_KW_TYPEDEF)];
++            if (tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION)
++            {
++                next = wf_fs_record_run(eng, p, limit);
++                room = wf_fs_room(eng);
++            }
++            if (next == 0u && kinds[p] == WF_TOK_KW_TYPEDEF && (lps & 0xffu) != 0u)
+             {
+                 next = wf_fs_alias_run(eng, p, limit, (uint32_t)_tzcnt_u32(lps));
+             }
+-            else if ((listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
++            else if (next == 0u && (listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
+             {
+                 if (kinds[p] == WF_TOK_KW_STATIC && kinds[p + 1u] == WF_TOK_KW_INLINE)
+                 {

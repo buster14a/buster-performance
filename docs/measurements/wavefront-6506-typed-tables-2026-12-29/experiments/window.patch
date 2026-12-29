@@ -1,0 +1,105 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index d83c479..1980376 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -75,7 +75,8 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     __m512i flags = imm;
+     __m512i lo = _mm512_set1_epi64((long long)initial_lo);
+     __m512i hi = _mm512_set1_epi64((long long)initial_hi);
+-    __m512i words[4];
++    __m512i third = _mm512_setzero_si512();
++    __m512i fourth = _mm512_setzero_si512();
+     if (stride <= 16u && rows <= 4u && n >= 4u)
+     {
+         const uint32_t shift = rows >= 3u ? 2u : rows - 1u;
+@@ -122,10 +123,6 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     }
+     else
+     {
+-        words[0] = lo;
+-        words[1] = hi;
+-        words[2] = _mm512_setzero_si512();
+-        words[3] = _mm512_setzero_si512();
+         for (uint32_t j = 0u; j < n; j += 1u)
+         {
+             const WfTableColumn c = columns[j];
+@@ -144,20 +141,24 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+             else
+             {
+                 values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
++                if (c.kind == WF_TOK_MINUS)
++                {
++                    values = _mm512_sub_epi64(_mm512_setzero_si512(), values);
++                }
+             }
+-            if (c.kind == WF_TOK_MINUS)
++            const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
++            const uint32_t pos = c.bit;
++            lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
++            hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
++            hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
++            if (stride > 16u)
+             {
+-                values = _mm512_sub_epi64(_mm512_setzero_si512(), values);
++                third = _mm512_or_si512(third, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 128u)));
++                third = _mm512_or_si512(third, _mm512_srlv_epi64(bits, _mm512_set1_epi64(128u - pos)));
++                fourth = _mm512_or_si512(fourth, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 192u)));
++                fourth = _mm512_or_si512(fourth, _mm512_srlv_epi64(bits, _mm512_set1_epi64(192u - pos)));
+             }
+-            const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
+-            const uint32_t word = c.bit >> 6;
+-            const uint32_t next = (word + 1u) & 3u;
+-            const uint32_t pos = c.bit & 63u;
+-            words[word] = _mm512_or_si512(words[word], _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
+-            words[next] = _mm512_or_si512(words[next], _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
+         }
+-        lo = words[0];
+-        hi = words[1];
+     }
+     const bool ok = _mm512_cmpeq_epi64_mask(flags, imm) == 255u;
+     if (ok && stride > 16u)
+@@ -168,8 +169,8 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+         for (uint32_t j = 0u; j < rows; j += 2u)
+         {
+             const __m512i pick = _mm512_add_epi64(pair, _mm512_set1_epi64(j));
+-            const __m512i a = _mm512_permutex2var_epi64(words[0], pick, words[1]);
+-            const __m512i b = _mm512_permutex2var_epi64(words[2], pick, words[3]);
++            const __m512i a = _mm512_permutex2var_epi64(lo, pick, hi);
++            const __m512i b = _mm512_permutex2var_epi64(third, pick, fourth);
+             const __m512i v = _mm512_permutex2var_epi64(a, idx, b);
+             const uint32_t live = (rows - j >= 2u ? 2u : 1u) * stride;
+             _mm512_mask_storeu_epi8(dst + j * stride, _bzhi_u64(UINT64_MAX, live), _mm512_maskz_compress_epi8(take, v));
+@@ -255,19 +256,18 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t f
+     const uint32_t step = row->step;
+     const __m512i vk = _mm512_loadu_si512(kinds + row->first);
+     const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
+-    const uint64_t tail = step > 64u ? _bzhi_u64(UINT64_MAX, step - 64u) : 0u;
+-    const __m512i rest = _mm512_maskz_loadu_epi8(tail, kinds + row->first + 64u);
++
+     // Values vary, but the identifier after each '.' selected a particular member.
+     const uint64_t names = ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_DOT)) & used) << 1) & used;
+     // Bound lookahead even if the first group must go back to the reader. A whole table of
+     // same-kind identifiers might need the full-width enum representation in every row.
+     const uint32_t cap = remaining < 64u ? remaining : 64u;
+-    uint32_t total = 0u;
+-    uint32_t q = first;
++    uint32_t total = first == row->first ? 1u : 0u;
++    uint32_t q = first + total * step;
+     while (total < cap && q + step <= stop_at)
+     {
+         if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
+-            (tail != 0u && _mm512_mask_cmpneq_epi8_mask(tail, rest, _mm512_loadu_si512(kinds + q + 64u)) != 0u))
++            (step > 64u && _mm512_mask_cmpneq_epi8_mask(_bzhi_u64(UINT64_MAX, step - 64u), _mm512_loadu_si512(kinds + row->first + 64u), _mm512_loadu_si512(kinds + q + 64u)) != 0u))
+         {
+             break;
+         }
+@@ -375,7 +375,8 @@ static inline __m512i wf_table_ranks(uint64_t ends)
+
+ // Zip the selected token positions and kinds with the low bit and width of their destinations.
+ // In a chain of ORs every term picks the same field.
+-static inline bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
+ {
+     bool valid = true;
+     const __m512i order = _mm512_load_si512(wf_iota64);

@@ -1,0 +1,98 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 592256b..fff9d0b 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -2381,7 +2381,10 @@ struct WfTile
+     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
+     uint8_t exp_hole;
+     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
++    uint8_t pragma_count;
+     uint32_t dyn_line_count;
++    uint32_t pragma_limit;
++    uint32_t pragma_at[11];
+ #ifndef BUSTER_WF_INTERN_BLK
+ #define BUSTER_WF_INTERN_BLK 2048u
+ #endif
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 5635076..e4893bc 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -5074,32 +5074,34 @@ static inline bool wf_has_pragma(const uint8_t* kinds, uint32_t count)
+
+ // Whether any WF_TOK_PRAGMA_PACK among the tile's first count tokens stands inside braces (#6506).
+ BUSTER_WF_COLD
+-static bool wf_pragma_in_braces_cold(const WfTile* tile, uint32_t count)
++static bool wf_pragma_in_braces_cold(WfTile* tile, uint32_t count)
+ {
+     const uint8_t* const kinds = tile->kind;
+     const uint8_t* const bdepths = tile->brace_depth;
+     const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+     const __m512i v_zero = _mm512_setzero_si512();
+-    __mmask64 found = 0u;
+-    uint32_t i = 0u;
+-    for (; i + 64u <= count && found == 0u; i += 64u)
+-    {
+-        const __mmask64 pm = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
+-        if (BUSTER_UNLIKELY(pm != 0u))
+-        {
+-            found = _mm512_mask_cmpneq_epi8_mask(pm, _mm512_loadu_si512((const void*)(bdepths + i)), v_zero);
+-        }
+-    }
+-    if (found == 0u && i < count)
++    uint32_t n = 0u;
++    bool found = false;
++    for (uint32_t i = 0u; i < count; i += 64u)
+     {
+-        const __mmask64 tail = (UINT64_C(1) << (count - i)) - 1u;
+-        const __mmask64 pm = _mm512_mask_cmpeq_epi8_mask(tail, _mm512_maskz_loadu_epi8(tail, kinds + i), v_pragma);
++        const __mmask64 live = _bzhi_u64(UINT64_MAX, count - i < 64u ? count - i : 64u);
++        uint64_t pm = _mm512_mask_cmpeq_epi8_mask(live, _mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
+         if (BUSTER_UNLIKELY(pm != 0u))
+         {
+-            found = _mm512_mask_cmpneq_epi8_mask(pm, _mm512_maskz_loadu_epi8(tail, bdepths + i), v_zero);
++            found |= _mm512_mask_cmpneq_epi8_mask(pm, _mm512_loadu_si512((const void*)(bdepths + i)), v_zero) != 0u;
++            for (; pm != 0u && n <= 11u; pm &= pm - 1u)
++            {
++                if (n < 11u)
++                {
++                    tile->pragma_at[n] = i + (uint32_t)_tzcnt_u64(pm);
++                }
++                n += 1u;
++            }
+         }
+     }
+-    return found != 0u;
++    tile->pragma_count = (uint8_t)n;
++    tile->pragma_limit = count;
++    return found;
+ }
+
+ // Whether the function whose body starts at body_start names id before its token at: clang gives `#pragma weak` to a parameter
+@@ -5126,9 +5128,16 @@ BUSTER_WF_COLD
+ static void wf_take_body_pragmas_cold(WfEngine* eng, uint32_t* datas, uint32_t body_start, uint32_t count)
+ {
+     const uint8_t* const kinds = eng->tile->kind + body_start;
+-    for (uint32_t i = 0u; i < count; i += 1u)
++    const WfTile* const tile = eng->tile;
++    bool indexed = tile->body_pragmas && tile->pragma_count <= 11u && body_start + count <= tile->pragma_limit;
++#if BUSTER_WF_OPT
++    indexed = indexed && eng->opt == NULL;
++#endif
++    const uint32_t n = indexed ? tile->pragma_count : count;
++    for (uint32_t j = 0u; j < n; j += 1u)
+     {
+-        if (kinds[i] == WF_TOK_PRAGMA_PACK)
++        const uint32_t i = indexed ? tile->pragma_at[j] - body_start : j;
++        if (i < count && kinds[i] == WF_TOK_PRAGMA_PACK)
+         {
+             const uint32_t code = datas[i];
+             const bool vis = (code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u;
+@@ -35269,7 +35278,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+         if (!done)
+         {
+             const WfBind* const binds = eng->binds;
+-            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
++            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(eng->tile, safe_limit);
+             eng->tile->body_pragmas = body_pragmas;
+             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
+                                 !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&

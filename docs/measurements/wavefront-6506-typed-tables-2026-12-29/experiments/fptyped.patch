@@ -1,0 +1,255 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 704d85b..a1e73a1 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -32430,7 +32430,7 @@ static inline uint64_t wf_add_param_name(WfEngine* eng, const uint32_t* ids, uin
+ }
+
+ BUSTER_WF_WARM_FE
+-static uint32_t wf_parse_fn_params_cold(
++static uint32_t wf_read_fn_params_cold(
+     WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io)
+ {
+     const WfTile* const tile = eng->tile;
+@@ -32645,104 +32645,6 @@ static uint32_t wf_parse_fn_params_cold(
+     return p;
+ }
+
+-BUSTER_WF_COLD_OZ
+-static uint32_t wf_parse_kr_params_cold(
+-    WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams,
+-    uint32_t* pids, uint32_t* ptys, bool* has_special_io, bool* record_sig_io);
+-
+-// The entry of a function whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
+-// again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types.
+-BUSTER_WF_COLD
+-static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type)
+-{
+-    uint32_t ids[BUSTER_WF_MAX_PARAMS];
+-    uint32_t tys[BUSTER_WF_MAX_PARAMS];
+-    WfTile* const caller = eng->tile;
+-    WfTile* const lt = eng->lazy_tile;
+-    const uint32_t saved_used = eng->lazy_tile_used;
+-    const WfTypeCode saved_ex = eng->last_type_code;
+-    // The list ends at the `)` that its `(` had, and old-style declarations at the body's `{`.
+-    const bool old_style = eng->lazy_tok_k[list] == WF_TOK_LBRACE;
+-    const uint8_t opening = old_style ? WF_TOK_LBRACE : WF_TOK_LPAREN;
+-    const uint8_t closing = old_style ? WF_TOK_RBRACE : WF_TOK_RPAREN;
+-    uint32_t len = 0u;
+-    uint32_t depth = 1u;
+-    list += old_style ? 1u : 0u;
+-    while (depth != 0u)
+-    {
+-        const uint8_t k = eng->lazy_tok_k[list + len];
+-        const bool body = old_style && depth == 1u && k == WF_TOK_LBRACE && eng->lazy_tok_k[list + len - 1u] == WF_TOK_SEMI;
+-        depth += k == opening ? 1u : 0u;
+-        depth = body ? 0u : depth - (k == closing ? 1u : 0u);
+-        len += 1u;
+-    }
+-    const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, list, len - 1u);
+-    const uint32_t rp = base + len - 1u;
+-    if (!eng->failed)
+-    {
+-        lt->kind[rp] = old_style ? WF_TOK_LBRACE : WF_TOK_RPAREN;
+-        lt->paren_depth[rp] = 0u;
+-        lt->rparen_mask[rp >> 6] |= old_style ? 0u : UINT64_C(1) << (rp & 63u);
+-        lt->kind[rp + 1u] = WF_TOK_LBRACE;
+-        eng->tile = lt;
+-        eng->tok_kind = lt->kind;
+-        eng->tok_data = lt->data;
+-        WfFnParamRes pr = {
+-            .dst_pids = ids,
+-            .dst_ptys = tys,
+-            .may_be_names = true,
+-        };
+-        eng->vm_live = 0u;
+-        eng->vm_eval = true;
+-        if (old_style)
+-        {
+-            bool special = false;
+-            bool record = false;
+-            memcpy(ids, eng->cur_param_ids, (size_t)nparams * sizeof(uint32_t));
+-            memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
+-            pr.nparams = nparams;
+-            (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, ids, tys, &special, &record);
+-        }
+-        else
+-        {
+-            (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret_type, &pr);
+-        }
+-        eng->vm_eval = false;
+-        eng->vm_effects = false;
+-        eng->vm_params = false;
+-        for (uint32_t a = 0u; a < pr.nparams && a < nparams; a += 1u)
+-        {
+-            const uint32_t id = ids[a] & BUSTER_WF_PARAM_ID_MASK;
+-            if (id != 0u && tys[a] != eng->cur_param_types[a] && wf_bind_is_fast(eng->binds[id]))
+-            {
+-                const WfBind b = eng->binds[id];
+-                eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, tys[a], wf_val_disp(b));
+-            }
+-        }
+-        eng->tile = caller;
+-        eng->tok_kind = caller->kind;
+-        eng->tok_data = caller->data;
+-        eng->last_type_code = saved_ex;
+-    }
+-    eng->lazy_tile_used = saved_used;
+-}
+-
+-BUSTER_WF_PRESERVE_COLD
+-static uint32_t wf_parse_fnptr_fallback_cold(
+-    WfEngine* eng, uint32_t ret_ty, uint32_t first, uint32_t count)
+-{
+-    uint32_t ids[BUSTER_WF_MAX_PARAMS];
+-    uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+-    WfFnParamRes pr = {
+-        .dst_pids = ids,
+-        .dst_ptys = ptys,
+-    };
+-    (void)wf_parse_fn_params_cold(eng, first, count, ret_ty, &pr);
+-    uint32_t words[BUSTER_WF_MAX_PARAMS];
+-    wf_param_words(eng, words, ptys, ids, pr.nparams);
+-    return wf_ty_fnptr_from_params_cold(eng, ret_ty, words, pr.nparams, pr.is_variadic, false);
+-}
+-
+ // For up to 31 tokens a column has at most ten lanes. The code
+ // in each identifier word includes the parameter's own qualifiers.
+ typedef struct WfParamColumns WfParamColumns;
+@@ -32842,6 +32744,136 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
+     return count;
+ }
+
++BUSTER_WF_WARM_FE
++static uint32_t wf_parse_fn_params_cold(
++    WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io)
++{
++    WfParamColumns c;
++    const __m256i k = _mm256_loadu_si256((const void*)(eng->tile->kind + p));
++    const uint32_t n = _tzcnt_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_RPAREN)));
++    const uint32_t np = n >= 5u && n < count - p ? wf_param_columns(eng, p, n, &c) : 0u;
++    uint32_t next;
++    if (np != 0u)
++    {
++        const __m512i t = c.param;
++        const uint32_t large = _mm512_cmpeq_epi32_mask(_mm512_and_si512(t, _mm512_set1_epi32(3)), _mm512_set1_epi32(3));
++        const uint32_t special = (large | c.records | _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_FLOAT))) & c.values;
++        const bool ret = wf_ty_is_float(base_ty) || wf_ty_is_bool(base_ty) || wf_ty_is_i128(base_ty) || wf_ty_is_ldouble(base_ty) ||
++                         ((base_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT);
++        _mm512_mask_storeu_epi32(io->dst_pids, (__mmask16)c.live, c.id);
++        _mm512_mask_storeu_epi32(io->dst_ptys, (__mmask16)c.live, t);
++        io->nparams = np;
++        io->p64_mask = large & 63u & c.live;
++        io->has_special = ret || special != 0u || np > 6u;
++        io->record_sig = ret || (c.values & _mm512_cmpneq_epi32_mask(t, _mm512_set1_epi32(2))) != 0u;
++        io->is_variadic = false;
++        next = p + n + 1u;
++    }
++    else
++    {
++        next = wf_read_fn_params_cold(eng, p, count, base_ty, io);
++    }
++    return next;
++}
++
++BUSTER_WF_COLD_OZ
++static uint32_t wf_parse_kr_params_cold(
++    WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams,
++    uint32_t* pids, uint32_t* ptys, bool* has_special_io, bool* record_sig_io);
++
++// The entry of a function whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
++// again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types.
++BUSTER_WF_COLD
++static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t nparams, uint32_t ret_type)
++{
++    uint32_t ids[BUSTER_WF_MAX_PARAMS];
++    uint32_t tys[BUSTER_WF_MAX_PARAMS];
++    WfTile* const caller = eng->tile;
++    WfTile* const lt = eng->lazy_tile;
++    const uint32_t saved_used = eng->lazy_tile_used;
++    const WfTypeCode saved_ex = eng->last_type_code;
++    // The list ends at the `)` that its `(` had, and old-style declarations at the body's `{`.
++    const bool old_style = eng->lazy_tok_k[list] == WF_TOK_LBRACE;
++    const uint8_t opening = old_style ? WF_TOK_LBRACE : WF_TOK_LPAREN;
++    const uint8_t closing = old_style ? WF_TOK_RBRACE : WF_TOK_RPAREN;
++    uint32_t len = 0u;
++    uint32_t depth = 1u;
++    list += old_style ? 1u : 0u;
++    while (depth != 0u)
++    {
++        const uint8_t k = eng->lazy_tok_k[list + len];
++        const bool body = old_style && depth == 1u && k == WF_TOK_LBRACE && eng->lazy_tok_k[list + len - 1u] == WF_TOK_SEMI;
++        depth += k == opening ? 1u : 0u;
++        depth = body ? 0u : depth - (k == closing ? 1u : 0u);
++        len += 1u;
++    }
++    const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, list, len - 1u);
++    const uint32_t rp = base + len - 1u;
++    if (!eng->failed)
++    {
++        lt->kind[rp] = old_style ? WF_TOK_LBRACE : WF_TOK_RPAREN;
++        lt->paren_depth[rp] = 0u;
++        lt->rparen_mask[rp >> 6] |= old_style ? 0u : UINT64_C(1) << (rp & 63u);
++        lt->kind[rp + 1u] = WF_TOK_LBRACE;
++        eng->tile = lt;
++        eng->tok_kind = lt->kind;
++        eng->tok_data = lt->data;
++        WfFnParamRes pr = {
++            .dst_pids = ids,
++            .dst_ptys = tys,
++            .may_be_names = true,
++        };
++        eng->vm_live = 0u;
++        eng->vm_eval = true;
++        if (old_style)
++        {
++            bool special = false;
++            bool record = false;
++            memcpy(ids, eng->cur_param_ids, (size_t)nparams * sizeof(uint32_t));
++            memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
++            pr.nparams = nparams;
++            (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, ids, tys, &special, &record);
++        }
++        else
++        {
++            (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret_type, &pr);
++        }
++        eng->vm_eval = false;
++        eng->vm_effects = false;
++        eng->vm_params = false;
++        for (uint32_t a = 0u; a < pr.nparams && a < nparams; a += 1u)
++        {
++            const uint32_t id = ids[a] & BUSTER_WF_PARAM_ID_MASK;
++            if (id != 0u && tys[a] != eng->cur_param_types[a] && wf_bind_is_fast(eng->binds[id]))
++            {
++                const WfBind b = eng->binds[id];
++                eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, tys[a], wf_val_disp(b));
++            }
++        }
++        eng->tile = caller;
++        eng->tok_kind = caller->kind;
++        eng->tok_data = caller->data;
++        eng->last_type_code = saved_ex;
++    }
++    eng->lazy_tile_used = saved_used;
++}
++
++BUSTER_WF_PRESERVE_COLD
++static uint32_t wf_parse_fnptr_fallback_cold(
++    WfEngine* eng, uint32_t ret_ty, uint32_t first, uint32_t count)
++{
++    uint32_t ids[BUSTER_WF_MAX_PARAMS];
++    uint32_t ptys[BUSTER_WF_MAX_PARAMS];
++    WfFnParamRes pr = {
++        .dst_pids = ids,
++        .dst_ptys = ptys,
++    };
++    (void)wf_read_fn_params_cold(eng, first, count, ret_ty, &pr);
++    uint32_t words[BUSTER_WF_MAX_PARAMS];
++    wf_param_words(eng, words, ptys, ids, pr.nparams);
++    return wf_ty_fnptr_from_params_cold(eng, ret_ty, words, pr.nparams, pr.is_variadic, false);
++}
++
+ static inline uint32_t wf_fp_columns(WfEngine* eng, uint32_t ps, uint32_t n, uint32_t* words)
+ {
+     WfParamColumns c;

@@ -1,0 +1,149 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 5c5b96a..3ba439f 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -6248,6 +6248,29 @@ struct WfDeferredInline
+     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
+ };
+
++#define BUSTER_WF_PROTO_INLINE 0x8000u
++_Static_assert(BUSTER_WF_MAX_FN_SIGS <= BUSTER_WF_PROTO_INLINE, "the top bit is available for a deferred definition");
++
++static inline WfLazyProto wf_waiting_proto(const WfEngine* eng, uint32_t index)
++{
++    WfLazyProto result;
++    if ((index & BUSTER_WF_PROTO_INLINE) != 0u)
++    {
++        const WfDeferredInline* const d = &((const WfDeferredInline*)eng->inl_defs)[index - BUSTER_WF_PROTO_INLINE];
++        result = (WfLazyProto){ .tok_off = d->param_off, .tok_len = d->nparams, .ret_type = d->ret_ty, .name_id = d->name_id };
++    }
++    else
++    {
++        result = eng->lazy_protos[index];
++    }
++    return result;
++}
++
++static inline bool wf_waiting_has_params(const WfEngine* eng, uint32_t index)
++{
++    return (index & BUSTER_WF_PROTO_INLINE) != 0u || eng->lazy_protos[index].tok_len != 0u;
++}
++
+ #if BUSTER_WF_OPT
+ #define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error
+
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 9a449ee..a7a21f8 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -33096,7 +33096,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
+         if (BUSTER_UNLIKELY(eng->qfn_count != 0u && prev_is_fn))
+         {
+             // The functions before an always_inline definition call it, wherever the tile ends (#5830).
+-            if (always_flag != 0u || (prev_pidx != 0u && eng->lazy_protos[prev_pidx].tok_len == 0u) ||
++            if (always_flag != 0u || (prev_pidx != 0u && !wf_waiting_has_params(eng, prev_pidx)) ||
+                 (prev_pidx == 0u && (prev_is_var || wf_val_type(prev_b) != base_ty)))
+             {
+                 wf_flush_queued_fns(eng);
+@@ -34573,7 +34573,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
+     if (pidx != 0u)
+     {
+         wf_set_fn_proto_idx(eng, name_id, 0u);
+-        const WfLazyProto lp = eng->lazy_protos[pidx];
++        const WfLazyProto lp = wf_waiting_proto(eng, pidx);
+
+         const uint32_t saved_undo = eng->undo_count;
+         const uint32_t saved_tag_undo = eng->tag_undo_count;
+@@ -36645,7 +36645,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+                                          (eng->decl_alias_target_id != 0u || prev_fb_is_fn)))
+                     {
+                         if (eng->decl_alias_target_id != 0u ||
+-                            (prev_pidx != 0u && eng->lazy_protos[prev_pidx].tok_len == 0u))
++                            (prev_pidx != 0u && !wf_waiting_has_params(eng, prev_pidx)))
+                         {
+                             wf_flush_queued_fns(eng);
+                         }
+diff --git a/src/buster/compiler/lower_c17.c b/src/buster/compiler/lower_c17.c
+index 1f03ece..0cd50a9 100644
+--- a/src/buster/compiler/lower_c17.c
++++ b/src/buster/compiler/lower_c17.c
+@@ -4883,7 +4883,7 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
+ {
+     const WfBind b = eng->binds[id];
+     const uint32_t waits = eng->fn_proto_idx[id];
+-    return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len != 0u : !wf_bind_fn_is_open(eng, b));
++    return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? wf_waiting_has_params(eng, waits) : !wf_bind_fn_is_open(eng, b));
+ }
+
+ // Whether calls of the function id stay as they are behind one more declaration of it, with a prototype if GIVES_ONE.
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 3603da4..18924eb 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -715,17 +715,25 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+             .pad = 0u,
+             .pack = eng->pragma_pack,
+         };
++        if (eng->inl_def_count < BUSTER_WF_PROTO_INLINE && !eng->pre_capturing && !eng->pre_building &&
++            eng->last_pre_ent == NULL && (ty & BUSTER_WF_TY_STRUCT) == 0u)
++        {
++            eng->fn_proto_idx[id] = (uint16_t)(BUSTER_WF_PROTO_INLINE | eng->inl_def_count);
++        }
++        else
++        {
++            eng->lazy_protos[pidx] = (WfLazyProto){
++                .tok_off = off,
++                .tok_len = np,
++                .ret_type = ty,
++                .name_id = id,
++            };
++            eng->lazy_proto_count = pidx;
++            eng->fn_proto_idx[id] = (uint16_t)pidx;
++            used_slot = 1u;
++        }
+         eng->inl_def_count += 1u;
+-        eng->lazy_protos[pidx] = (WfLazyProto){
+-            .tok_off = off,
+-            .tok_len = np,
+-            .ret_type = ty,
+-            .name_id = id,
+-        };
+-        eng->lazy_proto_count = pidx;
+-        eng->fn_proto_idx[id] = (uint16_t)pidx;
+         wf_fs_bind_new(eng, id, bind0, code, 0u);
+-        used_slot = 1u;
+     }
+     return used_slot;
+ }
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index c99ddaf..204d9bd 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -2356,6 +2356,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
+     eng->decl_attr_align = 0u;
+     eng->decl_req_align = 0u;
+     eng->decl_alias_target_id = 0u;
++    for (uint32_t i = 0u; i < eng->inl_def_count && i < BUSTER_WF_PROTO_INLINE; i += 1u)
++    {
++        const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
++        if (eng->fn_proto_idx[defs[i].name_id] == (BUSTER_WF_PROTO_INLINE | i))
++        {
++            eng->fn_proto_idx[defs[i].name_id] = 0u;
++        }
++    }
+     eng->inl_def_count = 0u;
+     wf_reset_decl_link_attrs(eng);
+     eng->attr_weak_count = 0u;
+diff --git a/src/tests/compiler/driver.c b/src/tests/compiler/driver.c
+index d5c7b62..7f345b2 100644
+--- a/src/tests/compiler/driver.c
++++ b/src/tests/compiler/driver.c
+@@ -2032,7 +2032,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
+         out->syms[id] = eng.ident_sym_idx[id];
+         if (proto != 0u)
+         {
+-            const WfLazyProto kept = eng.lazy_protos[proto];
++            const WfLazyProto kept = wf_waiting_proto(&eng, proto);
+             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
+             const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;

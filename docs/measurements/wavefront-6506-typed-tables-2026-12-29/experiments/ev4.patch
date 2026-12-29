@@ -1,0 +1,126 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 905ac94..4a8aca2 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -4358,61 +4358,62 @@ static WfEnumRows wf_enum_rows(WfEngine* eng, uint32_t p, uint32_t limit, __int1
+     const uint32_t* const data = eng->tile->data + p;
+     const __m256i inc = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+     const bool given = kinds[1] == WF_TOK_ASSIGN;
++    const uint32_t pair = WF_TOK_IDENT | (WF_TOK_COMMA << 8);
++    const uint32_t word = WF_TOK_IDENT | (WF_TOK_ASSIGN << 8) | (WF_TOK_INT << 16) | (WF_TOK_COMMA << 24);
++    const __m512i k = _mm512_loadu_si512(kinds);
++    const uint32_t bad = given ? _mm512_cmpneq_epi32_mask(k, _mm512_set1_epi32((int)word)) :
++                                  _mm512_cmpneq_epi16_mask(k, _mm512_set1_epi16((short)pair));
++    const uint32_t available = (limit - p) >> (given ? 2u : 1u);
++    const uint32_t first = data[0];
+     WfEnumRows r = { 0 };
+-    __m256i ids = _mm256_setzero_si256();
+-    __m256i values = _mm256_setzero_si256();
+-    if (given && p + 32u <= limit)
++    if (first != 0u && (bad & 15u) == 0u && (given || (next >= INT32_MIN && next <= INT32_MAX - 7)))
+     {
+-        const uint32_t pattern = WF_TOK_IDENT | (WF_TOK_ASSIGN << 8) | (WF_TOK_INT << 16) | (WF_TOK_COMMA << 24);
+-        if (_mm256_cmpeq_epi32_mask(_mm256_loadu_si256((const void*)kinds), _mm256_set1_epi32((int)pattern)) == 255u)
+-        {
+-            const __m512i pair = _mm512_permutex2var_epi32(_mm512_loadu_si512(data),
+-                _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 2, 6, 10, 14, 18, 22, 26, 30), _mm512_loadu_si512(data + 16u));
+-            ids = _mm512_castsi512_si256(pair);
+-            values = _mm512_extracti64x4_epi64(pair, 1);
+-            r.high = __builtin_reduce_max((__v8si)values);
+-            r.low = __builtin_reduce_min((__v8si)values);
+-            r.last = (int32_t)data[30];
+-            r.tokens = r.low >= 0 ? 32u : 0u;
+-        }
+-    }
+-    else if (next >= INT32_MIN && next <= INT32_MAX - 7 && p + 16u <= limit)
+-    {
+-        const __m128i pair = _mm_set1_epi16(WF_TOK_IDENT | (WF_TOK_COMMA << 8));
+-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(pair, _mm_loadu_si128((const void*)kinds))) == 65535)
+-        {
+-            ids = _mm512_castsi512_si256(_mm512_maskz_compress_epi32(0x5555u, _mm512_loadu_si512(data)));
+-            values = _mm256_add_epi32(_mm256_set1_epi32((int)next), inc);
+-            r.low = (int32_t)next;
+-            r.high = (int32_t)next + 7;
+-            r.last = r.high;
+-            r.tokens = 16u;
+-        }
+-    }
+-    if (r.tokens != 0u)
+-    {
+-        const uint32_t first = data[0];
++        const __m512i a = _mm512_loadu_si512(data);
++        const __m512i pairs = given ? _mm512_permutex2var_epi32(a,
++            _mm512_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28, 2, 6, 10, 14, 18, 22, 26, 30), _mm512_loadu_si512(data + 16u)) :
++            _mm512_maskz_compress_epi32(0x5555u, a);
++        const __m256i ids = _mm512_castsi512_si256(pairs);
+         const __m256i seq = _mm256_add_epi32(_mm256_set1_epi32((int)first), inc);
+-        if (first != 0u && _mm256_cmpeq_epi32_mask(ids, seq) == 255u &&
+-            _mm512_cmpeq_epi64_mask(_mm512_loadu_si512(eng->binds + first), _mm512_setzero_si512()) == 255u)
+-        {
+-            const WfBind tag = wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+-            const __m512i high = _mm512_slli_epi64(_mm512_cvtepu32_epi64(values), 32);
+-            _mm512_storeu_si512(eng->binds + first, _mm512_or_si512(_mm512_set1_epi64((long long)tag), high));
+-            const uint32_t dirty = eng->bind_dirty_count;
+-            if (dirty <= 4088u)
+-            {
+-                _mm256_storeu_si256((void*)(eng->bind_dirty_ids + dirty), ids);
+-                eng->bind_dirty_count = dirty + 8u;
++        const uint32_t equal = _mm256_cmpeq_epi32_mask(seq, ids);
++        const uint32_t n = _tzcnt_u32(bad | ~(uint32_t)_bzhi_u32(equal, available));
++        const uint32_t live = (1u << n) - 1u;
++        const __m512i old = _mm512_maskz_loadu_epi64((__mmask8)live, eng->binds + first);
++        if (n >= 4u && _mm512_cmpeq_epi64_mask(old, _mm512_setzero_si512()) == 255u)
++        {
++            __m256i values;
++            if (given)
++            {
++                values = _mm512_extracti64x4_epi64(pairs, 1);
++                const __m512i wide = _mm512_castsi256_si512(values);
++                r.low = (int32_t)_mm512_reduce_min_epu32(_mm512_mask_mov_epi32(_mm512_set1_epi32(-1), (__mmask16)live, wide));
++                r.high = (int32_t)_mm512_reduce_max_epu32(_mm512_maskz_mov_epi32((__mmask16)live, wide));
++                r.last = (int32_t)data[n * 4u - 2u];
++                r.tokens = r.high >= 0 ? 4u * n : 0u;
+             }
+             else
+             {
+-                eng->bind_dirty_count = 4097u;
++                values = _mm256_add_epi32(_mm256_set1_epi32((int)next), inc);
++                r.low = (int32_t)next;
++                r.high = (int32_t)next + (int32_t)(n - 1u);
++                r.last = r.high;
++                r.tokens = 2u * n;
++            }
++            if (r.tokens != 0u)
++            {
++                const WfBind tag = wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
++                const __m512i high = _mm512_slli_epi64(_mm512_cvtepu32_epi64(values), 32);
++                _mm512_mask_storeu_epi64(eng->binds + first, (__mmask8)live, _mm512_or_si512(_mm512_set1_epi64((long long)tag), high));
++                const uint32_t dirty = eng->bind_dirty_count;
++                if (dirty <= 4096u - n)
++                {
++                    _mm512_mask_storeu_epi32(eng->bind_dirty_ids + dirty, (__mmask16)live, _mm512_castsi256_si512(ids));
++                    eng->bind_dirty_count = dirty + n;
++                }
++                else
++                {
++                    eng->bind_dirty_count = 4097u;
++                }
+             }
+-        }
+-        else
+-        {
+-            r.tokens = 0u;
+         }
+     }
+     return r;
+@@ -4477,7 +4478,9 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
+         {
+             const uint32_t old_p = p;
+             wf_expect_item(eng, enum_start, p);
+-            if (batch && p + 16u <= limit)
++            if (batch && p + 8u <= limit && kinds[p] == WF_TOK_IDENT &&
++                (kinds[p + 1u] == WF_TOK_COMMA || kinds[p + 2u] == WF_TOK_INT) &&
++                datas[p + (kinds[p + 1u] == WF_TOK_COMMA ? 2u : 4u)] == datas[p] + 1u)
+             {
+                 const WfEnumRows rows = wf_enum_rows(eng, p, limit, next_val);
+                 if (rows.tokens != 0u)

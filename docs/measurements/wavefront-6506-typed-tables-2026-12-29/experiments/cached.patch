@@ -1,0 +1,142 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index aa4f943..7f754f8 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -6258,7 +6258,7 @@ struct WfDeferredInline
+     uint32_t tok_count;
+     uint8_t inl_flags;
+     bool emitted;
+-    uint8_t pad;
++    uint8_t list_tokens; // shared list length if the parameters have been read
+     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
+ };
+
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index c90bf7c..60aeea2 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -5233,10 +5233,11 @@ static inline uint64_t wf_inl_list_mask(__m512i kinds, uint32_t n)
+ BUSTER_WF_COLD
+ static void wf_read_inline_span(const WfEngine* eng, const WfDeferredInline* d, bool params, uint8_t* k, uint32_t* data)
+ {
+-    const uint32_t n = params ? d->nparams : d->tok_count;
++    const uint32_t np = d->list_tokens == 0u ? d->nparams : d->list_tokens;
++    const uint32_t n = params ? np : d->tok_count;
+     const uint8_t* const body = (const uint8_t*)eng->inl_data + d->tok_off;
+-    const __m512i list = _mm512_loadu_si512(body - d->nparams - 1u);
+-    const uint64_t names = wf_inl_list_mask(list, d->nparams);
++    const __m512i list = _mm512_loadu_si512(body - np - 1u);
++    const uint64_t names = wf_inl_list_mask(list, np);
+     const uint32_t rank = params ? 0u : (uint32_t)__builtin_popcountll(names);
+     const uint8_t* src = (const uint8_t*)(eng->inl_data + d->data_off) + 2u * rank;
+     const __m512i kinds = params ? list : _mm512_loadu_si512(body);
+@@ -5255,7 +5256,7 @@ static void wf_read_inline_span(const WfEngine* eng, const WfDeferredInline* d,
+
+ static inline void wf_read_inline_body(const WfEngine* eng, const WfDeferredInline* d, uint8_t* k, uint32_t* data)
+ {
+-    if ((d->param_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u)
++    if ((d->param_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u || d->list_tokens != 0u)
+     {
+         wf_read_inline_span(eng, d, false, k, data);
+     }
+@@ -31330,7 +31331,7 @@ static bool wf_defer_static_inline_store_cold(
+                     .tok_count = tok_count,
+                     .inl_flags = inl_flags,
+                     .emitted = false,
+-                    .pad = 0u,
++                    .list_tokens = 0u,
+                     .pack = body_pack,
+                 };
+                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
+@@ -31585,7 +31586,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
+                         .tok_count = tok_count,
+                         .inl_flags = inl_flags,
+                         .emitted = false,
+-                        .pad = 0u,
++                        .list_tokens = 0u,
+                         .pack = body_pack,
+                     };
+                     eng->inl_def_count = di + 1u;
+@@ -32214,6 +32215,7 @@ struct WfFnParamRes
+     bool record_sig;
+     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
+     bool has_names;    // and it is one
++    bool columns;
+ };
+
+ // Reads the prototype parameter at p, whose list starts at first, and returns the position of the `,` or `)` after it.
+@@ -32831,6 +32833,7 @@ static uint32_t wf_parse_fn_params_cold(
+     if (np != 0u)
+     {
+         wf_classify_columns(&c, np, base_ty, io);
++        io->columns = true;
+         _mm512_mask_storeu_epi32(io->dst_pids, (__mmask16)c.live, c.idents);
+         _mm512_mask_storeu_epi32(io->dst_ptys, (__mmask16)c.live, c.types);
+         next = p + n + 1u;
+@@ -33013,6 +33016,33 @@ static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32
+     }
+ }
+
++// A shared span owns the list and the body. After the last queue
++// flush, keep the checked parameter words when a call reads that list.
++// No later definition can need the remaining space. Keep the token
++// count separately because unpacking the body needs the prefix rank.
++BUSTER_WF_PRESERVE_COLD
++static void wf_keep_inline_params(WfEngine* eng, WfLazyProto lp, const WfFnParamRes* pr)
++{
++    WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
++    WfDeferredInline* const d = &defs[lp.tok_off & BUSTER_WF_LAZY_OFF_MASK];
++    const uint32_t at = eng->inl_param_used;
++    const uint32_t n = pr->nparams;
++    if (!d->emitted && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u &&
++        eng->inl_param_cap - at >= n && !eng->failed &&
++        !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL)
++    {
++        wf_check_definition_params(eng, pr->dst_ptys, n);
++        memcpy(eng->inl_param_types + at, pr->dst_ptys, n * sizeof(uint32_t));
++        memcpy(eng->inl_param_ids + at, pr->dst_pids, n * sizeof(uint32_t));
++        d->list_tokens = (uint8_t)d->nparams;
++        d->nparams = n;
++        d->param_off = at;
++        d->fn_flags = 1u | (n << 2) | (pr->has_special ? 2u : 0u);
++        d->inl_flags &= (uint8_t)~BUSTER_WF_INL_PARAMS_LAZY;
++        eng->inl_param_used += n;
++    }
++}
++
+ BUSTER_WF_PRESERVE_COLD
+ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
+ {
+@@ -33076,6 +33106,10 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
+                 }
+ #endif
+                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp.ret_type, &pr);
++                if (pr.columns && (lp.tok_off & BUSTER_WF_LAZY_IN_DEF_BIT) != 0u && eng->emitting_deferred)
++                {
++                    wf_keep_inline_params(eng, lp, &pr);
++                }
+             }
+             eng->last_type_code = prev_last_ex;
+             eng->tile = prev_tile;
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 670689a..701001f 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -716,7 +716,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+             .tok_count = body,
+             .inl_flags = base_inl,
+             .emitted = false,
+-            .pad = 0u,
++            .list_tokens = 0u,
+             .pack = eng->pragma_pack,
+         };
+         eng->inl_def_count += 1u;
+@@ -758,7 +758,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
+             .tok_count = body,
+             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
+             .emitted = false,
+-            .pad = 0u,
++            .list_tokens = 0u,
+             .pack = eng->pragma_pack,
+         };
+         eng->inl_def_count += 1u;

@@ -1,0 +1,287 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 9c4e952..5243f75 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -23590,8 +23590,8 @@ static uint32_t wf_init_flat_struct_array_avx512(
+         const uint32_t bit = f.byte_off * 8u + (wf_ty_is_bitfield(ty) ? wf_ty_bf_off(ty) : 0u);
+         const uint32_t width = wf_ty_is_bitfield(ty) ? wf_ty_bf_width(ty) : 8u << (ty & 3u);
+         ok = nf < 48u && (ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK |
+-                                BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) == 0u &&
+-             !wf_ty_is_ldouble(ty) && !wf_ty_is_bool(ty) && width != 0u && bit >= end && bit + width <= stride * 8u;
++                                BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u &&
++             !wf_ty_is_i128(ty) && !wf_ty_is_bool(ty) && width != 0u && bit >= end && bit + width <= stride * 8u;
+         if (ok)
+         {
+             fields[nf++] = (uint16_t)((width << 8) | bit);
+@@ -23617,11 +23617,7 @@ static uint32_t wf_init_flat_struct_array_avx512(
+         while (p < stop_at && fr->idx < cap && kinds[p] == WF_TOK_LBRACE)
+         {
+             const uint32_t off = base + fr->idx * stride;
+-            uint32_t n = 0u;
+-            if (stride <= 16u && nf <= 32u)
+-            {
+-                n = wf_table_array(eng, off, stride, fields, nf, p, 0u, stop_at, cap - fr->idx, &p);
+-            }
++            const uint32_t n = wf_table_array(eng, off, stride, fields, nf, p, 0u, stop_at, cap - fr->idx, &p);
+             if (n == 0u)
+             {
+                 break;
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 2584259..d83c479 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -32,7 +32,7 @@ struct WfTableRow
+     uint32_t notes;
+     uint32_t note_end;
+     uint32_t step;
+-    WfTableColumn columns[32];
++    WfTableColumn columns[64];
+ };
+
+ // Only disjoint integer stores can be combined by OR. UINT32_MAX rejects the row.
+@@ -75,7 +75,8 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     __m512i flags = imm;
+     __m512i lo = _mm512_set1_epi64((long long)initial_lo);
+     __m512i hi = _mm512_set1_epi64((long long)initial_hi);
+-    if (rows <= 4u && n >= 4u)
++    __m512i words[4];
++    if (stride <= 16u && rows <= 4u && n >= 4u)
+     {
+         const uint32_t shift = rows >= 3u ? 2u : rows - 1u;
+         const uint32_t group = 8u >> shift;
+@@ -103,7 +104,10 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+             flags = _mm512_and_si512(flags, b);
+             const __m512i i32 = _mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32);
+             const __m512i v = _mm512_srai_epi64(_mm512_mask_blend_epi64(id, i32, b), 32);
+-            const __m512i values = _mm512_mask_i32gather_epi64(v, pool, raw, eng->i64_pool, 8);
++            const __m512i sign = _mm512_mask_i32gather_epi64(v, pool, raw, eng->i64_pool, 8);
++            const __m256i minus = _mm256_cmpeq_epi32(kind, _mm256_set1_epi32(WF_TOK_MINUS));
++            const __mmask8 negate = (__mmask8)_mm256_movemask_ps(_mm256_castsi256_ps(minus));
++            const __m512i values = _mm512_mask_blend_epi64(negate, sign, _mm512_sub_epi64(_mm512_setzero_si512(), sign));
+             const __m512i bits = _mm512_andnot_si512(_mm512_sllv_epi64(_mm512_set1_epi64(-1), width), values);
+             lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, pos));
+             hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_sub_epi64(pos, mid)));
+@@ -118,6 +122,10 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     }
+     else
+     {
++        words[0] = lo;
++        words[1] = hi;
++        words[2] = _mm512_setzero_si512();
++        words[3] = _mm512_setzero_si512();
+         for (uint32_t j = 0u; j < n; j += 1u)
+         {
+             const WfTableColumn c = columns[j];
+@@ -137,15 +145,37 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+             {
+                 values = _mm512_srai_epi64(_mm512_slli_epi64(_mm512_cvtepu32_epi64(raw), 32), 32);
+             }
++            if (c.kind == WF_TOK_MINUS)
++            {
++                values = _mm512_sub_epi64(_mm512_setzero_si512(), values);
++            }
+             const __m512i bits = _mm512_and_si512(values, _mm512_set1_epi64((long long)_bzhi_u64(~UINT64_C(0), c.width)));
+-            const uint32_t pos = c.bit;
+-            lo = _mm512_or_si512(lo, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
+-            hi = _mm512_or_si512(hi, _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos - 64u)));
+-            hi = _mm512_or_si512(hi, _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
++            const uint32_t word = c.bit >> 6;
++            const uint32_t next = (word + 1u) & 3u;
++            const uint32_t pos = c.bit & 63u;
++            words[word] = _mm512_or_si512(words[word], _mm512_sllv_epi64(bits, _mm512_set1_epi64(pos)));
++            words[next] = _mm512_or_si512(words[next], _mm512_srlv_epi64(bits, _mm512_set1_epi64(64u - pos)));
+         }
++        lo = words[0];
++        hi = words[1];
+     }
+     const bool ok = _mm512_cmpeq_epi64_mask(flags, imm) == 255u;
+-    if (ok)
++    if (ok && stride > 16u)
++    {
++        const uint64_t take = _bzhi_u64(UINT64_MAX, stride) * UINT64_C(0x100000001);
++        const __m512i pair = _mm512_setr_epi64(0, 1, 0, 1, 8, 9, 8, 9);
++        const __m512i idx = _mm512_setr_epi64(0, 4, 8, 12, 1, 5, 9, 13);
++        for (uint32_t j = 0u; j < rows; j += 2u)
++        {
++            const __m512i pick = _mm512_add_epi64(pair, _mm512_set1_epi64(j));
++            const __m512i a = _mm512_permutex2var_epi64(words[0], pick, words[1]);
++            const __m512i b = _mm512_permutex2var_epi64(words[2], pick, words[3]);
++            const __m512i v = _mm512_permutex2var_epi64(a, idx, b);
++            const uint32_t live = (rows - j >= 2u ? 2u : 1u) * stride;
++            _mm512_mask_storeu_epi8(dst + j * stride, _bzhi_u64(UINT64_MAX, live), _mm512_maskz_compress_epi8(take, v));
++        }
++    }
++    else if (ok)
+     {
+         const __m512i a = _mm512_permutex2var_epi64(lo, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), hi);
+         // Interleave the two words of each record, then drop the bytes beyond its size.
+@@ -204,6 +234,7 @@ static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint
+             {
+                 value = c.kind == WF_TOK_INT64 ? eng->i64_pool[d] : (uint64_t)(int64_t)(int32_t)d;
+             }
++            value = c.kind == WF_TOK_MINUS ? 0u - value : value;
+             base |= (unsigned __int128)_bzhi_u64(value, c.width) << c.bit;
+         }
+     }
+@@ -224,6 +255,8 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t f
+     const uint32_t step = row->step;
+     const __m512i vk = _mm512_loadu_si512(kinds + row->first);
+     const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
++    const uint64_t tail = step > 64u ? _bzhi_u64(UINT64_MAX, step - 64u) : 0u;
++    const __m512i rest = _mm512_maskz_loadu_epi8(tail, kinds + row->first + 64u);
+     // Values vary, but the identifier after each '.' selected a particular member.
+     const uint64_t names = ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_DOT)) & used) << 1) & used;
+     // Bound lookahead even if the first group must go back to the reader. A whole table of
+@@ -234,7 +267,7 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t f
+     while (total < cap && q + step <= stop_at)
+     {
+         if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
+-            (step > 64u && (kinds[q + step - 2u] != WF_TOK_RBRACE || kinds[q + step - 1u] != WF_TOK_COMMA)))
++            (tail != 0u && _mm512_mask_cmpneq_epi8_mask(tail, rest, _mm512_loadu_si512(kinds + q + 64u)) != 0u))
+         {
+             break;
+         }
+@@ -257,7 +290,7 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t f
+     const WfTableColumn* columns = row->columns;
+     uint32_t count = row->count;
+     // Amortize the data pass over at least two vectors.
+-    if (total >= 16u)
++    if (total >= 16u && step <= 66u && stride <= 16u && row->count <= 32u && row->columns[row->count - 1u].token < 64u)
+     {
+         if (!wf_table_fold(eng, row, data + first, total, &initial_lo, &initial_hi, varying, &count))
+         {
+@@ -342,12 +375,12 @@ static inline __m512i wf_table_ranks(uint64_t ends)
+
+ // Zip the selected token positions and kinds with the low bit and width of their destinations.
+ // In a chain of ORs every term picks the same field.
+-static inline bool wf_table_columns(WfTableRow* row, __m512i k, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
++static inline bool wf_table_columns(WfTableRow* row, __m512i k, uint32_t start, uint64_t values, uint64_t ends, const uint16_t* fields, uint32_t nf)
+ {
+     bool valid = true;
+     const __m512i order = _mm512_load_si512(wf_iota64);
+     const __m512i pairs = _mm512_and_si512(_mm512_srli_epi16(order, 1), _mm512_set1_epi8(31));
+-    const __m512i pos = _mm512_maskz_compress_epi8(values, order);
++    const __m512i pos = _mm512_maskz_compress_epi8(values, _mm512_add_epi8(order, _mm512_set1_epi8((char)start)));
+     const __m512i kind = _mm512_maskz_compress_epi8(values, k);
+     const __m512i source = _mm512_permutex2var_epi8(pos, _mm512_add_epi8(pairs, _mm512_set1_epi16(0x4000)), kind);
+     __m512i target = _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), nf * 2u), fields);
+@@ -366,9 +399,9 @@ static inline bool wf_table_columns(WfTableRow* row, __m512i k, uint64_t values,
+     // Pick bytes 0 and 1 from source, then 0 and 1 from target (64 and 65), and so on.
+     const __m512i even = _mm512_and_si512(pairs, _mm512_set1_epi8(30));
+     const __m512i pick = _mm512_add_epi8(even, _mm512_set1_epi32(0x41400100));
+-    _mm512_storeu_si512(row->columns, _mm512_permutex2var_epi8(source, pick, target));
+-    _mm512_storeu_si512(row->columns + 16u, _mm512_permutex2var_epi8(source, _mm512_add_epi8(pick, _mm512_set1_epi8(32)), target));
+-    row->count = (uint32_t)__builtin_popcountll(values);
++    _mm512_storeu_si512(row->columns + row->count, _mm512_permutex2var_epi8(source, pick, target));
++    _mm512_storeu_si512(row->columns + row->count + 16u, _mm512_permutex2var_epi8(source, _mm512_add_epi8(pick, _mm512_set1_epi8(32)), target));
++    row->count += (uint32_t)__builtin_popcountll(values);
+     return valid;
+ }
+
+@@ -379,56 +412,75 @@ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, const uint16_t* fields, uint32_t nf,
+                                uint32_t p, uint32_t first_len, uint32_t stop_at, uint32_t remaining, uint32_t* next)
+ {
+-    const uint8_t* const kinds = eng->tile->kind + p;
+-    const __m512i k = _mm512_loadu_si512(kinds);
+-    const uint64_t rb = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE));
+-    // With 32 terms the closing brace is at 64. Check both trailing tokens separately
+-    // when the first vector cannot hold them.
+-    const uint32_t close = first_len == 0u ? (uint32_t)_tzcnt_u64(rb) : first_len - 2u;
+-    const uint32_t step = close + 2u;
+-    const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
++    WfTableRow row;
++    row.first = p;
++    row.base = base;
++    row.notes = 0u;
++    row.note_end = 0u;
++    row.count = 0u;
+     uint32_t n = 0u;
+-    if (close <= 64u && close >= 2u && p + step <= stop_at &&
+-        kinds[close] == WF_TOK_RBRACE && kinds[close + 1u] == WF_TOK_COMMA &&
+-        (first_len == 0u || (p + 2u * step <= stop_at &&
+-                             _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + step)) == 0u)))
++    uint32_t start = 0u;
++    uint32_t field = 0u;
++    for (uint32_t block = 0u; block < 2u; block += 1u)
+     {
++        const uint8_t* const kinds = eng->tile->kind + p + start;
++        const __m512i k = _mm512_loadu_si512(kinds);
++        const uint64_t rb = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE));
++        const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
++        uint32_t close = first_len == 0u ? (uint32_t)_tzcnt_u64(rb) : first_len - 2u;
++        if (close > 64u || p + start + close + 2u > stop_at)
++        {
++            break;
++        }
++        // Split a long row at a field boundary. No single term straddles the two masks.
++        const bool last = kinds[close] == WF_TOK_RBRACE;
++        if (!last)
++        {
++            close = 63u - (uint32_t)__builtin_clzll(commas | UINT64_C(1));
++        }
++        if (close < 2u || (last ? kinds[close + 1u] != WF_TOK_COMMA : first_len != 0u || block != 0u))
++        {
++            break;
++        }
+         const uint64_t before = _bzhi_u64(~UINT64_C(0), close);
+         const uint64_t atoms = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT)) |
+                                _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) |
+-                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT64));
++                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT64)) |
++                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_CHAR));
+         const uint64_t values = atoms & before;
+-        const uint64_t commas = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
+-        const uint64_t ors = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_BITOR));
++        const uint64_t ors = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_BITOR)) & before;
+         const uint64_t ends = values & ~(ors >> 1);
+         const uint32_t count = (uint32_t)__builtin_popcountll(ends);
++        const uint64_t minus = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_MINUS)) & before;
+         bool valid;
+         if (first_len == 0u)
+         {
+-            // Alternating terms and separators. A | continues the current field.
+-            valid = (close & 1u) == 0u && count <= nf &&
+-                    values == (before & UINT64_C(0xaaaaaaaaaaaaaaaa)) &&
+-                    ((commas | ors) & before) == (before & UINT64_C(0x5555555555555554));
++            const uint64_t sep = ((commas | ors) & before) | 1u;
++            const uint64_t small = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT));
++            valid = field + count <= nf && (values >> (close - 1u)) != 0u &&
++                    (sep & ~UINT64_C(1)) == ((values << 1) & before) &&
++                    ((sep | minus) << 1) == (minus | values) && ((minus << 1) & ~small) == 0u;
+         }
+         else
+         {
+             const uint64_t braces = rb | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+             valid = count == nf && (before & ~(atoms | ors | commas | braces)) == 0u;
+         }
+-        if (valid && __builtin_popcountll(values) <= 32)
++        const __m512i tags = _mm512_mask_mov_epi8(k, minus << 1, _mm512_set1_epi8(WF_TOK_MINUS));
++        if (!valid || __builtin_popcountll(values) > 32 ||
++            !wf_table_columns(&row, tags, start, values, ends, fields + field, count))
+         {
+-            WfTableRow row;
+-            row.first = p;
+-            row.step = step;
+-            row.base = base;
+-            row.notes = 0u;
+-            row.note_end = 0u;
+-            if (wf_table_columns(&row, k, values, ends, fields, nf))
+-            {
+-                n = wf_table_repeat(eng, &row, p + first_len, stop_at, base, stride, remaining);
+-                *next = p + first_len + n * step;
+-            }
++            break;
++        }
++        if (last)
++        {
++            row.step = start + close + 2u;
++            n = wf_table_repeat(eng, &row, p + first_len, stop_at, base, stride, remaining);
++            *next = p + first_len + n * row.step;
++            break;
+         }
++        field += count;
++        start += close;
+     }
+     return n;
+ }

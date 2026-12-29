@@ -19,13 +19,13 @@ mkdir -p "$RUN" "$WORK" "$RUN/src" "$RUN/report"
 
 The offline inventory is the one from `build/fetch-pinned wavefront "$INPUTS"`. It includes the CI corpus with SQLite 3.53, musl 1.2.5 and generated headers, Lua 5.4.8, c-testsuite `5c7275656d751de0e68b2d340a95b5681858ed07` and RAD `5b0d5f67a46af5fffa52322e95a116dabf393103`. The gates also use the other inputs pinned in `src/buster/tools/ci/fetch-pinned.c`. Count only after they are available. The measurements used local copies. Keep the RAD tree prepared with the generated files used by `wf_gates` and create the `raddebugger/build` directory if needed. No input sources are redistributed here.
 
-For the RAD build, the driver sees the Debian 13 development packages listed in [environment.txt](environment.txt) staged with `dpkg-deb -x` under `$RUN/rad-sysroot`. A local `freetype2.pc` supplies the following output, in this order.
+For the RAD build, the driver sees the [Debian 13 development packages](receipts/rad-packages.sha256) listed in [environment.txt](environment.txt) staged with `dpkg-deb -x` under `$RUN/rad-sysroot`. [Header hashes](receipts/rad-headers.sha256) are relative to its `usr/include`. A local `freetype2.pc` supplies the following output, in this order.
 
 ```text
 -I/workspace/scratch/rad-sysroot/usr/include/freetype2 -I/workspace/scratch/rad-sysroot/usr/include/libpng16 -I/workspace/scratch/rad-sysroot/usr/include
 ```
 
-`clang -print-resource-dir` was `/workspace/scratch/llvm/lib/clang/23`. The gates saw Clang 23 headers in their usual system location via a read-only mount in an offline namespace. Standard library link dependencies were provided locally. The three RAD counts use the same build hash and fixed date and time macros on every pass, including the unmodified driver. Source and manifest paths matter. A different absolute work path can change hash collisions in `wf_manifest_check_add` even when all outputs are identical. Keep it fixed across the arms in a comparison. The driver numbers here all use the same output layout.
+`clang -print-resource-dir` was `/workspace/scratch/llvm/lib/clang/23`. The gates saw Clang 23 headers in their usual system location via a read-only mount in an offline namespace. Standard library link dependencies were provided locally. The counts used the explicit resource include directory and no system `/usr/lib/clang` directory. Leaving the gate mount in place during the count changed header discovery and the driver totals. Removing it reproduced the totals exactly. File-scope counts and object bytes agreed in both configurations. The three RAD counts use the same build hash and fixed date and time macros on every pass, including the unmodified driver. Source and manifest paths matter. A different absolute work path can change hash collisions in `wf_manifest_check_add` even when all outputs are identical. Keep it fixed across the arms in a comparison. The driver numbers here all use the same output layout.
 
 ## Source and counters
 
@@ -53,7 +53,37 @@ bash "$R/count/run.sh" cyclea "$RUN/src/cyclea"
 
 The output directory contains the full control-object manifest and per-symbol estimates. The sorted object manifest is hashed as `parent.objects` in [objects.sha256](work/objects.sha256). The uninstrumented RAD build and both instrumented builds have separate objects for comparison. Token probes add a single print of the compiler's `total_tokens` statistic after `wf_compile_memory`. Its batch invocation count includes work on preambles.
 
-The [other prototype rows](work/prototypes.tsv) and [selected source counts](work/selected-counters.tsv) are observations from the original experiment. Only the two principal revisions, the additional matrix experiment and the named diagnostic controls are reconstructible from this extract. The intermediate development trees and full probe logs were outside the compiler branch when access to the build host stopped. The harness here was assembled from the recorded commands and sources. The patches were checked against the exact published source text. A clean run of this packaged copy is outstanding.
+### Intermediate trees and work probes
+
+[The source graph](experiments/arms.tsv) starts at the same parent. The full graph also reconstructs the candidate through intermediate steps. It includes deliberately incomplete attempts and fault injections. Use this path to reproduce individual experiments and to add the probes to the previous run.
+
+```bash
+bash "$R/experiments/verify.sh" >"$RUN/trees.tsv"
+diff -u "$R/receipts/reconstructed.tsv" "$RUN/trees.tsv"
+experiment() {
+    local arm=$1
+    bash "$R/experiments/reconstruct.sh" "$arm" "$RUN/src/$arm" >"$RUN/$arm.chain"
+}
+experiment tableprobe
+RAD_ONLY=1 COUNTERS=trace bash "$R/count/run.sh" tableprobe "$RUN/src/tableprobe"
+bash "$R/count/census.sh" >"$RUN/report/initializers.tsv"
+for arm in parentprobe offprobe auditfinal auditcert; do
+    experiment "$arm"
+    COUNTERS=work bash "$R/count/run.sh" "$arm" "$RUN/src/$arm"
+done
+for arm in cycleb cyclec cycled; do
+    experiment "$arm"
+    bash "$R/count/run.sh" "$arm" "$RUN/src/$arm"
+done
+bash "$R/count/experiments.sh" "$RUN/report"
+for f in control-objects.sha256 objects.sha256 initializers.tsv work.tsv; do
+    diff -u "$R/work/$f" "$RUN/report/$f"
+done
+```
+
+The [initializer census](work/initializers.tsv) sums visits to each object. An object can span multiple tiles. The four probes target the parent, `offclean`, `prtest` and `qfinal`. The latter two test-driver changes on the way to `qcheck` leave the production sources and estimates unchanged. These probes are independent of the instruction counts. The [experiment report](work/experiments.tsv) includes only trees that have an assembly histogram in `WORK`. To add a row, extract it with `experiment NAME`, run `bash "$R/count/run.sh" NAME "$RUN/src/NAME"` and regenerate the report. Earlier attempts can fail later correctness checks. They are unsuitable for production.
+
+The packaged scripts reproduced both principal estimates, per-function reports, coverage, token totals, object manifests, review traces, the signature mutation and the pairing experiment in a clean run. Traversal verified all 177 source manifests. The other historical estimates were regenerated from the original counter files. The full set of 148 trees was not recompiled for this check.
 
 ## What the estimator counts
 
@@ -79,7 +109,7 @@ p="$RUN/base"
 q="$RUN/cert"
 bash "$R/checks/grid.sh" "$p" "$q" "$RUN/grid"
 bash "$R/checks/constraints.sh" "$p" "$q" >"$RUN/report/constraints.tsv"
-for k in enums pragmas; do
+for k in enums pragmas records protos; do
     bash "$R/checks/batch-$k.sh" "$p/buster-wf" "$q/buster-wf" >"$RUN/report/$k.log"
 done
 bash "$R/checks/pipe.sh" "$WORK/stat/parent" "$WORK/stat/qcheck" >"$RUN/report/pipe.tsv"
@@ -90,7 +120,7 @@ bash "$R/checks/traces.sh" "$trace" >"$RUN/report/traces.log"
 "$WORK/stat/qcheck" --test
 ```
 
-[The grid](checks/grid.txt) gives the generator, inclusive seed range and number of rows. The included grid has 1,557 generated inputs per driver. The runner compares each complete parent and candidate object at the driver default, 256, 511, 4096 and 49152, then checks each nondefault result against the same revision's default. It executes each default object and a Clang reference with the same harness. The control object SHA-256 is that of the candidate at the default tile size. The diagnostic runner checks acceptance or rejection at the default, 16 and 256, in ordinary and unity mode. It requires a diagnostic, status 1 and no object for a rejection. The invalid examples are outside the object-identity contract.
+[The grid](checks/grid.txt) gives the generator, inclusive seed range and number of rows. The grid has 2,246 generated inputs per driver. The aggregate files are `$RUN/grid/cc.tsv` and `$RUN/grid/opt.tsv`. Compare these against the [cc](receipts/grid-cc.tsv) and [opt](receipts/grid-opt.tsv) receipts. The runner compares each complete parent and candidate object at the driver default, 256, 511, 4096 and 49152, then checks each nondefault result against the same revision's default. It executes each default object and a Clang reference with the same harness. The control object SHA-256 is that of the candidate at the default tile size. The diagnostic runner checks acceptance or rejection at the default, 16 and 256, in ordinary and unity mode. It requires a diagnostic, status 1 and no object for a rejection. The invalid examples are outside the object-identity contract.
 
 `controlcert` reports actual path selection. `DROP_REFRESH`, `DROP_DATA` and `DROP_KINDS` are source-probe controls that deliberately remove one guard at a time. None of the three exists in the candidate. A separate `qmutant` driver deliberately changes a signature word. The script requires the comparison to fail for that reason. Use the original release drivers for object comparisons.
 
@@ -99,7 +129,8 @@ bash "$R/checks/traces.sh" "$trace" >"$RUN/report/traces.log"
 ```bash
 bash "$R/count/wide.sh" qcheck >"$RUN/report/wide.tsv"
 SUITE=matrix ROWS=512 SEEDS='0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 32 48 64 80 96 112 128 144' \
-    bash "$R/count/wide.sh" qcheck cyclea >"$RUN/report/matrix.tsv"
+    bash "$R/count/wide.sh" qcheck cyclea cycleb cyclec cycled >"$RUN/report/periods.tsv"
+diff -u "$R/work/periods.tsv" "$RUN/report/periods.tsv"
 for n in 65 512; do
     SUITE=queue ROWS=$n SEEDS='0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 24 32 40 48 56 63' \
         bash "$R/count/wide.sh" qcheck >"$RUN/report/queue-$n.tsv"

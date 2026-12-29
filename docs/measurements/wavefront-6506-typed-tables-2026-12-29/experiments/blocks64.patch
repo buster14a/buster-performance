@@ -1,0 +1,82 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 520a380..fb55bae 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -20,6 +20,7 @@ struct WfTableColumn
+     uint8_t bit;
+     uint8_t width;
+ };
++_Static_assert(sizeof(WfTableColumn) == 4u, "wf_table_columns interleaves four bytes per term");
+
+ typedef struct WfTableRow WfTableRow;
+ struct WfTableRow
+@@ -181,8 +182,9 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t f
+     const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
+     // Values vary, but the identifier after each '.' selected a particular member.
+     const uint64_t names = ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_DOT)) & used) << 1) & used;
+-    const uint32_t room = (eng->data_cap - base) / stride;
+-    const uint32_t cap = remaining < room ? remaining : room;
++    // Bound lookahead even if the first group must go back to the reader. A whole table of
++    // same-kind identifiers might need the full-width enum representation in every row.
++    const uint32_t cap = remaining < 64u ? remaining : 64u;
+     uint32_t total = 0u;
+     uint32_t q = first;
+     while (total < cap && q + step <= stop_at)
+@@ -259,13 +261,15 @@ static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t*
+ {
+     const uint32_t count = layouts->count;
+     const uint32_t valid = count < 4u ? count : 4u;
++    const uint32_t room = (eng->data_cap - base) / stride;
++    const uint32_t cap = remaining < room ? remaining : room;
+     uint32_t n = 0u;
+     uint32_t p = *at;
+     uint32_t i = 0u;
+-    while (i < valid && n < remaining && p < stop_at && eng->tile->kind[p] == WF_TOK_LBRACE)
++    while (i < valid && n < cap && p < stop_at && eng->tile->kind[p] == WF_TOK_LBRACE)
+     {
+         const WfTableRow* const row = &layouts->saved[(count - 1u - i) & 3u];
+-        const uint32_t run = wf_table_repeat(eng, row, p, stop_at, base + n * stride, stride, remaining - n);
++        const uint32_t run = wf_table_repeat(eng, row, p, stop_at, base + n * stride, stride, cap - n);
+         if (run != 0u)
+         {
+             n += run;
+@@ -281,11 +285,12 @@ static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t*
+     return n;
+ }
+
+-// Number the fields before their final term. The popcount in each lane counts earlier groups
+-// of eight tokens. Multiplication adds the earlier terms of that group, one count per byte.
++// The field of a term is the number of fields that end before it. Each popcount covers
++// the earlier groups of eight tokens. Multiplication adds the prefix within the group.
+ static inline __m512i wf_table_ranks(uint64_t ends)
+ {
+-    const __m512i earlier = _mm512_setr_epi64(0, 0xff, 0xffff, 0xffffff, 0xffffffff, 0xffffffffff, 0xffffffffffff, 0xffffffffffffff);
++    const __m512i earlier = _mm512_setr_epi64(0, 0xff, 0xffff, 0xffffff, 0xffffffff,
++                                              0xffffffffff, 0xffffffffffff, 0xffffffffffffff);
+     const __m512i base = _mm512_popcnt_epi64(_mm512_and_si512(_mm512_set1_epi64((long long)ends), earlier));
+     const __m512i local = _mm512_slli_epi64(_mm512_maskz_set1_epi8(ends, 1), 8);
+     return _mm512_mullo_epi64(_mm512_or_si512(base, local), _mm512_set1_epi8(1));
+@@ -303,11 +308,13 @@ static inline void wf_table_columns(WfTableRow* row, __m512i k, uint64_t values,
+     __m512i target = _mm512_maskz_loadu_epi8(_bzhi_u64(~UINT64_C(0), nf * 2u), fields);
+     if (values != ends)
+     {
++        // Each 16-bit field number f supplies the byte indices 2*f and 2*f+1.
+         const __m512i index = _mm512_maskz_compress_epi8(values, wf_table_ranks(ends));
+         const __m512i idx = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(index));
+         const __m512i twice = _mm512_or_si512(_mm512_slli_epi16(idx, 1), _mm512_slli_epi16(idx, 9));
+         target = _mm512_permutexvar_epi8(_mm512_add_epi8(twice, _mm512_set1_epi16(0x0100)), target);
+     }
++    // Pick bytes 0 and 1 from source, then 0 and 1 from target (64 and 65), and so on.
+     const __m512i even = _mm512_and_si512(pairs, _mm512_set1_epi8(30));
+     const __m512i pick = _mm512_add_epi8(even, _mm512_set1_epi32(0x41400100));
+     _mm512_storeu_si512(row->columns, _mm512_permutex2var_epi8(source, pick, target));
+@@ -320,8 +327,7 @@ static inline void wf_table_columns(WfTableRow* row, __m512i k, uint64_t values,
+ // accepted the first row. Require all its fields so an omission cannot shift a later value.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_table_array(WfEngine* eng, uint32_t base, uint32_t stride, const uint16_t* fields, uint32_t nf,
+-                               uint32_t p, uint32_t first_len, uint32_t stop_at,
+-                               uint32_t remaining, uint32_t* next)
++                               uint32_t p, uint32_t first_len, uint32_t stop_at, uint32_t remaining, uint32_t* next)
+ {
+     const uint8_t* const kinds = eng->tile->kind + p;
+     const __m512i k = _mm512_loadu_si512(kinds);

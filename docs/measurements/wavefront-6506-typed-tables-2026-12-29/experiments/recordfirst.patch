@@ -1,0 +1,121 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 8d3328e..717dfcd 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -6257,8 +6257,8 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
+     }
+ }
+
+-// A record with an enumerator, nested tag definition, pragma, literal
+-// or complex type still needs the ordinary reader now. A file-scope
++// An enum, nested tag definition, pragma, string or complex type needs
++// the ordinary reader now. The scan starts after a `{`. A file-scope
+ // opening brace can start the next record, and anonymous members may
+ // open one too. Keep the rest of the last mask for the next declaration.
+ static inline __attribute__((always_inline)) uint32_t wf_record_limit(const WfTile* tile, uint32_t p, uint32_t end)
+@@ -6277,8 +6277,10 @@ static inline __attribute__((always_inline)) uint32_t wf_record_limit(const WfTi
+                              _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STR)) |
+                              _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_COMPLEX)) |
+                              (opening & ~allowed);
+-        p += (uint32_t)_tzcnt_u64(bad);
+-        if (bad != 0u)
++        // Only kinds have zero padding. Ignore depth lanes outside the tile.
++        const uint64_t stop = p + 64u <= tile->count ? bad : _bzhi_u64(bad, tile->count - p);
++        p += (uint32_t)_tzcnt_u64(stop);
++        if (stop != 0u)
+         {
+             break;
+         }
+@@ -6289,7 +6291,7 @@ static inline __attribute__((always_inline)) uint32_t wf_record_limit(const WfTi
+ // Space for these tokens is reserved. The closing brace belongs to the
+ // stored slice. A borrowed slice is valid until the engine rolls the tile.
+ static inline __attribute__((always_inline)) void wf_keep_record(WfEngine* eng, uint32_t sid, uint32_t first, uint32_t len,
+-                                                                   uint32_t align, uint32_t post, bool is_union, bool packed)
++                                                                 uint32_t align, uint32_t post, bool is_union, bool packed)
+ {
+     uint32_t off;
+     if (eng->in_tile_lazy)
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 9d7fc47..ae49a28 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1001,8 +1001,10 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
+     return keep_going;
+ }
+
+-// The forward typedef of a tagged record and the matching definition
+-// share one tag. Keep their deferred bodies in order. Only a new tag and a new name (if present) can enter the run.
++// Read a run of new struct and union definitions. With a matching
++// forward typedef, one reservation and one tag binding serve both
++// declarations. Reuse the checked tail of each 64-token block. Keep
++// only bodies, in order, and publish each typedef before the next one.
+ BUSTER_WF_WARM_FE
+ static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
+ {
+@@ -1025,7 +1027,7 @@ static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
+         const bool pair = alias && kinds[q + 2u] == WF_TOK_IDENT && kinds[q + 3u] == WF_TOK_SEMI &&
+                           kinds[q + 4u] == kind && kinds[q + 5u] == WF_TOK_IDENT && data[q + 5u] == tid;
+         const uint32_t open = q + (pair ? 6u : 2u);
+-        if (open >= limit || kinds[open] != WF_TOK_LBRACE || tile->brace_depth[open] != 1u ||
++        if (open + 1u >= limit || kinds[open] != WF_TOK_LBRACE || tile->brace_depth[open] != 1u ||
+             tid == 0u || eng->tag_struct_id[tid] != 0u)
+         {
+             break;
+@@ -1048,8 +1050,7 @@ static uint32_t wf_fs_record_run(WfEngine* eng, uint32_t p, uint32_t limit)
+         {
+             break;
+         }
+-        const uint32_t sid = ++eng->struct_count;
+-        eng->structs[sid] = (WfStructInfo){ .align = 1u };
++        const uint32_t sid = wf_new_struct_sid(eng);
+         wf_keep_record(eng, sid, body, close + 1u - body, 0u, 0u, kind == WF_TOK_KW_UNION, false);
+         wf_set_tag_struct_id(eng, tid, wf_tag_pack_struct(sid));
+         if (alias)
+@@ -1131,6 +1132,17 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+     {
+         p = next;
+         next = 0u;
++        const bool alias = kinds[p] == WF_TOK_KW_TYPEDEF;
++        const uint8_t tag = kinds[p + alias];
++        if (tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION)
++        {
++            next = wf_fs_record_run(eng, p, limit);
++            if (next != 0u)
++            {
++                room = wf_fs_room(eng);
++                continue;
++            }
++        }
+         // The declaration's end comes from the tile's mask, not from the reading below, so that the core can start on
+         // the next declaration while it still reads this one.
+         uint64_t ends;
+@@ -1191,25 +1203,19 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+         }
+         if (BUSTER_UNLIKELY(next == 0u))
+         {
+-            // Only an object, an inline function, a function returning a struct or a list in front of the name is worth
+-            // the longer way. A struct's own declaration is not.
++            // Try runs of records and function pointer typedefs. Objects,
++            // inline functions and attribute lists use wf_fs_listed_decl.
+             const __m128i k8 = _mm_loadl_epi64((const __m128i*)(const void*)(kinds + p));
+             const uint32_t listed = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_EXTERN)) |
+                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_INLINE)) |
+                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_ATTRIBUTE)) |
+                                     (kinds[p] == WF_TOK_KW_STRUCT && kinds[p + 2u] == WF_TOK_STAR ? 1u : 0u);
+             const uint32_t lps = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8(WF_TOK_LPAREN));
+-            const uint8_t tag = kinds[p + (kinds[p] == WF_TOK_KW_TYPEDEF)];
+-            if (tag == WF_TOK_KW_STRUCT || tag == WF_TOK_KW_UNION)
+-            {
+-                next = wf_fs_record_run(eng, p, limit);
+-                room = wf_fs_room(eng);
+-            }
+-            if (next == 0u && kinds[p] == WF_TOK_KW_TYPEDEF && (lps & 0xffu) != 0u)
++            if (alias && (lps & 0xffu) != 0u)
+             {
+                 next = wf_fs_alias_run(eng, p, limit, (uint32_t)_tzcnt_u32(lps));
+             }
+-            else if (next == 0u && (listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
++            else if ((listed & 0xffu) != 0u && !alias)
+             {
+                 if (kinds[p] == WF_TOK_KW_STATIC && kinds[p + 1u] == WF_TOK_KW_INLINE)
+                 {

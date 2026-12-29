@@ -1,0 +1,75 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index d80bc0e..5a9d61f 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -32683,7 +32683,7 @@ static inline __m512i wf_param_pick(__m512i lo, __m512i hi, uint32_t mask)
+ // Once a parameter is named, any following identifier is either a
+ // different parameter or the typedef it uses. Neither can have that
+ // name (C17 6.7p3 and 6.2.1p7). Compare all later positions at once.
+-static inline void wf_check_param_columns(WfEngine* eng, const uint32_t* data, __m512i lo, __m512i hi, uint32_t ids, uint32_t names)
++static inline __attribute__((always_inline)) void wf_check_param_columns(WfEngine* eng, const uint32_t* data, __m512i lo, __m512i hi, uint32_t ids, uint32_t names)
+ {
+     const uint32_t last = 31u - _lzcnt_u32(ids | 1u);
+     for (uint32_t left = _bzhi_u32(names, last); left != 0u; left &= left - 1u)
+@@ -32714,7 +32714,7 @@ static inline __m512i wf_param_pointers(__m512i t, uint32_t ptrs, uint32_t voids
+     return _mm512_mask_blend_epi32((__mmask16)ptrs, t, out);
+ }
+
+-// Read [const] type [*] [name] columns before a new declaration can
++// Read [const] type [* [restrict]] [name] columns before a new declaration can
+ // change any binding. Return zero for the general parser. Only a
+ // definition whose body will wait needs a name in every lane here.
+ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine* eng, uint32_t ps, uint32_t n, bool need_names, WfParamColumns* out)
+@@ -32726,6 +32726,7 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
+         const uint32_t valid = (1u << n) - 1u;
+         const uint32_t ids = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_IDENT)) & valid;
+         const uint32_t ptr = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_STAR)) & valid;
++        const uint32_t restricts = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_KW_RESTRICT)) & valid;
+         const uint32_t comma = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA)) & valid;
+         const uint32_t qual = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_KW_CONST)) & valid;
+         // From the commas, predict every type, optional pointer and
+@@ -32733,11 +32734,12 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
+         // including the closing parenthesis just outside the mask.
+         const uint32_t starts = (comma << 1) | 1u;
+         const uint32_t types = (starts & ~qual) | (qual << 1);
+-        const uint32_t after = ((types << 1) & ~ptr) | (ptr << 1);
++        const uint32_t post = ((types << 1) & ~ptr) | (ptr << 1);
++        const uint32_t after = (post & ~restricts) | (restricts << 1);
+         const uint32_t names = after & ids;
+         const uint32_t seps = (after & ~names) | (names << 1);
+         const uint32_t keywords = types & ~ids;
+-        if ((qual & ~starts) == 0u && (ptr & ~(types << 1)) == 0u && (types & ~valid) == 0u &&
++        if ((qual & ~starts) == 0u && (restricts & ~(ptr << 1)) == 0u && (ptr & ~(types << 1)) == 0u && (types & ~valid) == 0u &&
+             seps == (comma | (1u << n)) && (ids & ~(types | names)) == 0u && (!need_names || after == names))
+         {
+             const uint32_t np = (uint32_t)__builtin_popcount(types);
+@@ -32784,7 +32786,8 @@ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine*
+                 wf_check_param_columns(eng, d, lo, hi, ids, names);
+                 // A star moves const down one level and preserves rank.
+                 const __m512i cq = _mm512_mask_set1_epi32(_mm512_setzero_si512(), (__mmask16)cnst, BUSTER_WF_TYPE_CONST);
+-                const __m512i qualified = _mm512_or_si512(codes, _mm512_mask_mov_epi32(cq, (__mmask16)ptrs, _mm512_slli_epi32(cq, 1)));
++                const __m512i rq = _mm512_mask_set1_epi32(_mm512_setzero_si512(), (__mmask16)_pext_u32(restricts, post), BUSTER_WF_TYPE_RESTRICT);
++                const __m512i qualified = _mm512_or_si512(_mm512_or_si512(codes, rq), _mm512_mask_mov_epi32(cq, (__mmask16)ptrs, _mm512_slli_epi32(cq, 1)));
+                 const __m512i words = _mm512_maskz_mov_epi32((__mmask16)_pext_u32(names, after), wf_param_pick(lo, hi, after));
+                 out->types = wf_param_pointers(t, ptrs, voids);
+                 out->idents = _mm512_or_si512(words, _mm512_slli_epi32(qualified, BUSTER_WF_PARAM_CODE_SHIFT));
+@@ -32821,11 +32824,18 @@ static uint32_t wf_parse_fn_params_cold(
+     WfParamColumns c;
+     const __m256i k = _mm256_loadu_si256((const void*)(eng->tile->kind + p));
+     const uint32_t n = _tzcnt_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_RPAREN)));
+-    const uint32_t np = n >= 3u && p + n < count ? wf_param_columns(eng, p, n, false, &c) : 0u;
++    const uint32_t dots = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_DOT));
++    const uint32_t commas = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA));
++    const bool variadic = n >= 5u && (((commas << 4) & (dots << 3) & (dots << 2) & (dots << 1)) & (1u << (n & 31u))) != 0u;
++    const uint32_t length = variadic ? n - 4u : n;
++    const uint32_t np = n >= 3u && p + n < count ? wf_param_columns(eng, p, length, false, &c) : 0u;
+     uint32_t next;
+     if (np != 0u)
+     {
+         wf_classify_columns(&c, np, base_ty, io);
++        io->is_variadic = variadic;
++        io->record_sig |= variadic;
++        io->has_special |= variadic;
+         _mm512_mask_storeu_epi32(io->dst_pids, (__mmask16)c.live, c.idents);
+         _mm512_mask_storeu_epi32(io->dst_ptys, (__mmask16)c.live, c.types);
+         next = p + n + 1u;

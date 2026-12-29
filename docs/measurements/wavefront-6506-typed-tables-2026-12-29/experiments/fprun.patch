@@ -1,0 +1,139 @@
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 41a1885..3c3d436 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1001,6 +1001,120 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
+     return keep_going;
+ }
+
++// A named parameter is [const] T [*] name. Read the type and code columns at
++// their point of declaration, before the name of the new function type is bound.
++static inline uint32_t wf_fp_columns(const WfEngine* eng, uint32_t ps, uint32_t n, uint32_t* words)
++{
++    uint32_t count = 0u;
++    if (n >= 2u && n <= 31u)
++    {
++        const __m256i k = _mm256_loadu_si256((const void*)(eng->tile->kind + ps));
++        const uint32_t valid = (1u << n) - 1u;
++        const uint32_t ids = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_IDENT)) & valid;
++        const uint32_t ptr = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_STAR)) & valid;
++        const uint32_t comma = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_COMMA)) & valid;
++        const uint32_t qual = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_KW_CONST)) & valid;
++        const uint32_t starts = (comma << 1) | 1u;
++        const uint32_t types = (starts & ~qual) | (qual << 1);
++        const uint32_t names = ((types << 1) & ~ptr) | (ptr << 1);
++        if ((qual & ~starts) == 0u && (ptr & ~(types << 1)) == 0u &&
++            (names << 1) == (comma | (1u << n)) && (types | names) == ids)
++        {
++            const uint32_t np = (uint32_t)__builtin_popcount(types);
++            const uint32_t live = (1u << np) - 1u;
++            const uint32_t ptrs = _pext_u32(ptr >> 1, types);
++            const uint32_t cnst = _pext_u32(qual, starts);
++            const uint32_t* const d = eng->tile->data + ps;
++            const __m512i pos = _mm512_maskz_compress_epi8(types, _mm512_load_si512(wf_iota64));
++            const __m512i index = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(pos));
++            const __m512i indexes = _mm512_permutex2var_epi32(_mm512_loadu_si512(d), index, _mm512_loadu_si512(d + 16u));
++            const __m512i x = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)live, indexes, eng->binds, 8);
++            const __m512i t = _mm512_srli_epi32(x, 8);
++            const uint32_t zero = _mm512_cmpeq_epi32_mask(indexes, _mm512_setzero_si512());
++            const __m512i extras = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), (__mmask16)(live & ~zero),
++                                                               _mm512_sub_epi32(indexes, _mm512_set1_epi32(1)), eng->ident_ty_extra, 2);
++            const __m512i codes = _mm512_and_si512(_mm512_srli_epi32(extras, 16), _mm512_set1_epi32(BUSTER_WF_TYPE_CODE_MASK));
++            const uint32_t records = _mm512_test_epi32_mask(t, _mm512_set1_epi32(BUSTER_WF_TY_STRUCT));
++            const uint32_t scalar = BUSTER_WF_TY_SIZE_MASK | BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_FLOAT;
++            const __m512i allowed = _mm512_mask_blend_epi32((__mmask16)records, _mm512_set1_epi32(scalar),
++                                                           _mm512_set1_epi32(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
++            const __m512i sym = _mm512_and_si512(x, _mm512_set1_epi32(0x8f));
++            const uint32_t bad = zero | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
++                                 _mm512_test_epi32_mask(codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
++                                 _mm512_test_epi32_mask(t, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
++            if ((bad & live) == 0u)
++            {
++                const __m512i elem = _mm512_slli_epi32(_mm512_and_si512(t, _mm512_set1_epi32(3)), BUSTER_WF_TY_PELEM_SHIFT);
++                const uint32_t shift = (uint32_t)(__builtin_ctz(BUSTER_WF_TY_PUNSIGNED) - __builtin_ctz(BUSTER_WF_TY_UNSIGNED));
++                const __m512i uns = _mm512_slli_epi32(_mm512_and_si512(t, _mm512_set1_epi32(BUSTER_WF_TY_UNSIGNED)), shift);
++                const __m512i ptr_base = _mm512_set1_epi32(3u | BUSTER_WF_TY_UNSIGNED | (1u << BUSTER_WF_TY_PTR_SHIFT));
++                const __m512i pointee = _mm512_or_si512(_mm512_or_si512(t, ptr_base), _mm512_or_si512(elem, uns));
++                const __m512i param = _mm512_mask_blend_epi32((__mmask16)ptrs, t, pointee);
++                const __m512i cq = _mm512_maskz_set1_epi32((__mmask16)(ptrs & cnst), BUSTER_WF_TYPE_CONST << 1);
++                const __m512i id = _mm512_slli_epi32(_mm512_or_si512(codes, cq), BUSTER_WF_PARAM_CODE_SHIFT);
++                const __m512i moved = _mm512_and_si512(_mm512_slli_epi32(id, BUSTER_WF_PARAM_WORD_SHIFT),
++                                                         _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_MOVED));
++                const __m512i kept = _mm512_and_si512(id, _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_KEPT));
++                const __m512i ty = _mm512_and_si512(param, _mm512_set1_epi32(BUSTER_WF_PARAM_WORD_TY_MASK));
++                const __m512i packed = _mm512_or_si512(ty, _mm512_or_si512(moved, kept));
++                _mm512_mask_storeu_epi32(words, (__mmask16)live, packed);
++                count = np;
++            }
++        }
++    }
++    return count;
++}
++
++// The return type and pointer declarator are common to a run. Reuse
++// those only when the prefix consists entirely of type keywords.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_fs_alias_run(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t open)
++{
++    const WfTile* const tile = eng->tile;
++    const uint8_t* const kinds = tile->kind;
++    const __m128i prefix = _mm_loadu_si128((const void*)(kinds + p));
++    const uint32_t parens = WF_TOK_LPAREN | (WF_TOK_STAR << 8) | (WF_TOK_IDENT << 16) | (WF_TOK_RPAREN << 24);
++    uint32_t around;
++    memcpy(&around, kinds + p + open, sizeof(around));
++    uint32_t next = 0u;
++    if (around == parens && kinds[p + open + 4u] == WF_TOK_LPAREN)
++    {
++        const WfFsPhrase f = wf_fs_read_phrase((uint64_t)_mm_cvtsi128_si64(prefix), open, 0u, 0u);
++        if (f.ok && !f.named && (f.words >> WF_FS_WORD_STORAGE) == (1u << (WF_FS_WORD_TYPEDEF - WF_FS_WORD_STORAGE)))
++        {
++            const uint32_t span = open + 5u;
++            const uint32_t cover = (1u << span) - 1u;
++            do
++            {
++                const uint32_t id = tile->data[p + open + 2u];
++                const uint32_t ps = p + span;
++                uint64_t ends;
++                memcpy(&ends, (const uint8_t*)tile->top_end_mask + (p >> 3), sizeof(ends));
++                const uint32_t end = p + (uint32_t)_tzcnt_u64(ends >> (p & 7u));
++                if (end <= ps || end >= limit || kinds[end] != WF_TOK_SEMI || kinds[end - 1u] != WF_TOK_RPAREN ||
++                    id == 0u || eng->binds[id] != 0u || eng->ident_ty_extra[id] != 0u)
++                {
++                    break;
++                }
++                uint32_t words[16];
++                const uint32_t np = wf_fp_columns(eng, ps, end - ps - 1u, words);
++                if (np == 0u)
++                {
++                    break;
++                }
++                const uint32_t ptr = wf_ty_fnptr_from_params_cold(eng, f.type.word, words, np, false, false);
++                const WfType fn = wf_type_function_of(eng, f.type, ptr);
++                const WfType alias = wf_type_pointer_to(eng, fn);
++                wf_fs_bind_new(eng, id, wf_bind_typedef(eng, alias, 0u), alias.code, 0u);
++                next = end + 1u;
++                p = next;
++            }
++            while (p < limit && (_mm_cmpneq_epi8_mask(prefix, _mm_loadu_si128((const void*)(kinds + p))) & cover) == 0u);
++        }
++    }
++    return next;
++}
++
+ // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
+ // token of one left to wf_lower_tile, or a position from limit on.
+ BUSTER_WF_WARM_FE
+@@ -1084,7 +1198,12 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_INLINE)) |
+                                     _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8((char)WF_TOK_KW_ATTRIBUTE)) |
+                                     (kinds[p] == WF_TOK_KW_STRUCT && kinds[p + 2u] == WF_TOK_STAR ? 1u : 0u);
+-            if ((listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
++            const uint32_t lps = _mm_cmpeq_epi8_mask(k8, _mm_set1_epi8(WF_TOK_LPAREN));
++            if (kinds[p] == WF_TOK_KW_TYPEDEF && (lps & 0xffu) != 0u)
++            {
++                next = wf_fs_alias_run(eng, p, limit, (uint32_t)_tzcnt_u32(lps));
++            }
++            else if ((listed & 0xffu) != 0u && kinds[p] != WF_TOK_KW_TYPEDEF)
+             {
+                 if (kinds[p] == WF_TOK_KW_STATIC && kinds[p + 1u] == WF_TOK_KW_INLINE)
+                 {

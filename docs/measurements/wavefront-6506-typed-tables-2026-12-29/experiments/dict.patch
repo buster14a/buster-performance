@@ -1,0 +1,591 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 0c07fe5..ed5a876 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -23473,10 +23473,36 @@ struct WfTableRow
+     uint32_t first;
+     uint32_t base;
+     uint32_t count;
++    uint32_t end;
+     uint32_t notes;
++    uint32_t note_end;
++    uint32_t step;
+     WfTableColumn columns[32];
+ };
+
++static inline void wf_table_leaf(WfTableRow* row, uint32_t p, uint8_t k, uint32_t byte, uint32_t ty)
++{
++    if (row->count < 32u)
++    {
++        const uint32_t bit = (byte - row->base) * 8u + (wf_ty_is_bitfield(ty) ? wf_ty_bf_off(ty) : 0u);
++        const uint32_t width = wf_ty_is_bitfield(ty) ? wf_ty_bf_width(ty) : 8u << wf_ty_size_log2(ty);
++        if (p - row->first >= 64u || bit < row->end || width == 0u || bit + width > 128u ||
++            (k != WF_TOK_INT && k != WF_TOK_IDENT && k != WF_TOK_INT64) || wf_ty_is_bool(ty))
++        {
++            row->count = UINT32_MAX;
++        }
++        else
++        {
++            row->columns[row->count++] = (WfTableColumn){ (uint8_t)(p - row->first), k, (uint8_t)bit, (uint8_t)width };
++            row->end = bit + width;
++        }
++    }
++    else
++    {
++        row->count = UINT32_MAX;
++    }
++}
++
+ // One lane per record. Inactive lanes read the first record. A bad binding rejects the entire group before
+ // any store. The shifts past bit 63 give zero, including in the low word for fields placed in the high word.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -23533,8 +23559,8 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+ // A uniform column is resolved once for the whole run. Its contribution is a constant even when
+ // the other terms of the same bitwise OR differ.
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static bool wf_table_fold(const WfEngine* eng, WfTableRow* row, const uint32_t* data,
+-                          uint32_t step, uint32_t rows, uint64_t* lo, uint64_t* hi)
++static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint32_t* data,
++                          uint32_t step, uint32_t rows, uint64_t* lo, uint64_t* hi, WfTableColumn* varying, uint32_t* count)
+ {
+     uint64_t changes = 0u;
+     for (uint32_t t = 0u; t < step && t < 64u; t += 16u)
+@@ -23556,7 +23582,7 @@ static bool wf_table_fold(const WfEngine* eng, WfTableRow* row, const uint32_t*
+         const WfTableColumn c = row->columns[i];
+         if (((changes >> c.token) & 1u) != 0u)
+         {
+-            row->columns[n++] = c;
++            varying[n++] = c;
+         }
+         else
+         {
+@@ -23575,32 +23601,28 @@ static bool wf_table_fold(const WfEngine* eng, WfTableRow* row, const uint32_t*
+             base |= (unsigned __int128)_bzhi_u64(value, c.width) << c.bit;
+         }
+     }
+-    row->count = n;
++    *count = n;
+     *lo = (uint64_t)base;
+     *hi = (uint64_t)(base >> 64);
+     return wf_bind_is_imm(flags);
+ }
+
+-// Try the next complete rows of this array, up to the tile's safe limit.
++// Try a span of records belonging to one layout. Even a partial last vector is committed only
++// after checking every live binding. Any differing designator or operation ends the span.
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static uint32_t wf_table_repeat(WfEngine* eng, WfTableRow* row, uint32_t step, uint32_t stop_at,
+-                                uint32_t stride, uint32_t remaining, uint32_t skip)
++static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t step, uint32_t first,
++                                uint32_t stop_at, uint32_t base, uint32_t stride, uint32_t remaining)
+ {
+-    const uint8_t* const kinds = eng->tile->kind + row->first;
+-    const uint32_t* const data = eng->tile->data + row->first;
+-    const uint32_t base = row->base;
+-    uint32_t n = 0u;
+-    const __m512i vk = _mm512_loadu_si512(kinds);
++    const uint8_t* const kinds = eng->tile->kind;
++    const uint32_t* const data = eng->tile->data;
++    const __m512i vk = _mm512_loadu_si512(kinds + row->first);
+     const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
+     const uint64_t names = ((_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_DOT)) & used) << 1) & used;
+-    const uint32_t note_end = eng->init_note_count;
+-    const uint32_t max_cap = (eng->data_cap - base) / stride - skip;
+-    const uint32_t room = remaining < max_cap ? remaining : max_cap;
+-    const uint32_t limit = stop_at - row->first;
+-    uint32_t p = skip * step;
++    const uint32_t room = (eng->data_cap - base) / stride;
++    const uint32_t cap = remaining < room ? remaining : room;
+     uint32_t total = 0u;
+-    uint32_t q = p;
+-    while (total < room && q + step <= limit)
++    uint32_t q = first;
++    while (total < cap && q + step <= stop_at)
+     {
+         if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
+             (step > 64u && (kinds[q + 64u] != WF_TOK_RBRACE || kinds[q + 65u] != WF_TOK_COMMA)))
+@@ -23611,7 +23633,7 @@ static uint32_t wf_table_repeat(WfEngine* eng, WfTableRow* row, uint32_t step, u
+         for (uint64_t ids = names; ids != 0u; ids &= ids - 1u)
+         {
+             const uint32_t at = (uint32_t)__builtin_ctzll(ids);
+-            diff |= data[at] ^ data[q + at];
++            diff |= data[row->first + at] ^ data[q + at];
+         }
+         if (diff != 0u)
+         {
+@@ -23622,214 +23644,129 @@ static uint32_t wf_table_repeat(WfEngine* eng, WfTableRow* row, uint32_t step, u
+     }
+     uint64_t initial_lo = 0u;
+     uint64_t initial_hi = 0u;
+-    if (total >= 16u && !wf_table_fold(eng, row, data + p, step, total, &initial_lo, &initial_hi))
++    WfTableColumn varying[32];
++    const WfTableColumn* columns = row->columns;
++    uint32_t count = row->count;
++    if (total >= 16u)
+     {
+-        total = 0u;
++        if (!wf_table_fold(eng, row, data + first, step, total, &initial_lo, &initial_hi, varying, &count))
++        {
++            total = 0u;
++        }
++        columns = varying;
+     }
+-    while (total >= n + 2u)
++    uint32_t n = 0u;
++    while (n < total)
+     {
+-        const uint32_t start = base + (n + skip) * stride;
++        const uint32_t start = base + n * stride;
+         const uint32_t rows = total - n >= 8u ? 8u : total - n;
+-        if (!wf_table_pack(eng, row->columns, row->count, data + p, step, eng->data_sec + start, stride, rows, initial_lo, initial_hi))
++        if (!wf_table_pack(eng, columns, count, data + first + n * step, step, eng->data_sec + start, stride, rows, initial_lo, initial_hi))
+         {
+             break;
+         }
+-        if (row->notes != note_end)
++        if (row->notes != row->note_end)
+         {
+             for (uint32_t i = 0u; i < rows; i += 1u)
+             {
+-                for (uint32_t k = row->notes; k < note_end; k += 1u)
++                for (uint32_t k = row->notes; k < row->note_end; k += 1u)
+                 {
+                     const WfInitNote note = eng->init_notes->at[k];
+-                    wf_init_note(eng, (int32_t)(start + i * stride + (uint32_t)note.base - base), note.sid, note.fi);
++                    wf_init_note(eng, (int32_t)(start + i * stride + (uint32_t)note.base - row->base), note.sid, note.fi);
+                 }
+             }
+         }
+         n += rows;
+-        p += rows * step;
+     }
+     return n;
+ }
+
+-// The ordinary initializer already read one complete row. Map its integer tokens to the fields
+-// they initialized. This is a layout walk only, with no writes, name binding or expression evaluation.
+-typedef struct WfTableFrame WfTableFrame;
+-struct WfTableFrame
++// Several shapes of the same element type may alternate, e.g. records that select a different
++// member of a nested union. Keep these plans only for this invocation of the array reader.
++typedef struct WfTableLayouts WfTableLayouts;
++struct WfTableLayouts
+ {
+-    uint32_t byte;
+-    uint32_t sid;
+-    uint32_t field;
+-    uint32_t index;
++    uint32_t count;
++    WfTableRow saved[4];
+ };
+
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static bool wf_table_layout(const WfEngine* eng, WfTableRow* row, uint32_t type, uint32_t step, uint32_t stride)
++static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t* at, uint32_t stop_at,
++                               uint32_t base, uint32_t stride, uint32_t remaining)
+ {
+-    WfTableFrame stack[5];
+-    const uint8_t* const kinds = eng->tile->kind + row->first;
+-    const uint32_t* const data = eng->tile->data + row->first;
+-    uint32_t at = 0u;
+-    uint32_t sp = 0u;
+-    uint32_t byte = 0u;
+-    uint32_t end = 0u;
+-    uint32_t note = row->notes;
+-    row->count = 0u;
+-    while (at < step - 1u)
++    const uint32_t count = layouts->count;
++    const uint32_t valid = count < 4u ? count : 4u;
++    uint32_t n = 0u;
++    uint32_t p = *at;
++    uint32_t i = 0u;
++    while (i < valid && n < remaining && p < stop_at && eng->tile->kind[p] == WF_TOK_LBRACE)
+     {
+-        const uint8_t k = kinds[at];
+-        if (k == WF_TOK_LBRACE)
++        const WfTableRow* const row = &layouts->saved[(count - 1u - i) & 3u];
++        const uint32_t run = wf_table_repeat(eng, row, row->step, p, stop_at, base + n * stride, stride, remaining - n);
++        if (run != 0u)
+         {
+-            if (sp >= 5u)
+-            {
+-                break;
+-            }
+-            if ((type & BUSTER_WF_TY_ARRAY) != 0u)
+-            {
+-                const uint32_t aid = wf_ty_arr_id(type);
+-                if (aid == 0u || aid > eng->arr_count)
+-                {
+-                    break;
+-                }
+-                stack[sp] = (WfTableFrame){ byte, 0u, aid, 0u };
+-            }
+-            else
+-            {
+-                const uint32_t sid = (type & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+-                if ((type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_STRUCT || sid == 0u || sid > eng->struct_count)
+-                {
+-                    break;
+-                }
+-                const WfStructInfo* const si = &eng->structs[sid];
+-                if (si->has_lazy || si->is_vector || (si->overlap_flags & BUSTER_WF_STRUCT_HAS_ANON) != 0u)
+-                {
+-                    break;
+-                }
+-                stack[sp] = (WfTableFrame){ byte, sid, si->first_field, 0u };
+-            }
+-            sp += 1u;
+-        }
+-        else if (sp == 0u)
+-        {
+-            break;
+-        }
+-        else if (k == WF_TOK_RBRACE)
+-        {
+-            sp -= 1u;
++            n += run;
++            p += run * row->step;
++            i = 0u;
+         }
+         else
+         {
+-            if ((k != WF_TOK_INT && k != WF_TOK_IDENT && k != WF_TOK_INT64) ||
+-                (type & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_FLOAT |
+-                         BUSTER_WF_TY_VOID | BUSTER_WF_TY_I128)) != 0u || wf_ty_is_bool(type) || wf_ty_is_ldouble(type))
+-            {
+-                break;
+-            }
+-            const uint32_t pos = byte * 8u + (wf_ty_is_bitfield(type) ? wf_ty_bf_off(type) : 0u);
+-            const uint32_t width = wf_ty_is_bitfield(type) ? wf_ty_bf_width(type) : 8u << wf_ty_size_log2(type);
+-            if (pos < end || width == 0u || pos + width > stride * 8u)
+-            {
+-                break;
+-            }
+-            for (;;)
+-            {
+-                row->columns[row->count] = (WfTableColumn){ (uint8_t)at, kinds[at], (uint8_t)pos, (uint8_t)width };
+-                row->count += 1u;
+-                if (kinds[at + 1u] != WF_TOK_BITOR || at + 2u >= step ||
+-                    (kinds[at + 2u] != WF_TOK_INT && kinds[at + 2u] != WF_TOK_IDENT && kinds[at + 2u] != WF_TOK_INT64))
+-                {
+-                    break;
+-                }
+-                at += 2u;
+-            }
+-            end = pos + width;
+-        }
+-        at += 1u;
+-        if (sp == 0u)
+-        {
+-            break;
+-        }
+-        if (k != WF_TOK_LBRACE)
+-        {
+-            if (kinds[at] == WF_TOK_COMMA)
+-            {
+-                at += 1u;
+-            }
+-            else if (kinds[at] != WF_TOK_RBRACE)
+-            {
+-                break;
+-            }
+-        }
+-        if (kinds[at] != WF_TOK_RBRACE)
+-        {
+-            WfTableFrame* const f = &stack[sp - 1u];
+-            if (f->sid == 0u)
+-            {
+-                const WfArrayInfo* const ai = &eng->arr_info[f->field];
+-                if (f->index >= ai->elem_count)
+-                {
+-                    break;
+-                }
+-                type = ai->elem_type;
+-                byte = f->byte + f->index * ai->elem_stride;
+-            }
+-            else
+-            {
+-                uint32_t fi = f->field;
+-                if (kinds[at] == WF_TOK_DOT)
+-                {
+-                    if (note >= eng->init_note_count || at + 3u >= step || kinds[at + 1u] != WF_TOK_IDENT ||
+-                        kinds[at + 2u] != WF_TOK_ASSIGN)
+-                    {
+-                        break;
+-                    }
+-                    const WfInitNote chosen = eng->init_notes->at[note];
+-                    if (chosen.sid != f->sid || (uint32_t)chosen.base != row->base + f->byte ||
+-                        eng->struct_fields[chosen.fi].field_id != data[at + 1u])
+-                    {
+-                        break;
+-                    }
+-                    fi = chosen.fi;
+-                    note += 1u;
+-                    at += 3u;
+-                }
+-                else if (fi == 0u || (eng->structs[f->sid].overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u)
+-                {
+-                    break;
+-                }
+-                const WfStructField field = eng->struct_fields[fi];
+-                type = field.field_type;
+-                byte = f->byte + field.byte_off;
+-                f->field = field.next_field;
+-            }
+-            f->index += 1u;
++            i += 1u;
+         }
+     }
+-    return sp == 0u && at == step - 1u && row->count != 0u && note == eng->init_note_count;
++    *at = p;
++    return n;
+ }
+
+-// Decide whether to walk the layout only after two following rows matched all the token kinds.
++// The ordinary reader consumed the first row. If two following rows have the same shape, map
++// each atom to the field that consumed it. Terms joined by | project to that same destination.
++// In two dimensions require complete inner records, so an omission cannot shift a later element.
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static uint32_t wf_table_nested(WfEngine* eng, uint32_t first, uint32_t base, uint32_t type, uint32_t notes,
+-                                uint32_t step, uint32_t stride, uint32_t stop_at, uint32_t remaining)
++static uint32_t wf_table_grid(WfEngine* eng, uint32_t base, uint32_t stride, const uint16_t* fields, uint32_t nf,
++                              uint32_t elements, uint32_t elem_bits, uint32_t p, uint32_t step, uint32_t stop_at,
++                              uint32_t remaining)
+ {
+-    const uint8_t* const kinds = eng->tile->kind + first;
++    const uint8_t* const kinds = eng->tile->kind + p;
++    const __m512i k = _mm512_loadu_si512(kinds);
++    const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
+     uint32_t n = 0u;
+-    if (step <= 64u && remaining >= 2u && first + 3u * step <= stop_at &&
+-        (notes != eng->init_note_from || notes == eng->init_note_count))
++    if (step <= 66u && remaining >= 2u && p + 3u * step <= stop_at && kinds[step - 1u] == WF_TOK_COMMA &&
++        _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + step)) == 0u &&
++        _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + 2u * step)) == 0u)
+     {
+-        const __m512i k = _mm512_loadu_si512(kinds);
+-        const uint64_t used = _bzhi_u64(~UINT64_C(0), step);
+-        if (_mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + step)) == 0u &&
+-            _mm512_mask_cmpneq_epi8_mask(used, k, _mm512_loadu_si512(kinds + 2u * step)) == 0u)
++        const uint64_t atoms = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT)) |
++                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) |
++                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_INT64));
++        const uint64_t ors = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_BITOR));
++        const uint64_t seps = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) |
++                              _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE)) |
++                              _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA));
++        const uint64_t values = atoms & used;
++        const uint32_t count = (uint32_t)__builtin_popcountll(values & ~(ors >> 1));
++        if (values != 0u && (used & ~(atoms | ors | seps)) == 0u && (step <= 64u || step == 66u) &&
++            (elements == 1u ? count <= nf : count == nf * elements) && __builtin_popcountll(values) <= 32)
+         {
+             WfTableRow row;
+-            row.first = first;
++            row.first = p;
+             row.base = base;
+-            row.notes = notes;
+-            if (wf_table_layout(eng, &row, type, step, stride))
++            row.notes = 0u;
++            row.note_end = 0u;
++            row.count = 0u;
++            uint32_t f = 0u;
++            uint32_t off = 0u;
++            for (uint64_t left = values; left != 0u; left &= left - 1u)
+             {
+-                n = wf_table_repeat(eng, &row, step, stop_at, stride, remaining, 1u);
++                const uint32_t at = (uint32_t)__builtin_ctzll(left);
++                const uint32_t spec = fields[f];
++                row.columns[row.count] = (WfTableColumn){ (uint8_t)at, kinds[at], (uint8_t)(off + (spec & 255u)), (uint8_t)(spec >> 8) };
++                row.count += 1u;
++                f += kinds[at + 1u] != WF_TOK_BITOR ? 1u : 0u;
++                if (f == nf)
++                {
++                    f = 0u;
++                    off += elem_bits;
++                }
+             }
++            n = wf_table_repeat(eng, &row, step, p + step, stop_at, base + stride, stride, remaining);
+         }
+     }
+     return n;
+@@ -23863,7 +23800,8 @@ static uint32_t wf_table_flat(WfEngine* eng, uint8_t* dst, uint32_t stride, cons
+             WfTableRow row;
+             row.first = p;
+             row.base = (uint32_t)(dst - eng->data_sec);
+-            row.notes = eng->init_note_count;
++            row.notes = 0u;
++            row.note_end = 0u;
+             row.count = close >> 1;
+             for (uint32_t j = 0u; j < row.count; j += 1u)
+             {
+@@ -23871,7 +23809,7 @@ static uint32_t wf_table_flat(WfEngine* eng, uint8_t* dst, uint32_t stride, cons
+                 const uint32_t spec = f_sb[(uint32_t)__builtin_popcountll(_bzhi_u64(commas, at))];
+                 row.columns[j] = (WfTableColumn){ (uint8_t)at, kinds[at], (uint8_t)spec, (uint8_t)(spec >> 8) };
+             }
+-            const uint32_t n = wf_table_repeat(eng, &row, step, stop_at, stride, max_lim - *idx_io, 0u);
++            const uint32_t n = wf_table_repeat(eng, &row, step, p, stop_at, row.base, stride, max_lim - *idx_io);
+             *idx_io += n;
+             p += n * step;
+         }
+@@ -25343,6 +25281,7 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                             uint64_t f_mask[8];
+                             uint8_t f_sh[8];
+                             uint32_t nf = 0u;
++                            uint16_t fields[8];
+                             uint32_t prev_end_bit = 0u;
+                             bool schema_ok = true;
+                             for (uint32_t fi = si->first_field; fi != 0u; fi = eng->struct_fields[fi].next_field)
+@@ -25381,6 +25320,7 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                                 prev_end_bit = bit_pos + bw;
+                                 f_mask[nf] = (bw >= 64u) ? ~UINT64_C(0) : ((UINT64_C(1) << bw) - 1u);
+                                 f_sh[nf] = (uint8_t)bit_pos;
++                                fields[nf] = (uint16_t)((bw << 8) | bit_pos);
+                                 nf += 1u;
+                             }
+                             if (schema_ok && nf > 0u)
+@@ -25582,8 +25522,8 @@ static uint32_t wf_init_flat_2d_struct_array_cold(
+                                     if (outer_stride <= 16u)
+                                     {
+                                         const uint32_t step = p - begin;
+-                                        const uint32_t n = wf_table_nested(eng, begin, base_off + (idx - 1u) * outer_stride, fr->elem_ty,
+-                                                                           eng->init_note_count, step, outer_stride, stop_at, max_lim - idx);
++                                        const uint32_t n = wf_table_grid(eng, base_off + (idx - 1u) * outer_stride, outer_stride, fields,
++                                                                         nf, inner_k, elem_bits, begin, step, stop_at, max_lim - idx);
+                                         idx += n;
+                                         p += n * step;
+                                     }
+@@ -25766,7 +25706,7 @@ static inline bool wf_try_match_narrow_str_ptr(
+ static inline bool wf_try_pack_small_struct_u64(
+     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas,
+     uint32_t root_sid, uint32_t sub_off, uint32_t sub_sz, uint32_t p, uint32_t limit,
+-    uint64_t* out_word, uint32_t* out_next)
++    uint64_t* out_word, uint32_t* out_next, WfTableRow* row)
+ {
+     uint32_t stk_sid[4];
+     uint32_t stk_off[4];
+@@ -25827,6 +25767,10 @@ static inline bool wf_try_pack_small_struct_u64(
+             uint32_t mfi = 0u;
+             if (qk == WF_TOK_DOT)
+             {
++                if (stk_ovl[top] == 0u || stk_cnt[top] != 0u)
++                {
++                    row->count = UINT32_MAX;
++                }
+                 if (q + 3u >= limit || kinds[q + 1u] != WF_TOK_IDENT || kinds[q + 2u] != WF_TOK_ASSIGN)
+                 {
+                     ok = false;
+@@ -25891,6 +25835,11 @@ static inline bool wf_try_pack_small_struct_u64(
+                     ok = false;
+                     break;
+                 }
++                if (nq != q + 1u)
++                {
++                    row->count = UINT32_MAX;
++                }
++                wf_table_leaf(row, q, kinds[q], sub_off + m_off, mty);
+                 const uint64_t v = wf_ty_is_bool(mty) ? (uint64_t)(siv != 0) : (uint64_t)siv;
+                 if (wf_ty_is_bitfield(mty))
+                 {
+@@ -26003,14 +25952,19 @@ static uint32_t wf_init_global_struct_burst_cold(
+     uint32_t zeroed_end = max_end;
+     bool row_fresh = false;
+     bool scalar_failed = false;
++    WfTableLayouts layouts;
++    layouts.count = 0u;
+     const bool can_record = first_fi != 0u && !st_has_union && !st_has_anon && st_stride <= 16u &&
+                             parent_arr->rep == 0u && parent_arr->seen_hi == 0u;
+
+     for (;;)
+     {
+-        const uint32_t first = p - 1u;
+-        const uint32_t notes = eng->init_note_count;
+-        const bool started = can_record && fi == first_fi && p != 0u && kinds[first] == WF_TOK_LBRACE;
++        WfTableRow row;
++        row.first = p - 1u;
++        row.base = st_base;
++        row.count = can_record && fi == first_fi && p != 0u && kinds[p - 1u] == WF_TOK_LBRACE ? 0u : UINT32_MAX;
++        row.end = 0u;
++        row.notes = eng->init_note_count;
+         uint32_t bf_off = UINT32_MAX;
+         uint8_t bf_acc = 0u;
+         uint8_t bf_msk = 0u;
+@@ -26032,6 +25986,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                 bool field_inlined = false;
+                 if ((fty & BUSTER_WF_TY_PTR_MASK) != 0u && (fty & BUSTER_WF_TY_ARRAY) == 0u)
+                 {
++                    row.count = UINT32_MAX;
+                     __m512i sv;
+                     uint32_t slen = 0u;
+                     uint32_t np = 0u;
+@@ -26090,6 +26045,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                                     break;
+                                 }
+                                 const uint8_t ek = kinds[q];
++                                wf_table_leaf(&row, q, ek, abase + cnt * estr, ety);
+                                 if (ek == WF_TOK_INT)
+                                 {
+                                     vals[cnt++] = (uint64_t)(int64_t)(int32_t)datas[q++];
+@@ -26184,7 +26140,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                             {
+                                 uint64_t word = 0u;
+                                 uint32_t np = p;
+-                                if (wf_try_pack_small_struct_u64(eng, kinds, datas, sub_sid, sbase, sub_sz, p, limit, &word, &np))
++                                if (wf_try_pack_small_struct_u64(eng, kinds, datas, sub_sid, sbase, sub_sz, p, limit, &word, &np, &row))
+                                 {
+                                     if (bf_off != UINT32_MAX)
+                                     {
+@@ -26207,6 +26163,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                                      (ssi->overlap_flags & (BUSTER_WF_STRUCT_HAS_OVERLAP | BUSTER_WF_STRUCT_HAS_ANON)) == 0u &&
+                                      ssi->first_field != 0u)
+                             {
++                                row.count = UINT32_MAX;
+                                 // Inline 2-field `{ ptr_str, int_len }` sub-struct (e.g. String8 / ZydisShortString):
+                                 const WfStructField sf0 = eng->struct_fields[ssi->first_field];
+                                 if (sf0.next_field != 0u &&
+@@ -26295,6 +26252,11 @@ static uint32_t wf_init_global_struct_burst_cold(
+                 break;
+             }
+             const uint32_t foff = st_base + f.byte_off;
++            if (next_p != p + 1u)
++            {
++                row.count = UINT32_MAX;
++            }
++            wf_table_leaf(&row, p, pk, foff, fty);
+             uint32_t fsz = 1u << wf_ty_size_log2(fty);
+             if (wf_ty_is_bitfield(fty))
+             {
+@@ -26370,8 +26332,9 @@ static uint32_t wf_init_global_struct_burst_cold(
+         {
+             break;
+         }
+-        const uint32_t step = p + 2u - first;
+-        if (started && fi == 0u && step <= 64u &&
++        const uint32_t step = p + 2u - row.first;
++        if (row.count <= 32u && row.count != 0u && fi == 0u && step <= 64u && row.end <= st_stride * 8u &&
++            (row.notes != eng->init_note_from || row.notes == eng->init_note_count) &&
+             st_base >= data_off && st_base < eng->data_cap && st_stride <= eng->data_cap - st_base &&
+             st_base - data_off + st_stride >= max_end &&
+             (eng->data_reloc_count == 0u || st_base > eng->data_reloc_max_off) &&
+@@ -26380,7 +26343,12 @@ static uint32_t wf_init_global_struct_burst_cold(
+             parent_arr->base_off >= 0 && (uint64_t)parent_arr->base_off + (uint64_t)parent_arr->idx * st_stride == st_base + st_stride)
+         {
+             const uint32_t remaining = parent_arr->count == 0u ? UINT32_MAX : parent_arr->count - parent_arr->idx;
+-            const uint32_t run = wf_table_nested(eng, first, st_base, fr->ty, notes, step, st_stride, stop_at, remaining);
++            row.step = step;
++            row.note_end = eng->init_note_count;
++            layouts.saved[layouts.count & 3u] = row;
++            layouts.count += 1u;
++            uint32_t next = p + 2u;
++            const uint32_t run = wf_table_mixed(eng, &layouts, &next, stop_at, st_base + st_stride, st_stride, remaining);
+             if (run != 0u)
+             {
+                 if (root_unbounded && st_base - data_off + st_stride > zeroed_end)
+@@ -26392,7 +26360,7 @@ static uint32_t wf_init_global_struct_burst_cold(
+                 fr->base_off = (int32_t)st_base;
+                 max_end = st_base - data_off + st_stride;
+                 zeroed_end = zeroed_end < max_end ? max_end : zeroed_end;
+-                p += run * step;
++                p = next - 2u;
+                 if (p + 3u >= stop_at || kinds[p + 2u] != WF_TOK_LBRACE)
+                 {
+                     break;

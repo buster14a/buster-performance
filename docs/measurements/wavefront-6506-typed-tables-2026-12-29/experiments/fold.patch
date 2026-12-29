@@ -1,0 +1,160 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 2ce9209..cee9ce2 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -23505,15 +23505,15 @@ static inline void wf_table_leaf(WfTableRow* row, uint32_t p, uint8_t k, uint32_
+ // any store. The shifts past bit 63 give zero, including in the low word for fields placed in the high word.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uint32_t n,
+-                          const uint32_t* data, uint32_t step, uint8_t* dst, uint32_t stride, uint32_t rows)
++                          const uint32_t* data, uint32_t step, uint8_t* dst, uint32_t stride, uint32_t rows, uint64_t initial_lo, uint64_t initial_hi)
+ {
+     const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+     const __m256i offsets = _mm256_and_si256(_mm256_mullo_epi32(_mm256_set1_epi32((int)step), lanes),
+                                               _mm256_cmpgt_epi32(_mm256_set1_epi32((int)rows), lanes));
+     const __m512i imm = _mm512_set1_epi64(BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM);
+     __m512i flags = imm;
+-    __m512i lo = _mm512_setzero_si512();
+-    __m512i hi = _mm512_setzero_si512();
++    __m512i lo = _mm512_set1_epi64((long long)initial_lo);
++    __m512i hi = _mm512_set1_epi64((long long)initial_hi);
+     for (uint32_t j = 0u; j < n; j += 1u)
+     {
+         const WfTableColumn c = columns[j];
+@@ -23554,9 +23554,60 @@ static bool wf_table_pack(const WfEngine* eng, const WfTableColumn* columns, uin
+     return ok;
+ }
+
++// A uniform column is resolved once for the whole run. Its contribution is a constant even when
++// the other terms of the same bitwise OR differ.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_table_fold(const WfEngine* eng, WfTableRow* row, const uint32_t* data,
++                          uint32_t step, uint32_t rows, uint64_t* lo, uint64_t* hi)
++{
++    uint64_t changes = 0u;
++    for (uint32_t t = 0u; t < step && t < 64u; t += 16u)
++    {
++        const __m512i first = _mm512_loadu_si512(data + t);
++        __m512i delta = _mm512_setzero_si512();
++        for (uint32_t r = 1u; r < rows; r += 1u)
++        {
++            const __m512i values = _mm512_loadu_si512(data + t + r * step);
++            delta = _mm512_or_si512(delta, _mm512_xor_si512(first, values));
++        }
++        changes |= (uint64_t)_mm512_cmpneq_epi32_mask(delta, _mm512_setzero_si512()) << t;
++    }
++    uint32_t n = 0u;
++    uint64_t flags = UINT64_MAX;
++    unsigned __int128 base = 0u;
++    for (uint32_t i = 0u; i < row->count; i += 1u)
++    {
++        const WfTableColumn c = row->columns[i];
++        if (((changes >> c.token) & 1u) != 0u)
++        {
++            row->columns[n++] = c;
++        }
++        else
++        {
++            const uint32_t d = data[c.token];
++            uint64_t value;
++            if (c.kind == WF_TOK_IDENT)
++            {
++                const WfBind b = eng->binds[d];
++                flags &= b;
++                value = (uint64_t)(int64_t)wf_val_disp(b);
++            }
++            else
++            {
++                value = c.kind == WF_TOK_INT64 ? eng->i64_pool[d] : (uint64_t)(int64_t)(int32_t)d;
++            }
++            base |= (unsigned __int128)_bzhi_u64(value, c.width) << c.bit;
++        }
++    }
++    row->count = n;
++    *lo = (uint64_t)base;
++    *hi = (uint64_t)(base >> 64);
++    return wf_bind_is_imm(flags);
++}
++
+ // Try the next complete rows of this array, up to the tile's safe limit.
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t step, uint32_t stop_at,
++static uint32_t wf_table_repeat(WfEngine* eng, WfTableRow* row, uint32_t step, uint32_t stop_at,
+                                 uint32_t stride, uint32_t remaining, uint32_t skip)
+ {
+     const uint8_t* const kinds = eng->tile->kind + row->first;
+@@ -23571,32 +23622,39 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t s
+     const uint32_t room = remaining < max_cap ? remaining : max_cap;
+     const uint32_t limit = stop_at - row->first;
+     uint32_t p = skip * step;
+-    while (n < room && p + step <= limit)
++    uint32_t total = 0u;
++    uint32_t q = p;
++    while (total < room && q + step <= limit)
+     {
+-        uint32_t rows = 0u;
+-        uint32_t q = p;
+-        while (rows < 8u && n + rows < room && q + step <= limit)
++        if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
++            (step > 64u && (kinds[q + 64u] != WF_TOK_RBRACE || kinds[q + 65u] != WF_TOK_COMMA)))
+         {
+-            if (_mm512_mask_cmpneq_epi8_mask(used, vk, _mm512_loadu_si512(kinds + q)) != 0u ||
+-                (step > 64u && (kinds[q + 64u] != WF_TOK_RBRACE || kinds[q + 65u] != WF_TOK_COMMA)))
+-            {
+-                break;
+-            }
+-            uint32_t diff = 0u;
+-            for (uint64_t ids = names; ids != 0u; ids &= ids - 1u)
+-            {
+-                const uint32_t at = (uint32_t)__builtin_ctzll(ids);
+-                diff |= data[at] ^ data[q + at];
+-            }
+-            if (diff != 0u)
+-            {
+-                break;
+-            }
+-            rows += 1u;
+-            q += step;
++            break;
++        }
++        uint32_t diff = 0u;
++        for (uint64_t ids = names; ids != 0u; ids &= ids - 1u)
++        {
++            const uint32_t at = (uint32_t)__builtin_ctzll(ids);
++            diff |= data[at] ^ data[q + at];
++        }
++        if (diff != 0u)
++        {
++            break;
+         }
++        total += 1u;
++        q += step;
++    }
++    uint64_t initial_lo = 0u;
++    uint64_t initial_hi = 0u;
++    if (total >= 16u && !wf_table_fold(eng, row, data + p, step, total, &initial_lo, &initial_hi))
++    {
++        total = 0u;
++    }
++    while (total >= n + 2u)
++    {
+         const uint32_t start = base + (n + skip) * stride;
+-        if (rows < 2u || !wf_table_pack(eng, row->columns, row->count, data + p, step, eng->data_sec + start, stride, rows))
++        const uint32_t rows = total - n >= 8u ? 8u : total - n;
++        if (!wf_table_pack(eng, row->columns, row->count, data + p, step, eng->data_sec + start, stride, rows, initial_lo, initial_hi))
+         {
+             break;
+         }
+@@ -23612,11 +23670,7 @@ static uint32_t wf_table_repeat(WfEngine* eng, const WfTableRow* row, uint32_t s
+             }
+         }
+         n += rows;
+-        p = q;
+-        if (rows != 8u)
+-        {
+-            break;
+-        }
++        p += rows * step;
+     }
+     return n;
+ }

@@ -1,0 +1,156 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index f0ef7d1..1a0bb3c 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+
+-// Tables of literals and integers (#6506). Included by compiler/lower.c.
++// Tables of literals, integers and member offsets (#6506). Included by compiler/lower.c.
+ //
+ // Read the field layout and the expressions of one complete record. Check a group
+ // of rows against that plan before producing any bytes or relocations. Expand the
+@@ -85,7 +85,7 @@ static inline uint32_t wf_init_pointer_expr(
+     return np;
+ }
+
+-// A row of integer values and narrow string pointers. Pointer columns consume their
++// A row of integer values, member offsets and narrow string pointers. Pointer columns consume their
+ // relocations in source order. The size of an adjacent literal can come from exactly
+ // those bytes. The field type supplies where each byte of a value goes.
+ typedef struct WfTablePart WfTablePart;
+@@ -99,8 +99,8 @@ struct WfTablePart
+     uint32_t n;
+     uint64_t ids;
+     uint64_t operands;
+-    uint32_t sid;
+-    uint32_t member;
++    uint32_t sid;    // nonzero for a projected member offset
++    uint32_t member; // the member token relative to arg
+     uint32_t last;
+     uint64_t value;
+ };
+@@ -111,7 +111,6 @@ struct WfTableTemplate
+     uint32_t step;
+     uint32_t count;
+     uint32_t strings;
+-    bool projects;
+     uint8_t select[128];
+     WfTablePart parts[15];
+ };
+@@ -148,7 +147,7 @@ static bool wf_table_expr(WfTablePart* part, const uint8_t* k, uint32_t room)
+ // additions of invariant amounts preserve the low bits of the offset plus
+ // a constant. Obtain that constant from the ordinary evaluator once.
+ BUSTER_WF_PRESERVE_UNLIKELY
+-static bool wf_table_projection(WfEngine* eng, WfTablePart* part, uint32_t start, uint32_t stop)
++static bool wf_table_projection(const WfEngine* eng, WfTablePart* part, uint32_t start, uint32_t stop)
+ {
+     const uint8_t* const k = eng->tile->kind + start;
+     const uint32_t* const d = eng->tile->data + start;
+@@ -208,16 +207,6 @@ static bool wf_table_projection(WfEngine* eng, WfTablePart* part, uint32_t start
+                                _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_INT));
+         part->operands = _bzhi_u64(terms, n) & ~(UINT64_C(1) << part->member);
+         part->n = n;
+-        uint32_t end;
+-        bool typed;
+-        const WfVal field = wf_member_lookup(eng, part->sid, d[part->member]);
+-        const WfConst value = wf_const_by_integers_cold(eng, start, start + n + 1u, &end, &typed);
+-        ok = typed && wf_const_is_integer(&value) && end == start + n && !eng->failed;
+-        if (ok)
+-        {
+-            part->value = (uint64_t)value.integer - (uint64_t)wf_val_disp(field);
+-            part->last = start;
+-        }
+     }
+     return ok;
+ }
+@@ -241,7 +230,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p,
+     uint32_t q = p;
+     bool ok = false;
+     plan->strings = 0u;
+-    plan->projects = false;
++    bool projects = false;
+     uint32_t overlap = 0u;
+     uint32_t used = 0u;
+     plan->count = 0u;
+@@ -323,7 +312,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p,
+                     {
+                         break;
+                     }
+-                    plan->projects = true;
++                    projects = true;
+                 }
+                 width = 1u << wf_ty_size_log2(ty);
+                 q += part.n;
+@@ -363,7 +352,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p,
+             if (depth == 0u)
+             {
+                 plan->step = q - p;
+-                ok = (plan->projects || plan->strings != 0u) && q - p <= 192u;
++                ok = (projects || plan->strings != 0u) && q - p <= 192u;
+                 break;
+             }
+         }
+@@ -422,17 +411,27 @@ static bool wf_table_integer(WfEngine* eng, WfTablePart* part, uint32_t arg, uin
+                                              _mm512_loadu_si512(data + part->last + j)) == 0u;
+     }
+     bool ok = true;
++    uint64_t offset = 0u;
+     if (part->sid != 0u)
+     {
+-        if (same)
+-        {
+-            const WfVal m = wf_member_lookup(eng, part->sid, data[arg + part->member]);
+-            *value = part->value + (uint64_t)wf_val_disp(m);
+-            ok = !wf_ty_is_bitfield(wf_val_type(m)) && !eng->failed;
+-        }
+-        else
++        ok = same || part->last == 0u;
++        if (ok)
+         {
+-            ok = false;
++            const WfVal field = wf_member_lookup(eng, part->sid, data[arg + part->member]);
++            offset = (uint64_t)wf_val_disp(field);
++            ok = !wf_ty_is_bitfield(wf_val_type(field)) && !eng->failed;
++            if (ok && !same)
++            {
++                uint32_t end;
++                bool typed;
++                const WfConst result = wf_const_by_integers_cold(eng, arg, arg + part->n + 1u, &end, &typed);
++                ok = typed && wf_const_is_integer(&result) && end == arg + part->n && !eng->failed;
++                if (ok)
++                {
++                    part->value = (uint64_t)result.integer - offset;
++                    part->last = arg;
++                }
++            }
+         }
+     }
+     else if (!same)
+@@ -450,14 +449,11 @@ static bool wf_table_integer(WfEngine* eng, WfTablePart* part, uint32_t arg, uin
+             part->last = arg;
+         }
+     }
+-    if (part->sid == 0u)
+-    {
+-        *value = part->value;
+-    }
++    *value = part->value + offset;
+     return ok;
+ }
+
+-// Fill the integer columns first. The repeated expressions can use only enumeration constants and literals.
++// Fill the integer columns first. A changed cast, type name or addend ends a projection.
+ // A paired sizeof must have the exact same source literal as the pointer of this row.
+ static bool wf_table_read_row(WfEngine* eng, WfTableTemplate* plan, uint32_t p, uint32_t q, uint64_t* values)
+ {
+@@ -517,7 +513,7 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
+ static inline bool wf_table_may_have_columns(const WfInitFrame* fr, const uint8_t* k)
+ {
+     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
+-    if (k[0] == WF_TOK_LBRACE && fr->stride > 0u && fr->stride <= 128u)
++    if (k[0] == WF_TOK_LBRACE && fr->stride != 0u && fr->stride <= 128u)
+     {
+         const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
+         const uint8_t first = start[0];

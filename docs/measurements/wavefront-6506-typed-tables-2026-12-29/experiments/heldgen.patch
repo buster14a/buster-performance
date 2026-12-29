@@ -1,0 +1,191 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index e599913..592256b 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -6231,6 +6231,11 @@ static void wf_pre_undo_memb_cold(WfEngine* eng, uint32_t idx, uint32_t ins_w, b
+ #define BUSTER_WF_LAZY_IN_TILE_BIT UINT32_C(0x80000000)
+ #define BUSTER_WF_LAZY_IN_DEF_BIT UINT32_C(0x40000000) // param_off / lazy prototype tok_off index the owning deferred definition
+ #define BUSTER_WF_LAZY_OFF_MASK UINT32_C(0x3fffffff)
++// A definition's checked parameter words stand in for its prototype. The other
++// two forms refer to tokens and are mutually exclusive.
++#define BUSTER_WF_LAZY_TYPED (BUSTER_WF_LAZY_IN_TILE_BIT | BUSTER_WF_LAZY_IN_DEF_BIT)
++// Parameters in the function queue move to permanent storage at its flush.
++#define BUSTER_WF_LAZY_QUEUE (BUSTER_WF_LAZY_TYPED | UINT32_C(0x20000000))
+
+ typedef struct WfDeferredInline WfDeferredInline;
+ struct WfDeferredInline
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 76f4b5b..aabd2ec 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -31895,8 +31895,8 @@ static inline void wf_keep_fn_note(WfEngine* eng, uint32_t name_id)
+ }
+
+ // A unity unit keeps megabytes of deferred bodies: pack each body contiguously inside `eng->inl_data` as
+-// `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (only kinds `< 16 || >= 142` carry data,
+-// ~3.2-3.5x smaller `data` and 2-3 fewer 2 MiB THPs), then expand into L1/L2-hot `own_kind`/`own_data` when
++// `[kind bytes][0..3B align][VPCOMPRESSD payload-only data dwords]` (wf_inl_payload_mask includes
++// the spelling of `_Atomic`), then expand into L1/L2-hot `own_kind`/`own_data` when
+ // emitted (#5487). Other units keep a few small bodies copied with preamble records in separate `inl_kind`/`inl_data`.
+ static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
+ {
+@@ -33810,7 +33810,18 @@ BUSTER_WF_PRESERVE_COLD
+ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
+ {
+     const uint16_t pidx = eng->fn_proto_idx[name_id];
+-    if (pidx != 0u)
++    if (pidx != 0u && eng->lazy_protos[pidx].tok_off >= BUSTER_WF_LAZY_TYPED)
++    {
++        const WfLazyProto lp = eng->lazy_protos[pidx];
++        const bool queued = lp.tok_off >= BUSTER_WF_LAZY_QUEUE;
++        const uint32_t off = lp.tok_off & ~BUSTER_WF_LAZY_QUEUE;
++        const uint32_t* const types = queued ? eng->qfn_ptys : eng->inl_param_types;
++        const uint32_t* const ids = queued ? eng->qfn_pids : eng->inl_param_ids;
++        const uint64_t linkage = eng->binds[name_id] & BUSTER_WF_FUNC_LINKAGE_MASK;
++        wf_set_fn_proto_idx(eng, name_id, 0u);
++        wf_bind_func_sig_cold(eng, name_id, lp.ret_type, types + off, ids + off, lp.tok_len, false, linkage);
++    }
++    else if (pidx != 0u)
+     {
+         wf_set_fn_proto_idx(eng, name_id, 0u);
+         const WfLazyProto lp = eng->lazy_protos[pidx];
+@@ -34065,14 +34076,24 @@ static void wf_flush_queued_fns(WfEngine* eng)
+             if (BUSTER_UNLIKELY(lazy))
+             {
+                 eng->decl_keep_fn = false;
++                const uint32_t pi = eng->fn_proto_idx[job.name_id];
++                const bool saved = pi != 0u && eng->lazy_protos[pi].tok_off == (job.p_off | BUSTER_WF_LAZY_QUEUE);
+                 if ((job.fn_flags & 1u) != 0u && job.keep == 0u && eng->ident_sym_idx[job.name_id] == 0u &&
+                     wf_defer_static_inline_store_cold(eng, job.name_id, job.ret_ty, job.fn_flags, qpids + job.p_off,
+                                                       qptys + job.p_off, job.nparams, job.is_variadic != 0u,
+                                                       job.body_start, job.body_end,
+                                                       job.kr_promoted_mask != 0u ? BUSTER_WF_INL_KR_PROMOTED : 0u))
+                 {
++                    if (saved)
++                    {
++                        eng->lazy_protos[pi].tok_off = BUSTER_WF_LAZY_TYPED | (eng->inl_param_used - job.nparams);
++                    }
+                     continue;
+                 }
++                if (saved)
++                {
++                    wf_materialize_fn_proto_cold(eng, job.name_id);
++                }
+             }
+             eng->cur_param_ids = qpids + job.p_off;
+             eng->cur_param_types = qptys + job.p_off;
+@@ -35200,6 +35221,33 @@ static void wf_fail_unclosed_cold(WfEngine* eng)
+     wf_fail_cold(eng, eng->carry_paren != 0u ? "a '(' is never closed (expected ')')" : "a '{' is never closed (expected '}')");
+ }
+
++// Hold on to the definition's parameter words, not to the names of its types.
++// There is still just one descriptor for the definition and its prototype.
++BUSTER_WF_PRESERVE_UNLIKELY
++static bool wf_keep_typed(WfEngine* eng, uint32_t pi, uint32_t id, uint32_t ty, uint32_t po, uint32_t nparams)
++{
++    WfLazyProto* const lp = &eng->lazy_protos[pi];
++    bool saved = false;
++    if (lp->tok_len != 0u && lp->tok_off < BUSTER_WF_LAZY_IN_DEF_BIT && lp->ret_type == ty &&
++        eng->binds[id] == (wf_bind_func(ty, 0u, true, 0u) | BUSTER_WF_FUNC_STATIC_BIT) &&
++        eng->ident_sym_idx[id] == 0u && !eng->decl_keep_fn && !eng->decl_is_weak &&
++        eng->decl_alias_target_id == 0u && eng->decl_link_attrs == 0u &&
++        !eng->pre_capturing && !eng->pre_building && eng->last_pre_ent == NULL)
++    {
++        const __mmask16 live = (__mmask16)_bzhi_u32(UINT32_MAX, nparams);
++        const __m512i ids = _mm512_maskz_loadu_epi32(live, eng->qfn_pids + po);
++        // Keep the eager path for a signature that has to create a type row.
++        if (_mm512_movepi32_mask(ids) == 0u)
++        {
++            (void)wf_ret_struct_needs_full(eng, ty);
++            lp->tok_off = BUSTER_WF_LAZY_QUEUE | po;
++            lp->tok_len = nparams;
++            saved = true;
++        }
++    }
++    return saved;
++}
++
+ #include <buster/compiler/lower_decl_phrase.c>
+
+ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+@@ -35908,11 +35956,22 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+ #endif
+                     const bool open_definition = kr_definition || plen_def == 0u;
+                     const bool keeps_prototype = open_definition && wf_fn_has_prototype_cold(eng, name_id);
+-                    if (BUSTER_UNLIKELY(prev_pidx != 0u && !(kr_definition && keeps_prototype)))
++                    const bool typed = prev_pidx != 0u && eng->lazy_static_fns && by_phrase && decl_flags == 1u &&
++                                       fn_linkage_bits == BUSTER_WF_FUNC_STATIC_BIT && !eng->emitting_deferred &&
++                                       pk_after == WF_TOK_LBRACE && p == rp + 1u && kinds[p] == WF_TOK_LBRACE &&
++                                       item_end == 0u && (has_special_param || record_sig) && !is_variadic &&
++                                       nparams != 0u && nparams <= 16u && !kr_definition && vm_list == 0u &&
++                                       eng->fn_proto_idx[name_id] == prev_pidx && eng->qfn_pused == po &&
++                                       wf_keep_typed(eng, prev_pidx, name_id, base_ty, po, nparams);
++                    if (BUSTER_UNLIKELY(prev_pidx != 0u && !typed && !(kr_definition && keeps_prototype)))
+                     {
+                         wf_set_fn_proto_idx(eng, name_id, 0u);
+                     }
+-                    if (BUSTER_UNLIKELY(kr_definition && keeps_prototype))
++                    if (typed)
++                    {
++                        // The job's parameters now supply the pending signature.
++                    }
++                    else if (BUSTER_UNLIKELY(kr_definition && keeps_prototype))
+                     {
+                         wf_set_bind_inline(eng, name_id, eng->binds[name_id] | keep_hi);
+                     }
+@@ -36378,6 +36437,11 @@ static void wf_emit_one_deferred_inline_cold(
+         }
+         else
+         {
++            const uint32_t pi = eng->fn_proto_idx[d->name_id];
++            if (pi != 0u && eng->lazy_protos[pi].tok_off >= BUSTER_WF_LAZY_TYPED)
++            {
++                wf_materialize_fn_proto_cold(eng, d->name_id);
++            }
+             eng->cur_param_ids = eng->inl_param_ids + d->param_off;
+             eng->cur_param_types = eng->inl_param_types + d->param_off;
+             eng->fn_is_variadic = (d->inl_flags & BUSTER_WF_INL_VARIADIC) != 0u;
+diff --git a/src/buster/compiler/lower_c17.c b/src/buster/compiler/lower_c17.c
+index 1f03ece..56a0252 100644
+--- a/src/buster/compiler/lower_c17.c
++++ b/src/buster/compiler/lower_c17.c
+@@ -4894,7 +4894,9 @@ static bool wf_fn_keeps_type_cold(WfEngine* eng, uint32_t id, bool gives_one)
+     if (gives_one && wf_fn_has_prototype_cold(eng, id))
+     {
+         const WfBind b = eng->binds[id];
+-        keeps = eng->fn_proto_idx[id] == 0u && (eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u);
++        const uint32_t pi = eng->fn_proto_idx[id];
++        keeps = pi != 0u ? eng->lazy_protos[pi].tok_off >= BUSTER_WF_LAZY_TYPED :
++                           eng->ident_sym_idx[id] != 0u || wf_bind_fn_sig(b) != 0u || wf_bind_fn_p64_mask(b) != 0u;
+     }
+     else if (gives_one)
+     {
+diff --git a/src/tests/compiler/driver.c b/src/tests/compiler/driver.c
+index 09c8a89..dff266b 100644
+--- a/src/tests/compiler/driver.c
++++ b/src/tests/compiler/driver.c
+@@ -2015,6 +2015,15 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
+     eng.src_arena_used = (uint32_t)(((a + b + 4095u) & ~(size_t)4095u) + 4096u);
+     wf_init_src_frame_0(&eng, "<decl_phrase>", a + b);
+     const bool ok = wf_compile_memory(&eng, false) && eng.ident_count < BUSTER_WF_TEST_NAMES;
++    // The census reads definitions eagerly. Compare their bound signatures here too.
++    for (uint32_t i = 1u; ok && i <= eng.lazy_proto_count; i += 1u)
++    {
++        const WfLazyProto lp = eng.lazy_protos[i];
++        if (lp.tok_off >= BUSTER_WF_LAZY_TYPED && eng.fn_proto_idx[lp.name_id] == i)
++        {
++            wf_materialize_fn_proto_cold(&eng, lp.name_id);
++        }
++    }
+     memset(out, 0, sizeof(*out));
+     out->count = ok ? eng.ident_count + 1u : 0u;
+     out->inline_defs = eng.inl_def_count;
+@@ -2055,7 +2064,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
+         }
+     }
+     eng.census = NULL;
+-    return ok;
++    return ok && !eng.failed;
+ }
+
+ // #5928: a declaration read by its phrase has to leave its name as wf_lower_tile does. The trace census sends every one

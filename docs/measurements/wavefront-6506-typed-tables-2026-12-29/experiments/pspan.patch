@@ -1,0 +1,171 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 592256b..612bd1c 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -2380,7 +2380,8 @@ struct WfTile
+     // What wf_parse_int_slow_ext left for wf_intern_tile to drop: 1 for the WF_TOK_OTHER tokens of a signed exponent, 2 for the
+     // tokens behind a WF_TOK_NUMBER_HEAD, which wf_number_tails_cold marks first (#5913).
+     uint8_t exp_hole;
+-    bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
++    uint32_t body_pragma_end; // one past the last pragma in braces, or zero (#6139)
++    uint32_t body_pragma_first;
+     uint32_t dyn_line_count;
+ #ifndef BUSTER_WF_INTERN_BLK
+ #define BUSTER_WF_INTERN_BLK 2048u
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 5635076..21a98f4 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -5072,34 +5072,46 @@ static inline bool wf_has_pragma(const uint8_t* kinds, uint32_t count)
+     return found != 0u;
+ }
+
+-// Whether any WF_TOK_PRAGMA_PACK among the tile's first count tokens stands inside braces (#6506).
++// Return a span covering the declarations that can contain a body pragma.
++// Its start follows the previous file-scope terminator. Its end need only
++// be later than every body pragma: lowering resumes at declaration starts.
+ BUSTER_WF_COLD
+-static bool wf_pragma_in_braces_cold(const WfTile* tile, uint32_t count)
++static uint32_t wf_body_pragma_end_cold(WfTile* tile, uint32_t count, uint32_t* before)
+ {
+-    const uint8_t* const kinds = tile->kind;
+-    const uint8_t* const bdepths = tile->brace_depth;
+-    const __m512i v_pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
+-    const __m512i v_zero = _mm512_setzero_si512();
+-    __mmask64 found = 0u;
+-    uint32_t i = 0u;
+-    for (; i + 64u <= count && found == 0u; i += 64u)
++    const __m512i pragma = _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK);
++    uint32_t end = 0u;
++    uint32_t first = count;
++    for (uint32_t i = 0u; i < count; i += 64u)
+     {
+-        const __mmask64 pm = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), v_pragma);
+-        if (BUSTER_UNLIKELY(pm != 0u))
++        const uint64_t found = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(tile->kind + i), pragma);
++        if (found != 0u)
+         {
+-            found = _mm512_mask_cmpneq_epi8_mask(pm, _mm512_loadu_si512((const void*)(bdepths + i)), v_zero);
++            const uint32_t n = count - i < 64u ? count - i : 64u;
++            const uint64_t inside = _mm512_mask_cmpneq_epi8_mask(_bzhi_u64(found, n), _mm512_loadu_si512(tile->brace_depth + i),
++                                                                  _mm512_setzero_si512());
++            if (inside != 0u)
++            {
++                if (first == count)
++                {
++                    first = i + (uint32_t)_tzcnt_u64(inside);
++                }
++                end = i + 64u - (uint32_t)_lzcnt_u64(inside);
++            }
+         }
+     }
+-    if (found == 0u && i < count)
++    if (end != 0u)
+     {
+-        const __mmask64 tail = (UINT64_C(1) << (count - i)) - 1u;
+-        const __mmask64 pm = _mm512_mask_cmpeq_epi8_mask(tail, _mm512_maskz_loadu_epi8(tail, kinds + i), v_pragma);
+-        if (BUSTER_UNLIKELY(pm != 0u))
++        uint32_t w = first >> 6;
++        uint64_t ends = _bzhi_u64(tile->top_end_mask[w], first & 63u);
++        while (w != 0u && ends == 0u)
+         {
+-            found = _mm512_mask_cmpneq_epi8_mask(pm, _mm512_maskz_loadu_epi8(tail, bdepths + i), v_zero);
++            w -= 1u;
++            ends = tile->top_end_mask[w];
+         }
++        *before = w * 64u + 64u - (uint32_t)_lzcnt_u64(ends);
++        tile->body_pragma_first = first;
+     }
+-    return found != 0u;
++    return end;
+ }
+
+ // Whether the function whose body starts at body_start names id before its token at: clang gives `#pragma weak` to a parameter
+@@ -32217,7 +32229,7 @@ static bool wf_defer_static_inline_store_cold(
+                 }
+                 eng->inl_param_used += nparams;
+                 const uint8_t body_pack = eng->pragma_pack;
+-                if (BUSTER_UNLIKELY(eng->tile->body_pragmas))
++                if (BUSTER_UNLIKELY(body_start < eng->tile->body_pragma_end && body_start + tok_count > eng->tile->body_pragma_first))
+                 {
+                     wf_take_body_pragmas_cold(eng, eng->tile->data + body_start, body_start, tok_count);
+                 }
+@@ -32271,7 +32283,7 @@ static bool wf_defer_static_inline_cold(
+     // In a unity unit wf_flush_queued_fns keeps functions back as well. The ones it still holds were defined
+     // before this one: they go first, so that the kept functions stand in the order of their definitions
+     // whatever the tile target. They also go before this one's pragmas take effect.
+-    if (BUSTER_UNLIKELY((eng->lazy_static_fns || eng->tile->body_pragmas) && eng->qfn_count != 0u))
++    if (BUSTER_UNLIKELY((eng->lazy_static_fns || eng->tile->body_pragma_end != 0u) && eng->qfn_count != 0u))
+     {
+         wf_flush_queued_fns(eng);
+     }
+@@ -32291,7 +32303,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
+     const uint8_t* const kinds = tile->kind;
+     const uint32_t* const datas = tile->data;
+     // As in wf_defer_static_inline_cold: a unity unit's queued functions were defined before this one.
+-    if (BUSTER_UNLIKELY((eng->lazy_static_fns || tile->body_pragmas) && eng->qfn_count != 0u))
++    if (BUSTER_UNLIKELY((eng->lazy_static_fns || tile->body_pragma_end != 0u) && eng->qfn_count != 0u))
+     {
+         wf_flush_queued_fns(eng);
+     }
+@@ -32465,7 +32477,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
+                                      (use_in_tile || wf_inl_store_fits(eng, tok_count))))
+                 {
+                     const uint8_t body_pack = eng->pragma_pack;
+-                    if (BUSTER_UNLIKELY(tile->body_pragmas))
++                    if (BUSTER_UNLIKELY(body_start < tile->body_pragma_end && body_start + tok_count > tile->body_pragma_first))
+                     {
+                         wf_take_body_pragmas_cold(eng, tile->data + body_start, body_start, tok_count);
+                     }
+@@ -35269,14 +35281,16 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+         if (!done)
+         {
+             const WfBind* const binds = eng->binds;
+-            const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
+-            eng->tile->body_pragmas = body_pragmas;
++            uint32_t before = 0u;
++            const uint32_t pragma_end = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) ?
++                                        wf_body_pragma_end_cold(eng->tile, safe_limit, &before) : 0u;
++            eng->tile->body_pragma_end = pragma_end;
+             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
+-                                !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && !body_pragmas &&
++                                !eng->pre_capturing && !eng->pre_building && !eng->pipe_active && pragma_end == 0u &&
+                                 tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
+             // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
+             // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
+-            bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;
++            bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile;
+ #if BUSTER_WF_ENABLE_TRACE
+             by_phrase = by_phrase && eng->census == NULL;
+ #endif
+@@ -35288,9 +35302,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+             uint32_t p = 0u;
+             while (p < safe_limit)
+             {
+-                if (by_phrase)
++                if (by_phrase && (p >= pragma_end || p < before))
+                 {
+-                    p = wf_fs_phrase_run(eng, p, safe_limit, count);
++                    p = wf_fs_phrase_run(eng, p, p >= pragma_end ? safe_limit : before, count);
+                     if (p >= safe_limit)
+                     {
+                         break;
+@@ -35617,7 +35631,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+                             const uint32_t ps = p + 1u;
+                             const uint32_t plen = rp - ps;
+                             if (BUSTER_UNLIKELY(eng->lazy_static_fns) && pk_after == WF_TOK_LBRACE && by_phrase && decl_flags == 1u &&
+-                                !has_trailing_meta && !eng->emitting_deferred)
++                                !has_trailing_meta && !eng->emitting_deferred && p >= pragma_end)
+                             {
+                                 const uint32_t next = wf_fs_queue_typed(eng, ps, plen, name_id, base_ty, peek, count, fn_linkage_bits);
+                                 if (next != 0u)
+@@ -36049,7 +36063,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+                                 continue;
+                             }
+                         }
+-                        const bool pragmas = BUSTER_UNLIKELY(body_pragmas) && wf_has_pragma(kinds + body_start, p - body_start);
++                        const bool pragmas = BUSTER_UNLIKELY(body_start < pragma_end && p > tile->body_pragma_first) &&
++                                             wf_has_pragma(kinds + body_start, p - body_start);
+                         if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS || pragmas))
+                         {
+                             wf_flush_queued_fns(eng);

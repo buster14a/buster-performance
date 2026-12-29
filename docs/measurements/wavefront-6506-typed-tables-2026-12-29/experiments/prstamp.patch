@@ -1,0 +1,130 @@
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 563b8e3..e0d7391 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1088,7 +1088,7 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+     const uint8_t* const k = tile->kind;
+     const uint32_t* const data = tile->data;
+     uint32_t room = wf_fs_room(eng);
+-    while (p + 9u < limit && room >= 2u)
++    while (p + 9u < limit && room >= 8u)
+     {
+         uint64_t ends;
+         uint64_t closes;
+@@ -1114,7 +1114,7 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         ends &= (bad & (0u - bad)) - 1u;
+         ends = p + 64u <= limit ? ends : _bzhi_u64(ends, limit - p);
+         const uint32_t n = (uint32_t)__builtin_popcountll(ends);
+-        if (n < 2u || n > room)
++        if (n < 2u || n > 8u)
+         {
+             break;
+         }
+@@ -1171,53 +1171,75 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+         const uint32_t omit = (uint32_t)_pext_u64(no_args, param_pos) & ~special;
+         uint64_t take = ((ends >> 1) - param_pos) & ~_pdep_u64(omit, param_pos);
+         const uint32_t off = eng->lazy_tok_used;
+-        uint32_t words[16], code[16], name[16], len[16];
++        const __m512i ids = _mm512_mask_i32gather_epi32(zero, (__mmask16)live, picks, data + p, 4);
++        uint32_t words[16], code[16], name[16];
+         _mm512_storeu_si512(words, ty);
+         _mm512_storeu_si512(code, codes);
+-        _mm512_storeu_si512(name, picks);
+-        _mm512_storeu_si512(len, lens);
+-        const bool borrow = eng->in_tile_lazy;
+-        uint32_t used = off;
+-        uint32_t count = eng->lazy_proto_count;
+-        const uint32_t skip = borrow ? 0u : UINT32_MAX;
+-        uint32_t start = 0u;
++        _mm512_storeu_si512(name, ids);
++        const uint32_t first = eng->lazy_proto_count + 1u;
++        uint32_t pi = first;
++        uint32_t active = 0u;
+         for (uint32_t i = 0u; i < n; ++i)
+         {
+-            const uint32_t id = data[p + name[i]];
++            const uint32_t id = name[i];
+             if (eng->binds[id] != 0u || eng->ident_ty_extra[id] != 0u)
+             {
+                 break;
+             }
+             const uint32_t keep = ((omit >> i) & 1u) ^ 1u;
+-            const uint32_t ps = p + name[i] + 2u;
+-            const uint32_t at = borrow ? ps | BUSTER_WF_LAZY_IN_TILE_BIT : used;
+-            const uint32_t pi = count + 1u;
+-            eng->lazy_protos[pi] = (WfLazyProto){ .tok_off = at, .tok_len = len[i], .ret_type = words[i], .name_id = id };
+-            count += keep;
+             eng->fn_proto_idx[id] = (uint16_t)(pi & (0u - keep));
+-            used += len[i] & (0u - keep) & skip;
+-            wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
++            pi += keep;
+             eng->binds[id] = wf_bind_func(words[i], 0u, keep, 0u) | wf_fs_linkage[(local >> i) & 1u];
+             if (BUSTER_UNLIKELY(code[i] != 0u))
+             {
+                 wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, 1u);
+                 eng->ident_ty_extra[id] = (uint16_t)code[i];
+             }
+-            start = name[i] + len[i] + 4u;
++            active += 1u;
+         }
+-        room -= count - eng->lazy_proto_count;
+-        eng->lazy_proto_count = count;
+-        eng->lazy_tok_used = used;
+-        if (borrow)
++        if (active == 0u)
+         {
++            break;
++        }
++        const uint32_t sent = (1u << active) - 1u;
++        const uint32_t before = eng->bind_dirty_count;
++        if (before <= 4096u)
++        {
++            _mm512_mask_storeu_epi32(eng->bind_dirty_ids + before, (__mmask16)_bzhi_u32(sent, 4097u - before), ids);
++            eng->bind_dirty_count = before + active > 4096u ? 4097u : before + active;
++        }
++        const uint64_t accepted = active == n ? ends : _pdep_u64(sent, ends);
++        const uint32_t start = 64u - (uint32_t)_lzcnt_u64(accepted);
++        __m512i offsets;
++        if (eng->in_tile_lazy)
++        {
++            offsets = _mm512_add_epi32(picks, _mm512_set1_epi32((int)((p + 2u) | BUSTER_WF_LAZY_IN_TILE_BIT)));
+             eng->has_in_tile_lazy = true;
+         }
+         else
+         {
+-            wf_fs_list_block(eng, off, p, vk, _bzhi_u64(take, start));
++            take = _bzhi_u64(take, start);
++            const __m512i rank = _mm512_maskz_compress_epi8(param_pos, wf_table_ranks(take));
++            offsets = _mm512_add_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(rank)), _mm512_set1_epi32((int)off));
++            eng->lazy_tok_used += (uint32_t)__builtin_popcountll(take);
++            wf_fs_list_block(eng, off, p, vk, take);
++        }
++        const __m512i zip = _mm512_setr_epi32(0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
++        const __m512i loc = _mm512_permutex2var_epi32(offsets, zip, lens);
++        const __m512i decl = _mm512_permutex2var_epi32(ty, zip, ids);
++        const __m512i low = _mm512_permutex2var_epi64(loc, _mm512_setr_epi64(0, 8, 1, 9, 2, 10, 3, 11), decl);
++        const uint32_t save = _pdep_u32(sent & ~omit, 0x11111111u) * 15u;
++        _mm512_storeu_si512(eng->lazy_protos + first, _mm512_maskz_compress_epi32((__mmask16)save, low));
++        if ((save >> 16) != 0u)
++        {
++            const __m512i high = _mm512_permutex2var_epi64(loc, _mm512_setr_epi64(4, 12, 5, 13, 6, 14, 7, 15), decl);
++            const uint32_t at = first + (uint32_t)__builtin_popcount((sent & ~omit) & 15u);
++            _mm512_storeu_si512(eng->lazy_protos + at, _mm512_maskz_compress_epi32((__mmask16)(save >> 16), high));
+         }
++        room -= pi - first;
++        eng->lazy_proto_count = pi - 1u;
+         p += start;
+-        if (start != 64u - (uint32_t)_lzcnt_u64(ends))
++        if (active != n)
+         {
+             break;
+         }
+@@ -1341,7 +1363,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
+                         {
+                             room -= wf_fs_bind_params(eng, f, id, kinds, datas, ps, close, vis, 0u);
+                             next = end + 1u;
+-                            if ((tail_len | f->around_mask | vis) == 0u)
++                            if ((tail_len | f->around_mask | vis) == 0u && __builtin_popcountll(ends) >= 4)
+                             {
+                                 next = wf_fs_proto_blocks(eng, next, limit);
+                                 room = wf_fs_room(eng);

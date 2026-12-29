@@ -1,0 +1,156 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index deb2bd8..2df54af 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -578,6 +578,135 @@ static uint32_t wf_table_array(WfEngine* eng, uint8_t* dst, uint32_t stride, con
+     return n;
+ }
+
++// A matrix may repeat only after several rows, for example when it
++// alternates omitted members. Find a whole period before reading fields.
++// In one token mask each row needs two final braces and a following comma.
++// A matching mask is only a candidate. Validate all brackets and field
++// names, and never extend a period over a changed designator.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_table_matrix(WfEngine* eng, uint32_t* at, uint32_t stop, uint32_t off, uint32_t stride,
++                                const WfStructInfo* si, const uint16_t* fields, uint32_t nf, uint32_t inner, uint32_t remaining)
++{
++    const uint32_t start = *at;
++    const uint8_t* const k = eng->tile->kind + start;
++    const uint32_t* const d = eng->tile->data + start;
++    const __m512i vk = _mm512_loadu_si512(k);
++    const uint64_t right = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_RBRACE));
++    const uint64_t comma = _mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_COMMA));
++    const uint64_t ends = right & ((right << 1) | ((right << 2) & (comma << 1)));
++    uint64_t left = _bzhi_u64((ends << 1) & comma, stop - start);
++    WfTableRow row;
++    row.first = start;
++    row.notes = 0u;
++    row.note_end = 0u;
++    row.count = 0u;
++    uint32_t total = 0u;
++    uint32_t period = 0u;
++    while (left != 0u && (period + 1u) * stride <= 32u && 8u * (period + 1u) <= remaining)
++    {
++        period += 1u;
++        row.step = (uint32_t)_tzcnt_u64(left) + 1u;
++        total = wf_table_match(eng->tile, &row, start, stop, remaining / period);
++        if (total >= 8u)
++        {
++            break;
++        }
++        left &= left - 1u;
++    }
++    bool ok = total >= 8u && (si->overlap_flags & ~BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u;
++    uint8_t widths[32];
++    uint32_t expressions = 0u;
++    uint32_t q = 0u;
++    for (uint32_t g = 0u; ok && g < period; g += 1u)
++    {
++        if (q + 1u >= row.step || k[q] != WF_TOK_LBRACE || k[q + 1u] != WF_TOK_LBRACE)
++        {
++            ok = false;
++            break;
++        }
++        q += 1u;
++        for (uint32_t r = 0u; ok && r < inner && q < row.step && k[q] == WF_TOK_LBRACE; r += 1u)
++        {
++            q += 1u;
++            uint32_t index = 0u;
++            uint32_t seen = 0u;
++            while (q < row.step && k[q] != WF_TOK_RBRACE)
++            {
++                if (k[q] == WF_TOK_DOT && q + 3u < row.step && k[q + 1u] == WF_TOK_IDENT && k[q + 2u] == WF_TOK_ASSIGN)
++                {
++                    index = 0u;
++                    for (uint32_t fi = si->first_field; fi != 0u && eng->struct_fields[fi].field_id != d[q + 1u]; fi = eng->struct_fields[fi].next_field)
++                    {
++                        index += 1u;
++                    }
++                    q += 3u;
++                }
++                const uint32_t end = (uint32_t)_tzcnt_u64((right | comma) & (UINT64_MAX << q));
++                if (index >= nf || ((seen >> index) & 1u) != 0u || end == q || end >= row.step || row.count == 32u)
++                {
++                    ok = false;
++                    break;
++                }
++                const uint32_t dest = fields[r * nf + index] + g * stride * 8u;
++                const uint32_t c = row.count++;
++                widths[c] = (uint8_t)(end - q);
++                if (end != q + 1u || (k[q] != WF_TOK_INT && k[q] != WF_TOK_IDENT && k[q] != WF_TOK_INT64))
++                {
++                    expressions |= 1u << c;
++                }
++                row.columns[c] = (WfTableColumn){ (uint8_t)q, k[q], (uint8_t)dest, (uint8_t)(dest >> 8) };
++                seen |= 1u << index;
++                index += 1u;
++                q = end + (uint32_t)(k[end] == WF_TOK_COMMA);
++            }
++            ok = ok && seen != 0u && q + 1u < row.step && k[q] == WF_TOK_RBRACE &&
++                 (k[q + 1u] == WF_TOK_COMMA || k[q + 1u] == WF_TOK_RBRACE);
++            if (ok)
++            {
++                q += 1u + (uint32_t)(k[q + 1u] == WF_TOK_COMMA);
++            }
++        }
++        ok = ok && q + 1u < row.step && k[q] == WF_TOK_RBRACE && k[q + 1u] == WF_TOK_COMMA;
++        q += 2u;
++    }
++    uint32_t n = 0u;
++    if (ok && q == row.step)
++    {
++        if (expressions == 0u)
++        {
++            n = wf_table_repeat(eng, &row, start, total, eng->data_sec + off, stride * period);
++        }
++        else
++        {
++            // Give the packer eight already checked operands per column.
++            WfTableColumn cols[32];
++            for (uint32_t c = 0u; c < row.count; c += 1u)
++            {
++                const WfTableColumn src = row.columns[c];
++                cols[c] = (WfTableColumn){ (uint8_t)(8u * c), WF_TOK_INT, src.bit, src.width };
++            }
++            while (n + 8u <= total)
++            {
++                uint32_t data[32u * 8u];
++                for (uint32_t c = 0u; c < row.count && ok; c += 1u)
++                {
++                    __m512i v;
++                    ok = wf_integer_column(eng, start + n * row.step + row.columns[c].token, widths[c], row.step, 8u, &v);
++                    _mm256_storeu_si256((void*)(data + c * 8u), _mm512_castsi512_si256(v));
++                }
++                uint8_t* const dst = eng->data_sec + off + n * period * stride;
++                if (!ok || !wf_table_pack(eng, cols, row.count, data, 1u, dst, stride * period, 8u, 0u, 0u))
++                {
++                    break;
++                }
++                n += 8u;
++            }
++        }
++        *at += n * row.step;
++    }
++    return n * period;
++}
++
+ // A row may exceed four words. Use the same planner on spans of its inner
+ // records, leaving the outer object untouched until the closing brace.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -692,6 +821,15 @@ static uint32_t wf_init_record_array(
+                     layouts.count = n != 0u && row->step <= 64u ? layouts.count + 1u : 0u;
+                 }
+             }
++            if (n <= 1u && last_fields != 0u && cap - fr->idx >= n + 8u && p < stop_at && kinds[p] == WF_TOK_LBRACE)
++            {
++                const uint32_t rows = wf_table_matrix(eng, &p, stop_at, off + n * stride, stride, si, fields, nf, inner, cap - fr->idx - n);
++                if (rows != 0u)
++                {
++                    n += rows;
++                    layouts.count = 0u;
++                }
++            }
+             if (n == 0u && inner > 1u)
+             {
+                 const uint32_t next = wf_table_inner(eng, off, size, inner, fields, nf, p, stop_at);

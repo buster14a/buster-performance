@@ -1,0 +1,127 @@
+diff --git a/src/buster/compiler/lower_series.c b/src/buster/compiler/lower_series.c
+index e117ae0..e1e1267 100644
+--- a/src/buster/compiler/lower_series.c
++++ b/src/buster/compiler/lower_series.c
+@@ -6,7 +6,8 @@
+ // same token in another term. Limit every intermediate value to [0, INT_MAX]:
+ // unsigned, int and long then agree for these operators, including after a cast.
+ // No logical operators, conditional evaluation, object reads or side effects.
+-// One operator per level. Repeated operators at the same level associate left to right.
++// Use wf_eval_const_expr_named_cold's precedence and parentheses. Reject
++// the group unless every operand and operator is in this subset.
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t width, uint32_t step,
+                               uint32_t lanes, __m512i* result)
+@@ -19,14 +20,15 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+     const __m512i zero = _mm512_setzero_si512();
+     const __m512i high = _mm512_set1_epi32(INT32_MAX);
+     __m512i left[8];
+-    uint8_t op[8];
++    uint32_t op[8];
++    uint32_t sp = 0u;
+     uint32_t depth = 0u;
+     __m512i v = zero;
+     bool atom = true;
+-    bool ok = true;
+-    for (uint32_t i = 0u; ok && i < width; i += 1u)
++    bool ok = eng->const_waiting == 0u;
++    for (uint32_t i = 0u; ok && i <= width; i += 1u)
+     {
+-        const uint8_t kind = k[i];
++        const uint8_t kind = i < width ? k[i] : WF_TOK_EOF;
+         if (atom && kind == WF_TOK_LPAREN)
+         {
+             const uint8_t t = k[i + 1u];
+@@ -37,13 +39,9 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+             {
+                 i += skip;
+             }
+-            else if (depth < 8u)
+-            {
+-                op[depth++] = 0u;
+-            }
+             else
+             {
+-                ok = false;
++                depth += 1u;
+             }
+         }
+         else if (atom && (kind == WF_TOK_IDENT || kind == WF_TOK_INT))
+@@ -59,12 +57,19 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+             ok = ok && _mm512_movepi32_mask(v) == 0u;
+             atom = false;
+         }
+-        else if (!atom && depth != 0u && (kind == WF_TOK_RPAREN || (kind >= WF_TOK_BITOR && kind <= WF_TOK_STAR)))
++        else if (!atom && depth != 0u && kind == WF_TOK_RPAREN)
+         {
+-            const uint8_t code = op[depth - 1u];
+-            if (code != 0u)
++            depth -= 1u;
++        }
++        else if (!atom && (i == width || (kind >= WF_TOK_BITOR && kind <= WF_TOK_PERCENT)))
++        {
++            const uint32_t push = i == width ? 0u : (depth << 20) | wf_op_lut32[kind];
++            const uint32_t threshold = push & UINT32_C(0xffff8000);
++            while (ok && sp != 0u && op[sp - 1u] > threshold)
+             {
+-                const __m512i a = left[depth - 1u];
++                sp -= 1u;
++                const uint8_t code = (uint8_t)((op[sp] >> 9) & 63u);
++                const __m512i a = left[sp];
+                 switch (code)
+                 {
+                 case WF_TOK_PLUS: v = _mm512_add_epi32(a, v); break;
+@@ -73,6 +78,15 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+                     ok = (uint64_t)_mm512_reduce_max_epu32(a) * _mm512_reduce_max_epu32(v) <= INT32_MAX;
+                     v = _mm512_mullo_epi32(a, v);
+                     break;
++                case WF_TOK_SLASH:
++                case WF_TOK_PERCENT:
++                {
++                    const uint32_t d = (uint32_t)_mm_cvtsi128_si32(_mm512_castsi512_si128(v));
++                    ok = d != 0u && (d & (d - 1u)) == 0u && _mm512_mask_cmpneq_epi32_mask(live, v, _mm512_set1_epi32((int)d)) == 0u;
++                    v = code == WF_TOK_SLASH ? _mm512_srlv_epi32(a, _mm512_set1_epi32((int)_tzcnt_u32(d))) :
++                                               _mm512_and_si512(a, _mm512_set1_epi32((int)(d - 1u)));
++                    break;
++                }
+                 case WF_TOK_SHL:
+                     ok = _mm512_cmpgt_epu32_mask(v, _mm512_set1_epi32(31)) == 0u &&
+                          _mm512_cmpgt_epu32_mask(a, _mm512_srlv_epi32(high, v)) == 0u;
+@@ -89,20 +103,21 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+                 case WF_TOK_NE: v = _mm512_mask_set1_epi32(zero, _mm512_cmpneq_epi32_mask(a, v), 1); break;
+                 case WF_TOK_GT: v = _mm512_mask_set1_epi32(zero, _mm512_cmpgt_epu32_mask(a, v), 1); break;
+                 case WF_TOK_LT: v = _mm512_mask_set1_epi32(zero, _mm512_cmpgt_epu32_mask(v, a), 1); break;
++                case WF_TOK_GE: v = _mm512_mask_set1_epi32(zero, (__mmask16)~_mm512_cmpgt_epu32_mask(v, a), 1); break;
++                case WF_TOK_LE: v = _mm512_mask_set1_epi32(zero, (__mmask16)~_mm512_cmpgt_epu32_mask(a, v), 1); break;
+                 default: ok = false; break;
+                 }
+                 ok = ok && _mm512_movepi32_mask(v) == 0u;
+             }
+-            if (kind == WF_TOK_RPAREN)
++            if (push != 0u && sp < 8u)
+             {
+-                depth -= 1u;
++                left[sp] = v;
++                op[sp++] = push;
++                atom = true;
+             }
+-            else
++            else if (i != width)
+             {
+-                ok = ok && (code == 0u || code == kind);
+-                left[depth - 1u] = v;
+-                op[depth - 1u] = kind;
+-                atom = true;
++                ok = false;
+             }
+         }
+         else
+@@ -111,7 +126,7 @@ static bool wf_integer_column(const WfEngine* eng, uint32_t start, uint32_t widt
+         }
+     }
+     *result = _mm512_maskz_mov_epi32(live, v);
+-    return ok && !atom && depth == 0u;
++    return ok && !atom && depth == 0u && sp == 0u;
+ }
+
+ // For a sum of parenthesized terms, consume only the whole initializer,

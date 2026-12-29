@@ -1,0 +1,74 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index deb2bd8..d7e7ce1 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -578,6 +578,53 @@ static uint32_t wf_table_array(WfEngine* eng, uint8_t* dst, uint32_t stride, con
+     return n;
+ }
+
++// Two adjacent shapes can repeat as a unit, e.g. alternating omitted members.
++// Both came from the flat column parser. Their only variable data are the
++// column operands, so the existing span check applies to their concatenation.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_table_pair(WfEngine* eng, const WfTableLayouts* layouts, uint32_t* at, uint32_t stop_at,
++                              uint32_t off, uint32_t stride, uint32_t remaining)
++{
++    const WfTableRow* const a = &layouts->saved[(layouts->count - 2u) & 3u];
++    const WfTableRow* const b = &layouts->saved[(layouts->count - 1u) & 3u];
++    const uint32_t step = a->step + b->step;
++    uint32_t n = 0u;
++    if (a->first + a->step == b->first && b->first + b->step == *at && remaining >= 8u)
++    {
++        const uint8_t* const kinds = eng->tile->kind;
++        uint32_t p = *at;
++        uint32_t total = wf_table_span(kinds + a->first, stop_at - a->first, step, 1u + remaining / 2u) - 1u;
++        if (total >= 3u)
++        {
++            WfTableRow row;
++            row.notes = 0u;
++            row.note_end = 0u;
++            row.step = step;
++            row.count = a->count + b->count;
++            memcpy(row.columns, a->columns, a->count * sizeof(WfTableColumn));
++            const __m512i delta = _mm512_set1_epi32((int)(a->step | (stride << 19)));
++            for (uint32_t j = 0u; j < b->count; j += 16u)
++            {
++                const __m512i src = _mm512_loadu_si512(b->columns + j);
++                _mm512_storeu_si512(row.columns + a->count + j, _mm512_add_epi8(src, delta));
++            }
++            while (total > 0u)
++            {
++                const uint32_t used = wf_table_repeat(eng, &row, p, total, eng->data_sec + off + n * stride, stride * 2u);
++                n += 2u * used;
++                p += used * step;
++                if (used < total || total < 63u || n + 2u > remaining || kinds[p - 1u] != WF_TOK_COMMA)
++                {
++                    break;
++                }
++                total = wf_table_span(kinds + p - step, stop_at - p + step, step, 1u + (remaining - n) / 2u) - 1u;
++            }
++            *at = p - (uint32_t)(kinds[p - 1u] == WF_TOK_RBRACE);
++        }
++    }
++    return n;
++}
++
+ // A row may exceed four words. Use the same planner on spans of its inner
+ // records, leaving the outer object untouched until the closing brace.
+ BUSTER_WF_PRESERVE_UNLIKELY
+@@ -681,7 +728,14 @@ static uint32_t wf_init_record_array(
+             {
+                 if (layouts.count != 0u)
+                 {
+-                    n = wf_table_mixed(eng, &layouts, &p, stop_at, off, stride, cap - fr->idx);
++                    if (stride <= 16u && layouts.count > 1u && inner > 1u)
++                    {
++                        n = wf_table_pair(eng, &layouts, &p, stop_at, off, stride, cap - fr->idx);
++                    }
++                    if (n == 0u)
++                    {
++                        n = wf_table_mixed(eng, &layouts, &p, stop_at, off, stride, cap - fr->idx);
++                    }
+                 }
+                 if (n == 0u)
+                 {
