@@ -10,6 +10,7 @@ the macro table is byte-identical to the original. The four experimental
 C2y profiles per driver still fail. The candidate hashes the contents
 of the command-line definitions and undefinitions in the predefine and
 preamble keys. The driver tests include reuse with mutated input buffers.
+[Retained test lines](cache-tests.log) show 21 baseline steps, 11 optimizer steps and the same 11 steps under sanitizers.
 
 In the 24-case language suite, both ordinary drivers and the strict optimizer
 pass 5/24 in C23 with pedantic errors and 6/24 in GNU23. Only the previous
