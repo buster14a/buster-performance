@@ -7,6 +7,8 @@
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [Scalar integer builtin type, folding and execution controls](controls/bits/README.md)
+- [GNU language use and strict-mode diagnostics](controls/gnu/README.md)
+- [Floating constants at file and block scope](controls/fpvalues/README.md)
 - [Dialect selection and C23 controls at 3fb216ac2](gates/6740/README.md)
 - [Branch selection by elifdef and elifndef at 5b460ebbe](gates/6741/README.md)
 
