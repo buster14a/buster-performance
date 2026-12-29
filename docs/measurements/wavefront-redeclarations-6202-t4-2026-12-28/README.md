@@ -30,6 +30,29 @@ times didn't follow.
 `sweep-cc-hidden-scopes` and `sweep-opt-hidden-scopes` belong to buster#6887 (`e40b33c73` over `5752ce0ab`), which keeps a function's tags
 while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `buster-cc`, 1.0063 at the slowest, and 0.9979 and 0.9982 in
 `buster-opt`, 1.0075 at the slowest.
+`sweep-cc-blocks` and `sweep-opt-blocks` belong to buster#6700 (`103b3d077` over `0ec2b18bc`), the names of blocks and parameter lists:
+1.0045 to 1.0055 in `buster-cc`, 1.0083 at the slowest, and 0.9993 and 1.0020 in `buster-opt`, 1.0077 at the slowest.
+
+## Three places for one check (buster#6700)
+
+Each stored prototype is asked whether its list has a name twice. First the check stood inline in the three readers that store prototypes.
+That was 896 more bytes in `wf_lower_tile` and `wf_fs_phrase_run`. As a loop over what a tile has stored, once a tile, it takes a few more
+instructions and less time. Four placements each, one copy, `perf stat` (`cycles:u`), over `main`:
+
+| | `sqlite3.c` | `shell.c` | Lua | musl |
+| --- | ---: | ---: | ---: | ---: |
+| inline: instructions | 1.0034 | 1.0036 | 1.0024 | 1.0051 |
+| inline: cycles | 1.0069 | 1.0063 | 1.0065 | 1.0096 |
+| inline: L1I misses | 1.0743 | 1.0665 | 1.0926 | 1.0724 |
+| a loop: instructions | 1.0038 | 1.0041 | 1.0030 | 1.0064 |
+| a loop: cycles | 0.9990 | 0.9999 | 0.9976 | 1.0048 |
+| a loop: L1I misses | 1.0147 | 1.0325 | 0.9874 | 0.9783 |
+
+The sweep of the head with the loop reads 0.5% higher than these four pairs. One copy of a file at four placements isn't enough for a gate.
+
+`scripts/isamp.sh` samples instructions by function. The program is deterministic, so a fixed period hits the same instructions in every run,
+and the rows by function are worthless then. `scripts/jit.c` runs a random number of instructions before it starts the compiler, which fixes
+that. It pointed at `wf_parse_fn_params_cold`, and counting calls showed that every prototype was bound twice.
 
 The third was within the gate, but another session found a regression in that head, so it never landed.
 
@@ -118,3 +141,6 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `hidden_rand.py` | functions with tags, enumerators and variables of their own around the first use of a declaration of the file that needs others | the caller's tags are lost: 394 of 976 wrong on main, none of 4,019 with buster#6887 |
 | `forms.py` | each clause pair in a plain, `static`, inline, expanded and captured function | nothing: 882 units right in both drivers |
 | `dsunits.py` | runs units that another writer made from the standard's text | names that outlive their statement: 41 of 60 wrong on main |
+| `names_rand.py` | variables, parameters, typedefs and enumerators with the names of another file's functions and objects, which blocks declare again | a prototype bound a second time over a variable: 360 of 1,500 wrong on a head that a review had cleared, 189 on main, none of 8,200 on `103b3d077`; and valid units that `buster-opt` refused since buster#6902 |
+| `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
+| `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
