@@ -74,9 +74,11 @@ leaves the two of the linker's side alone:
 | The edit beside the arena's declarations | 4.48 → 1.77 s, −60.6% | 24.3 → 5.3 s, −78.4% |
 | The edit of `import.c` | 3.84 → 3.82 s, −0.5% (−1.0 to +0.1) | 11.5 → 10.5 s, **−9.2%** (−9.3 to −9.1) |
 
-`candidate.sh` then says for each of the six builds whether its times still hold when
-`main` has moved on. `faults-candidate.txt` has what it says about nine changes, among them one that both sides share and that only one side's edit
-optimizes again.
+`candidate.sh` then says for each of the six builds whether its times still hold when `main` has moved on. Each side is compared with its own timed revision, and
+what isn't the same is stale. Since December 29 one thing more is allowed, which David approved: `main` got a change of the C compiler about every 20 minutes, and by the
+old rule each one made four of the six builds stale. For the C compiler's own three programs another text is no harm if both sides still make the same objects from it, as in
+the timed pair, and differ in the same lines that they read. With `7d8c54e7a` and 3b on it the three objects are the same, clean and after both edits, and 36 lines
+of 151,979 to 216,822 differ. `faults-candidate.txt` has what the script says about twelve changes.
 
 ## Newer C libraries
 
@@ -94,8 +96,8 @@ Ubuntu's `libc6-dev` 2.43-2ubuntu2.9 and 2.44-1ubuntu3, and of the last one with
   later commits both change, and called such a branch *different* (#6689, whose files are the same). A conflict with 3b's own edits, the same both ways,
   has a line of its own now, and still fails.
 - `faults-merge.sh BUSTER PARENT HEAD MODULES RESTRUCTURE CLEAN CONFLICTING` plants mistakes for these two, about two minutes.
-- `candidate.sh BUSTER TIMED-BASE TIMED-HEAD PARENT CANDIDATE [TIMES]` judges build times, about 40 s for each commit.
-- `faults-candidate.sh BUSTER BASE HEAD` plants changes for it, about 15 minutes.
+- `candidate.sh BUSTER TIMED-BASE TIMED-HEAD PARENT CANDIDATE [TIMES]` judges build times, about two minutes for each commit.
+- `faults-candidate.sh BUSTER BASE HEAD` plants changes for it, about 50 minutes, or some by `CASES`.
 - `deal/`: `scan.py`, `edits.py` and `deal.py` make real splits, `model.py` calculates them. `dump.py` makes the splitter that writes `model.py`'s data.
   `choose.py` is `model.py` with the measure that is right, for more than one tree. `parttime.py` and `allparts.py` compile parts and take their CPU time, `pairs.sh` in turn
   with `main`'s. `model.txt`, `main-90.txt`, `edits-15-numbers.txt` and `scan.txt.xz` are of the first choice.

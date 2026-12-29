@@ -8,7 +8,13 @@
 #   - the text after the preprocessor of each compile in them, with its line markers: without the edit, and with it where it reads the file;
 #   - every other file of the repository that they read, and for a clean build what configures it (build.sh, cmake/, CMakeLists.txt, drivers.flags);
 #   - of the units in parts, which parts the edit changes, and their bitcode.
-# What isn't the same, or can't be shown, is stale. The edits and the commands of the C compiler's programs are bench_times.c's own.
+# What isn't the same, or can't be shown, is stale. One thing more is allowed, for the C compiler's programs alone (buster-cc, buster-opt, buster-cxx), whose
+# code 3b doesn't change: another text is no harm if, for each of these programs that the build compiles,
+#   - both sides make the same object from the same command, in the timed pair and in the pair of now, without the edit and with it. Then the optimizer has
+#     the same work on both sides, whatever main has changed;
+#   - the texts of the two sides differ by the same lines as in the timed pair, so that 3b's own share of reading is the same;
+#   - on each side the commands and what configures the build are the timed ones.
+# Everything else, a change that both sides share too, stays stale. The edits and the commands of the C compiler's programs are bench_times.c's own.
 # The builds here are with PATH's clang, the pinned one. TIMES is the comparison's directory, as `wf_bench --build-times report` leaves it. With it only the builds that
 # it has timed get a verdict, and the script also asks the 9700X whether its
 # toolchain is still the one that timed, by the harness's hash of it (a few files are read there, nothing is built or timed).
@@ -117,6 +123,14 @@ def compiles(directory, line):
         if words[:1] == ['cd'] and len(words) == 2:
             directory = os.path.join(directory, words[1])
         if words and re.match(r'clang(\+\+)?$', os.path.basename(words[0])) and any(source.search(w) for w in words[1:]):
+            full, skip = [], False
+            for w in words:
+                if skip or w in ('-MD', '-MMD'):
+                    skip = False
+                elif w in ('-o', '-MF', '-MT', '-MQ'):
+                    skip = True
+                else:
+                    full.append(w)
             kept, skip = [], False
             for w in words:
                 if skip or w in ('-c', '-MD', '-MMD', '-emit-llvm', '-S'):
@@ -125,14 +139,34 @@ def compiles(directory, line):
                     skip = True
                 else:
                     kept.append(w)
-            yield directory, tuple([kept[0], '-E'] + [w for w in kept[1:] if not re.match(r'-(l|L|Wl,)', w)])
+            job = directory, tuple([kept[0], '-E'] + [w for w in kept[1:] if not re.match(r'-(l|L|Wl,)', w)])
+            whole[job] = full
+            yield job
+whole, texts = {}, {}
 def preprocess(job):
     text = run(list(job[1]), job[0])
+    texts[job] = text
     read = {os.path.normpath(os.path.join(job[0], os.fsdecode(m))) for m in re.findall(rb'^# \d+ "([^"<]+)"', text, re.M)}
     return sha(text), read
 def preprocessed(jobs):
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         return dict(zip(jobs, pool.map(preprocess, jobs)))
+# Of the C compiler's programs, in one state of the tree: each compile's object by its hash, and the lines that it reads, sorted.
+def of_compiler(state, chosen):
+    here = [(p, i, j) for p in sorted(built['Develop']) if p != 'linker' for i, j in enumerate(jobs['Develop'][p]) if j in chosen]
+    os.makedirs('%s/compiler/%s' % (out, state), exist_ok=True)
+    def one(item):
+        p, i, j = item
+        name = '%s/compiler/%s/%s-%d' % (out, state, p, i)
+        if '-c' not in whole[j]:
+            sys.exit('candidate: %s has a compile without -c' % p)
+        run(whole[j] + ['-o', name + '.o'], j[0])
+        open(name + '.object', 'w').write(sha(open(name + '.o', 'rb').read()) + '\n')
+        os.remove(name + '.o')
+        lines = [l for l in texts[j].split(b'\n') if l.strip() and not re.match(rb'# \d', l)]
+        open(name + '.text', 'wb').write(b'\n'.join(sorted(lines)) + b'\n')
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(one, here))
 def parts():
     stamps = sorted({l.split(':')[0] for l in ninja('Develop', '-t', 'targets', 'all').splitlines() if re.match(r'\S*Develop/parts/\w+/split\.stamp:', l)})
     stamps = [s for s in stamps if not os.path.isabs(s)] or stamps
@@ -145,6 +179,9 @@ built = {c: programs(c) for c in ('Develop', 'Release')}
 jobs = {c: {p: [j for l in v[1] for j in compiles(v[0], l)] for p, v in built[c].items()} for c in built}
 everything = sorted({j for c in jobs.values() for p in c.values() for j in p})
 clean, clean_parts = preprocessed(everything), parts()
+if jobs['Develop'].keys() != jobs['Release'].keys() or any(jobs['Develop'][p] != jobs['Release'][p] for p in jobs['Develop'] if p != 'linker'):
+    sys.exit("candidate: the C compiler's programs are built in another way in Release")
+of_compiler('clean', set(everything))
 def show(job):
     return ' '.join(job[1]).replace(tree, 'TREE')
 def of_program(config, name):
@@ -171,13 +208,64 @@ for name, config, kind in scenarios:
         if not changed:
             sys.exit('candidate: no program reads %s' % file)
         edited, edited_parts = preprocessed([j for j in reads if any(j in jobs[config][p] for p in changed)]), parts()
+        of_compiler(name, set(edited))
         run([times, tree, name, 'out'], '/')
         lines.append('the edit of %s changes %s' % (file[len(tree) + 1:], ' '.join(changed)))
         for program in changed:
             lines += of_program(config, program)
-        lines += ['with the edit %s %s' % (edited[j][0], show(j)[-90:]) for j in sorted(edited)]
+        owner = lambda j: next((p for p in changed if p != 'linker' and j in jobs[config][p]), 'linker')
+        lines += ['%s with the edit %s %s' % (owner(j), edited[j][0], show(j)[-90:]) for j in sorted(edited)]
         lines += ['part %s %s' % (edited_parts[p], p) for p in sorted(edited_parts) if edited_parts[p] != clean_parts.get(p)]
     open('%s/%s.txt' % (out, name), 'w').write('\n'.join(lines) + '\n')
+P
+cat > "$work/judge.py" <<'P'
+import glob, os, re, subprocess, sys
+work, name = sys.argv[1:3]
+sides = [side + '-' + when for side in ('base', 'head') for when in ('timed', 'now')]
+lines = {s: open('%s/%s/%s.txt' % (work, s, name)).read().splitlines() for s in sides}
+if not all(lines.values()):
+    sys.exit(2)
+says = {'base': 'parent', 'head': 'candidate'}
+reading = re.compile(r'(buster-(?:cc|opt|cxx)) (?:compile|with the edit) ')
+stale, other_text = [], False
+for side in ('base', 'head'):
+    a, b = lines[side + '-timed'], lines[side + '-now']
+    differs = [l for l in a if l not in set(b)] + [l for l in b if l not in set(a)] + ([] if len(a) == len(b) else ['another number of lines'])
+    strict = [l for l in differs if not reading.match(l)]
+    other_text = other_text or len(strict) != len(differs)
+    if strict:
+        stale.append('the %s differs in %d lines, such as: %s' % (says[side], len(strict), strict[-1][:140]))
+# The objects and the texts of the C compiler's programs, only where one of their texts isn't the timed one.
+shown = 0
+if other_text and not stale:
+    of = lambda s, state: {os.path.basename(p) for p in glob.glob('%s/%s/compiler/%s/*' % (work, s, state))}
+    states = [state for state in ('clean', name) if any(of(s, state) for s in sides)]
+    if name not in ('release', 'develop') and name not in states:
+        stale.append("no object of the C compiler's programs with the edit")
+    for state in states:
+        files = {s: of(s, state) for s in sides}
+        if not files['base-now'] or any(f != files['base-now'] for f in files.values()):
+            stale.append("the C compiler's programs have other compiles (%s)" % state)
+            continue
+        for f in sorted(files['base-now']):
+            path = lambda s: '%s/%s/compiler/%s/%s' % (work, s, state, f)
+            if f.endswith('.object'):
+                for when in ('timed', 'now'):
+                    if open(path('base-' + when)).read() != open(path('head-' + when)).read():
+                        stale.append('%s (%s): the two sides make different objects (%s)' % (f[:-7], state, when))
+                shown += 1
+            else:
+                extra = [subprocess.run(['comm', '-3', path('base-' + when), path('head-' + when)], env={'LC_ALL': 'C', 'PATH': os.environ['PATH']}, capture_output=True, check=True).stdout for when in ('timed', 'now')]
+                if extra[0] != extra[1]:
+                    stale.append('%s (%s): 3b has another share in what is read, %d lines instead of %d' % (f[:-5], state, extra[1].count(b'\n'), extra[0].count(b'\n')))
+    for when in ('timed', 'now'):
+        commands = [sorted(l for l in lines[side + '-' + when] if re.match(r'buster-(cc|opt|cxx) command ', l)) for side in ('base', 'head')]
+        if commands[0] != commands[1]:
+            stale.append("the two sides have other commands for the C compiler's programs (%s)" % when)
+if stale:
+    print('%s: STALE: %s' % (name, '; '.join(stale)))
+    sys.exit(1)
+print('%s: still holds (%d and %d lines of evidence%s)' % (name, len(lines['base-now']), len(lines['head-now']), ", and the C compiler's %d objects are the same on both sides" % shown if shown else ''))
 P
 evidence "$timed_base" base-timed; evidence "$timed_head" head-timed; evidence "$parent" base-now; evidence "$candidate" head-now
 echo "Timed: ${timed_base:0:9} and ${timed_head:0:9}. Now: ${parent:0:9} and ${candidate:0:9}."
@@ -193,15 +281,6 @@ if [ -n "${5:-}" ]; then
 fi
 for name in $("$work/times" names | cut -d' ' -f1); do
     if [ "$only" != all ] && [[ ",$only," != *",$name,"* ]]; then echo "$name: not timed in this comparison"; continue; fi
-    said=
-    for side in base head; do
-        a=$work/$side-timed/$name.txt b=$work/$side-now/$name.txt
-        [ -s "$a" ] && [ -s "$b" ] || fail "no evidence of $name"
-        if ! cmp -s "$a" "$b"; then
-            { diff "$a" "$b" || true; } | sed -n 's/^[<>] //p' > "$work/differs"
-            said="$said the $([ $side = base ] && echo parent || echo candidate) differs in $(wc -l < "$work/differs") lines, such as: $(tail -n 1 "$work/differs" | cut -c1-140);"
-        fi
-    done
-    if [ -n "$said" ]; then echo "$name: STALE:$said"; stale=1; else echo "$name: still holds ($(wc -l < "$work/base-now/$name.txt") and $(wc -l < "$work/head-now/$name.txt") lines of evidence)"; fi
+    python3 -I "$work/judge.py" "$work" "$name" || { [ $? = 1 ] || fail "judging $name"; stale=1; }
 done
 exit $stale
