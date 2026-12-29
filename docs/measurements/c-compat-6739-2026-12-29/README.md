@@ -4,6 +4,7 @@
 [Buster source ddd68523f](https://github.com/buster14a/buster/tree/ddd68523f1a107bb9c0165df8c6057a97ecee179) ·
 [Input hashes](baseline/input-sha256.txt) · [Local binary hashes](baseline/binary-sha256.txt)
 
+- [C89 through C23 clause references and defect indexes](standards/README.md) with [experimental C2y](standards/experimental/README.md) separate
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
 - [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
