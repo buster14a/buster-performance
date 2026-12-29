@@ -160,6 +160,7 @@ file, and in these three gcc stops at another line.
 | `6d2597dcc` | `9f68e5fcd` | none, slowest 1.0052 (SQLite's shell, p3168) | 1.0002 | 1.0009 |
 | `2d3e50e9c` | `5f20a9ca3` | none, slowest 1.0087 (musl, p0) | 1.0013 | 1.0022 |
 | `a27da50f5` | `c3bb5d119` | none, slowest 1.0063 (musl, p2112) | 1.0024 | 1.0015 |
+| `476c045fc` | `3204fc704` | none, slowest 1.0085 (SQLite, p3168) | 0.9997 | 1.0011 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -240,3 +241,6 @@ mean 0.9991, with `main` against itself at 1.0002. `sweeps/a27da50f5-cc/same-cod
 
 `checks/paramvec.py` has vectors as parameters that ask for an alignment, in every pairing of callers and callees from clang and both
 drivers. `checks/fndiff.py` lists the functions whose code differs between a sweep's base and head.
+
+`sweeps/476c045fc-opt`, with #6973 merged: none of 64 cells is over 1%, the slowest reads 1.0091 (musl at p1056) and the mean 1.0000, with
+`main` against itself at 1.0002.
