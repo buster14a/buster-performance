@@ -1,7 +1,6 @@
 # Calls, conversions and switches (buster#6492, #6497, #6500; PR 6712): the tests behind the review's two points
 
-2026-12-28, in a cloud container, both drivers. No timings here yet: the comparison on the 9700X follows once a review has cleared the pull
-request.
+2026-12-28, in a cloud container, both drivers. The timings on the 9700X are in `sweep-opt/`, `sweep-cc-first/` and [cost/](cost/README.md).
 
 All results are of 95214c081. The review of a18a0e808 found that calls in a body that is read late were judged by a clock for the whole unit, and that
 `#pragma GCC diagnostic` was a flag that nothing took back. These scripts compare the fix with clang 23.1.4.
