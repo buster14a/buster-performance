@@ -12,6 +12,20 @@ with four copies of its file, and the arms take turns. A table in `tables/` has 
 `sweep-cc-second/`: `buster-cc`, head 8315697ea with the log of calls, over its base 43a150287. The averages are 1.0082 (`sqlite3.c`), 1.0108
 (`shell.c`), 1.0056, 1.0082 and 1.0050, and the slowest placement reads 1.0147: still over.
 
+`sweep-opt-second/`: `buster-opt -O2`, the same head and base. The averages are 1.0049, 1.0064, 1.0010, 1.0064 and 1.0028, and the slowest placement
+reads 1.0133 (`musl1336`).
+
+Two more tries, sampled over eight placements each (`tools/w.sh`, 24 rounds, `cycles:u`):
+
+| change on 8315697ea | `sqlite3.c` | `shell.c` |
+| --- | --- | --- |
+| taken addresses found 64 tokens at a time, with masks | +0.17% | +0.16% |
+| the log is read at 128 calls instead of 64 | -0.19% | -0.07% |
+| the same at 224 | -0.19% | -0.10% |
+
+The function that looks for taken addresses ran at 1.06 instructions a cycle and lost 71,000 cycles with the masks, and the compile as a whole was no
+faster. #6826 has since put such a scan into `main` together with other changes.
+
 ## Which part of the change costs it
 
 32 builds with different halves of the parts, and a regression over them: a part's price then comes from all builds, to ±0.07 to 0.12%, while one
