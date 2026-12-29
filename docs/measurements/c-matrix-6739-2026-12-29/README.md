@@ -37,3 +37,4 @@ being reconciled across editions, languages, target features and headers.
 * [Explicit arithmetic builtins, carry, overflow, powers and generic bit operations](direct-arithmetic/README.md)
 * [Digit separator and variable-size typeof review reproductions](review-c23/README.md)
 * [C90 string literals, C99 designators and macros, C17 declarations and atomics](objects/README.md)
+* [Variable-size type fields and the combined module check on T2](modules/6908/README.md)
