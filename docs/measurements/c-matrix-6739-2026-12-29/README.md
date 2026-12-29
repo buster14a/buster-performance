@@ -26,3 +26,4 @@ being reconciled across editions, languages, target features and headers.
 * [Pointer types, alignment, short circuiting, calls, floating and UCN controls](edition-next/README.md)
 * [Module ownership and the new statement expression hooks](modules/README.md)
 * [183 math library builtins, static initialization, lowering and queries](mathfn/README.md)
+* [Held C23 variadic and character constant candidates](c23-holds/README.md)
