@@ -48,7 +48,7 @@ The parts are from the prototypes on `codex/wf4961-delta-cad166` and `agy/wf0c-a
 
 ## Mistakes of `main` that are gone
 
-The record's `checks/main-batch-bugs.sh` shows all three on `main`.
+The record's `checks/main-batch-bugs.sh` shows all three on `main` at e896d92e.
 
 - **Silent wrong code in a batch.** A header defines `M`, includes a header that changes `M` for one file only, and then tests `M`. The other file got the first one's branch.
 - **A batch was refused** ("ident table exhausted") if its files have more than 131,072 different names together.
@@ -63,7 +63,7 @@ The record's `checks/main-batch-bugs.sh` shows all three on `main`.
 
 ## For the review
 
-- **Fourteen commits,** in an order that builds, each with `main`'s objects: a fix, the vector layer, headers on demand, then one part each.
+- **Fourteen commits,** in an order that builds, each with `main`'s objects: a fix, the vector layer, headers on demand, then one part each. A merge of `main` follows. Its conflicts were with #6681 and #6689: the new pool of string literals clears the padding in front of a string, too, and its batch fixture runs with a recorded header.
 - **Where the risk is:** `compiler/demand.c` and the recordings in `pp.c` (`wf_hdr_*`). The other parts are local.
 - **Other pull requests:** draft #6605 changes the loops that write relocations, which are one function here. Those that touch the pool's undo notes in `lower.c` and `lower_c17.c` can drop those lines when they merge.
 
