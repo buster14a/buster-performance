@@ -28,5 +28,5 @@ being reconciled across editions, languages, target features and headers.
 * [183 math library builtins, static initialization, lowering and queries](mathfn/README.md)
 * [Held C23 variadic and character constant candidates](c23-holds/README.md)
 * [Statements, qualifiers, UTF literals, C23 initializers and integer headers](edition-width/README.md)
-
 * [Math builtin calls and declaration diagnostics](math-diagnostics/README.md)
+* [Every GNU17 project semantic cell and the reference picks](sema-5752/README.md)
