@@ -71,16 +71,21 @@ static double percent(int basis_points)
 
 static void scenarios(const Pool *b, const Plan *p, FILE *cells, FILE *families)
 {
-    int complete = !strcmp(b->name, "fit") || !strcmp(b->name, "test") || !strcmp(b->name, "variant");
+    int complete = !strcmp(b->name, "fit") || !strcmp(b->name, "test") || !strcmp(b->name, "variant") || !strcmp(b->name, "reserve");
     int width = p->family / 8;
-    Rates zero[2][8], shifted[2][8];
-    const char *methods[] = { "sign", "today", "exact" };
+    Rates zero[4][8] = { 0 }, shifted[4][8] = { 0 };
+    const char *methods[] = { "sign", "today", "exact", "local", "uniform" };
     for (int row = -1; row < BUSTER_COUNT(bp); ++row)
     {
         int effect = row < 0 ? 0 : bp[row];
         for (int c = 0; c < width; ++c)
         {
             shifted[0][c] = sign_cell(b, p, c, percent(effect), 1, 1);
+            if (local[c].cap && uniform.cap)
+            {
+                shifted[2][c] = sign_cell(b, &local[c], c, percent(effect), 1, 1);
+                shifted[3][c] = sign_cell(b, &uniform, c, percent(effect), 1, 1);
+            }
             if (complete)
             {
                 shifted[1][c] = baseline(b, c, percent(effect));
@@ -91,9 +96,13 @@ static void scenarios(const Pool *b, const Plan *p, FILE *cells, FILE *families)
             memcpy(zero, shifted, sizeof(zero));
             continue;
         }
-        for (int m = 0; m < (complete ? 3 : 1); ++m)
+        for (int m = 0; m < (uniform.cap ? 5 : 3); ++m)
         {
-            int k = m != 0;
+            if (!complete && (m == 1 || m == 2))
+            {
+                continue;
+            }
+            int k = m <= 1 ? m : m - 1;
             for (int c = 0; c < width; ++c)
             {
                 Rates r = shifted[k][c];
@@ -158,16 +167,16 @@ static void robustness(FILE *f, Pool b, Plan p, const char *id, double bias, dou
 static void analyze(Plan chosen)
 {
     FILE *f = open_file("tables/rates.tsv", "w");
-    FILE *g = open_file("tables/family.tsv", "w");
     FILE *h = open_file("tables/sensitivity.tsv", "w");
     FILE *cuts = open_file("tables/boundary.tsv", "w");
     fprintf(f, "pool\tK\tmethod\tcorpus\tbp\tpass\talarm\topen\tblocks\tcell_s\tretries\n");
-    fprintf(g, "pool\tK\tmethod\tcorpus\thit_cells\tbp\tpass\talarm\topen\tfalse_pass\tfalse_alarm\tdetect\tcell_s\tblocks\tretries\n");
     fprintf(h, "pool\tK\tomit\tbias\tscale\tclean_pass\tmin_detect_1.5\tmin_detect_2\tmax_cell_pass_1.01pct\tall_edge_alarm\tclean_cell_s\n");
     fprintf(cuts, "K\tn\tmax_not_below_for_pass\tmax_not_above_for_alarm\tpass_by_n_at_edge\talarm_by_n_at_edge\n");
-    const char *group[] = { "fit", "test", "variant", "recent", "AA", "AApair", "AAopt" };
+    const char *group[] = { "fit", "test", "variant", "recent", "AA", "AApair", "AAopt", "reserve" };
     for (int family = 16; family <= 64; family += 48)
     {
+        FILE *g = open_file(family == 16 ? "tables/pair.tsv" : "tables/family.tsv", "w");
+        fprintf(g, "pool\tK\tmethod\tcorpus\thit_cells\tbp\tpass\talarm\topen\tfalse_pass\tfalse_alarm\tdetect\tcell_s\tblocks\tretries\n");
         Plan p = plan(chosen.copies, chosen.rounds, chosen.cap, chosen.rho, family);
         for (int n = 1; n <= p.cap; ++n)
         {
@@ -201,9 +210,9 @@ static void analyze(Plan chosen)
                 robustness(h, b, p, "-", 1, 2);
             }
         }
+        fclose(g);
     }
     fclose(cuts);
     fclose(f);
-    fclose(g);
     fclose(h);
 }

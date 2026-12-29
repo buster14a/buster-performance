@@ -129,6 +129,7 @@ struct Cell
     View ab;
     View split[2];
     View quartet[2];
+    double medians[8][14];
     double other;
     double control;
     double spread;
@@ -176,6 +177,10 @@ static void summarize(Cell *cell, const Raw *r)
         for (int i = 0; i < r->n; ++i)
         {
             insert(self, i, r->wall[j][i][1]);
+            if (i < 13 && j < 8)
+            {
+                cell->medians[j][i + 1] = self[i / 2];
+            }
             insert(prev, i, r->wall[j][i][0]);
             uint64_t ns = r->wall[j][i][0] + r->wall[j][i][1];
             cell->samples += ns;

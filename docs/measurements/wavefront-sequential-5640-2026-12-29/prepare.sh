@@ -14,8 +14,24 @@ plant=sweep-cells-at-once-2026-12-28
 # Explicit list reproduced from the pinned tree, never follow new tip.
 git ls-tree -r --name-only "$pin" -- . | grep -E '^[^/]*2026-12-2[4-9]/.*/raw/p0-sqlite3.raw$' | sed 's@/raw/p0-sqlite3.raw$@@' > "$out/dirs"
 mapfile -t dirs < "$out/dirs"
-git archive "$pin" -- "${dirs[@]}" "$clock" "$plant" | tar -xf - -C "$out" --wildcards     '*/manifest' '*/machine' '*/raw/*.raw' '*/report.*' '*/table.md' "$clock/*" "$plant/*"
+git archive "$pin" -- "${dirs[@]}" "$clock" "$plant" | tar -xf - -C "$out" --wildcards \
+    '*/manifest' '*/machine' '*/build.log' '*/raw/*.raw' '*/report.*' '*/table.md' "$clock/*" "$plant/*"
+types=wavefront-types-6202-2026-12-24
+constants=wavefront-constants-6202-2026-12-24/buster-wf-cc
+preamble=wavefront-6333-preamble-bucketing-2026-12-24/sweep
+pp=wavefront-pp-bugs-6247-2026-12-25
+extra=("$types/sweep-771ec7e-cc" "$types/sweep-c838d87-cc" "$constants" "$preamble" "$pp")
+git archive "$pin" -- "${extra[@]}" | tar -xf - -C "$out" --wildcards \
+    '*/manifest' '*/machine' '*/raw-*.tar.xz' '*/raw.tgz' '*/table.md' '*/table.txt'
 cd "$out"
+for dir in "$types"/sweep-*-cc; do
+    mkdir -p "$dir/raw"
+    for f in "$dir"/raw-*.tar.xz; do tar -xf "$f" -C "$dir/raw"; done
+done
+tar -xzf "$constants/raw.tgz" -C "$constants" --strip-components=1 results/raw
+git -C "$root" show "70a47094d20a93b497ecd3c8ed57255fda2da1eb:docs/measurements/$preamble/raw.tar.xz" | tar -xJf - -C "$preamble" raw
+git -C "$root" show "4f15f4a116d8dc2ce7078cb226e19a00942901a7:docs/measurements/$pp/raw.tar.xz" | tar -xJf - -C "$pp" --strip-components=1 results/raw
+printf '%s\n' "${extra[@]}" >> dirs
 for id in 64037b9b36656297 8d50b450355d9906; do
     (cd "$clock/$id"
      git -C "$root" show "6c42cf3b2f30fe019ec43a0e8d29108a50c2163b:docs/measurements/$clock/$id/raw.tar.xz" | tar -xJf - raw
@@ -31,7 +47,7 @@ while read -r dir; do
     hash=$(sha256sum < "$dir/manifest")
     id=${hash:0:16}
     evidence=
-    for f in "$dir"/{machine,report.*,table.md}; do
+    for f in "$dir"/{machine,report.*,table.md,table.txt}; do
         if [[ -f $f ]] && grep -q 'AMD Ryzen 7 9700X' "$f" && { [[ $f == */machine ]] || grep -q "$id" "$f"; }; then
             evidence=${f##*/}
             break

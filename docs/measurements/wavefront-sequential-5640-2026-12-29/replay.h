@@ -184,6 +184,12 @@ static void archive(void)
         {
             p->group = p->opt ? "AAopt" : p->count == 8 ? "AA" : "AApair";
         }
+        else if (strstr(dir, "types-6202-2026-12-24") || strstr(dir, "constants-6202-2026-12-24") ||
+                 strstr(dir, "6333-preamble-") || strstr(dir, "pp-bugs-6247-"))
+        {
+            require(!sum.short_run && p->count == 8, "reserve incomplete");
+            p->group = "reserve";
+        }
         else if (p->count == 8)
         {
             if (sum.short_run)
@@ -201,7 +207,7 @@ static void archive(void)
                 sum.recorded, sum.today, sum.margin, sum.odd, sum.exact, sum.launches, sum.exact_launches, p->base, p->head, p->bench, p->inputs);
     }
     source = "input list";
-    require(feof(in) && panel_count == 109, "input count");
+    require(feof(in) && panel_count == 114, "input count");
     fclose(in);
     fclose(out);
     fclose(sets);

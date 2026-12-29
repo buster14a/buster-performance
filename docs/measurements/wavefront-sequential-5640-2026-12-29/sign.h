@@ -179,7 +179,7 @@ static Trial trial(const Cell *a, int genuine, const Plan *p, int arm, int flip,
     return (Trial){ .ratio = theta * t[1] / t[0], .launch = sec[0] + theta * sec[1] };
 }
 
-static Rates sign_cell(const Pool *b, const Plan *p, int c, double theta, double bias, double scale)
+static Rates estimate(const Pool *b, const Plan *p, int c, double theta, double bias, double scale, int pad)
 {
     int below = 0;
     int above = 0;
@@ -188,7 +188,7 @@ static Rates sign_cell(const Pool *b, const Plan *p, int c, double theta, double
     for (int i = 0; i < b->size; ++i)
     {
         require(b->s[i]->mask & (1 << c), "wrong panel");
-        for (int j = 0; j < 8; ++j)
+        for (int j = pad < 0 ? 0 : pad; j < (pad < 0 ? 8 : pad + 1); ++j)
         {
             const Cell *a = &b->s[i]->cells[8 * j + c];
             for (int arm = 0; arm < 3 - p->copies; ++arm)
@@ -208,6 +208,11 @@ static Rates sign_cell(const Pool *b, const Plan *p, int c, double theta, double
     Rates r = absorb(p, (double)below / count, (double)above / count);
     r.seconds = r.count * (cost / count + overhead[c]);
     return r;
+}
+
+static Rates sign_cell(const Pool *b, const Plan *p, int c, double theta, double bias, double scale)
+{
+    return estimate(b, p, c, theta, bias, scale, -1);
 }
 
 typedef struct Score Score;
@@ -235,9 +240,56 @@ static Score score(const Pool *b, const Plan *p)
     return s;
 }
 
+static Plan local[8];
+static Plan uniform;
+
+static void second_search(const Plan *p, const Pool *b, FILE *out, double *best)
+{
+    double cost = 0;
+    int ok = 1;
+    for (int c = 0; c < 8; ++c)
+    {
+        double pass = 1, power = 1;
+        double seconds = 0;
+        for (int i = 0; i < 5; ++i)
+        {
+            Rates r = sign_cell(&b[i], p, c, 1, 1, 1);
+            pass = fmin(pass, r.pass);
+            power = fmin(power, sign_cell(&b[i], p, c, 1.015, 1, 1).alarm);
+            if (!i)
+            {
+                seconds = r.seconds;
+            }
+        }
+        int meets = pass >= 1 - .10 / 64 && power >= .80;
+        if (meets && (seconds < best[c] || (seconds == best[c] && p->cap < local[c].cap)))
+        {
+            best[c] = seconds;
+            local[c] = *p;
+        }
+        fprintf(out, "%s\t%d\t%d\t%d\t%.1f\t%.9f\t%.9f\t%.8f\t%d\n",
+                names[c], p->copies, p->rounds, p->cap, p->rho, pass, power, seconds, meets);
+        cost += 8 * seconds;
+        ok &= meets;
+    }
+    if (ok && (cost < best[8] || (cost == best[8] && p->cap < uniform.cap)))
+    {
+        best[8] = cost;
+        uniform = *p;
+    }
+}
+
 static Plan search(const Pool *fit)
 {
     FILE *f = open_file("tables/grid.tsv", "w");
+    FILE *extra = open_file("tables/second-grid.tsv", "w");
+    fprintf(extra, "corpus\tcopies\trounds\tcap\trho\tmin_pass_zero\tmin_alarm_150\tcell_s\teligible\n");
+    Pool dev[] = { *fit, pool("test"), pool("variant"), pool("recent"), pool("AA") };
+    double costs[9];
+    for (int i = 0; i < 9; ++i)
+    {
+        costs[i] = INFINITY;
+    }
     fprintf(f, "copies_per_label\trounds\tcap\trho\tpass_at_edge\talarm_bound\tclean_pass\tmin_detect_1.5\tmin_detect_2\tclean_cell_s\tqualifies\n");
     const int rounds[] = { 1, 3, 5, 7, 9, 13 };
     const int cap[] = { 11, 16, 21, 26, 32, 40 };
@@ -256,6 +308,7 @@ static Plan search(const Pool *fit)
                     Rates r = absorb(&p, .5, .5);
                     require(r.pass <= .05 && 64 * r.alarm <= .05, "boundary error");
                     Score s = score(fit, &p);
+                    second_search(&p, dev, extra, costs);
                     fprintf(f, "%d\t%d\t%d\t%.1f\t%.8f\t%.8f\t%.8f\t%.8f\t%.8f\t%.5f\t%d\n",
                             copies, rounds[k], cap[n], rho[j], r.pass, 64 * r.alarm, s.clean, s.power, s.two, s.cost, s.eligible);
                     if (s.eligible && (s.cost < best || (s.cost == best && p.cap < chosen.cap)))
@@ -268,6 +321,12 @@ static Plan search(const Pool *fit)
         }
     }
     fclose(f);
+    fclose(extra);
+    for (int c = 0; c < 9; ++c)
+    {
+        Plan p = c == 8 ? uniform : local[c];
+        printf("%s %d %d %d %.1f %.5f\n", c == 8 ? "uniform" : names[c], p.copies, p.rounds, p.cap, p.rho, costs[c]);
+    }
     require(chosen.cap > 0, "no qualifying candidate");
     return chosen;
 }
