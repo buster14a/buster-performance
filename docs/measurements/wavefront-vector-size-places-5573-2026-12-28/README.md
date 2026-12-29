@@ -117,14 +117,14 @@ Blocks don't show this, since the same blocks run with more instructions in them
 `checks/lanefuzz.py` compares who refuses what with clang for random programs with vectors beside scalars: 9,000 of them on `b3772e912`, none refused
 that clang takes. It found five faults in the new check on the way, and that main types `sizeof(int) * d` as `unsigned long`.
 
-## After the reviews and seven merges
+## After the reviews and the merges
 
-The tables above are the first version's. `fcd28c4a9` is the head after the reviews, with `main` at `5204aa485`, which has #6647, #6649,
-#6657, #6658 and #6687. The same programs, and those that came later:
+The tables above are the first version's. `bab11a803` is the head after the reviews, with `main` at `43a150287`. The same programs, and those
+that came later. The rows `positions` to `statini` were counted again after each merge that changed the readers:
 
 | Matrix | Rows | Not as clang or gcc | What these are |
 | --- | ---: | ---: | --- |
-| `positions` | 126 | 1 | `__builtin_types_compatible_p` with a vector |
+| `positions` | 126 | 0 | |
 | `operands` | 3,568 | 9 (main: 1,354) | 5 undefined results, 3 sizes that ours refuses, 1 `enum` element |
 | `conversions` | 44 | 2 | two structures of different types (#6492) |
 | `unevaluated`, `conditional` | 42 | 0 | |
@@ -132,7 +132,8 @@ The tables above are the first version's. `fcd28c4a9` is the head after the revi
 | `convert` | 1,100 | 26 (main: 416) | a value of each type for an object, a parameter and a result of each |
 | `convert2` | 3,225 | 54 (main: 768) | the same with more spellings, places and parameters |
 | `atomv` | 1,204 | 35 | `_Atomic` vectors, structures and numbers: 24 compile that clang refuses, 9 are refused that it takes, 2 are undefined |
-| `statini` | 4,200 | 377 (main: 447) | static initializers: 215 compile that clang refuses, 158 are refused that gcc refuses too, 4 have wrong bytes (#6664) |
+| `statini` | 4,200 | 337 (main: 407) | static initializers: 187 compile that clang refuses, 150 are refused that gcc refuses too. None has another value |
+| `redecl` | 1,422 | 2 (main: 320) | a name declared twice, with `vector_size` in different places. The two differ in a parameter's `const`, which C17 leaves out |
 
 The rows count `buster-cc`; `buster-opt` has the same numbers but for one undefined result of `atomv`. In `convert`, `convert2` and `statini`
 "as clang" is clang alone. What is left in the first two is refused: vectors of one element that gcc refuses too, and `__builtin_abs`.
@@ -142,4 +143,29 @@ The rows count `buster-cc`; `buster-opt` has the same numbers but for one undefi
 differences, all of one kind: an `unsigned` value beside lanes of `int`, which gcc takes and clang refuses. The script asks gcc about the whole
 file, and in these three gcc stops at another line.
 
-`wf_gates --only build,objcheck` against `5204aa485`: 1,852 objects are the same at `-O0` and `-O2`.
+`wf_gates --only build,objcheck` against `43a150287`: 1,869 objects are the same at `-O0` and `-O2`.
+
+## The later comparisons on the 9700X
+
+`sweeps/` has the reports of `buster-cc`, each of 40 cells: five corpora at eight placements.
+
+| Head | Base | Cells over 1% | Mean of the cells | `main` against itself |
+| --- | --- | --- | ---: | ---: |
+| `dad48e043` | `0b0fe7045` | none, slowest 1.0080 (SQLite, p0) | 1.0001 | 1.0017 |
+| `0c29ec926` | `a971d14ad` | Lua at p3696, 1.0116 | 1.0026 | 1.0028 |
+| `b203f8f76` | `5752ce0ab` | SQLite's shell at p0, 1.0114 | 1.0015 | 1.0020 |
+
+For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
+
+**What the cells over 1% are.** `placement/samples.sh` and `shell.sh` take cycle samples of both builds at all placements, and `split.py` puts
+each function into those whose code differs and those whose code is `main`'s.
+
+- **Lua on `0c29ec926`** (`lua33-0c29ec926.tsv`): 0.39% more cycles on average. The functions that the change touches have 0.05% of all
+  cycles more, the others 0.42%. `.text.wf_cold_tail` and `.text.wf_warm_be` had grown by 33 bytes, which moved the 271 KB of
+  `.text.wf_warm_fe` behind them by 32 bytes at seven placements.
+- **A wrong guess** (`lua33-lane-checks-moved.tsv`, columns `fix`): a new field in the engine moved 90 KB of fields by 8 bytes. With the field
+  elsewhere the samples were the same, 1.0046 against 1.0044.
+- **The shell on `b203f8f76`** (`shell-b203f8f76.tsv`): 1.0104 at p0, and 0.9943 to 1.0052 at the others. At p0 `wf_warp_inactive_if`, which the
+  change doesn't touch, has 88 samples instead of 68. In `main`'s eight builds it has 64 to 80.
+
+buster#6775 found the same with cold code that never runs. David allowed the exception for the shell's cell on 2026-12-29.
