@@ -25,3 +25,4 @@ being reconciled across editions, languages, target features and headers.
 * [C23 inference review, scopes and variable extents at 62181ec8f](inference/README.md)
 * [Pointer types, alignment, short circuiting, calls, floating and UCN controls](edition-next/README.md)
 * [Module ownership and the new statement expression hooks](modules/README.md)
+* [183 math library builtins, static initialization, lowering and queries](mathfn/README.md)

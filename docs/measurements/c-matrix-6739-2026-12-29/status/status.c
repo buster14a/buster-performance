@@ -292,6 +292,75 @@ static void operations(void)
     observe(p,driver(v[2]),3,outcome(3,1));
 }
 
+static int math_form;
+static char math_name[183][96], math_issue[183][16], math_action[183][48];
+static int math_runtime[183][5], math_expected[183][5], math_init[183], math_i;
+static unsigned char math_seen[183][5][4];
+
+static void math_names(void)
+{
+    check(math_i<183 && atoi(v[0])==math_i+1);
+    copy(math_name[math_i],sizeof(math_name[0]),v[1]);
+    math_init[math_i]=atoi(v[6]);
+    ++math_i;
+}
+
+static int math_index(int col)
+{
+    int k=atoi(v[col])-1;
+    check(k>=0 && k<183 && !strcmp(math_name[k],v[col+1]));
+    return k;
+}
+
+static void math_plan(void)
+{
+    int k=math_index(0);
+    check(!*math_issue[k]);
+    copy(math_issue[k],sizeof(math_issue[k]),v[2]);
+    copy(math_action[k],sizeof(math_action[k]),v[3]);
+}
+
+static Slice *math_sample(int k)
+{
+    check(*math_issue[k]);
+    return sample(math_name[k],0,"mathfn",math_issue[k],math_action[k]);
+}
+
+static void math_calls(void)
+{
+    int k=math_index(0),d=driver(v[2]);
+    check(!math_seen[k][d][math_form]++);
+    char r=outcome(3,math_form!=2);
+    Slice *p=math_sample(k);
+    if(math_form==0) math_runtime[k][d]=r;
+    if(math_form==1) check(math_runtime[k][d]==r);
+    if(math_form==3) check(math_init[k]);
+    observe(p,d,math_form<2?3:math_form==2?0:2,r);
+}
+
+static void math_queries(void)
+{
+    int k=math_index(3),d=driver(v[0]);
+    check(d<4 && strlen(v[5])==1 && (*v[5]=='0' || *v[5]=='1'));
+    int s=!strcmp(v[1],"gnu17")?0:!strcmp(v[1],"c17")?1:-1;
+    int e=!strcmp(v[2],"hosted")?0:!strcmp(v[2],"freestanding")?1:-1;
+    check(s>=0 && e>=0);
+    int profile=1<<(s*2+e);
+    check(!(math_expected[k][d] & profile));
+    math_expected[k][d]|=profile;
+    if(!s && !e) observe(math_sample(k),d,4,*v[5]);
+}
+
+static void math_verify(void)
+{
+    for(int k=0;k<183;k++){
+        for(int d=0;d<5;d++){
+            if(d<4) check(math_expected[k][d]==15);
+            for(int j=0;j<4;j++)check(math_seen[k][d][j]==(j==3?math_init[k]:1));
+        }
+    }
+}
+
 static Slice *details(Name *p,int header)
 {
     Slice *last=NULL;
@@ -384,6 +453,18 @@ int main(void)
     INPUT(OLD "/headers/shifts/matrix.tsv",23,shifts,16);
     INPUT(MATRIX "observations/operations.tsv",7,operations,160);
     INPUT(MATRIX "arithmetic/operations.tsv",7,operations,320);
+    INPUT(MATRIX "mathfn/cases.tsv",7,math_names,183);
+    INPUT(MATRIX "mathfn/plan.tsv",4,math_plan,183);
+    math_form=0;
+    INPUT(MATRIX "mathfn/runtime-gnu17.tsv",9,math_calls,915);
+    math_form=1;
+    INPUT(MATRIX "mathfn/runtime-c17.tsv",9,math_calls,915);
+    math_form=2;
+    INPUT(MATRIX "mathfn/type-gnu17.tsv",9,math_calls,915);
+    math_form=3;
+    INPUT(MATRIX "mathfn/initializer-gnu17.tsv",9,math_calls,855);
+    INPUT(MATRIX "mathfn/queries.tsv",7,math_queries,2928);
+    math_verify();
     write_all();
     return 0;
 }

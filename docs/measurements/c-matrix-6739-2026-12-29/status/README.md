@@ -16,7 +16,7 @@ No row assigns conformance credit for a refusal or for a feature query.
 | [x86](x86.tsv) | 4,406 | Target registrations and related names |
 | [Experimental](c2y.tsv) | 16 | Names restricted to Clang's C2Y_LANG in these inputs |
 | [Compiler header API](header.tsv) | 7,897 | Union of the pinned function and function-like lists |
-| [Selected cases](samples.tsv) | 94 | Results for 51 builtin names and 40 API names, with two builds for each of the three sign counts |
+| [Selected cases](samples.tsv) | 277 | Results for 234 builtin names and 40 API names, with two builds for each of the three sign counts |
 
 ## Reading a row
 
@@ -60,10 +60,11 @@ outcomes and a dash no test. The query digits are actual answers. The
 assertion and static initializer columns are distinct. A type P in a
 runtime program requires the program including its type condition to
 succeed. Check the original logs before interpreting opt results as B1
-lowering. A fallback to O0 never establishes strict optimization.
+lowering. A fall back to O0 never establishes strict optimization.
 
 | Evidence | Revision | Test and lower-level evidence |
 | --- | --- | --- |
+| [mathfn](../mathfn/README.md) | 9484ea1fc | 183 calls per dialect, separate type and initializer checks, hosted GNU17 queries |
 | [bits](../observations/bits/results.tsv) | a971d14ad | C17 result type, integer static assertion and volatile runtime independently |
 | [reverse](https://github.com/buster14a/buster-performance/tree/dadfa01207/docs/measurements/c-compat-6739-2026-12-29/gates/6753) | c97f249f3 | Four widths, expression, assertion and initializer in ISO and GNU modes |
 | [sign](https://github.com/buster14a/buster-performance/tree/dadfa01207/docs/measurements/c-compat-6739-2026-12-29/gates/6757/review-489b8a128) | 489b8a128 | Three widths, including the branch's missing assertion path |
