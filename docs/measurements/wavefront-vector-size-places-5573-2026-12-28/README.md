@@ -154,6 +154,7 @@ file, and in these three gcc stops at another line.
 | `dad48e043` | `0b0fe7045` | none, slowest 1.0080 (SQLite, p0) | 1.0001 | 1.0017 |
 | `0c29ec926` | `a971d14ad` | Lua at p3696, 1.0116 | 1.0026 | 1.0028 |
 | `b203f8f76` | `5752ce0ab` | SQLite's shell at p0, 1.0114 | 1.0015 | 1.0020 |
+| `ce88905ab` | `ad71cd414` | none, slowest 1.009985 (Lua, p528) | 1.0019 | 1.0013 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -169,3 +170,12 @@ each function into those whose code differs and those whose code is `main`'s.
   change doesn't touch, has 88 samples instead of 68. In `main`'s eight builds it has 64 to 80.
 
 buster#6775 found the same with cold code that never runs. David allowed the exception for the shell's cell on 2026-12-29.
+
+`ce88905ab` has buster#6694 and buster#6887, so the readers of declarators that the change was in are gone, and it was timed again. It is within the
+limit of 1.01 by 0.0015 percentage points; Lua reads 1.0091 at p3168 and 1.0033 on average. The exception isn't used for it.
+
+## Read late, from inside a function
+
+`checks/late_reads.py`: 1,386 programs with `vector_size(N * sizeof(T))` in a member, parameter, body, typedef or object that is read while a
+function is compiled. 9 places of the attribute, 11 constructs, 6 ways to hide `N`, `T` or a tag in the function and one without, and two scopes.
+Both drivers of `ce88905ab` print clang's sizes and alignments in all of them. `main` at `ad71cd414` is wrong in 686, since it drops the attribute there.
