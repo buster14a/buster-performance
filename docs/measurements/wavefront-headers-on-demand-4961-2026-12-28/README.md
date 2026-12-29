@@ -121,6 +121,39 @@ How the cost came down, in counted instructions of musl's batch (`main`: 287 M, 
   whichever was needed first. The fuzzer asks clang before it counts an object that differs.
 - The call-graph check (`./build.sh check-call-graph`) isn't part of `wf_gates`, but CI has it.
 
+## The gate's sweeps
+
+`wf_bench --sweep` on the 9700X, head 26917b5f8d over `main` at 380f326ce8, eight placements of four copies each. Below 1 is faster. Both pass the 1% gate.
+
+| corpus | `buster-cc` mean | slowest placement | `buster-opt -O2` mean | slowest placement |
+|---|---:|---:|---:|---:|
+| sqlite3 | 0.9865 | 0.9970 | 0.9963 | 1.0014 |
+| shell | 0.9716 | 0.9742 | 0.9924 | 0.9988 |
+| lua33 | 0.8594 | 0.8639 | 0.9120 | 0.9148 |
+| musl1336 | 0.7245 | 0.7265 | 0.8676 | 0.8800 |
+| ctest220 | 0.9920 | 0.9986 | 0.9556 | 0.9608 |
+| raddbg | 0.9824 | 0.9846 | | |
+| radbin | 0.9907 | 0.9938 | | |
+| lnk | 0.9891 | 0.9901 | | |
+
+`sweep-cc/` and `sweep-opt/` have the reports, manifests and raw samples.
+
+## Two faults found after the review was clear
+
+`main` got its check of repeated declarations (#6665) while the sweeps ran. The fixture's rows for it, new with that merge, failed: a batch accepted
+`extern long v;` and `extern int v;` in two headers. Both faults were older than the merge and filed a check under the wrong context:
+
+- The number of waiting headers was only written in units where some waited, so a unit without any had the number of the one before.
+- A header was split into declarations before the unit in front was entered, and so didn't learn that it used names of that one's own text.
+
+Why 1,200 random projects and 1,263 pairs had not shown them: every file in them had a header in common with the others, so in hardly any of
+them nothing waited. `checks/pairs.py` (72 ways to declare one name, in pairs over two headers and the file's own text) was blind for the same reason
+until a header included the common one only where it needs it. The fuzzer now also reads each header of the last file alone first, one to three
+times. On the compiler with the first fault the pairs then differ in 384 of 94,210 batches. After the fixes: 0 of 746,730 and 0 of 2,800 projects.
+
+The same merge brought a reader of a tile's values that took the wrong one of two buffers. It compiled, and was only slower: equal parameter lists
+counted as different. The buffer has another name since, so that the next such line doesn't compile.
+
 ## Files
 
 - `prototype/`: the report, tools and results of headers on demand as a prototype on 1c4e6c05de, with the measured ceiling of such designs.
@@ -129,7 +162,7 @@ How the cost came down, in counted instructions of musl's batch (`main`: 287 M, 
   result into commits (`series2.sh`, `lost.py`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
   instructions:u branch-misses:u l1i-misses:u faults`.
 - `contexts/`: the cost of the sound rule on the 9700X.
-- `checks/`: what compared the compilers, `contexts.py`, `fuzz_contexts.py` and `later.py` (63 forms of use whose type is completed behind them, in 1,263 pairs of files), and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
+- `checks/`: what compared the compilers, `contexts.py`, `fuzz_contexts.py`, `pairs.py` and `later.py` (63 forms of use whose type is completed behind them, in 1,263 pairs of files), and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
   on the cloud machine.
 
 The scripts name this session's directories. They are here to be read, not to be run as they are.

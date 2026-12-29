@@ -3,7 +3,7 @@
 # that a declaration that is valid behind one set of headers isn't behind another. Each unit must give the same exit status, messages and
 # object in a batch, in two orders, as alone. CLANG names a clang: an object that differs counts only where it accepts the unit, since what
 # comes of C that a compiler should have refused may depend on declarations that nothing names. Prints the seed of each project where one doesn't, and how many units were valid.
-import os, random, shutil, subprocess, sys, tempfile
+import os, random, re, shutil, subprocess, sys, tempfile
 clang = os.environ.get('CLANG')
 cc, seed, count, flags = os.path.abspath(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:]
 N = 5
@@ -118,10 +118,17 @@ for p in range(count):
     files, nu = project(r) if p % 3 == 0 or os.environ.get('MACROS') else chain(r)
     d = tempfile.mkdtemp(prefix='fzc', dir='/dev/shm')
     for f, t in files.items(): open(f'{d}/{f}', 'w').write(t)
+    lone = []
+    for h in [f for f in files if f.endswith('.h')]:
+        lone.append('l' + h[:-2])
+        open(f'{d}/{lone[-1]}.c', 'w').write(f'#include "{h}"\nint l;\n')
     alone = {f'u{u}': compile_alone(d, f'u{u}') for u in range(nu)}
-    good = [u for u in alone if alone[u][0] == 0]
+    alone.update({u: compile_alone(d, u) for u in lone})
+    files.update({f'{u}.c': open(f'{d}/{u}.c').read() for u in lone})
+    lone = [u for u in lone if alone[u][0] == 0]
+    good = [u for u in alone if alone[u][0] == 0 and u not in lone]
     runs = [(None, good * 2)] if good else []
-    runs += [(u, good) for u in alone if alone[u][0] != 0]
+    runs += [(u, good) for u in alone if alone[u][0] != 0 and u[0] != 'l']
     for u in r.sample(good, min(len(good), 4)):
         body = files[f'{u}.c'].rstrip('\n').split('\n')
         for m in range(4 if p % 3 == 0 else 8):
@@ -136,6 +143,15 @@ for p in range(count):
     for last, first in runs:
         order = first[:]
         r.shuffle(order)
+        if lone and r.random() < 0.7:
+            # Files with one header each, and the same ones in a row: often nothing waits in them.
+            order = [u for u in r.choices(lone, k=r.randint(1, 4)) for _ in range(r.randint(1, 3))] + (order if r.random() < 0.5 else order[:1])
+        own = ['l' + x[:-2] for x in re.findall(r'#include "([^"]+)"', files[f'{last}.c'])] if last is not None else []
+        own = [u for u in own if u in lone]
+        if own and r.random() < 0.5:
+            # Each header of the last file alone, then all of them together.
+            order = [u for u in own for _ in range(r.randint(1, 3))]
+            if r.random() < 0.3: order = order[::-1]
         order += [] if last is None else [last]
         for u in set(order):
             if os.path.exists(f'{d}/{u}.o'): os.unlink(f'{d}/{u}.o')
