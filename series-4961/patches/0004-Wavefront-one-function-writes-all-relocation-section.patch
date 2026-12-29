@@ -1,0 +1,156 @@
+From 17a0831681d965c2ca7da422e16cc9e589c6e4f9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 00:02:30 +0000
+Subject: [PATCH 04/14] Wavefront: one function writes all relocation sections,
+ and ({ }) saves only what it reaches
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+.rela.text, .rela.data and .rela.tdata had a loop each. One function
+writes them four entries at a time. That takes as long as before
+(0.0% ± 0.1 of the cycles on a Ryzen 7 9700X).
+
+A statement expression put aside all 512 frames of the control stack
+before its body and back behind it. Now it does so with as many as its
+body has tokens, since each frame takes one. shell.c takes 0.3% fewer
+cycles.
+
+After an idea of the prototype on agy/wf0c-arch-0b243954.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLnvLVtFr2uMyUkzn9zG
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ src/buster/compiler/encode.c | 64 +++++++++++++++---------------------
+ src/buster/compiler/lower.c  | 15 +++++----
+ 2 files changed, 34 insertions(+), 45 deletions(-)
+
+diff --git a/src/buster/compiler/encode.c b/src/buster/compiler/encode.c
+index 9043a9105c1c6548bc7b36f38b5380ddce612b0b..2db3ac6c5409bdb4e44f08bba932f35226b3d5d0 100644
+--- a/src/buster/compiler/encode.c
++++ b/src/buster/compiler/encode.c
+@@ -3652,14 +3652,31 @@ static void wf_extra_write_drel_cold(WfEngine* eng, WfExtraLayout* xl, uint8_t*
+     }
+ }
+ 
+-// .rela.tdata: the address constants of thread-local objects (#5850).
+-BUSTER_WF_COLD
+-static void wf_write_tdata_relas_cold(const WfEngine* eng, Elf64_Rela* relas)
++// Writes relocations as the object has them, four at a time: the offset, the type and the symbol's number, and the addend.
++// A symbol with the top bit is a section's and has its number there; one of the unit has it in sym_remap.
++static void wf_write_relas(const WfEngine* eng, const WfObjReloc* relocs, uint32_t count, Elf64_Rela* out)
+ {
+-    for (uint32_t i = 0u; i < eng->init_other.reloc_count; i += 1u)
++    // The 24 words of four entries, from the words of four records and from their signs (16 and up). An offset has none.
++    const __m512i symbols = _mm512_setr_epi32(1, 5, 9, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
++    const __m512i records = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
++    const __m512i first = _mm512_setr_epi32(0, 16, 3, 1, 2, 18, 4, 20, 7, 5, 6, 22, 8, 24, 11, 9);
++    const __m512i last = _mm512_setr_epi32(10, 26, 12, 28, 15, 13, 14, 30, 0, 0, 0, 0, 0, 0, 0, 0);
++    const __m128i sym_count = _mm_set1_epi32((int)eng->sym_count);
++    for (uint32_t i = 0u; i < count; i += 4u)
+     {
+-        const WfObjReloc* const r = &eng->init_other.relocs[i];
+-        relas[i] = wf_extra_rela(eng, r, r->offset);
++        const uint32_t n = count - i < 4u ? count - i : 4u;
++        const __m512i r = _mm512_maskz_loadu_epi32((__mmask16)_bzhi_u32(UINT32_MAX, 4u * n), (const void*)(relocs + i));
++        const __m128i sym = _mm512_castsi512_si128(_mm512_permutexvar_epi32(symbols, r));
++        const __m128i top = _mm_srai_epi32(sym, 31);
++        const __m128i section = _mm_and_si128(top, _mm_and_si128(sym, _mm_set1_epi32(INT32_MAX)));
++        const __m128i unit = _mm_andnot_si128(top, _mm_cmpgt_epi32(sym_count, sym));
++        const __m128i number = _mm_mask_i32gather_epi32(section, (const int*)eng->sym_remap, sym, unit, 4);
++        const __m512i named = _mm512_mask_permutexvar_epi32(r, 0x2222, records, _mm512_castsi128_si512(number));
++        const __m512i signs = _mm512_srai_epi32(r, 31);
++        const uint32_t words = _bzhi_u32(UINT32_MAX, 6u * n);
++        uint32_t* const to = (uint32_t*)(void*)(out + i);
++        _mm512_mask_storeu_epi32(to, (__mmask16)words, _mm512_permutex2var_epi32(named, first, signs));
++        _mm512_mask_storeu_epi32(to + 16u, (__mmask16)(words >> 16u), _mm512_permutex2var_epi32(named, last, signs));
+     }
+ }
+ 
+@@ -4240,43 +4257,14 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
+                 {
+                     eh->e_shoff = shdr_off;
+ 
+-                    // Serialize .rela.text using populated remap[] (bit 31 set => direct ELF section symbol!)
+-                    Elf64_Rela* const relas = (Elf64_Rela*)(out + rela_off);
+-                    const uint32_t nrel = eng->reloc_count;
+-                    for (uint32_t i = 0u; i < nrel; i += 1u)
+-                    {
+-                        const WfObjReloc* const r = eng->relocs + i;
+-                        const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
+-                                                  ? (r->sym_idx & UINT32_C(0x7fffffff))
+-                                                  : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
+-                        relas[i] = (Elf64_Rela){
+-                            .r_offset = r->offset,
+-                            .r_info = ELF64_R_INFO(esym, r->type),
+-                            .r_addend = r->addend,
+-                        };
+-                    }
+-
++                    wf_write_relas(eng, eng->relocs, eng->reloc_count, (Elf64_Rela*)(out + rela_off));
+                     if (has_drel && xl == NULL)
+                     {
+-                        Elf64_Rela* const drelas = (Elf64_Rela*)(out + data_rela_off);
+-                        const uint32_t ndrel = eng->data_reloc_count;
+-                        for (uint32_t i = 0u; i < ndrel; i += 1u)
+-                        {
+-                            const WfObjReloc* const r = eng->data_relocs + i;
+-                            const uint32_t esym = (r->sym_idx & UINT32_C(0x80000000)) != 0u
+-                                                      ? (r->sym_idx & UINT32_C(0x7fffffff))
+-                                                      : (r->sym_idx < sym_end ? remap[r->sym_idx] : 0u);
+-                            drelas[i] = (Elf64_Rela){
+-                                .r_offset = r->offset,
+-                                .r_info = ELF64_R_INFO(esym, r->type),
+-                                .r_addend = r->addend,
+-                            };
+-                        }
++                        wf_write_relas(eng, eng->data_relocs, eng->data_reloc_count, (Elf64_Rela*)(out + data_rela_off));
+                     }
+-
+                     if (BUSTER_UNLIKELY(has_trel))
+                     {
+-                        wf_write_tdata_relas_cold(eng, (Elf64_Rela*)(out + tdata_rela_off));
++                        wf_write_relas(eng, eng->init_other.relocs, ntrel, (Elf64_Rela*)(out + tdata_rela_off));
+                         memcpy(out + shstrtab_off + shstrtab_base_size, tdata_rela_name, sizeof(tdata_rela_name));
+                     }
+ 
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 5ae40d6b78bde231e4cef2a775bf445d221ed8d9..c9e7ff0aeefbfc563547d4ad7d4318da838abed0 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -14274,13 +14274,14 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
+     }
+     const uint32_t blk_s = lbrace + 1u;
+ 
+-    // Save active control stack and outer volatile regs so `({ ... })` is 100% reentrant inside loops/ifs/expressions!
++    // Save active control stack (bounded by statement-expression token span + 2 frames) and outer volatile regs.
++    const uint32_t n_ctrl = (blk_end - blk_s) + 2u < BUSTER_WF_MAX_CONTROL ? ((blk_end - blk_s) + 2u) : BUSTER_WF_MAX_CONTROL;
+     WfCtrlFrame saved_ctrl[BUSTER_WF_MAX_CONTROL];
+     uint32_t saved_cont[BUSTER_WF_MAX_CONTROL];
+     uint8_t saved_leaves[BUSTER_WF_MAX_CONTROL];
+-    memcpy(saved_ctrl, eng->ctrl, sizeof(saved_ctrl));
+-    memcpy(saved_cont, eng->ctrl_cont_lbl, sizeof(saved_cont));
+-    memcpy(saved_leaves, eng->ctrl_leaves, sizeof(saved_leaves));
++    memcpy(saved_ctrl, eng->ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
++    memcpy(saved_cont, eng->ctrl_cont_lbl, (size_t)n_ctrl * sizeof(uint32_t));
++    memcpy(saved_leaves, eng->ctrl_leaves, (size_t)n_ctrl * sizeof(uint8_t));
+     const uint32_t saved_body_end = eng->fn_body_end;
+     const uint32_t saved_undo = eng->undo_count;
+     const uint32_t saved_tag_undo = eng->tag_undo_count;
+@@ -14404,9 +14405,9 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
+     }
+     eng->fn_body_end = saved_body_end;
+     eng->fn_return_jumps = saved_return_jumps;
+-    memcpy(eng->ctrl, saved_ctrl, sizeof(saved_ctrl));
+-    memcpy(eng->ctrl_cont_lbl, saved_cont, sizeof(saved_cont));
+-    memcpy(eng->ctrl_leaves, saved_leaves, sizeof(saved_leaves));
++    memcpy(eng->ctrl, saved_ctrl, (size_t)n_ctrl * sizeof(WfCtrlFrame));
++    memcpy(eng->ctrl_cont_lbl, saved_cont, (size_t)n_ctrl * sizeof(uint32_t));
++    memcpy(eng->ctrl_leaves, saved_leaves, (size_t)n_ctrl * sizeof(uint8_t));
+     eng->stmt_p = saved_stmt;
+     eng->no_return_p = saved_no_return;
+     eng->walk_base = saved_base;
+-- 
+2.43.0
+

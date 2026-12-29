@@ -1,0 +1,458 @@
+From 4921be5767714b639ebd8136a594bd391dcc25b9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 00:02:29 +0000
+Subject: [PATCH 02/14] Vector layer: seven operations that the next commits
+ use
+
+The compiler's AVX2 version needs _mm512_popcnt_epi16,
+_mm512_cvtepi64_epi8, _mm512_cvtepu16_epi64, _mm512_permutexvar_epi16,
+_mm512_mask_permutexvar_epi32, _mm512_i32gather_epi64 and
+_mm_gf2p8affine_epi64_epi8.
+
+wf_equiv proves each equal to its instruction for every input, and
+wf_host_isa_test compares them with the processor. The self-test asks
+clang about the two that take an immediate, whose affine one its header
+cuts to 8 bits.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLnvLVtFr2uMyUkzn9zG
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/wavefront-kernels.md   |  4 +-
+ src/buster/isa.h                     | 71 ++++++++++++++++++++++++++++
+ src/samples/compiler/equiv/layer.tsv |  7 +++
+ src/tests/compiler/equiv_layer.c     |  2 +
+ src/tests/compiler/equiv_test.c      |  8 ++--
+ src/tests/isa.c                      | 55 ++++++++++++++++++++-
+ 6 files changed, 139 insertions(+), 8 deletions(-)
+
+diff --git a/docs/commands/wavefront-kernels.md b/docs/commands/wavefront-kernels.md
+index 882c9c27c830a50093cf1f699161eebc20062c59..a79698d48f31a186f921eb9b3d1600f9dd8ae0fd 100644
+--- a/docs/commands/wavefront-kernels.md
++++ b/docs/commands/wavefront-kernels.md
+@@ -55,12 +55,12 @@ compared with the instruction behind its own name. The tool fails if it doesn't
+ has a table of those with an immediate), and for a name that the header takes away from clang with `#undef` without defining
+ it in that form.
+ 
+-**What is proved,** for the 248 operations of the layer (Host 1, [#6407](https://github.com/buster14a/buster/pull/6407)). A proof is about the bits of
++**What is proved,** for the 255 operations of the layer (Host 1, [#6407](https://github.com/buster14a/buster/pull/6407)). A proof is about the bits of
+ the result and about memory, and not about the floating-point status, also in the class `every input`:
+ 
+ | Class | Operations | |
+ | --- | ---: | --- |
+-| `every input` | 244 | Of `_mm512_castsi128_si512` and `_mm512_castsi256_si512` only the lower part is compared, since the upper one has no defined value |
++| `every input` | 251 | Of `_mm512_castsi128_si512` and `_mm512_castsi256_si512` only the lower part is compared, since the upper one has no defined value |
+ | `chosen masks` | 3 | `_mm512_maskz_loadu_epi8`, `_mm512_mask_storeu_epi8` and `_mm512_mask_storeu_epi16`: a loop over their masks has too many paths. They are proved with any half of a mask beside an empty and a full other half, and with masks that repeat 16 bits. A mistake that only shows if both halves are partly set and differ may not be found. The independent control for that is `wf_host_isa_test`, which runs each operation with 256 random masks and every contiguous one beside the real instruction, with guard pages. It notices such mistakes in all three, but it's a test and no proof |
+ | `no defined result` | 1 | `_mm512_undefined_epi32` |
+ 
+diff --git a/src/buster/isa.h b/src/buster/isa.h
+index dba5d36b25d782e3e3fdea2fd27537daf9b3f894..90b4f01f2d3add89945439a3435f82f3f039093c 100644
+--- a/src/buster/isa.h
++++ b/src/buster/isa.h
+@@ -1121,6 +1121,13 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_popcnt_epi8(__m512i a)
+     return buster_isa_join256(buster_isa_popcnt256_epi8(buster_isa_lo256(a)), buster_isa_popcnt256_epi8(buster_isa_hi256(a)));
+ }
+ 
++BUSTER_ISA_INLINE __m512i buster_isa_mm512_popcnt_epi16(__m512i a)
++{
++    const BusterIsaV64u8 bytes = (BusterIsaV64u8)buster_isa_mm512_popcnt_epi8(a);
++    const BusterIsaV64u8 low = (BusterIsaV64u8)((BusterIsaV32u16)bytes << 8);
++    return (__m512i)((BusterIsaV32u16)(bytes + low) >> 8);
++}
++
+ BUSTER_ISA_INLINE __m512i buster_isa_mm512_popcnt_epi64(__m512i a)
+ {
+     const BusterIsaV8u64 v = (BusterIsaV8u64)a;
+@@ -1812,6 +1819,18 @@ BUSTER_ISA_INLINE __m128i buster_isa_mm512_cvtepi32_epi8(__m512i a)
+     return _mm_unpacklo_epi64(q0, q1);
+ }
+ 
++BUSTER_ISA_INLINE __m128i buster_isa_mm512_cvtepi64_epi8(__m512i a)
++{
++    const __m256i shuf = _mm256_setr_epi8(
++        0, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        0, 8, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
++    const __m256i p0 = _mm256_shuffle_epi8(buster_isa_lo256(a), shuf);
++    const __m256i p1 = _mm256_shuffle_epi8(buster_isa_hi256(a), shuf);
++    const __m128i q0 = _mm_unpacklo_epi16(_mm256_castsi256_si128(p0), _mm256_extracti128_si256(p0, 1));
++    const __m128i q1 = _mm_unpacklo_epi16(_mm256_castsi256_si128(p1), _mm256_extracti128_si256(p1, 1));
++    return _mm_unpacklo_epi32(q0, q1);
++}
++
+ BUSTER_ISA_INLINE __m128i buster_isa_cvtepi64_epi32_256(__m256i a)
+ {
+     const __m256i p = _mm256_permutevar8x32_epi32(a, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6));
+@@ -1848,6 +1867,11 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_cvtepu16_epi32(__m256i a)
+     return buster_isa_join256(_mm256_cvtepu16_epi32(_mm256_castsi256_si128(a)), _mm256_cvtepu16_epi32(_mm256_extracti128_si256(a, 1)));
+ }
+ 
++BUSTER_ISA_INLINE __m512i buster_isa_mm512_cvtepu16_epi64(__m128i a)
++{
++    return buster_isa_join256(_mm256_cvtepu16_epi64(a), _mm256_cvtepu16_epi64(_mm_srli_si128(a, 8)));
++}
++
+ BUSTER_ISA_INLINE __m512i buster_isa_mm512_cvtepu32_epi64(__m256i a)
+ {
+     return buster_isa_join256(_mm256_cvtepu32_epi64(_mm256_castsi256_si128(a)), _mm256_cvtepu32_epi64(_mm256_extracti128_si256(a, 1)));
+@@ -1982,6 +2006,12 @@ BUSTER_ISA_INLINE __m256i buster_isa_mm256_permutexvar_epi16(__m256i idx, __m256
+     return _mm256_blendv_epi8(_mm256_shuffle_epi8(q0, bshuf), _mm256_shuffle_epi8(q1, bshuf), sel);
+ }
+ 
++BUSTER_ISA_INLINE __m512i buster_isa_mm512_permutexvar_epi16(__m512i idx, __m512i a)
++{
++    const BusterIsaV32u16 first = ((BusterIsaV32u16)idx & 31u) << 1;
++    return buster_isa_mm512_permutexvar_epi8((__m512i)(first | (first << 8) | 0x0100u), a);
++}
++
+ BUSTER_ISA_INLINE __m256i buster_isa_perm32_half(__m256i a_lo, __m256i a_hi, __m256i idx)
+ {
+     const __m256i r0 = _mm256_permutevar8x32_epi32(a_lo, idx);
+@@ -1999,6 +2029,11 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_permutexvar_epi32(__m512i idx, __m512
+         buster_isa_perm32_half(alo, ahi, buster_isa_hi256(idx)));
+ }
+ 
++BUSTER_ISA_INLINE __m512i buster_isa_mm512_mask_permutexvar_epi32(__m512i src, __mmask16 k, __m512i idx, __m512i a)
++{
++    return buster_isa_mm512_mask_blend_epi32(k, src, buster_isa_mm512_permutexvar_epi32(idx, a));
++}
++
+ BUSTER_ISA_INLINE __m512i buster_isa_mm512_permutex2var_epi32(__m512i a, __m512i idx, __m512i b)
+ {
+     const __m512i va = buster_isa_mm512_permutexvar_epi32(idx, a);
+@@ -2138,6 +2173,24 @@ BUSTER_ISA_INLINE __m512i buster_isa_mm512_maskz_expand_epi32(__mmask16 k, __m51
+     return buster_isa_mm512_loadu_si512(out);
+ }
+ 
++// Bit b of each byte is the parity of that byte of x and byte 7 - b of its half's matrix, turned by bit b of imm.
++BUSTER_ISA_INLINE __m128i buster_isa_mm_gf2p8affine_epi64_epi8(__m128i x, __m128i matrix, int imm)
++{
++    __m128i result = _mm_set1_epi8((char)imm);
++    for (int b = 0; b < 8; b += 1)
++    {
++        const __m128i row = _mm_shuffle_epi8(matrix, _mm_set_epi64x((long long)(UINT64_C(0x0101010101010101) * (uint64_t)(15 - b)),
++                                                                    (long long)(UINT64_C(0x0101010101010101) * (uint64_t)(7 - b))));
++        // Bit 0 of a byte gathers all eight, and nothing of the byte above.
++        __m128i t = _mm_and_si128(row, x);
++        t = _mm_xor_si128(t, _mm_srli_epi16(t, 4));
++        t = _mm_xor_si128(t, _mm_srli_epi16(t, 2));
++        t = _mm_and_si128(_mm_xor_si128(t, _mm_srli_epi16(t, 1)), _mm_set1_epi8(1));
++        result = _mm_xor_si128(result, _mm_sll_epi16(t, _mm_cvtsi32_si128(b)));
++    }
++    return result;
++}
++
+ // ---------------------------------------------------------------------------
+ // Reductions
+ // ---------------------------------------------------------------------------
+@@ -2397,6 +2450,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+ #define _mm512_mullo_epi64 buster_isa_mm512_mullo_epi64
+ #undef _mm512_popcnt_epi8
+ #define _mm512_popcnt_epi8 buster_isa_mm512_popcnt_epi8
++#undef _mm512_popcnt_epi16
++#define _mm512_popcnt_epi16 buster_isa_mm512_popcnt_epi16
+ #undef _mm512_popcnt_epi64
+ #define _mm512_popcnt_epi64 buster_isa_mm512_popcnt_epi64
+ #undef _mm512_aesenc_epi128
+@@ -2455,6 +2510,12 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+         _mm256_mask_i32gather_epi32(buster_isa_lo256(src), (const int*)(base), buster_isa_lo256(vindex), buster_isa_mask8_to_epi32((__mmask8)(k)), (scale)), \
+         _mm256_mask_i32gather_epi32(buster_isa_hi256(src), (const int*)(base), buster_isa_hi256(vindex), buster_isa_mask8_to_epi32((__mmask8)((k) >> 8)), (scale)))
+ 
++#undef _mm512_i32gather_epi64
++#define _mm512_i32gather_epi64(vindex, base, scale) \
++    buster_isa_join256( \
++        _mm256_i32gather_epi64((const long long*)(base), _mm256_castsi256_si128(vindex), (scale)), \
++        _mm256_i32gather_epi64((const long long*)(base), _mm256_extracti128_si256((vindex), 1), (scale)))
++
+ #undef _mm512_mask_i32gather_epi64
+ #define _mm512_mask_i32gather_epi64(src, k, vindex, base, scale) \
+     buster_isa_join256( \
+@@ -2639,6 +2700,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+ #define _mm512_cvtepi32_epi16 buster_isa_mm512_cvtepi32_epi16
+ #undef _mm512_cvtepi32_epi8
+ #define _mm512_cvtepi32_epi8 buster_isa_mm512_cvtepi32_epi8
++#undef _mm512_cvtepi64_epi8
++#define _mm512_cvtepi64_epi8 buster_isa_mm512_cvtepi64_epi8
+ #undef _mm512_cvtepi64_epi32
+ #define _mm512_cvtepi64_epi32 buster_isa_mm512_cvtepi64_epi32
+ #undef _mm512_cvtepu8_epi16
+@@ -2651,6 +2714,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+ #define _mm512_cvtepu8_epi64 buster_isa_mm512_cvtepu8_epi64
+ #undef _mm512_cvtepu16_epi32
+ #define _mm512_cvtepu16_epi32 buster_isa_mm512_cvtepu16_epi32
++#undef _mm512_cvtepu16_epi64
++#define _mm512_cvtepu16_epi64 buster_isa_mm512_cvtepu16_epi64
+ #undef _mm512_cvtepu32_epi64
+ #define _mm512_cvtepu32_epi64 buster_isa_mm512_cvtepu32_epi64
+ 
+@@ -2682,8 +2747,12 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+ #define _mm256_maskz_permutex2var_epi8 buster_isa_mm256_maskz_permutex2var_epi8
+ #undef _mm256_permutexvar_epi16
+ #define _mm256_permutexvar_epi16 buster_isa_mm256_permutexvar_epi16
++#undef _mm512_permutexvar_epi16
++#define _mm512_permutexvar_epi16 buster_isa_mm512_permutexvar_epi16
+ #undef _mm512_permutexvar_epi32
+ #define _mm512_permutexvar_epi32 buster_isa_mm512_permutexvar_epi32
++#undef _mm512_mask_permutexvar_epi32
++#define _mm512_mask_permutexvar_epi32 buster_isa_mm512_mask_permutexvar_epi32
+ #undef _mm512_permutex2var_epi32
+ #define _mm512_permutex2var_epi32 buster_isa_mm512_permutex2var_epi32
+ #undef _mm_permutex2var_epi32
+@@ -2703,6 +2772,8 @@ BUSTER_ISA_INLINE long long buster_isa_mm512_reduce_or_epi64(__m512i a)
+ #define _mm512_maskz_compress_epi64 buster_isa_mm512_maskz_compress_epi64
+ #undef _mm512_maskz_expand_epi32
+ #define _mm512_maskz_expand_epi32 buster_isa_mm512_maskz_expand_epi32
++#undef _mm_gf2p8affine_epi64_epi8
++#define _mm_gf2p8affine_epi64_epi8 buster_isa_mm_gf2p8affine_epi64_epi8
+ 
+ #undef _mm512_reduce_add_epi32
+ #define _mm512_reduce_add_epi32 buster_isa_mm512_reduce_add_epi32
+diff --git a/src/samples/compiler/equiv/layer.tsv b/src/samples/compiler/equiv/layer.tsv
+index e5badf0d10ca0e58e0412ae3be5f63783d01f7e4..d416d171b9939084916eb0bcb6bb67ef59e6598b 100644
+--- a/src/samples/compiler/equiv/layer.tsv
++++ b/src/samples/compiler/equiv/layer.tsv
+@@ -111,6 +111,7 @@ _mm512_mullo_epi32	every input	-
+ _mm_mullo_epi64	every input	-
+ _mm512_mullo_epi64	every input	-
+ _mm512_popcnt_epi8	every input	-
++_mm512_popcnt_epi16	every input	-
+ _mm512_popcnt_epi64	every input	-
+ _mm512_aesenc_epi128	every input	-
+ _mm512_slli_epi16	every input	-
+@@ -134,6 +135,7 @@ _mm512_rol_epi32	every input	0-255
+ _mm512_bslli_epi128	every input	0-255
+ _mm512_i32gather_epi32	every input	1,2,4,8
+ _mm512_mask_i32gather_epi32	every input	1,2,4,8
++_mm512_i32gather_epi64	every input	1,2,4,8
+ _mm512_mask_i32gather_epi64	every input	1,2,4,8
+ _mm_cmp_sd_mask	every input	0-31
+ _mm512_mask_blend_epi8	every input	-
+@@ -221,12 +223,14 @@ _mm256_cvtepi16_epi8	every input	-
+ _mm512_cvtepi16_epi8	every input	-
+ _mm512_cvtepi32_epi16	every input	-
+ _mm512_cvtepi32_epi8	every input	-
++_mm512_cvtepi64_epi8	every input	-
+ _mm512_cvtepi64_epi32	every input	-
+ _mm512_cvtepu8_epi16	every input	-
+ _mm512_cvtepu8_epi32	every input	-
+ _mm512_maskz_cvtepu8_epi32	every input	-
+ _mm512_cvtepu8_epi64	every input	-
+ _mm512_cvtepu16_epi32	every input	-
++_mm512_cvtepu16_epi64	every input	-
+ _mm512_cvtepu32_epi64	every input	-
+ _mm512_shuffle_epi8	every input	-
+ _mm512_mask_shuffle_epi8	every input	-
+@@ -242,7 +246,9 @@ _mm512_permutex2var_epi8	every input	-
+ _mm512_maskz_permutex2var_epi8	every input	-
+ _mm256_maskz_permutex2var_epi8	every input	-
+ _mm256_permutexvar_epi16	every input	-
++_mm512_permutexvar_epi16	every input	-
+ _mm512_permutexvar_epi32	every input	-
++_mm512_mask_permutexvar_epi32	every input	-
+ _mm512_permutex2var_epi32	every input	-
+ _mm_permutex2var_epi32	every input	-
+ _mm512_permutex2var_epi64	every input	-
+@@ -252,6 +258,7 @@ _mm512_mask_compress_epi32	every input	-
+ _mm256_maskz_compress_epi64	every input	-
+ _mm512_maskz_compress_epi64	every input	-
+ _mm512_maskz_expand_epi32	every input	-
++_mm_gf2p8affine_epi64_epi8	every input	0-255
+ _mm512_reduce_add_epi32	every input	-
+ _mm512_reduce_add_epi64	every input	-
+ _mm512_reduce_max_epu32	every input	-
+diff --git a/src/tests/compiler/equiv_layer.c b/src/tests/compiler/equiv_layer.c
+index ee7b7983d03b2b6ee29d2a5940f98e31a35567ba..fb0b52a32eaa023e495f4ce701f34bd7a6e8d118 100644
+--- a/src/tests/compiler/equiv_layer.c
++++ b/src/tests/compiler/equiv_layer.c
+@@ -42,6 +42,8 @@ static const EqImmediate eq_immediates[] = {
+     { "_mm512_i32gather_epi32", 4u, true, "__m512i", "__m512i a, const void* p, int n" },
+     { "_mm512_mask_i32gather_epi32", 4u, true, "__m512i", "__m512i a, __mmask16 k, __m512i b, const void* p, int n" },
+     { "_mm512_mask_i32gather_epi64", 4u, true, "__m512i", "__m512i a, __mmask8 k, __m256i b, const void* p, int n" },
++    { "_mm512_i32gather_epi64", 4u, true, "__m512i", "__m256i a, const void* p, int n" },
++    { "_mm_gf2p8affine_epi64_epi8", 256u, false, NULL, NULL },
+     { "_mm_cmp_sd_mask", 32u, false, "__mmask8", "__m128d a, __m128d b, int n" },
+ };
+ 
+diff --git a/src/tests/compiler/equiv_test.c b/src/tests/compiler/equiv_test.c
+index 2110f4c203ba3dc3abc4f76b195e0c1d794a22a5..7caf19df0a9e49a7be7592d184828a09c1748528 100644
+--- a/src/tests/compiler/equiv_test.c
++++ b/src/tests/compiler/equiv_test.c
+@@ -2389,10 +2389,10 @@ static bool eq_test_written_layer(const EqOptions* opt)
+ }
+ 
+ // Whether eq_immediates has just the immediates that clang accepts: the last one of each operation and none after it. Of the gathers' it takes 1, 2, 4
+-// and 8 alone. A ternary operation's immediate is cut to 8 bits in clang's header, so there 256 is 0 again.
++// and 8 alone. The immediate of a ternary operation and of an affine one is cut to 8 bits in clang's header, so there 256 is 0 again.
+ static bool eq_test_immediates(const EqOptions* opt)
+ {
+-    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "d, d" };
++    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
+     const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
+     char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
+     bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];
+@@ -2409,12 +2409,12 @@ static bool eq_test_immediates(const EqOptions* opt)
+     {
+         const EqImmediate* const of = &eq_immediates[i];
+         const uint32_t values[4] = { of->powers ? 1u << (of->count - 1u) : of->count - 1u, of->powers ? 1u << of->count : of->count, 0u, 3u };
+-        const bool cut = strstr(of->name, "_ternarylogic_") != NULL && of->count == 256u;
++        const bool cut = (strstr(of->name, "_ternarylogic_") != NULL || strstr(of->name, "_gf2p8affine_") != NULL) && of->count == 256u;
+         for (uint32_t v = 0u; v < (of->powers ? 4u : 2u) && ok; v += 1u)
+         {
+             snprintf(calls[call_count], sizeof(calls[0]), "%s(%s, %u)", of->name, arguments[i], values[v]);
+             refused[call_count] = v != 0u && !cut;
+-            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
++            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128i c, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
+             call_count += 1u;
+         }
+     }
+diff --git a/src/tests/isa.c b/src/tests/isa.c
+index 513c3b474b56952471091df1e2e1760c796d9ca4..c99c4e02b2b4596fe1290ebadb9e4fd3d0a8fdce 100644
+--- a/src/tests/isa.c
++++ b/src/tests/isa.c
+@@ -586,6 +586,7 @@ BUSTER_ISA_DEF_B512(_mm512_mullo_epi32)
+ BUSTER_ISA_DEF_B128(_mm_mullo_epi64)
+ BUSTER_ISA_DEF_B512(_mm512_mullo_epi64)
+ BUSTER_ISA_DEF_U512(_mm512_popcnt_epi8)
++BUSTER_ISA_DEF_U512(_mm512_popcnt_epi16)
+ BUSTER_ISA_DEF_U512(_mm512_popcnt_epi64)
+ BUSTER_ISA_DEF_B512(_mm512_aesenc_epi128)
+ 
+@@ -697,6 +698,20 @@ static void wf_isa_fn__mm512_mask_i32gather_epi64(const WfIsaArgs* a, WfIsaOut*
+     wf_isa_st512(o, r);
+ }
+ 
++static void wf_isa_fn__mm512_i32gather_epi64(const WfIsaArgs* a, WfIsaOut* o)
++{
++    const __m256i idx = wf_isa_ld256(a->v[0]);
++    __m512i r = _mm512_setzero_si512();
++    switch (a->imm)
++    {
++        case 1u: r = _mm512_i32gather_epi64(idx, a->src_mem, 1); break;
++        case 2u: r = _mm512_i32gather_epi64(idx, a->src_mem, 2); break;
++        case 4u: r = _mm512_i32gather_epi64(idx, a->src_mem, 4); break;
++        default: r = _mm512_i32gather_epi64(idx, a->src_mem, 8); break;
++    }
++    wf_isa_st512(o, r);
++}
++
+ static void wf_isa_fn__mm_cmp_sd_mask(const WfIsaArgs* a, WfIsaOut* o)
+ {
+     const __m128d x = _mm_castsi128_pd(wf_isa_ld128(a->v[0]));
+@@ -896,6 +911,11 @@ static void wf_isa_fn__mm512_cvtepi32_epi8(const WfIsaArgs* a, WfIsaOut* o)
+     wf_isa_st128(o, _mm512_cvtepi32_epi8(wf_isa_ld512(a->v[0])));
+ }
+ 
++static void wf_isa_fn__mm512_cvtepi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
++{
++    wf_isa_st128(o, _mm512_cvtepi64_epi8(wf_isa_ld512(a->v[0])));
++}
++
+ static void wf_isa_fn__mm512_cvtepi64_epi32(const WfIsaArgs* a, WfIsaOut* o)
+ {
+     wf_isa_st256(o, _mm512_cvtepi64_epi32(wf_isa_ld512(a->v[0])));
+@@ -926,6 +946,11 @@ static void wf_isa_fn__mm512_cvtepu16_epi32(const WfIsaArgs* a, WfIsaOut* o)
+     wf_isa_st512(o, _mm512_cvtepu16_epi32(wf_isa_ld256(a->v[0])));
+ }
+ 
++static void wf_isa_fn__mm512_cvtepu16_epi64(const WfIsaArgs* a, WfIsaOut* o)
++{
++    wf_isa_st512(o, _mm512_cvtepu16_epi64(wf_isa_ld128(a->v[0])));
++}
++
+ static void wf_isa_fn__mm512_cvtepu32_epi64(const WfIsaArgs* a, WfIsaOut* o)
+ {
+     wf_isa_st512(o, _mm512_cvtepu32_epi64(wf_isa_ld256(a->v[0])));
+@@ -985,6 +1010,8 @@ static void wf_isa_fn__mm512_alignr_epi32(const WfIsaArgs* a, WfIsaOut* o)
+ 
+ BUSTER_ISA_DEF_B512(_mm512_permutexvar_epi8)
+ BUSTER_ISA_DEF_VKB512(_mm512_mask_permutexvar_epi8, __mmask64)
++BUSTER_ISA_DEF_VKB512(_mm512_mask_permutexvar_epi32, __mmask16)
++BUSTER_ISA_DEF_B512(_mm512_permutexvar_epi16)
+ BUSTER_ISA_DEF_KB512(_mm512_maskz_permutexvar_epi8, __mmask64)
+ 
+ static void wf_isa_fn__mm512_permutex2var_epi8(const WfIsaArgs* a, WfIsaOut* o)
+@@ -1036,6 +1063,22 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut*
+ BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
+ BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
+ 
++// The low half of v0 through the matrices in the next one.
++static void wf_isa_fn__mm_gf2p8affine_epi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
++{
++    const __m128i x = wf_isa_ld128(a->v[0]);
++    const __m128i matrix = wf_isa_ld128(a->v[0] + 16);
++    __m128i r = _mm_setzero_si128();
++    switch (a->imm)
++    {
++        case 0u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 0); break;
++        case 1u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 1); break;
++        case 255u: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 255); break;
++        default: r = _mm_gf2p8affine_epi64_epi8(x, matrix, 0x63); break;
++    }
++    wf_isa_st128(o, r);
++}
++
+ static void wf_isa_fn__mm512_reduce_add_epi32(const WfIsaArgs* a, WfIsaOut* o)
+ {
+     o->scalar = (uint64_t)(uint32_t)_mm512_reduce_add_epi32(wf_isa_ld512(a->v[0]));
+@@ -1218,6 +1261,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
+     BUSTER_ISA_ROW(_mm_mullo_epi64, WF_ISA_K_BINARY_V, 0, 0, 16, 0),
+     BUSTER_ISA_ROW(_mm512_mullo_epi64, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_popcnt_epi8, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
++    BUSTER_ISA_ROW(_mm512_popcnt_epi16, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_popcnt_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_aesenc_epi128, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
+     // 5. Shifts & rotates (19)
+@@ -1244,6 +1288,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
+     BUSTER_ISA_ROW(_mm512_i32gather_epi32, WF_ISA_K_GATHER, 16, 4, 64, 0),
+     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi32, WF_ISA_K_MASK_GATHER, 16, 4, 64, 0),
+     BUSTER_ISA_ROW(_mm512_mask_i32gather_epi64, WF_ISA_K_MASK_GATHER, 8, 8, 64, 0),
++    BUSTER_ISA_ROW(_mm512_i32gather_epi64, WF_ISA_K_GATHER, 8, 8, 64, 0),
+     BUSTER_ISA_ROW(_mm_cmp_sd_mask, WF_ISA_K_CMP_SD_MASK, 0, 8, 0, 0),
+     // 7. Blends, masked moves, mask<->vec conversions (15)
+     BUSTER_ISA_ROW(_mm512_mask_blend_epi8, WF_ISA_K_MASK_BINARY_V, 64, 0, 64, 0),
+@@ -1333,12 +1378,14 @@ const WfIsaEntry wf_isa_entries_emu[] = {
+     BUSTER_ISA_ROW(_mm512_cvtepi16_epi8, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepi32_epi16, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepi32_epi8, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
++    BUSTER_ISA_ROW(_mm512_cvtepi64_epi8, WF_ISA_K_UNARY_V, 0, 0, 16, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepi64_epi32, WF_ISA_K_UNARY_V, 0, 0, 32, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepu8_epi16, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepu8_epi32, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_maskz_cvtepu8_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepu8_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepu16_epi32, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
++    BUSTER_ISA_ROW(_mm512_cvtepu16_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_cvtepu32_epi64, WF_ISA_K_UNARY_V, 0, 0, 64, 0),
+     // 10. Shuffles, permutes, compress, expand, reductions (29)
+     BUSTER_ISA_ROW(_mm512_shuffle_epi8, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
+@@ -1350,6 +1397,8 @@ const WfIsaEntry wf_isa_entries_emu[] = {
+     BUSTER_ISA_ROW(_mm512_alignr_epi32, WF_ISA_K_ALIGNR_IMM, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_permutexvar_epi8, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_mask_permutexvar_epi8, WF_ISA_K_VM_BINARY_V, 64, 0, 64, 0),
++    BUSTER_ISA_ROW(_mm512_mask_permutexvar_epi32, WF_ISA_K_VM_BINARY_V, 16, 0, 64, 0),
++    BUSTER_ISA_ROW(_mm512_permutexvar_epi16, WF_ISA_K_BINARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_maskz_permutexvar_epi8, WF_ISA_K_MASK_BINARY_V, 64, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_permutex2var_epi8, WF_ISA_K_TERNARY_V, 0, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_maskz_permutex2var_epi8, WF_ISA_K_MASK_TERNARY_V, 64, 0, 64, 0),
+@@ -1365,6 +1414,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
+     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
+     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
+     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
++    BUSTER_ISA_ROW(_mm_gf2p8affine_epi64_epi8, WF_ISA_K_BSLLI_IMM, 0, 0, 16, 0),
+     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
+     BUSTER_ISA_ROW(_mm512_reduce_add_epi64, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
+     BUSTER_ISA_ROW(_mm512_reduce_max_epu32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
+@@ -2522,8 +2572,9 @@ static bool wf_isa_needs_v3_layer(const char* tok, size_t len)
+             const bool is_k = strncmp(tmp, "_cvtu", 5u) == 0 || strncmp(tmp, "_cvtmask", 8u) == 0 ||
+                               strncmp(tmp, "_kand", 5u) == 0 || strncmp(tmp, "_kor", 4u) == 0 ||
+                               strncmp(tmp, "_knot", 5u) == 0 || strncmp(tmp, "_kortest", 8u) == 0;
+-            const bool is_vl = (strncmp(tmp, "_mm_", 4u) == 0 || strncmp(tmp, "_mm256_", 7u) == 0) &&
+-                               (strstr(tmp, "_mask") != NULL || strstr(tmp, "_permutex") != NULL ||
++            // AVX2 has the gathers whose mask is a vector itself.
++            const bool is_vl = (strncmp(tmp, "_mm_", 4u) == 0 || strncmp(tmp, "_mm256_", 7u) == 0) && strstr(tmp, "_mask_i32gather") == NULL &&
++                               (strstr(tmp, "_mask") != NULL || strstr(tmp, "_mmask") != NULL || strstr(tmp, "_gf2p8") != NULL || strstr(tmp, "_permutex") != NULL ||
+                                 strstr(tmp, "_compress") != NULL || strstr(tmp, "_expand") != NULL ||
+                                 strcmp(tmp, "_mm_mullo_epi64") == 0 || strcmp(tmp, "_mm_sra_epi64") == 0 ||
+                                 strcmp(tmp, "_mm_movepi8_mask") == 0 || strcmp(tmp, "_mm256_cvtepi16_epi8") == 0);
+-- 
+2.43.0
+

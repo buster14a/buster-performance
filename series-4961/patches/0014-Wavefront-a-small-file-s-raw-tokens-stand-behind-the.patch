@@ -1,0 +1,984 @@
+From 3a840c87760fe58f8b47c9ee9e2450c6967839a4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 00:02:32 +0000
+Subject: [PATCH 14/14] Wavefront: a small file's raw tokens stand behind the
+ text of its headers (#4961)
+
+A process that compiles one small file keeps its raw tokens and masks in
+the page that the headers' text has anyway, and goes on in the tile's own
+arrays when they are full. A function body that was held back is read in
+the lazy tile's first page if it has up to 512 tokens.
+
+167 of musl's files, each in a process of its own, take 9,662 page faults
+instead of 12,547, and 17,336 before this series. On a Ryzen 7 9700X 56
+of them take 2.6% fewer cycles with this commit.
+
+From the prototype on codex/wf4961-delta-cad166 (`shelf10`).
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01TiDLnvLVtFr2uMyUkzn9zG
+Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>
+---
+ docs/commands/wavefront-throughput.md     |   7 ++
+ src/buster/compiler/engine.h              | 143 ++++++++++++++--------
+ src/buster/compiler/intern.c              |  48 ++++----
+ src/buster/compiler/lex.c                 |   4 +
+ src/buster/compiler/lower.c               |  90 +++++++++++---
+ src/buster/compiler/lower_always_inline.c |   8 +-
+ src/buster/compiler/lower_decl_phrase.c   |   2 +-
+ src/buster/compiler/opt/capture.c         |   4 +-
+ src/buster/compiler/pp.c                  |   6 +-
+ src/buster/compiler/unit.c                | 133 ++++++++++++++------
+ src/tests/compiler/driver.c               |   2 +-
+ src/tests/compiler/opt/opt.c              |   7 +-
+ 12 files changed, 319 insertions(+), 135 deletions(-)
+
+diff --git a/docs/commands/wavefront-throughput.md b/docs/commands/wavefront-throughput.md
+index 963e941aecc284d6eba5a328a78e51ecdd4fcc55..f568114bd09231f41ec486e51fb7ef7b60266ac9 100644
+--- a/docs/commands/wavefront-throughput.md
++++ b/docs/commands/wavefront-throughput.md
+@@ -52,6 +52,13 @@ the first header page holds the identifier cache, predefined macro snapshot and
+ the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
+ header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+ 
++A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
++braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
++its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
++tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
++if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
++ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
++
+ On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
+ 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
+ one; the seven full corpora read 0.994 to 1.002. `wf_driver --test`'s
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index b88bd7cf6b3b4e88df9e0fc2321308a2d17cdbc1..dc55f9886e44542bb33a8db763cd4c5e1e27fd29 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -2373,6 +2373,54 @@ struct WfMacroSaved
+ 
+ // 32,768-token L2-resident SoA tile with precomputed Stage 3 structural bitmasks (O(1) tzcnt scans!).
+ #define BUSTER_WF_TILE_WORDS (BUSTER_WF_TILE_MAX / 64u)
++#ifndef BUSTER_WF_INTERN_BLK
++#define BUSTER_WF_INTERN_BLK 2048u
++#endif
++#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
++// wf_intern_tile's queues: the places of a block's tokens by their kind and length, and what a batch of long names keeps.
++typedef struct WfTileWork WfTileWork;
++struct WfTileWork
++{
++    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
++    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
++    __m256i intern_m_key[128] __attribute__((aligned(64)));
++    uint32_t intern_batch_off[128] __attribute__((aligned(64)));
++    uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
++    uint8_t intern_l2_j[128] __attribute__((aligned(64)));
++};
++
++// What two stages need at different times shares its place, so that a small unit touches fewer pages. wf_intern_tile has emptied its
++// queues before the tokens are expanded, and wf_structure_tile writes every word of the masks that it uses, with the one behind them.
++typedef union WfTileBacking WfTileBacking;
++union WfTileBacking
++{
++    WfTileWork queues;
++    struct
++    {
++        uint64_t semis[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
++        uint64_t ends[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
++    };
++};
++
++// The raw tokens and the masks of a unit that a process compiles alone, while it is small: they stand behind the text of its headers, in
++// the page that this has anyway, and the raw tokens' data has the place of const_stack. wf_raw_full_cold goes on to the tile's own
++// arrays. The lexer writes at most 4,096 tokens at a time and, as in the full tile, up to 2,048 beyond.
++#define BUSTER_WF_RAW_WINDOW 8192u
++#define BUSTER_WF_RAW_SPACE (BUSTER_WF_RAW_WINDOW + 2048u + BUSTER_WF_TILE_PAD)
++typedef struct WfRawWindow WfRawWindow;
++struct WfRawWindow
++{
++    uint8_t kinds[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
++    uint64_t semis[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
++    uint64_t ends[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
++    uint32_t* data;
++};
++
+ typedef struct WfTile WfTile;
+ struct WfTile
+ {
+@@ -2385,57 +2433,39 @@ struct WfTile
+     bool body_pragmas; // a pragma stands inside braces: set by wf_lower_tile (#6139)
+     uint32_t dyn_line_count;
+     uint8_t* kind;
+-    uint8_t* tok_len;
+-    uint32_t* data;
+-    uint8_t* alt_kind;
+-    uint32_t* alt_data;
+-    uint8_t* buf1_kind;
+-    uint32_t* buf1_data;
+-
+-    // What two stages need at different times shares its place, so that a tile takes fewer pages: a small unit touches each of these
+-    // arrays only at its start. wf_intern_tile has emptied its queues before the tokens are expanded, and wf_structure_tile writes
+-    // every word of the masks that it uses, with the one behind them. That scan also ends the token lengths' time, which only the
+-    // lexer, wf_intern_tile and the expansion read: the depths of braces take their place, and those of parentheses the place of the
+-    // raw kinds that the expansion read (buf1_kind).
+-#ifndef BUSTER_WF_INTERN_BLK
+-#define BUSTER_WF_INTERN_BLK 2048u
+-#endif
+-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
++    // Only the lexer, wf_intern_tile and the expansion read the lengths and the raw kinds. The scan of the structure ends their time: it
++    // writes the depths of braces in the place of the ones and those of parentheses in that of the others.
+     union
+     {
+-        uint64_t semi_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+-        uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-    };
+-    union
+-    {
+-        uint64_t rbrace_b0_mask[BUSTER_WF_TILE_WORDS + 8u] __attribute__((aligned(64)));
+-        uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-    };
+-    union
+-    {
+-        uint64_t top_end_mask[BUSTER_WF_TILE_WORDS + 1u] __attribute__((aligned(64)));
+-        uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-    };
+-    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
+-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-    union
+-    {
+-        uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+-        struct
+-        {
+-            __m256i intern_m_key[128] __attribute__((aligned(64)));
+-            uint32_t intern_batch_off[128] __attribute__((aligned(64)));
+-            uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
+-            uint8_t intern_l2_j[128] __attribute__((aligned(64)));
+-        };
++        uint8_t* tok_len;
++        uint8_t* brace_depth;
+     };
++    uint32_t* data;
++    uint8_t* alt_kind;
++    uint32_t* alt_data;
+     union
+     {
+-        uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+-        uint8_t brace_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
++        uint8_t* buf1_kind;
++        uint8_t* paren_depth;
+     };
+-    uint8_t paren_depth[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
++    uint32_t* buf1_data;
++    uint64_t* semi_mask;
++    uint64_t* top_end_mask;
++    WfTileWork* work;
++    WfRawWindow* raw_window;
++    uint32_t* base_data; // where data starts for each tile
++    // The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor): they
++    // are in its first page.
++#define BUSTER_WF_SLICE_WINDOW 512u
++    uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
++    uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
++    uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
++    uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
++    uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
++    uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
++    WfTileBacking backing;
++    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
++    uint8_t paren_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+     uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+     uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+     // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
+@@ -3297,7 +3327,11 @@ struct WfEngine
+     WfT1Set* t1_sets;
+ 
+     // 64 KB AoS MicroOp ring starting at offset +0x40 (1-byte disp8, single 8-byte store per micro-op!) + L1D expr/control stacks
+-    uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
++    union
++    {
++        uint64_t mops[BUSTER_WF_MOP_RING_CAP + 16u] __attribute__((aligned(64)));
++        WfTileWork tile_queues;
++    };
+     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
+@@ -4059,7 +4093,12 @@ struct WfEngine
+     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
+     // tail so no hot field moves.
+     uint32_t const_waiting;
+-    _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
++    // The data of raw tokens (WfRawWindow) is dead before the lowering can come to a constant expression.
++    union
++    {
++        _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
++        _Alignas(64) uint32_t raw_payload[BUSTER_WF_RAW_SPACE];
++    };
+     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506). At the tail
+     // so no hot field moves.
+     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
+@@ -4108,16 +4147,20 @@ struct WfEngine
+ #endif
+ };
+ 
++// The last 20 KiB of the header page start a full-size expanded
++// token data column. Its suffix in .bss costs no pages until touched.
++#define BUSTER_WF_HEAD_DATA_BYTES 20480u
+ typedef struct WfStaticFront WfStaticFront;
+ struct WfStaticFront
+ {
+     uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+     WfEngine eng;
+-    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine)];
++    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine) - BUSTER_WF_HEAD_DATA_BYTES];
++    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD];
+ };
+-_Static_assert(sizeof(WfEngine) < BUSTER_WF_HUGE_PAGE, "WfEngine must fit inside 2 MiB front THP");
+ _Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
+-_Static_assert(sizeof(WfStaticFront) == BUSTER_WF_HUGE_PAGE * 2u, "WfStaticFront must be exactly 4 MiB");
++_Static_assert(offsetof(WfStaticFront, data) == BUSTER_WF_HUGE_PAGE * 2u - BUSTER_WF_HEAD_DATA_BYTES, "payload must begin at the hole");
++_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 3u, "payload must end before the header spill");
+ 
+ // The C17 type of a floating literal in the f64 pool: double, float, or long double.
+ static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)
+diff --git a/src/buster/compiler/intern.c b/src/buster/compiler/intern.c
+index 59f34c70da483649685507da0769047b1e2b8dde..61feb965909285c0a74506c3b7600b8371689181 100644
+--- a/src/buster/compiler/intern.c
++++ b/src/buster/compiler/intern.c
+@@ -3446,7 +3446,7 @@ BUSTER_WF_HOT_FE
+ static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, const uint16_t* restrict idxs, uint32_t count)
+ {
+     WfTile* const restrict tile = eng->tile;
+-    _Static_assert(sizeof(tile->intern_m_key) >= BUSTER_WF_T1M_CHUNK * sizeof(uint32_t),
++    _Static_assert(sizeof(tile->work->intern_m_key) >= BUSTER_WF_T1M_CHUNK * sizeof(uint32_t),
+                    "intern_m_key too small for T1M save_off");
+     uint8_t* const restrict kinds = tile->kind + seg_base;
+     const uint8_t* const restrict lens = tile->tok_len + seg_base;
+@@ -3466,7 +3466,7 @@ static void wf_intern_batch_t1_2w(WfEngine* restrict eng, uint32_t seg_base, con
+     const uint8_t* t1_bytes = (const uint8_t*)eng->t1_sets;
+     uint32_t t1_mask = eng->t1_mask;
+     __m128i vmask128 = _mm_set1_epi32((int)t1_mask);
+-    uint32_t* const restrict save_off = (uint32_t*)tile->intern_m_key;
++    uint32_t* const restrict save_off = (uint32_t*)tile->work->intern_m_key;
+     eng->stats.l1_hits += count;
+ 
+     for (uint32_t base = 0u; base < count; base += BUSTER_WF_T1M_CHUNK)
+@@ -3688,10 +3688,10 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
+     const __m512i vgen512 = _mm512_set1_epi64((long long)gen_hi);
+     const __m512i vmiss_key = _mm512_set1_epi8(1);
+ 
+-    __m512i* const restrict m_key512 = (__m512i*)tile->intern_m_key;
+-    uint32_t* const restrict m_off = tile->intern_batch_off;
+-    uint32_t* const restrict m_hash = tile->intern_l2_hash;
+-    uint8_t* const restrict l2_j = tile->intern_l2_j;
++    __m512i* const restrict m_key512 = (__m512i*)tile->work->intern_m_key;
++    uint32_t* const restrict m_off = tile->work->intern_batch_off;
++    uint32_t* const restrict m_hash = tile->work->intern_l2_hash;
++    uint8_t* const restrict l2_j = tile->work->intern_l2_j;
+ 
+     for (uint32_t j = 0u; j < nm; j += 1u)
+     {
+@@ -3839,10 +3839,10 @@ static void wf_parse_ints_batch(WfEngine* eng, uint32_t seg_base, uint32_t nint1
+     const uint8_t* const restrict src = eng->src;
+     const uint8_t* const restrict lens = tile->tok_len + seg_base;
+     uint32_t* const restrict datas = tile->data + seg_base;
+-    const uint16_t* const restrict int1_idxs = tile->intern_int1_idxs;
+-    const uint16_t* const restrict int2_idxs = tile->intern_int2_idxs;
+-    const uint16_t* const restrict int3_idxs = tile->intern_int3_idxs;
+-    const uint16_t* const restrict int4p_idxs = tile->intern_int4p_idxs;
++    const uint16_t* const restrict int1_idxs = tile->work->intern_int1_idxs;
++    const uint16_t* const restrict int2_idxs = tile->work->intern_int2_idxs;
++    const uint16_t* const restrict int3_idxs = tile->work->intern_int3_idxs;
++    const uint16_t* const restrict int4p_idxs = tile->work->intern_int4p_idxs;
+ 
+     uint32_t k1 = 0u;
+ #pragma clang loop vectorize(disable) unroll(disable)
+@@ -4660,27 +4660,27 @@ static inline __attribute__((always_inline)) void wf_intern_chunk64(
+     const __mmask64 k_id24 = _kandn_mask64(k_xl, k_gt8);
+     const uint32_t b8 = *n_id8;
+     const uint32_t b24 = *n_id24;
+-    const uint32_t e8 = wf_emit_idx_zmm(tile->intern_id8_idxs, b8, k_le8, vi64, vbase);
+-    const uint32_t e24 = wf_emit_idx_zmm(tile->intern_id24_idxs, b24, k_id24, vi64, vbase);
++    const uint32_t e8 = wf_emit_idx_zmm(tile->work->intern_id8_idxs, b8, k_le8, vi64, vbase);
++    const uint32_t e24 = wf_emit_idx_zmm(tile->work->intern_id24_idxs, b24, k_id24, vi64, vbase);
+     *n_id8 = e8;
+     *n_id24 = e24;
+     if (BUSTER_UNLIKELY(k_xl != 0u))
+     {
+-        *nxlong = wf_emit_idx_zmm(tile->intern_xlong_idxs, *nxlong, k_xl, vi64, vbase);
++        *nxlong = wf_emit_idx_zmm(tile->work->intern_xlong_idxs, *nxlong, k_xl, vi64, vbase);
+     }
+ 
+     const __mmask64 k_i1 = _mm512_mask_cmpeq_epi8_mask(k_int, vl, vident);
+     const __mmask64 k_r1 = _kandn_mask64(k_i1, k_int);
+-    *nint1 = wf_emit_idx_zmm(tile->intern_int1_idxs, *nint1, k_i1, vi64, vbase);
++    *nint1 = wf_emit_idx_zmm(tile->work->intern_int1_idxs, *nint1, k_i1, vi64, vbase);
+     if (BUSTER_UNLIKELY(k_r1 != 0u))
+     {
+         const __mmask64 k_i2 = _mm512_mask_cmpeq_epi8_mask(k_r1, vl, vint);
+         const __mmask64 k_r2 = _kandn_mask64(k_i2, k_r1);
+-        *nint2 = wf_emit_idx_zmm(tile->intern_int2_idxs, *nint2, k_i2, vi64, vbase);
++        *nint2 = wf_emit_idx_zmm(tile->work->intern_int2_idxs, *nint2, k_i2, vi64, vbase);
+         const __mmask64 k_i3 = _mm512_mask_cmpeq_epi8_mask(k_r2, vl, v3);
+         const __mmask64 k_i4 = _kandn_mask64(k_i3, k_r2);
+-        *nint3 = wf_emit_idx_zmm(tile->intern_int3_idxs, *nint3, k_i3, vi64, vbase);
+-        *nint4p = wf_emit_idx_zmm(tile->intern_int4p_idxs, *nint4p, k_i4, vi64, vbase);
++        *nint3 = wf_emit_idx_zmm(tile->work->intern_int3_idxs, *nint3, k_i3, vi64, vbase);
++        *nint4p = wf_emit_idx_zmm(tile->work->intern_int4p_idxs, *nint4p, k_i4, vi64, vbase);
+     }
+ }
+ 
+@@ -4781,7 +4781,7 @@ static void wf_intern_drain_t1l_mac_cold(WfEngine* eng, uint32_t long_seg, uint3
+     for (uint32_t b = 0u; b < nxlong; b += 64u)
+     {
+         const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
+-        const uint16_t* const restrict xidxs = tile->intern_xlong_idxs + b;
++        const uint16_t* const restrict xidxs = tile->work->intern_xlong_idxs + b;
+         wf_intern_batch_t1l(eng, long_seg, xidxs, bcnt);
+         if (BUSTER_LIKELY(!eng->failed))
+         {
+@@ -4824,12 +4824,12 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
+         if (BUSTER_LIKELY(n_id8 != 0u))
+         {
+             eng->stats.total_idents += n_id8;
+-            wf_intern_batch_t1s_4w_mac(eng, seg_base, tile->intern_id8_idxs, n_id8);
++            wf_intern_batch_t1s_4w_mac(eng, seg_base, tile->work->intern_id8_idxs, n_id8);
+         }
+         if (n_id24 != 0u)
+         {
+             eng->stats.total_idents += n_id24;
+-            wf_intern_batch_t1_2w_mac(eng, seg_base, tile->intern_id24_idxs, n_id24);
++            wf_intern_batch_t1_2w_mac(eng, seg_base, tile->work->intern_id24_idxs, n_id24);
+         }
+         if (BUSTER_UNLIKELY(nxlong >= BUSTER_WF_INTERN_BLK || (blk_end == seg_end && nxlong != 0u)))
+         {
+@@ -4890,12 +4890,12 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
+             if (BUSTER_LIKELY(n_id8 != 0u))
+             {
+                 eng->stats.total_idents += n_id8;
+-                wf_intern_batch_t1s_4w(eng, seg_base, tile->intern_id8_idxs, n_id8);
++                wf_intern_batch_t1s_4w(eng, seg_base, tile->work->intern_id8_idxs, n_id8);
+             }
+             if (n_id24 != 0u)
+             {
+                 eng->stats.total_idents += n_id24;
+-                wf_intern_batch_t1_2w(eng, seg_base, tile->intern_id24_idxs, n_id24);
++                wf_intern_batch_t1_2w(eng, seg_base, tile->work->intern_id24_idxs, n_id24);
+             }
+             if (BUSTER_UNLIKELY(nxlong >= BUSTER_WF_INTERN_BLK || (blk_end == seg_end && nxlong != 0u)))
+             {
+@@ -4903,7 +4903,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
+                 for (uint32_t b = 0u; b < nxlong; b += 64u)
+                 {
+                     const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
+-                    wf_intern_batch_t1l(eng, long_seg, tile->intern_xlong_idxs + b, bcnt);
++                    wf_intern_batch_t1l(eng, long_seg, tile->work->intern_xlong_idxs + b, bcnt);
+                 }
+                 nxlong = 0u;
+             }
+@@ -4915,7 +4915,7 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
+             for (uint32_t b = 0u; b < nxlong; b += 64u)
+             {
+                 const uint32_t bcnt = (b + 64u < nxlong) ? 64u : (nxlong - b);
+-                wf_intern_batch_t1l(eng, long_seg, tile->intern_xlong_idxs + b, bcnt);
++                wf_intern_batch_t1l(eng, long_seg, tile->work->intern_xlong_idxs + b, bcnt);
+             }
+         }
+         if (BUSTER_UNLIKELY(saw_float_hole || tile->exp_hole != 0u))
+diff --git a/src/buster/compiler/lex.c b/src/buster/compiler/lex.c
+index 139fd6b98454d8093bf2640b8bc9cda43257f142..34916108adcfac685188aa74067da359f2059fb9 100644
+--- a/src/buster/compiler/lex.c
++++ b/src/buster/compiler/lex.c
+@@ -7942,6 +7942,10 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
+         const uint32_t step = short_step ? 32u : 4096u;
+         probe = !short_step;
+         const uint32_t step_lim = (count + step < limit) ? (count + step) : limit;
++        if (BUSTER_UNLIKELY(step_lim > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL && tile->kind == tile->alt_kind))
++        {
++            wf_raw_full_cold(tile, count);
++        }
+         count = wf_lex_tile_core(eng, count, step_lim, &saw_char);
+         if (eng->lex_stopped_at_dir || eng->failed || eng->lex_pos >= (uint64_t)eng->cur_src_end)
+         {
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 00d16c240f03c571907c4d1248cb2e8af4a05c25..179b74baa8f33059d451e753cb400dcbf755d6db 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -868,7 +868,6 @@ static void wf_structure_tail_cold(WfEngine* eng, uint32_t i, uint32_t count, __
+     const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
+     const uint64_t m_rb0 = (uint64_t)mb_r & m_b0 & vmask;
+     tile->semi_mask[w] = (uint64_t)m_semi & vmask;
+-    tile->rbrace_b0_mask[w] = m_rb0;
+     tile->top_end_mask[w] = (m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0)) & vmask;
+     if (body != NULL)
+     {
+@@ -919,6 +918,10 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
+ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* eng, WfBodyCounts* body)
+ {
+     WfTile* const tile = eng->tile;
++    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
++    {
++        wf_raw_full_cold(tile, 0u);
++    }
+     if (BUSTER_UNLIKELY(eng->saw_stray))
+     {
+         wf_reject_stray_tile_cold(eng, tile, tile->count);
+@@ -974,7 +977,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
+         const uint64_t m_p0 = (uint64_t)_mm512_testn_epi8_mask(fp, fp);
+         const uint64_t m_rb0 = (uint64_t)mb_r & m_b0;
+         tile->semi_mask[w] = (uint64_t)m_semi;
+-        tile->rbrace_b0_mask[w] = m_rb0;
+         tile->top_end_mask[w] = m_rb0 | ((uint64_t)m_semi & m_b0 & m_p0);
+         if (body != NULL)
+         {
+@@ -1000,7 +1002,6 @@ static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* en
+     }
+     const uint32_t w_end = (count + 63u) >> 6;
+     tile->semi_mask[w_end] = ~UINT64_C(0);
+-    tile->rbrace_b0_mask[w_end] = ~UINT64_C(0);
+     tile->top_end_mask[w_end] = ~UINT64_C(0);
+ }
+ 
+@@ -1112,6 +1113,20 @@ static inline __attribute__((always_inline)) uint32_t wf_next_bit_long(const uin
+     }
+     return result;
+ }
++// A top-level close and a top-level semicolon never share a lane.
++// The ordinary case starts inside a brace pair so the first top-level
++// boundary is the wanted close. Retain the general search, including
++// on malformed input. Both masks predate any temporary token sentinels.
++static inline uint32_t wf_next_close_top(const WfTile* tile, uint32_t from, uint32_t end)
++{
++    uint32_t p = wf_next_bit_long(tile->top_end_mask, from, end);
++    while (BUSTER_UNLIKELY(p < end && ((tile->semi_mask[p >> 6] >> (p & 63u)) & 1u) != 0u))
++    {
++        p = wf_next_bit_long(tile->top_end_mask, p + 1u, end);
++    }
++    return p;
++}
++
+ 
+ // A comma separating arguments or declarators must have the caller's
+ // depths in both columns. Filter the entire row before extracting any
+@@ -5081,7 +5096,7 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
+         {
+             _mm512_store_si512((void*)(lt->paren_depth + i0), v_zero);
+             _mm512_store_si512((void*)(lt->brace_depth + i0), v_zero);
+-            lt->rbrace_b0_mask[w] = 0u;
++            lt->top_end_mask[w] = 0u;
+         }
+         else
+         {
+@@ -5091,11 +5106,56 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
+             running = depths.next;
+             _mm512_store_si512((void*)(lt->brace_depth + i0), fb);
+             _mm512_store_si512((void*)(lt->paren_depth + i0), fp);
+-            lt->rbrace_b0_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
++            lt->top_end_mask[w] = (uint64_t)mb_r & (uint64_t)_mm512_testn_epi8_mask(fb, fb);
+         }
+     }
+     lt->semi_mask[w1] = ~UINT64_C(0);
+-    lt->rbrace_b0_mask[w1] = ~UINT64_C(0);
++    lt->top_end_mask[w1] = ~UINT64_C(0);
++}
++
++// The cursor always includes 64 read-ahead slots. Keep another two
++// vectors of space in the short window. A nested request can cross
++// its end. Preserve the active prefix for a caller that still needs a
++// previous slice (in particular the inline body preceding its parameters).
++BUSTER_WF_PRESERVE_COLD
++static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
++{
++    WfTile* const lt = eng->lazy_tile;
++    if (expand && previous != 0u)
++    {
++        memcpy(lt->kind_buf0, lt->slice_k, previous);
++        memcpy(lt->data_buf0, lt->slice_d, (size_t)previous * sizeof(uint32_t));
++        memcpy(lt->tok_len_buf0, lt->slice_b, previous);
++        memcpy(lt->paren_buf0, lt->slice_p, previous);
++        memcpy(lt->backing.semis, lt->slice_semi, sizeof(lt->slice_semi));
++        memcpy(lt->backing.ends, lt->slice_top, sizeof(lt->slice_top));
++    }
++    const bool active_k = eng->tok_kind == lt->kind;
++    const bool active_d = eng->tok_data == lt->data;
++    lt->kind = expand ? lt->kind_buf0 : lt->slice_k;
++    lt->data = expand ? lt->data_buf0 : lt->slice_d;
++    lt->brace_depth = expand ? lt->tok_len_buf0 : lt->slice_b;
++    lt->paren_depth = expand ? lt->paren_buf0 : lt->slice_p;
++    lt->semi_mask = expand ? lt->backing.semis : lt->slice_semi;
++    lt->top_end_mask = expand ? lt->backing.ends : lt->slice_top;
++    if (active_k)
++    {
++        eng->tok_kind = lt->kind;
++    }
++    if (active_d)
++    {
++        eng->tok_data = lt->data;
++    }
++}
++
++static inline void wf_slice_cursor(WfEngine* eng, uint32_t end)
++{
++    const bool full = end > BUSTER_WF_SLICE_WINDOW - 128u;
++    if (BUSTER_UNLIKELY(full != (eng->lazy_tile->kind == eng->lazy_tile->kind_buf0)))
++    {
++        wf_slice_switch_cold(eng, full, eng->lazy_tile_used);
++    }
++    eng->lazy_tile_used = end;
+ }
+ 
+ BUSTER_WF_PRESERVE_MOST
+@@ -5111,7 +5171,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
+     }
+     else
+     {
+-        eng->lazy_tile_used = base + tok_len + 64u;
++        wf_slice_cursor(eng, base + tok_len + 64u);
+         uint8_t* const dk = lt->kind + base;
+         uint32_t* const dd = lt->data + base;
+         if (tok_len > 0u)
+@@ -5120,7 +5180,7 @@ static uint32_t wf_lazy_prepare_tile_slice_cold(WfEngine* eng, uint32_t tok_off,
+             {
+                 const uint32_t raw_off = tok_off & BUSTER_WF_LAZY_OFF_MASK;
+                 memcpy(dk, eng->main_tile->kind_buf0 + raw_off, tok_len);
+-                memcpy(dd, eng->main_tile->data_buf0 + raw_off, (size_t)tok_len * sizeof(uint32_t));
++                memcpy(dd, eng->main_tile->base_data + raw_off, (size_t)tok_len * sizeof(uint32_t));
+             }
+             else
+             {
+@@ -6059,7 +6119,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
+         eng->last_type_code = prev_last_ex;
+         eng->pragma_pack = prev_pack;
+         eng->tile = prev_tile;
+-        eng->lazy_tile_used = prev_lused;
++        wf_slice_cursor(eng, prev_lused);
+ 
+         eng->local_scope_depth = prev_local_scope;
+         if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
+@@ -6207,7 +6267,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
+                              tile->brace_depth[p] == 1u && sid != 0u && !eng->structs[sid].complete &&
+                              !eng->structs[sid].has_lazy))
+         {
+-            const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, limit);
++            const uint32_t body_end = wf_next_close_top(tile, p + 1u, limit);
+             if (body_end > p && body_end < limit && kinds[body_end] == WF_TOK_RBRACE)
+             {
+                 const uint32_t blen = body_end - p; // includes closing `}` at body_end
+@@ -32869,7 +32929,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
+     {
+         c99_only = false;
+     }
+-    const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, body_start + 1u, count);
++    const uint32_t body_end = wf_next_close_top(tile, body_start + 1u, count);
+     if (BUSTER_LIKELY(!eng->decl_is_weak && eng->decl_alias_target_id == 0u &&
+                          body_end > body_start && body_end < count &&
+                          (body_end - body_start) + 1u + plen + 2u <= BUSTER_WF_TILE_MAX - 64u))
+@@ -34139,7 +34199,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t list, uint32_t npara
+         eng->tok_data = caller->data;
+         eng->last_type_code = saved_ex;
+     }
+-    eng->lazy_tile_used = saved_used;
++    wf_slice_cursor(eng, saved_used);
+ }
+ 
+ BUSTER_WF_PRESERVE_COLD
+@@ -34409,7 +34469,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
+             }
+             eng->last_type_code = prev_last_ex;
+             eng->tile = prev_tile;
+-            eng->lazy_tile_used = prev_lused;
++            wf_slice_cursor(eng, prev_lused);
+         }
+         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
+         eng->local_scope_depth = prev_local_scope;
+@@ -35800,7 +35860,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+             eng->tile->body_pragmas = body_pragmas;
+             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
+                                 !eng->pipe_active && !body_pragmas &&
+-                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->data_buf0;
++                                tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->base_data;
+             // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
+             // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
+             bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;
+@@ -36500,7 +36560,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+                         }
+ #endif
+                         const uint32_t body_start = p;
+-                        const uint32_t body_end = wf_next_bit_long(tile->rbrace_b0_mask, p + 1u, count);
++                        const uint32_t body_end = wf_next_close_top(tile, p + 1u, count);
+                         p = body_end < count ? body_end + 1u : count;
+                         const uint32_t fn_flags = vm_list | (nparams << 2) | (has_special_param ? 2u : 0u) | (decl_flags & 1u);
+                         const bool decl_gnu_inline = fn_gnu_inline || eng->decl_is_gnu_inline;
+diff --git a/src/buster/compiler/lower_always_inline.c b/src/buster/compiler/lower_always_inline.c
+index 6bfeec9fc1b1c21d2bc9d74270f568e12ce23f76..e49140c2b2ca4f37efcab5429f2c576665cc4ca3 100644
+--- a/src/buster/compiler/lower_always_inline.c
++++ b/src/buster/compiler/lower_always_inline.c
+@@ -194,7 +194,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
+ {
+     WfTile* const lt = eng->lazy_tile;
+     const uint32_t base = (eng->lazy_tile_used + 63u) & ~63u;
+-    eng->lazy_tile_used = base + d->tok_count + 64u;
++    wf_slice_cursor(eng, base + d->tok_count + 64u);
+ #if BUSTER_WF_OPT
+     if (wf_opt_should_capture(eng))
+     {
+@@ -207,7 +207,7 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
+     if ((d->inl_flags & BUSTER_WF_INL_IN_TILE) != 0u)
+     {
+         memcpy(lt->kind + base, eng->main_tile->kind_buf0 + d->tok_off, d->tok_count);
+-        memcpy(lt->data + base, eng->main_tile->data_buf0 + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
++        memcpy(lt->data + base, eng->main_tile->base_data + d->data_off, (size_t)d->tok_count * sizeof(uint32_t));
+     }
+     else if ((d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u)
+     {
+@@ -501,7 +501,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
+             wf_ai_read_names(eng, st, f, body, d->tok_count);
+             flags = f->flags & ~(uint32_t)WF_AI_BUSY;
+         }
+-        eng->lazy_tile_used = saved_used;
++        wf_slice_cursor(eng, saved_used);
+     }
+     f->flags = (uint16_t)flags;
+     return index;
+@@ -1057,7 +1057,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
+     eng->late_clock = saved_clock;
+     eng->fn_at_bloom = saved_bloom;
+     eng->fn_nat = saved_nat;
+-    eng->lazy_tile_used = saved_used;
++    wf_slice_cursor(eng, saved_used);
+     eng->expr_end = saved_end;
+     eng->fn_body_end = saved_body_end;
+     eng->jumps.end = saved_jump_end;
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index 753c64404f402325ab159a8c592b5cf18fb08413..0079fb0c4b1d39208c5d07f8d95169bba61b4d27 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -917,7 +917,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
+                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
+                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
+                     {
+-                        const uint32_t end = wf_next_bit_inbounds(tile->rbrace_b0_mask, tail + 1u, count);
++                        const uint32_t end = wf_next_close_top(tile, tail + 1u, count);
+                         const uint32_t body = end + 1u - tail;
+                         const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
+                         if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_RBRACE && body < 4096u &&
+diff --git a/src/buster/compiler/opt/capture.c b/src/buster/compiler/opt/capture.c
+index a35171d35bf6ce65bb0f9ad2db8dc995aa318dbb..70ae32ba398f71bc4575b26c5668ebbe03849b9a 100644
+--- a/src/buster/compiler/opt/capture.c
++++ b/src/buster/compiler/opt/capture.c
+@@ -4597,7 +4597,7 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
+             else if (kind == WF_TOK_LBRACE && outside && initialized)
+             {
+                 // Over the whole `{ ... }` of an initializer.
+-                next = wf_next_bit(tile->rbrace_b0_mask, p, end) + 1u;
++                next = wf_next_close_top(tile, p, end) + 1u;
+                 rest = 0u;
+             }
+             else if (kind == WF_TOK_LBRACE)
+@@ -4675,7 +4675,7 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
+                     if (fq + 1u == end ||
+                         (fq + 3u == end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] != WF_TOK_COMMA) ||
+                         (fq + 3u < end && kinds[fq + 1u] == WF_TOK_ASSIGN && kinds[fq + 2u] == WF_TOK_LBRACE &&
+-                         wf_next_bit(eng->tile->rbrace_b0_mask, fq + 2u, end) + 1u == end))
++                         wf_next_close_top(eng->tile, fq + 2u, end) + 1u == end))
+                     {
+                         if (name_id != 0u)
+                         {
+diff --git a/src/buster/compiler/pp.c b/src/buster/compiler/pp.c
+index 3dc76dbd854703830d88541b71d4eb691718adc1..1aa3f72d6292911633dba38a6e4f7fcddd3d8661 100644
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -486,7 +486,7 @@ BUSTER_WF_COLD
+ static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
+ {
+     bool mapped = false;
+-    const uint64_t spill_len = UINT64_C(192) << 20;
++    const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
+     // A single reservation can supply the header spill and the separate
+     // working slab. Both sides are page-aligned and can be unmapped alone.
+     const uint64_t reserve = spill_len + tail;
+@@ -24450,6 +24450,10 @@ static __attribute__((noinline)) uint32_t wf_pp_detach_tail_cold(
+     WfTile* tile, uint32_t pos, uint32_t src_end)
+ {
+     const uint32_t rem = src_end - pos;
++    if (BUSTER_UNLIKELY(rem > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
++    {
++        wf_raw_full_cold(tile, 0u);
++    }
+     if (rem > 0u)
+     {
+         wf_soa_copy_warm(tile->alt_kind, tile->alt_data, tile->kind + pos, tile->data + pos, rem);
+diff --git a/src/buster/compiler/unit.c b/src/buster/compiler/unit.c
+index 19cdc58fdeeca17719dee347c10545e02b410d7c..60b0348ce91cf45ed2ee61bad0cf6bfaafcdaf29 100644
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -847,6 +847,28 @@ static inline bool wf_ensure_struct_cap(WfEngine* eng)
+ // Defined in compiler/intern.c below: the lexer and interner give every WF_TOK_PP_NUMBER token an interned spelling
+ // identifier, so preprocessing and lowering never guess whether its data is an identifier or a source offset (#5562).
+ static inline uint32_t wf_intern_one(WfEngine* eng, const uint8_t* p, uint32_t len, uint32_t* out_hash);
++
++// The two uses of the raw kind column are disjoint. At a lexer
++// boundary retain the unfinished prefix. Detachment and the depth
++// scan overwrite their destinations, so those callers pass zero.
++BUSTER_WF_PRESERVE_FE_COLD
++static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
++{
++    if (keep != 0u)
++    {
++        memcpy(tile->paren_buf0, tile->alt_kind, keep);
++        memcpy(tile->buf1_data, tile->alt_data, (size_t)keep * sizeof(uint32_t));
++        tile->kind = tile->paren_buf0;
++        tile->data = tile->buf1_data;
++    }
++    tile->alt_kind = tile->paren_buf0;
++    tile->alt_data = tile->buf1_data;
++    tile->buf1_kind = tile->paren_buf0;
++    tile->semi_mask = tile->backing.semis;
++    tile->top_end_mask = tile->backing.ends;
++    tile->raw_window = NULL;
++}
++
+ #include <buster/compiler/number.c>
+ #include <buster/compiler/integer.c>
+ #include <buster/compiler/lex.c>
+@@ -1378,10 +1400,15 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+             eng->tile->buf1_data = b1d != NULL ? (uint32_t*)(b1d + 192u) : NULL;
+             // Each raw macro window has drained before wf_structure_tile writes
+             // parenthesis depths. The pipe has its own producer and slot buffers.
+-            eng->tile->buf1_kind = eng->tile->paren_depth;
++            eng->tile->buf1_kind = eng->tile->paren_buf0;
++            eng->tile->work = &eng->tile->backing.queues;
++            eng->tile->raw_window = NULL;
++            eng->tile->base_data = eng->tile->data_buf0;
++            eng->tile->semi_mask = eng->tile->backing.semis;
++            eng->tile->top_end_mask = eng->tile->backing.ends;
+             eng->tile->kind = eng->tile->kind_buf0;
+             eng->tile->tok_len = eng->tile->tok_len_buf0;
+-            eng->tile->data = eng->tile->data_buf0;
++            eng->tile->data = eng->tile->base_data;
+             eng->tile->alt_kind = eng->tile->buf1_kind;
+             eng->tile->alt_data = eng->tile->buf1_data;
+             eng->main_tile = eng->tile;
+@@ -1397,7 +1424,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+         eng->lazy_protos = (WfLazyProto*)wf_slab_alloc(tab_s, (uint64_t)eng->lazy_proto_cap * sizeof(WfLazyProto), 64u);
+         eng->lazy_tok_k = (uint8_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint8_t), 64u);
+         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
+-        eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 64u);
++        eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 4096u);
+         eng->lazy_saved_locals = (WfBind*)wf_slab_alloc(s, (uint64_t)(BUSTER_WF_MAX_UNDO + BUSTER_WF_MAX_TAG_UNDO) * sizeof(WfBind), 64u);
+         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 2048u * sizeof(uint32_t), 64u);
+         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
+@@ -1407,9 +1434,12 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+         eng->asm_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
+         if (eng->lazy_tile != NULL)
+         {
+-            eng->lazy_tile->kind = eng->lazy_tile->kind_buf0;
+-            eng->lazy_tile->tok_len = eng->lazy_tile->tok_len_buf0;
+-            eng->lazy_tile->data = eng->lazy_tile->data_buf0;
++            eng->lazy_tile->kind = eng->lazy_tile->slice_k;
++            eng->lazy_tile->brace_depth = eng->lazy_tile->slice_b;
++            eng->lazy_tile->paren_depth = eng->lazy_tile->slice_p;
++            eng->lazy_tile->data = eng->lazy_tile->slice_d;
++            eng->lazy_tile->semi_mask = eng->lazy_tile->slice_semi;
++            eng->lazy_tile->top_end_mask = eng->lazy_tile->slice_top;
+         }
+         eng->tdata_cap = 256u << 10;
+         eng->tdata = (uint8_t*)wf_slab_alloc(s, eng->tdata_cap, 64u);
+@@ -1540,6 +1570,27 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+         if (ok && used_static_front && is_medium && !is_batch)
+         {
+             wf_literal_prefix_start(eng, &vfs_slab);
++            WfRawWindow* const raw = (WfRawWindow*)wf_slab_alloc(&vfs_slab, sizeof(WfRawWindow), 64u);
++            if (raw != NULL)
++            {
++                raw->data = eng->raw_payload;
++                eng->tile->work = &eng->tile_queues;
++                eng->tile->semi_mask = raw->semis;
++                eng->tile->top_end_mask = raw->ends;
++                eng->tile->raw_window = raw;
++                eng->tile->buf1_kind = raw->kinds;
++                eng->tile->alt_kind = raw->kinds;
++                eng->tile->alt_data = raw->data;
++            }
++            // The one-shot driver owns WfStaticFront. Keep the rest of
++            // the header arena disjoint from the entire payload column.
++            if (vfs_slab.used <= BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES)
++            {
++                WfStaticFront* const front = (WfStaticFront*)eng->src_arena;
++                eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES;
++                eng->tile->base_data = front->data;
++                eng->tile->data = front->data;
++            }
+             eng->vfs_floor = (uint32_t)vfs_slab.used;
+             eng->vfs_used = eng->vfs_floor;
+         }
+@@ -1583,38 +1634,32 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
+             }
+             if (is_medium)
+             {
+-                // What every unit with an include still touches in 4 KiB slab pages, mapped in one call: the first
+-                // page of each tile array and of the tables the first declaration, preprocessor work and the object
+-                // are written to (#4961). The compact identifier, macro, str_pool, pp_tok, symbol, relocation, patch,
+-                // struct, field, fn_sig, lazy_proto and lazy_tok tables live in the already-mapped shared huge page
+-                // and are not in this list (#5349). Each mapped page was a fault of its own, about 2,100 cycles on
+-                // the 9700X: a unit with <stdio.h> alone took 108 and took 59. The same list for a unit without an
+-                // include (65 faults to 31) saved nothing.
++                // Populate only cold slab pages. The queues and masks, the
++                // raw side of the lexer and both literal prefixes use space
++                // already written in the shared header page on a short unit.
+                 WfTile* const t = eng->tile;
+-#define BUSTER_WF_FIRST(pointer, bytes) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), (bytes) }
++#define BUSTER_WF_FIRST(pointer) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), 4096u }
+                 const struct iovec first[] = {
+-                    BUSTER_WF_FIRST(t, 4096u),
+-                    BUSTER_WF_FIRST(t->rbrace_b0_mask, 4096u),
+-                    BUSTER_WF_FIRST(t->top_end_mask, 4096u),
+-                    BUSTER_WF_FIRST(t->paren_depth, 4096u),
+-                    BUSTER_WF_FIRST(t->kind, 4096u),
+-                    BUSTER_WF_FIRST(t->tok_len, 4096u),
+-                    BUSTER_WF_FIRST(t->data, 4096u),
+-                    BUSTER_WF_FIRST(t->alt_data, 4096u),
+-                    BUSTER_WF_FIRST(eng->pp_param_ids, 4096u),
+-                    BUSTER_WF_FIRST(eng->pp_hs_pool, 4096u),
+-                    BUSTER_WF_FIRST(eng->lazy_tile, 4096u),
+-                    BUSTER_WF_FIRST(eng->vfs_entries, 4096u),
+-                    BUSTER_WF_FIRST(eng->elf_out, 4096u),
+-                    BUSTER_WF_FIRST(eng->f64_pool, 4096u),
+-                    BUSTER_WF_FIRST(eng->f64_kind, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_pool, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_type, 4096u),
+-                    BUSTER_WF_FIRST(eng->i64_is_ll, 4096u),
++                    BUSTER_WF_FIRST(t->kind),
++                    BUSTER_WF_FIRST(t->tok_len),
++                    BUSTER_WF_FIRST(t->data),
++                    BUSTER_WF_FIRST(eng->lazy_tile),
++                    BUSTER_WF_FIRST(eng->vfs_entries),
++                    BUSTER_WF_FIRST(eng->elf_out),
++                    BUSTER_WF_FIRST(t->paren_depth),
++                    BUSTER_WF_FIRST(t->alt_data),
++                    BUSTER_WF_FIRST(t->semi_mask),
++                    BUSTER_WF_FIRST(t->top_end_mask),
++                    BUSTER_WF_FIRST(eng->f64_pool),
++                    BUSTER_WF_FIRST(eng->f64_kind),
++                    BUSTER_WF_FIRST(eng->i64_pool),
++                    BUSTER_WF_FIRST(eng->i64_type),
++                    BUSTER_WF_FIRST(eng->i64_is_ll),
+                 };
+ #undef BUSTER_WF_FIRST
++                const uint32_t needed = t->raw_window != NULL ? 6u : 10u;
+                 const uint32_t pages = (uint32_t)(sizeof(first) / sizeof(first[0]));
+-                wf_map_ranges_cold(first, pages - (eng->literal_prefix != NULL ? 5u : 0u));
++                wf_map_ranges_cold(first, eng->literal_prefix != NULL ? needed : pages);
+             }
+             else if (is_unity)
+             {
+@@ -2497,7 +2542,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
+         }
+     }
+     eng->lazy_tok_used = 0u;
+-    eng->lazy_tile_used = 0u;
++    wf_slice_cursor(eng, 0u);
+     eng->always_inline_unit += 1u;
+     eng->carry_brace = 0u;
+     eng->carry_paren = 0u;
+@@ -2729,7 +2774,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
+     eng->pp_dep_capture_on = 0u;
+     eng->tile->kind = eng->tile->kind_buf0;
+     eng->tile->tok_len = eng->tile->tok_len_buf0;
+-    eng->tile->data = eng->tile->data_buf0;
++    eng->tile->data = eng->tile->base_data;
+     eng->tile->alt_kind = eng->tile->buf1_kind;
+     eng->tile->alt_data = eng->tile->buf1_data;
+ }
+@@ -3772,6 +3817,12 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
+ BUSTER_WF_COLD
+ static void wf_prepare_unit_cold(WfEngine* eng)
+ {
++    WfTile* const tile = eng->tile;
++    if (tile->raw_window != NULL)
++    {
++        tile->alt_kind = tile->raw_window->kinds;
++        tile->alt_data = tile->raw_window->data;
++    }
+     if (BUSTER_UNLIKELY(eng->dep_track))
+     {
+         (void)wf_dep_ensure_cold(eng);
+@@ -4580,6 +4631,12 @@ static bool wf_compile_memory_pipe_cold(
+         pipe->fe_alt_kind = pipe->fe_tile.kind_buf0;
+         pipe->fe_alt_data = pipe->fe_tile.data_buf0;
+         pipe->fe_tile.tok_len = pipe->fe_tile.tok_len_buf0;
++        pipe->fe_tile.paren_depth = pipe->fe_tile.paren_buf0;
++        pipe->fe_tile.work = &pipe->fe_tile.backing.queues;
++        pipe->fe_tile.raw_window = NULL;
++        pipe->fe_tile.base_data = pipe->fe_tile.data_buf0;
++        pipe->fe_tile.semi_mask = pipe->fe_tile.backing.semis;
++        pipe->fe_tile.top_end_mask = pipe->fe_tile.backing.ends;
+ 
+         pipe->fe_eng = *eng;
+         pipe->fe_eng.tile = &pipe->fe_tile;
+@@ -4879,6 +4936,12 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
+         {
+             eng->tile->saw_float = false;
+         }
++        // Interner queues are dead before lowering. Use only an empty
++        // micro-op buffer, including at a continuation of a large unit.
++        if (BUSTER_UNLIKELY(eng->mop_count != 0u && eng->tile->work == &eng->tile_queues))
++        {
++            eng->tile->work = &eng->tile->backing.queues;
++        }
+         // Phase A: Fill tile up to cur_target expanded tokens (draining pp_spill first and stepping cleanly across directives/#include!).
+         while (!eng->failed)
+         {
+diff --git a/src/tests/compiler/driver.c b/src/tests/compiler/driver.c
+index 23a6128e409dd121a68c6fa5358263e8a8c962d0..996ac6b18fc4fbdc0d00d71675a66162550c7edd 100644
+--- a/src/tests/compiler/driver.c
++++ b/src/tests/compiler/driver.c
+@@ -1968,7 +1968,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
+             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
+             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
+             const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
+-            const uint32_t* const td = in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
++            const uint32_t* const td = in_tile ? eng.main_tile->base_data + raw_off : eng.lazy_tok_d + raw_off;
+             uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
+             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
+             {
+diff --git a/src/tests/compiler/opt/opt.c b/src/tests/compiler/opt/opt.c
+index 169ff8c3c7a795557e582958e9f7a31434be431c..1797cd89cdb9f0af54f10d8597bd4fa93b0f310a 100644
+--- a/src/tests/compiler/opt/opt.c
++++ b/src/tests/compiler/opt/opt.c
+@@ -1591,6 +1591,8 @@ static bool test_opt1_decl_item_end(void)
+     bool ok = true;
+     uint32_t runs = 0u;
+     tile.kind = kinds;
++    tile.semi_mask = tile.backing.semis;
++    tile.top_end_mask = tile.backing.ends;
+     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
+     {
+         const uint32_t n = (uint32_t)strlen(cases[c].tokens);
+@@ -1601,7 +1603,8 @@ static bool test_opt1_decl_item_end(void)
+                 uint32_t depth = 0u;
+                 // `,` in front and behind: neither is part of it.
+                 memset(kinds, WF_TOK_COMMA, sizeof(kinds));
+-                memset(tile.rbrace_b0_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
++                memset(tile.top_end_mask, 0, (SIZE + 63u) / 64u * sizeof(uint64_t));
++                tile.top_end_mask[(SIZE + 63u) / 64u] = ~UINT64_C(0); // which ends every search, as in a real tile
+                 for (uint32_t i = 0u; i < n + names; i += 1u)
+                 {
+                     const bool put_in = i >= place && i < place + names;
+@@ -1612,7 +1615,7 @@ static bool test_opt1_decl_item_end(void)
+                                           : t == '=' ? WF_TOK_ASSIGN : WF_TOK_IDENT);
+                     depth += t == '{' ? 1u : 0u;
+                     depth -= t == '}' ? 1u : 0u;
+-                    tile.rbrace_b0_mask[at / 64u] |= (uint64_t)(t == '}' && depth == 0u) << (at % 64u);
++                    tile.top_end_mask[at / 64u] |= (uint64_t)(t == '}' && depth == 0u) << (at % 64u);
+                 }
+                 const uint32_t want_header = cases[c].header_end + (cases[c].header_end >= place ? names : 0u);
+                 const uint32_t want_end = cases[c].item_end + (cases[c].item_end >= place ? names : 0u);
+-- 
+2.43.0
+
