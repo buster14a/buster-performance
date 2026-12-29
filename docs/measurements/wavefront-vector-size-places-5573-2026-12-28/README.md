@@ -156,6 +156,7 @@ file, and in these three gcc stops at another line.
 | `b203f8f76` | `5752ce0ab` | SQLite's shell at p0, 1.0114 | 1.0015 | 1.0020 |
 | `ce88905ab` | `ad71cd414` | none, slowest 1.009985 (Lua, p528) | 1.0019 | 1.0013 |
 | `f1685b514` | `dcd5860e2` | none, slowest 1.0059 (Lua, p528; 1.0108 at first, then timed with twice the copies) | 0.9995 | 1.0024 |
+| `e783d14d6` | `9f68e5fcd` | Lua at p3168, 1.0129 (first 1.0165) | 1.0014 | 1.0032 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -198,3 +199,23 @@ On `03f104595`, both drivers against clang 23.1.8, and gcc 13 where the two diff
 | `checks/targetvec.py` | 840 | functions with `target("avx")`, `avx2`, `avx512f` or `avx512f,avx512bw` that return 32 or 64 bytes, spelled with a direct `vector_size` in ten ways, seven lane types, the target on the prototype, the definition or both. Every lane is right in all 25 pairings of clang `-O0` and `-O2`, `buster-cc`, `buster-opt -O2` and `buster-opt --wf-opt -O2` as callee and caller, at the default `-march=x86-64`. An `int`, a function and a 16-byte vector's function behind each are right, too |
 
 A callee without the target gives callers with it zeros in the upper lanes, so the last one notices a wrong convention.
+
+## Lua at p3168 on `e783d14d6`: 8 KB of cold code in front of the hot code
+
+`placement/e783d14d6/` has the samples and counters of both builds over the 33 files of Lua, base and head interleaved, fresh copies
+(`samples4.sh`, `samples6.sh`), and `analysis.txt` what `an.py` makes of them.
+
+| | p3168 | p2112 |
+| --- | ---: | ---: |
+| cycles | +1.32% | -0.39% |
+| instructions | +0.17% | +0.17% |
+| mispredicted branches | +1.94% | -0.61% |
+| misses of the instruction cache | +2.13% | -0.55% |
+
+The excess repeats, and comes from where the code lies. `wf_dm_walk_cold` and `wf_dm_apply_macs_cold`, which read headers on demand, have 43% of
+it. The change doesn't touch them: at p3168 they stand at the same offset of their page in both builds, 8,192 bytes further back in the head.
+At the other seven placements they take as long as `main`'s.
+
+`grow.py` lists what stands in front of the first hot function: the change had 8,020 bytes of new cold functions there. `6d2597dcc` puts them, and
+two cold functions that grew, into `.text.wf_cold_end`. Then the hot functions of `buster-cc` have `main`'s addresses at all eight placements and the
+header functions at seven, with 96 bytes more at p0. In `buster-opt` none moves by more than 640 bytes, where it was up to 8,368.
