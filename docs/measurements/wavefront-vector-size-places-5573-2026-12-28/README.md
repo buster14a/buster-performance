@@ -186,3 +186,15 @@ p2640 with 1.010015. With twice the copies they read 1.0098 and 1.0082.
 `checks/late_reads.py`: 1,386 programs with `vector_size(N * sizeof(T))` in a member, parameter, body, typedef or object that is read while a
 function is compiled. 9 places of the attribute, 11 constructs, 6 ways to hide `N`, `T` or a tag in the function and one without, and two scopes.
 Both drivers of `ce88905ab` print clang's sizes and alignments in all of them. `main` at `ad71cd414` is wrong in 686, since it drops the attribute there.
+
+## With buster#6696, buster#6916 and buster#6928
+
+On `03f104595`, both drivers against clang 23.1.8, and gcc 13 where the two differ:
+
+| Script | Cases | Result |
+| --- | ---: | --- |
+| `checks/specvec.py` | 3,327 | `vector_size` at random places among the specifiers, in eight kinds of declaration: 2,793 as clang, 462 `_Atomic` vectors refused, 72 `enum` lanes taken as gcc does. Each as on `f1685b514` |
+| `checks/listvec.py` | 4,981 | 17 types by 38 values by eight ways to write an initializer: 4,761 as clang, 183 as gcc, none refused that clang takes. 20 print an address, 16 give a structure another one's or a complex number's value (buster#5564, as on `main`), one is a range that clang can't compile |
+| `checks/targetvec.py` | 840 | functions with `target("avx")`, `avx2`, `avx512f` or `avx512f,avx512bw` that return 32 or 64 bytes, spelled with a direct `vector_size` in ten ways, seven lane types, the target on the prototype, the definition or both. Every lane is right in all 25 pairings of clang `-O0` and `-O2`, `buster-cc`, `buster-opt -O2` and `buster-opt --wf-opt -O2` as callee and caller, at the default `-march=x86-64`. An `int`, a function and a 16-byte vector's function behind each are right, too |
+
+A callee without the target gives callers with it zeros in the upper lanes, so the last one notices a wrong convention.
