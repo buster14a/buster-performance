@@ -15,7 +15,7 @@ Change: [buster#6844](https://github.com/buster14a/buster/pull/6844). A comma in
 | --- | --- | --- |
 | `head`, `8a4f7723a` | 1.0030, 1.0092 | 1.0043, 1.0149 |
 | `fixed`: `wf_may_have_comma_operator` inlined, which stood among the hot functions with 130 bytes | 1.0012, 1.0048 | 1.0025, 1.0091 |
-| `neutral`: `fixed` with fillers (`neutral.patch`), so that the hot text has `main`'s addresses | 1.0013, 1.0077 | 1.0031, 1.0089 |
+| `neutral`: `fixed` with 416 filler bytes in the cold text and `main`'s text of three functions that no unit here needs (`neutral.patch` over `8a4f7723a`), so that nearly all of the hot text has `main`'s addresses | 1.0013, 1.0077 | 1.0031, 1.0089 |
 
 `arms2.sh SECONDS CORPUS COPIES` makes the raw file, `red2.py` the table, and `sh.py BASE HEAD` says by how many bytes the functions of two builds moved.
 
