@@ -1,7 +1,8 @@
 # The base and the linker on `os.h` (buster#6269, Mod 3c)
 
-December 28, 2026, in a container with 4 CPUs, with the pinned clang 23.1.4. The head is buster `106cdcf50`, seven commits on Mod 3b's `c3c141776`. It
-isn't a pull request yet: when 3b has merged, it goes onto that `main`, and everything here is shown again there.
+December 28 and 29, 2026, in a container with 4 CPUs, with the pinned clang 23.1.4. `outputs.txt`, `rows/` and the table are of buster `7d8d218d0`, seven
+commits on `main` at `02ab6632c`, where Mod 3b has merged. `same-code` ran one step before, on `a3f797e10`, which differs in a test, a check of the build and the module table. The pull request has the same seven on `0ec2b18bc`, which differs in one tool (#6933) and its guide.
+`faults-candidate-linker.txt` is of an earlier head, `106cdcf50` on 3b's `c3c141776`.
 
 **The question:** the base and the linker call the system only through `os.h` now. Does `buster-ld` still write the same files, and when may timings of it
 be used again for another `main`?
@@ -10,7 +11,12 @@ be used again for another `main`?
 | --- | --- |
 | Ten inputs, each linked by `buster-ld`, by a `buster-ldc` that has only the daemon, and by one that starts `buster-ld` (`outputs.txt`, by `wf_bench --linker outputs`) | All 30 files are byte for byte the parent's |
 | `buster-cc`, `buster-opt`, `buster-cxx` and `buster-ldc` against the parent | The same code, by `same-code --strict`. `buster-ld`'s own code changes, so it is timed after the review |
-| ASan with UBSan, TSan and MSan at `-O1`: `test-lanes`, `test-link`, `test-inflate`, `test-zstd`, `test-executable`, `test-import`, `test-foreign` | All pass. TSan had `race:executable_pool_frames` suppressed, which is buster#6628 and on `main` too |
+| All of `correctness.tests` in the merge queue's four rows, Release at `-O3` with TSan, ASan and UBSan, MSan, and without a sanitizer (`rows/`) | 19 commands each, none failed. With a sanitizer the one that links buster with its own linker is skipped, as in CI |
+| What else only the queue runs: the linker's fuzzer with its three entries, the C compiler's fuzzer for AVX-512 and for AVX2, and `wf_gates` in full for both | All pass |
+| ASan with UBSan, TSan and MSan at `-O1`, on the earlier parent `b6bc16ba7`: `test-lanes`, `test-link`, `test-inflate`, `test-zstd`, `test-executable`, `test-import`, `test-foreign` | All pass. TSan had `race:executable_pool_frames` suppressed, which was buster#6628 and on that parent too. The row above has no suppression, since #6685 has fixed it |
+
+**The rows found two tests that hadn't followed the change,** both before the pull request: `src/tests/lane_resources.c` read `errno` after a refused reservation, where `arena` only keeps the
+error in `arena_failure` now, and the fingerprint of `src/tests/app/main.c`'s shared declarations was the old one. The programs that ship had nothing wrong.
 
 ## When old timings still hold
 

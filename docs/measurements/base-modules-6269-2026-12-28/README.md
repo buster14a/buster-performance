@@ -108,7 +108,9 @@ limit will be fixed in a pull request of its own. So far:
 | Clean, Develop | 15 | 22.20 → 22.29 s, +0.39% (−0.45 to +1.23), open | 86.8 → 87.3 s, +0.56% (+0.22 to +0.89) |
 | Develop after an edit of `arena.h`, before in `lane.c` | 5 | 4.51 → 1.78 s, −60.53% (−60.61 to −60.44) | 24.9 → 5.3 s, −78.76% (−78.83 to −78.69) |
 | Develop after an edit of `import.c` | 5 | 3.87 → 3.84 s, −0.81% (−1.00 to −0.62) | 11.6 → 10.5 s, −9.42% (−9.64 to −9.20) |
-| Clean Release, and Develop after edits of `base.h` and `lower.c` | | Not finished | Not finished |
+| Develop after an edit of `base.h` | 5 | 21.42 → 21.42 s, −0.00% (−0.46 to +0.45) | 53.4 → 53.4 s, −0.00% (−0.10 to +0.09) |
+| Develop after an edit of `lower.c` | 5 | 21.25 → 21.24 s, −0.06% (−0.48 to +0.36) | 47.0 → 47.0 s, −0.01% (−0.29 to +0.27) |
+| Clean, Release | | Not finished | Not finished |
 
 By the approved rule the wall time of a clean build may stay open after 15 rounds. Its CPU time has to be within 1%, and is.
 
