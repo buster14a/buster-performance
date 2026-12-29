@@ -11,6 +11,7 @@
 - [Floating constants at file and block scope](controls/fpvalues/README.md)
 - [Dialect selection and C23 controls at 3fb216ac2](gates/6740/README.md)
 - [Branch selection by elifdef and elifndef at 5b460ebbe](gates/6741/README.md)
+- [Floating comparison builtins and quiet-NaN observations at 2717ed4dd](gates/6742/README.md)
 
 ## Existing suites run at the source pin
 
