@@ -46,3 +46,4 @@ being reconciled across editions, languages, target features and headers.
 * [Leading and trailing zero counts on 16-bit operands](short-counts/README.md)
 * [Selector, header replay and module checks after #6826](selector-1b5372a66/README.md)
 * [C90 function scope, argument sequencing and four standard headers](function-scope/README.md)
+* [Prototype lookup ownership after #6866](modules/6923/README.md)
