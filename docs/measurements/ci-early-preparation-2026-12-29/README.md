@@ -11,3 +11,10 @@ created 22 s earlier on pull requests (41 instead of 61 s) and 23 s earlier in t
   that would have skipped the preparation.
 
 It evaluates the expressions with a small translation to Python, which knows no more of GitHub's rules than these conditions use.
+
+## The real runs afterwards
+
+`after/` has every successful first attempt that `fetch.py` found up to 10:25 UTC on 29 December 2026: the merge queue's since 28 December 12:00 UTC (`q-*.json`)
+and pull requests' since 29 December 04:00 UTC (`p-*.json`), each with the seconds from the run's start to its required check, its gates' start and its last gate's
+end. `sum.py` sorts them by which of buster#6843, #6891 and #6904 their commit has, with a checkout of buster beside it, and writes `sum.txt`. The intervals are
+from 20,000 resamples of the difference of the medians. The runs of the two sides aren't paired: other changes to `main` and the runners' load differ too.
