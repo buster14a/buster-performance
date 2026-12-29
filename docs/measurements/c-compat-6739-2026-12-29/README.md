@@ -4,8 +4,9 @@
 [Buster source ddd68523f](https://github.com/buster14a/buster/tree/ddd68523f1a107bb9c0165df8c6057a97ecee179) ·
 [Input hashes](baseline/input-sha256.txt) · [Local binary hashes](baseline/binary-sha256.txt)
 
-[Builtin declaration index and 8,491 feature queries](inventory/README.md)
-[System V AMD64 call and return controls](controls/abi/README.md)
+- [Builtin declaration index and 8,491 feature queries](inventory/README.md)
+- [System V AMD64 call and return controls](controls/abi/README.md)
+- [Scalar integer builtin type, folding and execution controls](controls/bits/README.md)
 
 ## Existing suites run at the source pin
 
