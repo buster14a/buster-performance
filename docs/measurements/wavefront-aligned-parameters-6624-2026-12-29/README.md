@@ -6,15 +6,18 @@
 
 | Driver | Corpus | Mean of eight placements | Slowest placement | Main against itself |
 | --- | --- | ---: | ---: | ---: |
-| `buster-cc` | sqlite3 | 1.0007 | 1.0050 | 1.0003 |
-| `buster-cc` | shell | 1.0006 | 1.0029 | 1.0010 |
-| `buster-opt -O2` | sqlite3 | 1.0004 | 1.0067 | 1.0005 |
-| `buster-opt -O2` | shell | 0.9994 | 1.0057 | 1.0001 |
+| `buster-cc` | sqlite3 | 0.9997 | 1.0041 | 1.0008 |
+| `buster-cc` | shell | 1.0012 | 1.0081 | 1.0027 |
+| `buster-opt -O2` | sqlite3 | 1.0008 | 1.0052 | 0.9999 |
+| `buster-opt -O2` | shell | 1.0000 | 1.0017 | 0.9999 |
 
-Head `8837fbe5b5f395822b752bcd85c4788d1b99a7f9`, base `a5e5817d5ff2d76a9797c1b4e38c3a3ef91f8556`. The directories under `sweep/` have each sweep's manifest with the hashes of the drivers
+Head `511491e0b0a4a06427444a5feaa8abaaa2f1b9d4`, base `8ecc33ec87ccd438a74cfa457936697583aff1fe`. The directories under `sweep/` have each sweep's manifest with the hashes of the drivers
 and the inputs, its raw samples, its log and `report.txt`, what `wf_bench --sweep report` said.
 
 ```sh
-BUSTER_SWEEP_DRIVER=buster-cc BUSTER_SWEEP_BASE=a5e5817d5ff2 build/wf_bench --sweep build DIR INPUTS 8837fbe5b5f3
-BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=a5e5817d5ff2 build/wf_bench --sweep build DIR INPUTS 8837fbe5b5f3
+BUSTER_SWEEP_DRIVER=buster-cc BUSTER_SWEEP_BASE=8ecc33ec87cc build/wf_bench --sweep build DIR INPUTS 511491e0b0a4
+BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_BASE=8ecc33ec87cc build/wf_bench --sweep build DIR INPUTS 511491e0b0a4
 ```
+
+`first/` has the comparison of `8837fbe5b` with `a5e5817d5`, before main got #6972 and #6975: slowest placement 1.0050 in
+`buster-cc` and 1.0067 in `buster-opt -O2`.
