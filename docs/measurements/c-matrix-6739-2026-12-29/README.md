@@ -43,3 +43,4 @@ being reconciled across editions, languages, target features and headers.
 * [Hosted and freestanding C11 and C17 headers and fast integer ABI differences](free-headers/README.md)
 * [C23 digit separators in macro definitions, spelling and translation](digits-df220f238/README.md)
 * [Builtin and target macro queries across five x86-64 architecture settings](isa-profiles/README.md)
+* [Leading and trailing zero counts on 16-bit operands](short-counts/README.md)
