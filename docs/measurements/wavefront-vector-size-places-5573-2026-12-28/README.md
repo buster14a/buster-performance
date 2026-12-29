@@ -233,3 +233,10 @@ put two functions on the same page offset there.
 
 `checks/streamvec.py` (302 programs) and `checks/straddle.py` (210) have vectors in declarations whose initializers are longer than a
 tile of the lexer, `checks/ovvec.py` (1,103) overloaded functions with vectors as parameters. All agree with clang.
+
+`sweeps/a27da50f5-opt`, with #6963, #6969 and #6972 merged: none of 64 cells is over 1%, the slowest reads 1.0063 (the shell at p2640) and the
+mean 0.9991, with `main` against itself at 1.0002. `sweeps/a27da50f5-cc/same-code.txt` shows that both drivers have the same code at
+`64bce11bb`, which changes documentation only.
+
+`checks/paramvec.py` has vectors as parameters that ask for an alignment, in every pairing of callers and callees from clang and both
+drivers. `checks/fndiff.py` lists the functions whose code differs between a sweep's base and head.
