@@ -12,7 +12,6 @@ Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 i
 | `last-sweep-cc/` | `2695ceef5` | `0800396d6` | `buster-cc`, after the fix: within 1%; slowest placement 1.0062, c-testsuite 0.9982 on average |
 | `last-sweep-opt/` | `2695ceef5` | `0800396d6` | `buster-opt -O2`, the same pair: within 1%; slowest placement 1.0048 |
 | `c3-first-sweep-cc/` | `c0a5db455` (C3) | `33170c211` (C2) | over 1% at one placement, Lua at p3696 with 1.0115 (1.0110 the first time); averages 1.0010 to 1.0042 |
-
 | `c3-second-sweep-cc/` | `205460e6c` (C3) | `d7d6075c3` | `buster-cc`: **over 1%** on Lua, 1.0148 at p3696 and 1.0057 on average; the other four corpora within 1% |
 
 **Why C3 was over a second time.** It ran 0.07% more instructions. Two things moved the hot code (`placement-of-c3/`):
