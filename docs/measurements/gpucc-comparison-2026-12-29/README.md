@@ -27,8 +27,9 @@ parser for decimal constants was compiled for the CPU and tested. Buster's times
    [#6842](https://github.com/buster14a/buster/issues/6842)), and what stands between buster and a kernel. buster matches whole templates against a list. gpucc gives operands registers by their constraints and assembles the text itself, with an assembler of 2,448 lines, a formatter
    of 1,208 and an ELF merger of 721. That was enough for all 8,440 functions of Linux that need it. [#6801](https://github.com/buster14a/buster/issues/6801) and
    [#6803](https://github.com/buster14a/buster/issues/6803) each ask for one more template.
-2. **Loads used twice, in `buster-opt`.** mbedTLS's SHA-256 takes about 1.3 times gcc `-O0`'s time and 2.6 times `-O2`'s. Each use of `A[i]` loads it again, so the two shifts of a
-   rotation have different operands and none of the 128 becomes a `ror`. Constant indices are also put into a register first.
+2. **Two gaps in `buster-opt`** that make mbedTLS's SHA-256 slower than gcc `-O0`'s, 2.65 against 1.94 billion instructions ([issues/results.txt](issues/results.txt)). `s->A[4]` puts the member's
+   offset into an index register: 2,370 memory operands in four projects, nearly none in gcc's code. A patch of 16 lines removes them. And a rotation of a value that is read twice stays two shifts. Hash
+   functions write it that way: 1,431 rotations are found and at least 2,824 aren't. With both, SHA-256 takes 1.66 billion.
 3. **Batches for `buster-opt`.** It refuses manifests, so each file is a process. FFmpeg takes 3.9 s on one core and 0.8 s on eight. How much of that a batch would save isn't measured: for `-O0` and
    Lua a process a file costs 3 times a batch ([#5249](https://github.com/buster14a/buster/issues/5249)).
 4. **Evidence for two parked designs,** [#5717](https://github.com/buster14a/buster/issues/5717) and [#5863](https://github.com/buster14a/buster/issues/5863), [below](#the-two-parked-designs).
