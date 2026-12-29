@@ -56,7 +56,7 @@ The record's `checks/main-batch-bugs.sh` shows all three on `main`.
 
 ## Checks
 
-- All of `wf_gates`: the fifteen default gates, `msan,equiv`, `tsan,csmith,number,gen`, and both halves for the AVX2 version. The optimizer's test needed the word of ones that ends a real tile's masks: under ASan its search ran past its own array.
+- All of `wf_gates`: all default gates, `msan,equiv`, `tsan,csmith,number,gen`, and both halves for the AVX2 version. The optimizer's test needed the word of ones that ends a real tile's masks: under ASan its search ran past its own array.
 - Objects of all eight corpora against `main`: batches, one process a file, `buster-opt` at `-O0`, `-O1`, `-O2` and `-O2 -march=znver5`, and the AVX2 version against the Zen 5 one.
 - 5,100 random batches of the value fixtures in other orders, 600 random projects with headers of their own, and 60,000 random functions with every form of `&`.
 - The `batch` suite is the pool's suite with new groups, and `buster-wf --check-batch` compiles a batch in full and five other ways and compares the objects. All value fixtures are compiled as one batch, too.
