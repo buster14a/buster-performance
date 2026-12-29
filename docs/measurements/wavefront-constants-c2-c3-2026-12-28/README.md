@@ -13,6 +13,17 @@ Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 i
 | `last-sweep-opt/` | `2695ceef5` | `0800396d6` | `buster-opt -O2`, the same pair: within 1%; slowest placement 1.0048 |
 | `c3-first-sweep-cc/` | `c0a5db455` (C3) | `33170c211` (C2) | over 1% at one placement, Lua at p3696 with 1.0115 (1.0110 the first time); averages 1.0010 to 1.0042 |
 
+| `c3-second-sweep-cc/` | `205460e6c` (C3) | `d7d6075c3` | `buster-cc`: **over 1%** on Lua, 1.0148 at p3696 and 1.0057 on average; the other four corpora within 1% |
+
+**Why C3 was over a second time.** It ran 0.07% more instructions. Two things moved the hot code (`placement-of-c3/`):
+
+- *Its cold code,* 4 KB, which the linker puts in front of the hot code. `control-4080.txt` and `control-4160.txt` are official sweeps of `main` with that many bytes in a cold function that nothing calls: 1.0040 and 1.0039 on average on Lua,
+  1.0077 and 1.0043 at p3696. So this is not C3's, but it explains at most half of p3696.
+- *`wf_find_outside`,* which took the place of the smaller `wf_find_comma` among the hot functions, though only cold code calls it. `arms.txt` has `main` at `e896d92e6`, C3 merged with it (`plain`, `c4d17f550`), and the same with that function
+  cold (`cold`, `042f0c93e`), in one hold of 221 rounds with 8 file copies an arm and pad: 1.0025 on average (95%: 1.0017 to 1.0034) and 0.9993 (0.9986 to 1.0001), slowest 1.0088 and 1.0068.
+
+`arms.sh` makes the raw file (arm, pad, copy, user cycles, instructions, mispredictions, instruction cache misses, kernel cycles), `red2.py` the table, and `shift.py` says by how many bytes the functions of two builds moved.
+
 **What made the first one slow.** One unit of c-testsuite's 220, `00205.c`, had 598,987 of the 626,310 extra instructions
 (`first-sweep/instructions-by-unit.txt`, made by `cnt2.sh` and `cnt3.sh`): a table of about a thousand sums of integers, which the full
 reader reads more slowly than the evaluator of integers. Since `85005c944` an initializer of an integer asks that one first.
