@@ -1,0 +1,18 @@
+# Buster C compatibility matrix
+
+[Coordination and live scoreboard](https://github.com/buster14a/buster/issues/6739)
+· [Pinned references and builds](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29)
+· [Original declarations and queries](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29/inventory)
+· [Compiler headers](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29/headers)
+· [Standard editions and experimental C2y](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29/standards).
+
+Use each row's revision, mode and flags. Compare the language, constant
+expression, runtime and lowering observations independently. A compiler
+can fold an expression even when it cannot lower an ordinary call.
+An optimizer refusal or fallback never counts as strict optimization.
+These are measured subsets on Linux x86-64. The applicable set is still
+being reconciled across editions, languages, target features and headers.
+
+## Reproducible observations
+
+* [Main after #6672, C23 variadics and assertions, eight SSE2 header functions](observations/README.md)
