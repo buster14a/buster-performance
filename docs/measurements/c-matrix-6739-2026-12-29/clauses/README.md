@@ -1,25 +1,25 @@
 # ISO C clause and observation ledger
 
 [Clause index](clauses.tsv) · [Experimental C2y](experimental.tsv)
-· [669 examples, paired by mode](cases.tsv) · [Pass counts](suites-by-mode.tsv)
+· [1,043 examples, paired by mode](cases.tsv) · [Pass counts](suites-by-mode.tsv)
 · [Suite mapping](suites.tsv) · [Amendment draft](n325.tsv)
 · [Corrections](corrections.tsv) · [Program](clauses.c).
 
-Of 4,083 source locators in the comparison set, 109 have linked examples
-and 3,974 remain unaudited in this ledger. Another 912 locators from
+Of 4,083 source locators in the comparison set, 145 have linked examples
+and 3,938 remain unaudited in this ledger. Another 912 locators from
 N3998 are in the separate experimental table. Each key is a document and
 a clause. Repeated headings in different editions stay distinct. These
 are **not** counts of unique language features or conformance percentages.
 
 | Source | Locators | With linked examples | Interpretation |
 | --- | ---: | ---: | --- |
-| FIPS reproduction of ANSI X3.159-1989 | 353 | 15 | C90 controls, using the ANSI numbering |
+| FIPS reproduction of ANSI X3.159-1989 | 353 | 19 | C90 controls, using the ANSI numbering |
 | N325 | 111 | 3 | Amendment ballot draft, C95 controls |
-| N1256 | 604 | 17 | C99 with corrigenda |
-| N1570 | 683 | 15 | C11 draft |
-| N2310 | 683 | 9 | Early C2x working text, comparison only for C17 |
-| N3096 | 813 | 25 | C23 draft |
-| N3220 | 836 | 25 | Early C2y working text, second locator for C23 topics |
+| N1256 | 604 | 28 | C99 with corrigenda |
+| N1570 | 683 | 16 | C11 draft |
+| N2310 | 683 | 19 | Early C2x working text, comparison only for C17 |
+| N3096 | 813 | 30 | C23 draft |
+| N3220 | 836 | 30 | Early C2y working text, second locator for C23 topics |
 | N3998 | 912 | 0 | Separate experimental C2y inventory |
 
 An EXAMPLES link associates a suite with selected topics or a named
@@ -34,16 +34,32 @@ has the annex locations, version caveats and defect index.
 
 | Family of modes | Cases | GCC 16.2.0 | Clang 23.1.4 | cc | opt | strict opt | Both Buster drivers |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ISO with pedantic errors | 669 | 669 | 667 | 617 | 617 | 578 | 617 |
-| GNU | 669 | 667 | 667 | 616 | 616 | 577 | 616 |
+| ISO with pedantic errors | 1,043 | 1,042 | 1,019 | 928 | 928 | 882 | 928 |
+| GNU | 1,043 | 1,040 | 1,023 | 927 | 927 | 881 | 927 |
 
-The 6,690 observations include 6,291 zero exits, 375 compiler rejections
-and 24 nonzero program exits. The 24 are cembed cases 13–16 in both modes
-under all three Buster configurations. These return a failure indicator
-for unavailable feature queries. Each reference also rejects the two
-trigraph forms in GNU90. The two ISO status disagreements are cfunc90
-case 12 and ccall99 case 5. See the [earlier modes](../editions/README.md)
-and [additional calls](../edition-next/README.md). GNU90 is the comparison
+The 10,430 observations include 9,597 zero exits, 789 compiler rejections
+and 44 nonzero program exits. The 24 nonzero cembed results are cases
+13–16 in both modes under all three Buster configurations. These return a
+failure indicator for unavailable feature queries. The other 20 are wrong
+results in [compound literal storage](../compound-storage/README.md).
+They include eight observations of cases 9–10 of cstatic23 and twelve
+of cases 1–3 of litlife. These cover the same class of lost mutations
+through different tests.
+
+The references disagree on 23 ISO and 17 GNU cases. In each mode the
+compound literal suites account for 17 differences, with Clang rejecting
+storage-class forms accepted by GCC. The remaining six ISO cases are
+cfunc90 case 12, ccall99 case 5 and cfname17 cases 10–13. Each reference
+also rejects the two trigraph forms in GNU90.
+
+The [previous ledger](https://github.com/buster14a/buster-performance/tree/6d557fd833/docs/measurements/c-matrix-6739-2026-12-29/clauses) has 669 cases.
+These 24 additional suites cover
+[operators, characters and functions](../edition-operators/README.md),
+[objects and macros](../objects/README.md),
+[checked arithmetic and names](../output-parameters/README.md),
+[storage duration](../compound-storage/README.md) and
+[preprocessing and assertions](../observations/README.md). Explicitly
+prefixed abs calls stay in the builtin record. GNU90 is the comparison
 for `iso9899:199409`. Each table row gives the actual mode.
 
 * P means compile, link and run succeeded. R means rejection, L means a
