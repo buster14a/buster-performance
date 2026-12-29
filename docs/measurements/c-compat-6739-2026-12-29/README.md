@@ -7,6 +7,9 @@
 - [C89 through C23 clause references and defect indexes](standards/README.md) with [experimental C2y](standards/experimental/README.md) separate
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
 - [Attribute spellings, restrictions and exact feature answers](language/attributes/README.md)
+- [Attribute effects and ELF symbols](language/attributes/cases/README.md)
+- [GNU arithmetic assembly](controls/asm/README.md)
+- [GNU variadic elision and replacement spaces](controls/pp/spacing/README.md)
 - [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [X87, packed, vector, mixed-register, variadic and complex calls](controls/abi-more/README.md)
