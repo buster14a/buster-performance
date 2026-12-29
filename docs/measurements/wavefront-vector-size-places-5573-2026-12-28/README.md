@@ -244,3 +244,6 @@ drivers. `checks/fndiff.py` lists the functions whose code differs between a swe
 
 `sweeps/476c045fc-opt`, with #6973 merged: none of 64 cells is over 1%, the slowest reads 1.0091 (musl at p1056) and the mean 1.0000, with
 `main` against itself at 1.0002.
+
+`runtime/7043c9c1b-same-objects.txt` is the `same-objects` profile for what `buster-opt` generates: `speedtest1`, Lua and `radbin` compile
+to the same 74 objects as with `main`'s driver, at `-O2` with and without `--wf-opt`.
