@@ -157,6 +157,7 @@ file, and in these three gcc stops at another line.
 | `ce88905ab` | `ad71cd414` | none, slowest 1.009985 (Lua, p528) | 1.0019 | 1.0013 |
 | `f1685b514` | `dcd5860e2` | none, slowest 1.0059 (Lua, p528; 1.0108 at first, then timed with twice the copies) | 0.9995 | 1.0024 |
 | `e783d14d6` | `9f68e5fcd` | Lua at p3168, 1.0129 (first 1.0165) | 1.0014 | 1.0032 |
+| `6d2597dcc` | `9f68e5fcd` | none, slowest 1.0052 (SQLite's shell, p3168) | 1.0002 | 1.0009 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -219,3 +220,5 @@ At the other seven placements they take as long as `main`'s.
 `grow.py` lists what stands in front of the first hot function: the change had 8,020 bytes of new cold functions there. `6d2597dcc` puts them, and
 two cold functions that grew, into `.text.wf_cold_end`. Then the hot functions of `buster-cc` have `main`'s addresses at all eight placements and the
 header functions at seven, with 96 bytes more at p0. In `buster-opt` none moves by more than 640 bytes, where it was up to 8,368.
+
+The comparison of `6d2597dcc` confirms it: Lua reads 1.0022 at p3168 and 0.9992 on average.
