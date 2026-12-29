@@ -42,3 +42,16 @@ With cells of 5 s some holds end one pass and begin the next. `straddle.py` make
 is 1% slower then passes in 1.3% to 1.5%, whether holds straddle passes or not, by this interval alone.
 
 The numbers above are from the first version of the pull request (`29247b6e28`). The second changes nothing in them: it refuses a row without a number.
+
+## Two runs on the 9700X
+
+Two equal linkers (`main` at `4e00ea1a9a` and a commit that changes only this tool), ten rows, eight of them noisy, on 2026-12-29.
+
+| | Cells | Machine | Mean of the eight |
+| --- | ---: | ---: | ---: |
+| Simulated | 56 | 353 s | |
+| First run (`real/first.txt`), stopped | more than 80 | | 0.9988 [0.9946, 1.0033] after 68 cells |
+| Second run (`real/second.md`) | 59 | 365 s in 14 holds | 0.9996 [0.9949, 1.0050] |
+
+The first one had a fault: what plans the holds judged the noisy rows by 1%, although the report had their 2%. The simulator sets the limit of a row itself, so it couldn't
+show that. The second one has the fix (`5045cac7b5`).
