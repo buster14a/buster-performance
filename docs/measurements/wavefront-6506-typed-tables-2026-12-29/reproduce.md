@@ -29,7 +29,7 @@ For the RAD build, the driver sees the Debian 13 development packages listed in 
 
 ## Source and counters
 
-[The extractor](prototypes/reconstruct.sh) creates an empty source directory for each arm from Git. It checks the SHA-256 digest of the sorted SHA-256 manifest of `src/buster/compiler` and `src/tests/compiler/driver.c` taken together. `parent` and `qcheck` are the measured compiler revisions. The additional `cyclea`, `controlcert` and `qmutant` names apply patches to the candidate. The last two are deliberately instrumented or broken controls. Work on one arm at a time in each `WORK` directory. Use a fresh directory for a new run.
+[The extractor](prototypes/reconstruct.sh) creates an empty source directory for each arm from Git. It checks the SHA-256 digest of the sorted SHA-256 manifest of `src/buster/compiler` and `src/tests/compiler/driver.c` taken together. `parent` and `qcheck` are the measured compiler revisions. The additional `cyclea`, `controlcert` and `qmutant` names apply patches to the candidate. The last two are deliberately instrumented or broken controls. The 75 parent files and 78 candidate files in this manifest reproduce both recorded digests when read from the pinned Git trees. The extractor also checks a digest after each patch, computed independently from the published source and patch text. Work on one arm at a time in each `WORK` directory. Use a fresh directory for a new run.
 
 ```bash
 make_arm() {

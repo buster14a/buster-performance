@@ -7,7 +7,7 @@ root=$(realpath "${WORK:?set WORK}")
 cd "$root/offline"
 scratch=$(mktemp -d "$root/footprint.XXXXXX")
 clang -O2 -Wall -Wextra -Werror "$here/blocks.c" -o "$scratch/blocks"
-printf 'arm\tunit\tstage\tcoverage_percent\tinstructions\tblocks\tunique_mnemonics\tspan_bytes\tlines64\tmax_lines_per_set\n'
+printf 'arm\tunit\tstage\tcoverage_percent\tinstructions\tblocks\tstatic_instructions\tspan_bytes\tlines64\tmax_lines_per_set\n'
 for a in "$@"; do
     # The label mode adds zero bytes. Check the original counter build and the actual linked text.
     "$scratch/blocks" "$scratch/plain.map" <"$a.s" >"$scratch/test.s"

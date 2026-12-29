@@ -15,14 +15,23 @@ case $arm in
     qcheck|cyclea|controlcert|qmutant) ;;
     *) echo "unknown tree $arm" >&2; exit 1 ;;
 esac
+manifest_digest() {
+    find src/buster/compiler src/tests/compiler/driver.c -type f -print0 |sort -z |xargs -0 sha256sum |sha256sum |cut -d' ' -f1
+}
 mkdir "$root"
 git archive "$ref" src |tar -x -C "$root"
 cd "$root"
-sha=$(find src/buster/compiler src/tests/compiler/driver.c -type f -print0 |sort -z |xargs -0 sha256sum |sha256sum |cut -d' ' -f1)
+sha=$(manifest_digest)
 test "$sha" = "$digest"
 if [[ $arm != parent && $arm != qcheck ]]; then
     git apply --check "$here/$arm.patch"
     git apply "$here/$arm.patch"
-    sha=$(find src/buster/compiler src/tests/compiler/driver.c -type f -print0 |sort -z |xargs -0 sha256sum |sha256sum |cut -d' ' -f1)
+    sha=$(manifest_digest)
+    case $arm in
+        cyclea) digest=9eb46f47709ebb4de4de1cded72b842f3c074054cbcb517fa9fb4ca6834e1caa ;;
+        controlcert) digest=208167cdc4f3fc95610b926450e91fb94e5e4a841c5aa1193ee0a12633be96a5 ;;
+        qmutant) digest=90c56c53b9a121b9d350cf713f57a3e0d0b9c2677d5df2af87dcb1b62c6f33f0 ;;
+    esac
+    test "$sha" = "$digest"
 fi
 printf '%s\t%s\n' "$arm" "$sha"
