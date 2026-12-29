@@ -6,6 +6,7 @@
 
 - [C89 through C23 clause references and defect indexes](standards/README.md) with [experimental C2y](standards/experimental/README.md) separate
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
+- [Local constant-evaluation and scalar-builtin integration](integration/bits/README.md)
 - [Attribute spellings, restrictions and exact feature answers](language/attributes/README.md)
 - [Clang diagnostic records and language queries](language/query/README.md)
 - [Attribute effects and ELF symbols](language/attributes/cases/README.md)
