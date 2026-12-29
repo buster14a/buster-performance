@@ -27,6 +27,9 @@ times didn't follow.
 `buster-opt` at `49be18325` is within the gate: `sqlite3.c` 1.0037, `shell.c` 1.0026 and Lua 1.0026 on average, 1.0079 at the slowest
 (`sweep-opt-first/report.md`). The head that landed is, too: 1.0025, 1.0012 and 1.0016, 1.0064 at the slowest (`sweep-opt-second/report.md`).
 `sweep-opt-do-condition` belongs to buster#6850, a fix of `buster-opt` that came out of this work: 0.9998 on both.
+`sweep-cc-hidden-scopes` and `sweep-opt-hidden-scopes` belong to buster#6887 (`e40b33c73` over `5752ce0ab`), which keeps a function's tags
+while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `buster-cc`, 1.0063 at the slowest, and 0.9979 and 0.9982 in
+`buster-opt`, 1.0075 at the slowest.
 
 The third was within the gate, but another session found a regression in that head, so it never landed.
 
@@ -112,3 +115,6 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `stmts_rand.py` | tags and enumerators in the headers and the unbraced bodies of statements | a `do`'s condition that reads the body's variables, in `buster-opt` on main (buster#6850) |
 | `dorand.py` | loops and variables that hide each other | the same: 499 of 1,200 wrong on main, none with the fix |
 | `twice_rand.py` | constants and values that declare a name behind a use of an outer one | text that is read twice: 419 of 1,107 wrong on main, none in constants with the fix |
+| `hidden_rand.py` | functions with tags, enumerators and variables of their own around the first use of a declaration of the file that needs others | the caller's tags are lost: 394 of 976 wrong on main, none of 4,019 with buster#6887 |
+| `forms.py` | each clause pair in a plain, `static`, inline, expanded and captured function | nothing: 882 units right in both drivers |
+| `dsunits.py` | runs units that another writer made from the standard's text | names that outlive their statement: 41 of 60 wrong on main |
