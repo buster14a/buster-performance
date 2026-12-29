@@ -11,6 +11,7 @@
 - [Attribute effects and ELF symbols](language/attributes/cases/README.md)
 - [GNU arithmetic assembly](controls/asm/README.md)
 - [GNU variadic elision and replacement spaces](controls/pp/spacing/README.md)
+- [Pragma behavior and weak aliases](controls/pragmas/README.md)
 - [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [SysV variadic calls, copies and register exhaustion](controls/va-copy/README.md)
