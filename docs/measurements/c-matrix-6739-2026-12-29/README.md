@@ -41,3 +41,4 @@ being reconciled across editions, languages, target features and headers.
 * [Compound literal identity, static storage and constexpr forms](compound-storage/README.md)
 * [Sequencing, enum constants, numerical operations and identifier spellings](edition-operators/README.md)
 * [Hosted and freestanding C11 and C17 headers and fast integer ABI differences](free-headers/README.md)
+* [C23 digit separators in macro definitions, spelling and translation](digits-df220f238/README.md)
