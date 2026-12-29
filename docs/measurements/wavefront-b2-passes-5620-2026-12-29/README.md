@@ -1,6 +1,6 @@
 # B2's compile time, item 3 of #5620: what an unfinished session left (2026-12-29)
 
-**No timing was taken.** An OpenAI Codex session (thread `6b32f255-7ccc-83ed-9d33-9395758a1060`) prepared the comparison
+**No arm of item 3 was timed.** An OpenAI Codex session (thread `6b32f255-7ccc-83ed-9d33-9395758a1060`) prepared the comparison
 of K5, W9 and other ways to schedule or store B2's liveness for
 [buster#5620](https://github.com/buster14a/buster/issues/5620), and stopped before the first run on the 9700X. This
 record was recovered from its exported transcript, which has its commands and prose but no command output.
@@ -32,7 +32,9 @@ The patches of X, Y, L and Z are new: `kit/variant.py` made them again from `1c0
 
 `wf_b2_soa_dce_homes_le64` wrote past the arena's limit with 64 homes and 18 branch copies. Checked: the test fails on
 `43a150288` ("wrote past 8000 bytes") and passes with the guard. The fix and the tests are on buster's branch
-`claude/elegant-fermi-z2mzj6`.
+`claude/elegant-fermi-z2mzj6` ([buster#6906](https://github.com/buster14a/buster/pull/6906)). The fix alone was timed
+on the 9700X: `buster-opt -O2` takes 1.0007 of the base for sqlite3 and 0.9993 for shell, 1.0019 at the slowest
+placement (`sweep-6906/report.md`).
 
 Two DeepSeek workers were to write tests for K5 and W9. Both ran out of time. The one for K5 left
 `kit/flash-ties-original.patch`, which doesn't compile; the repaired cases are on the branch. The one for W9 left nothing.
