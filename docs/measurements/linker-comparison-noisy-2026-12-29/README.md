@@ -31,3 +31,14 @@ never passes in 2,500 draws, at 0.75% in 5.8% and at 0.5% in 68%. Two equal buil
 `equal-by-the-new-rules.txt` is what the new report says of the one real comparison of two equal builds, whose samples were taken by the old rules.
 
 What the draws leave out: each row's holds are drawn by themselves, so what a hold does to all rows isn't in them. The interval of the mean has it.
+
+## Rows of one hold
+
+The mean's second interval takes each of the first five passes over the rows for a sample. `cells.c` prints the log ratio of each cell of the real comparison of two equal
+builds (`cells-equal.txt`), whose `run.log` says in which hold each was timed. Each of its passes had four holds of its own. Rows of one hold had no more in common than
+by chance: the squared mean of their normalised differences is 0.83, and 0.85 [0.48, 1.29] if each row's cells are dealt to its holds at random (4,000 times, p = 0.51).
+
+With cells of 5 s some holds end one pass and begin the next. `straddle.py` makes up comparisons in which a hold favours one build in all of its rows (`straddle.txt`). A head that
+is 1% slower then passes in 1.3% to 1.5%, whether holds straddle passes or not, by this interval alone.
+
+The numbers above are from the first version of the pull request (`29247b6e28`). The second changes nothing in them: it refuses a row without a number.
