@@ -2,8 +2,8 @@
 
 December 28, 2026, in a container with 4 CPUs, with the pinned clang and libclang 23.1.4. The head is buster `653676038`, which contains `main` at
 `6eced83f3`. The mistakes in `faults.txt` were planted on `bf4027516`. The changes of source since then are `#include` lines, the table's language mode,
-the tool's exceptions and Develop's `--deal`. `account.txt`, `same-code.txt`, `open-pull-requests.txt` and `faults-merge.txt` are of the later head `bf1a1f10a`,
-which contains `main` at `46d2a75af`.
+the tool's exceptions and Develop's `--deal`. `faults-merge.txt` is of the later head
+`bf1a1f10a`, and `account.txt`, `same-code.txt`, `open-pull-requests.txt` and `candidate.txt` are of that head on `main` at `ad71cd414`, as it was queued.
 
 **The question:** the base's six files are taken apart into modules. Is every definition still there, do the programs that ship have the same code, and
 does each new check refuse the mistake that it is for?
@@ -14,7 +14,7 @@ does each new check refuse the mistake that it is for?
 | Definitions, on the commit that makes the modules build, tests included (`account.txt`) | 5,873 over 26 builds, each there again once, where the list says, with its text byte for byte |
 | Definitions, on the head, the modules alone (`account.txt`) | 5,470 over 26 builds, the same result. 53 more had been in `buster-wf`, for its test of the CPU's selection alone, and are in that test's own program now (`given-up.txt`). The list names each of them, and the account fails if one is missing there or is still in the program. The tests have their framework around them by then, so they are in the first account only |
 | Code of the five programs that ship, against `main` (`same-code.txt`) | The same, by `same-code --strict`. `buster-cc`, `buster-opt`, `buster-cxx` and `buster-ldc` are the same files. `buster-ld` has the same functions at the same addresses, and its own file differs because `assert` prints file names. No function of any of them is at another address |
-| The 55 other open pull requests of 03:45 UTC on December 29 (`open-pull-requests.txt`) | 42 give the same tree whether `restructure merge` brings them over the move, or they merge with `main` first and are moved then. Nine conflict with `main` itself, and over the move they have the same conflicts, text by text. Four conflict with 3b's own edits, not with the move: #6776, #6828 and #6831 add a test to `src/tests/compiler/driver.c` beside `wf_test_host_tier`, which stands in `src/tests/cpu.c` now, and #6826 adds a function to `unit.c` beside a new `#include` |
+| The 65 other open pull requests when #6660 was queued, 09:05 UTC on December 29 (`open-pull-requests.txt`) | 37 give the same tree whether `restructure merge` brings them over the move, or they merge with `main` first and are moved then. 21 conflict with `main` itself, and over the move they have the same conflicts, text by text. Seven conflict with 3b's own edits, not with the move: #6776, #6828, #6831, #6837, #6859 and #6874 add a test to `src/tests/compiler/driver.c` beside `wf_test_host_tier`, which stands in `src/tests/cpu.c` now, and #6826 adds a function to `unit.c` beside a new `#include` |
 | Mistakes planted in the tree (`faults.txt`) | Each of the nine is refused by its own check, with the place |
 | Mistakes planted in `module-tests` (`mutations.txt`) | Its self-test finds all 12 |
 | Mistakes planted for `account.sh` and `open.sh` (`faults-merge.txt`) | All seven are found: a function that the merge or a later commit has lost, a parent that the head hasn't merged, a merge that resolved by hand what the tool moves, and one conflict more in a branch that merges with `main` and in one that doesn't |
@@ -66,19 +66,25 @@ estimates with each other, and never one with a real compile.
   in between.
 - `deal.py`'s real splits agree with the calculated ones in all 93 edits at three numbers.
 
-**The final comparison** comes after the review of `bf1a1f10a`, in two halves, because each merge of a compiler change makes four of the six builds stale and
-leaves the two of the linker's side alone:
+**The final comparison** (`times-3`, five rounds each, after the review of `bf1a1f10a`): `main` at `7d8c54e7a` against 3b on it (`fd11148db`). All six builds pass. They were four
+comparisons one after another, because the 9700X's line prefers short ones, and one of 750 s got no turn in three hours.
 
-| Build (`times-3a`, `bf1a1f10a` against `46d2a75af`, five rounds) | Wall time | CPU time |
+| Build | Wall time | CPU time |
 | --- | ---: | ---: |
-| The edit beside the arena's declarations | 4.48 → 1.77 s, −60.6% | 24.3 → 5.3 s, −78.4% |
-| The edit of `import.c` | 3.84 → 3.82 s, −0.5% (−1.0 to +0.1) | 11.5 → 10.5 s, **−9.2%** (−9.3 to −9.1) |
+| Clean, Release | 25.06 → 24.72 s, −1.36% (−2.98 to +0.27) | 162.1 → 161.3 s, −0.50% (−1.53 to +0.53) |
+| Clean, Develop | 22.47 → 22.34 s, −0.55% (−1.81 to +0.71) | 85.4 → 85.6 s, +0.27% (−0.06 to +0.59) |
+| Develop after an edit of `base.h` | 21.43 → 21.43 s, −0.01% (−0.21 to +0.20) | 51.8 → 51.9 s, +0.18% (+0.11 to +0.26) |
+| Develop after an edit of `arena.h`, before in `lane.c` | 4.49 → 1.77 s, −60.54% (−60.62 to −60.46) | 24.4 → 5.3 s, −78.43% (−78.54 to −78.32) |
+| Develop after an edit of `import.c` | 3.86 → 3.83 s, −0.72% (−1.09 to −0.35) | 11.5 → 10.5 s, −9.01% (−9.31 to −8.72) |
+| Develop after an edit of `lower.c` | 21.26 → 21.25 s, −0.01% (−0.21 to +0.19) | 45.5 → 45.5 s, −0.03% (−0.07 to +0.01) |
+
+`times-3a` are the two edits of the linker's side taken before, with the same result. They no longer counted when #6685 changed the linker.
 
 `candidate.sh` then says for each of the six builds whether its times still hold when `main` has moved on. Each side is compared with its own timed revision, and
 what isn't the same is stale. Since December 29 one thing more is allowed, which David approved: `main` got a change of the C compiler about every 20 minutes, and by the
 old rule each one made four of the six builds stale. For the C compiler's own three programs another text is no harm if both sides still make the same objects from it, as in
 the timed pair, and differ in the same lines that they read. With `7d8c54e7a` and 3b on it the three objects are the same, clean and after both edits, and 36 lines
-of 151,979 to 216,822 differ. `faults-candidate.txt` has what the script says about twelve changes.
+of 151,979 to 216,822 differ. When #6660 was queued, the times of all six builds still held for `main` at `ad71cd414` (`candidate.txt`). `faults-candidate.txt` has what the script says about twelve changes.
 
 ## Newer C libraries
 
