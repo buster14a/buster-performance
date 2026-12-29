@@ -8,6 +8,7 @@ Change: [buster#6844](https://github.com/buster14a/buster/pull/6844). A comma in
 | `sweep-cc/` | `dd2e7dfb2`, which is `8a4f7723a` merged with its base | `03f38a67a` | `buster-cc`: within 1%, 0.9992 to 1.0008 on average; slowest placement 1.0071, on SQLite. Over `a971d14ad` the build was refused: two functions of the base had the same address in a page at p0 and p1584 |
 | `sweep-opt-over/` | `8a4f7723a` | `a971d14ad` | `buster-opt -O2`: **over 1%** on musl (1.0106 at p1584, 1.0052 on average) and c-testsuite (1.0126 at p0, 1.0044 on average); SQLite, its shell and Lua within 1% |
 | `last-sweep-cc/` | `aafd2cd20`: the first head with `wf_may_have_comma_operator` inlined, merged with its base | `5c83b556c` | `buster-cc`: within 1%, 0.9995 to 1.0001 on average; slowest placement 1.0039 |
+| `last-sweep-opt/` | `77b3e8c3b`: the same with `main` after buster#6665 | `f35a959bf` | `buster-opt -O2`: within 1%, 0.9997 to 1.0024 on average; slowest placement 1.0100, on musl, where the first pass read 1.0156 (and 1.0107 at p1056) |
 
 **Why `buster-opt` was over.** It runs as many instructions as before (1.0002 on musl, 0.9998 on c-testsuite), so this is placement. `placement/arms.txt` has the counters of four versions at the eight placements, 4 file copies each, in one hold of 107 s
 (29 rounds on musl, 76 on c-testsuite):
