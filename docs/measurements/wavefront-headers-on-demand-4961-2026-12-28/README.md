@@ -129,7 +129,7 @@ How the cost came down, in counted instructions of musl's batch (`main`: 287 M, 
   result into commits (`series2.sh`, `lost.py`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
   instructions:u branch-misses:u l1i-misses:u faults`.
 - `contexts/`: the cost of the sound rule on the 9700X.
-- `checks/`: what compared the compilers, `contexts.py` and `fuzz_contexts.py`, and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
+- `checks/`: what compared the compilers, `contexts.py`, `fuzz_contexts.py` and `later.py` (63 forms of use whose type is completed behind them, in 1,263 pairs of files), and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
   on the cloud machine.
 
 The scripts name this session's directories. They are here to be read, not to be run as they are.
