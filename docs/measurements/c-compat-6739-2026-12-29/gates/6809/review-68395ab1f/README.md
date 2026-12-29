@@ -15,8 +15,9 @@ yields zero. The exact module check must pass after integration.
 No timing or merge clearance follows from the comparison.
 
 I repeated the [previous controls](../README.md) with the new binaries.
-All 600 case, driver, mode, compiler exit, link and execution results
-match the previous head. The [unmatched pop comparison](policies.tsv)
+All 440 candidate rows match the previous head on case, driver,
+mode, compiler exit, link and execution result. The original report
+included 160 selector baseline rows in the repeated count. The [unmatched pop comparison](policies.tsv)
 is byte-identical to [the prior ten results](../unmatched/policies.tsv).
 
 | Results | Programs per mode | cc | opt | Strict opt |
