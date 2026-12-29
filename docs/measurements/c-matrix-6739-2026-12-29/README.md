@@ -33,3 +33,4 @@ being reconciled across editions, languages, target features and headers.
 * [C17 addresses, conversions, variadic calls and preprocessing](edition-17/README.md)
 * [ISO clause index, amendment and correction locators, per-case results and experimental C2y](clauses/README.md)
 * [Floating environment module dependencies](modules/6892/README.md)
+* [Wrapped checked arithmetic, function types, modf and sincos](output-parameters/README.md)
