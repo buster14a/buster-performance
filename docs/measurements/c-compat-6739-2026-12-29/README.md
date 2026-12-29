@@ -15,6 +15,7 @@
 - [GNU variadic elision and replacement spaces](controls/pp/spacing/README.md)
 - [Pragma behavior and weak aliases](controls/pragmas/README.md)
 - [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
+- [Pedantic policy and sizeof on void, with fresh and stale product checks](gates/6493/README.md)
 - [Public unwind header and 100 cross-compiler calls](gates/6788/README.md)
 - [Type-module attribution for the lazy structure accessor](gates/6818/README.md)
 - [SSE2 packed dword shifts, constant counts and initializer differences](gates/6787/README.md)
