@@ -3,18 +3,19 @@
 December 28, 2026, in a container with 4 CPUs, with the pinned clang and libclang 23.1.4. The head is buster `653676038`, which contains `main` at
 `6eced83f3`. The mistakes in `faults.txt` were planted on `bf4027516`. The changes of source since then are `#include` lines, the table's language mode,
 the tool's exceptions and Develop's `--deal`. `faults-merge.txt` is of the later head
-`bf1a1f10a`, and `account.txt`, `same-code.txt`, `open-pull-requests.txt` and `candidate.txt` are of that head on `main` at `ad71cd414`, as it was queued.
+`bf1a1f10a`. `candidate.txt` is of that head on `main` at `ad71cd414`. `account.txt`, `same-code.txt` and `open-pull-requests.txt` are of the commit that merged,
+`02ab6632c`, against its parent `345f11aa3` (#6660, December 29, 12:57 UTC).
 
 **The question:** the base's six files are taken apart into modules. Is every definition still there, do the programs that ship have the same code, and
 does each new check refuse the mistake that it is for?
 
 | | |
 | --- | --- |
-| The move, made again on that `main` with 3b's later commits put on top one by one (`account.txt`) | Exactly the head's files, so no merge has added or lost anything. One line of `src/tests/tools/ci/hosted-offline.c` and one of `src/buster/compiler/engine.h` had to be resolved by hand in merges |
+| The move, made again on that `main` with 3b's later commits put on top one by one (`account.txt`) | Exactly the head's files, so no merge has added or lost anything. Merges had to resolve four places by hand: in `src/buster/compiler/engine.h` and `unit.c`, `src/buster/tools/ci/changes.c` and `src/tests/tools/ci/hosted-offline.c` |
 | Definitions, on the commit that makes the modules build, tests included (`account.txt`) | 5,873 over 26 builds, each there again once, where the list says, with its text byte for byte |
 | Definitions, on the head, the modules alone (`account.txt`) | 5,470 over 26 builds, the same result. 53 more had been in `buster-wf`, for its test of the CPU's selection alone, and are in that test's own program now (`given-up.txt`). The list names each of them, and the account fails if one is missing there or is still in the program. The tests have their framework around them by then, so they are in the first account only |
 | Code of the five programs that ship, against `main` (`same-code.txt`) | The same, by `same-code --strict`. `buster-cc`, `buster-opt`, `buster-cxx` and `buster-ldc` are the same files. `buster-ld` has the same functions at the same addresses, and its own file differs because `assert` prints file names. No function of any of them is at another address |
-| The 65 other open pull requests when #6660 was queued, 09:05 UTC on December 29 (`open-pull-requests.txt`) | 37 give the same tree whether `restructure merge` brings them over the move, or they merge with `main` first and are moved then. 21 conflict with `main` itself, and over the move they have the same conflicts, text by text. Seven conflict with 3b's own edits, not with the move: #6776, #6828, #6831, #6837, #6859 and #6874 add a test to `src/tests/compiler/driver.c` beside `wf_test_host_tier`, which stands in `src/tests/cpu.c` now, and #6826 adds a function to `unit.c` beside a new `#include` |
+| The 58 open pull requests that the merged commit was tried with (`open-pull-requests.txt`) | 26 give the same tree whether `restructure merge` brings them over the move, or they merge with `main` first and are moved then. 26 conflict with `main` itself, and over the move they have the same conflicts, text by text. Six conflict with 3b's own edits, not with the move: #6776, #6828, #6831, #6837, #6859 and #6874 change lines of `src/tests/compiler/driver.c` beside `wf_test_host_tier`, which stands in `src/tests/cpu.c` now |
 | Mistakes planted in the tree (`faults.txt`) | Each of the nine is refused by its own check, with the place |
 | Mistakes planted in `module-tests` (`mutations.txt`) | Its self-test finds all 12 |
 | Mistakes planted for `account.sh` and `open.sh` (`faults-merge.txt`) | All seven are found: a function that the merge or a later commit has lost, a parent that the head hasn't merged, a merge that resolved by hand what the tool moves, and one conflict more in a branch that merges with `main` and in one that doesn't |
@@ -22,7 +23,24 @@ does each new check refuse the mistake that it is for?
 **No program is timed,** because none of the five has a function that changed or moved.
 
 **ThreadSanitizer** stops `test-executable` and `test-foreign-corpus` with three reports, all in `executable_reduce_got`. `main` has the same three:
-that is buster#6628.
+that is buster#6628. #6685 has fixed it, and with it the whole row passes (below).
+
+## What only the merge queue runs
+
+#6660 fell out of the queue twice on December 29, over faults that no check of a pull request can show:
+
+- **09:10 UTC:** the C compiler's fuzzer (`src/tests/compiler/fuzz.c`) didn't compile. `engine.h` included the sanitizers' headers behind the attribute that makes names internal.
+- **12:28 UTC:** `module-tests` handed ThreadSanitizer's flags, `-pie` among them, to commands that only compile, and `-Werror` refused the unused flag.
+
+After that everything that only the queue runs was run here on the last head, `3c91a3d08`, or on `b6bc16ba7` before it:
+
+| | Head | Result |
+| --- | --- | --- |
+| All of `correctness.tests`, Release at `-O3`, for each of `thread`, `address`, `memory` and without a sanitizer (`rows.sh`, `rows/`) | `3c91a3d08` | 19 commands each, none failed. With a sanitizer the one that links buster with its own linker is skipped, as in CI |
+| Both fuzzers of the C compiler and the linker's with its three entries (`queue-only.sh fw1`, `fl1`) | `b6bc16ba7` | Pass |
+| `wf_gates` in full, for AVX-512 and for AVX2 (`queue-only.sh v4 ""`, `v3 ""`) | `b6bc16ba7` | Pass |
+
+Of `rows/thread.txt` only the end is kept, because a later run of another head has overwritten the log.
 
 ## Build times
 
@@ -80,6 +98,20 @@ comparisons one after another, because the 9700X's line prefers short ones, and 
 
 `times-3a` are the two edits of the linker's side taken before, with the same result. They no longer counted when #6685 changed the linker.
 
+**#6660 merged with these times, by David's decision, although they no longer held.** #6660 had fallen out of the queue, and #6670 and #6826 changed the linker and much of the C compiler before it could go back.
+A new comparison was begun (`times-4`, `main` at `0c6c3389b` against `b6bc16ba7`). At 12:22 UTC on December 29 two of its builds had passed and four were missing, and David decided, for this pull
+request alone, that `times-3` counts for those four. #6630, which changes the linker too, merged right before #6660, so no build was timed on exactly the merged pair. The comparison goes on, and a build over the
+limit will be fixed in a pull request of its own. So far:
+
+| Build | Rounds | Wall time | CPU time |
+| --- | ---: | ---: | ---: |
+| Clean, Develop | 15 | 22.20 → 22.29 s, +0.39% (−0.45 to +1.23), open | 86.8 → 87.3 s, +0.56% (+0.22 to +0.89) |
+| Develop after an edit of `arena.h`, before in `lane.c` | 5 | 4.51 → 1.78 s, −60.53% (−60.61 to −60.44) | 24.9 → 5.3 s, −78.76% (−78.83 to −78.69) |
+| Develop after an edit of `import.c` | 5 | 3.87 → 3.84 s, −0.81% (−1.00 to −0.62) | 11.6 → 10.5 s, −9.42% (−9.64 to −9.20) |
+| Clean Release, and Develop after edits of `base.h` and `lower.c` | | Not finished | Not finished |
+
+By the approved rule the wall time of a clean build may stay open after 15 rounds. Its CPU time has to be within 1%, and is.
+
 `candidate.sh` then says for each of the six builds whether its times still hold when `main` has moved on. Each side is compared with its own timed revision, and
 what isn't the same is stale. Since December 29 one thing more is allowed, which David approved: `main` got a change of the C compiler about every 20 minutes, and by the
 old rule each one made four of the six builds stale. For the C compiler's own three programs another text is no harm if both sides still make the same objects from it, as in
@@ -110,4 +142,5 @@ Ubuntu's `libc6-dev` 2.43-2ubuntu2.9 and 2.44-1ubuntu3, and of the last one with
 - `times-1/` has the first comparison's samples, and its table by round means.
 - `faults.sh BUSTER HEAD MODULES MODULE-TESTS RESTRUCTURE ISA-TEST` plants the mistakes in the tree, about 100 s.
 - `mutate-module-tests.py`, in a checkout with clang on `PATH`, plants those in the tool, about 35 s.
-- `same-code.txt` is what `build/same-code --strict revisions build/same 6eced83f3 653676038` printed.
+- `same-code.txt` is what `build/same-code --strict revisions DIR 345f11aa3 02ab6632c` printed.
+- `rows.sh CONFIG` and `queue-only.sh GROUP` run what only the queue's CI runs. They have this session's paths in them.
