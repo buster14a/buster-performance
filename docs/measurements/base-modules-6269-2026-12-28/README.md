@@ -100,8 +100,8 @@ comparisons one after another, because the 9700X's line prefers short ones, and 
 
 **#6660 merged with these times, by David's decision, although they no longer held.** #6660 had fallen out of the queue, and #6670 and #6826 changed the linker and much of the C compiler before it could go back.
 A new comparison was begun (`times-4`, `main` at `0c6c3389b` against `b6bc16ba7`). At 12:22 UTC on December 29 two of its builds had passed and four were missing, and David decided, for this pull
-request alone, that `times-3` counts for those four. #6630, which changes the linker too, merged right before #6660, so no build was timed on exactly the merged pair. The comparison goes on, and a build over the
-limit will be fixed in a pull request of its own. So far:
+request alone, that `times-3` counts for those four. #6630, which changes the linker too, merged right before #6660, so no build was timed on exactly the merged pair. The comparison went on, and a build over the
+limit would have been fixed in a pull request of its own. All six passed (finished at 15:31 UTC), so nothing has to be:
 
 | Build | Rounds | Wall time | CPU time |
 | --- | ---: | ---: | ---: |
@@ -110,7 +110,7 @@ limit will be fixed in a pull request of its own. So far:
 | Develop after an edit of `import.c` | 5 | 3.87 → 3.84 s, −0.81% (−1.00 to −0.62) | 11.6 → 10.5 s, −9.42% (−9.64 to −9.20) |
 | Develop after an edit of `base.h` | 5 | 21.42 → 21.42 s, −0.00% (−0.46 to +0.45) | 53.4 → 53.4 s, −0.00% (−0.10 to +0.09) |
 | Develop after an edit of `lower.c` | 5 | 21.25 → 21.24 s, −0.06% (−0.48 to +0.36) | 47.0 → 47.0 s, −0.01% (−0.29 to +0.27) |
-| Clean, Release | | Not finished | Not finished |
+| Clean, Release | 15 | 24.93 → 24.96 s, +0.15% (−0.99 to +1.29), open | 163.9 → 163.4 s, −0.26% (−0.63 to +0.11) |
 
 By the approved rule the wall time of a clean build may stay open after 15 rounds. Its CPU time has to be within 1%, and is.
 
