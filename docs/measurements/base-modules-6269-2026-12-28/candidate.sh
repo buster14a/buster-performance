@@ -9,7 +9,8 @@
 #   - every other file of the repository that they read, and for a clean build what configures it (build.sh, cmake/, CMakeLists.txt, drivers.flags);
 #   - of the units in parts, which parts the edit changes, and their bitcode.
 # What isn't the same, or can't be shown, is stale. The edits and the commands of the C compiler's programs are bench_times.c's own.
-# The builds here are with PATH's clang, the pinned one. TIMES is the comparison's directory. With it the script also asks the 9700X whether its
+# The builds here are with PATH's clang, the pinned one. TIMES is the comparison's directory, as `wf_bench --build-times report` leaves it. With it only the builds that
+# it has timed get a verdict, and the script also asks the 9700X whether its
 # toolchain is still the one that timed, by the harness's hash of it (a few files are read there, nothing is built or timed).
 # CANDIDATE_CACHE names a directory that keeps each commit's evidence for the next run, as long as this script and the harness are the same.
 # Exit status: 0 every build's times still hold, 1 some are stale, 2 it can't say.
@@ -180,13 +181,18 @@ for name, config, kind in scenarios:
 P
 evidence "$timed_base" base-timed; evidence "$timed_head" head-timed; evidence "$parent" base-now; evidence "$candidate" head-now
 echo "Timed: ${timed_base:0:9} and ${timed_head:0:9}. Now: ${parent:0:9} and ${candidate:0:9}."
-stale=0
+stale=0 only=all
 if [ -n "${5:-}" ]; then
-    timed=$(cat "$5/raw/tools"); now=$(tailscale ssh "${BUSTER_SWEEP_HOST:-david@benchpress}" 'f=$(mktemp) && cat > "$f" && chmod +x "$f" && "$f" toolchain; rm -f "$f"' < "$work/times" 2> /dev/null || true)
+    results=$5; [ ! -d "$5/results" ] || results=$5/results
+    # The harness's first line: which builds it timed, of which two commits. Those have to be the two that this is asked about.
+    read -r only of_base of_head < "$5/manifest"
+    [ "$of_base" = "$timed_base" ] && [ "$of_head" = "$timed_head" ] || fail "$5 has timed ${of_base:0:9} and ${of_head:0:9}"
+    timed=$(cat "$results/raw/tools"); now=$(tailscale ssh "${BUSTER_SWEEP_HOST:-david@benchpress}" 'f=$(mktemp) && cat > "$f" && chmod +x "$f" && "$f" toolchain; rm -f "$f"' < "$work/times" 2> /dev/null || true)
     [ ${#timed} = 16 ] && [ ${#now} = 16 ] || fail "can't ask the 9700X for its toolchain ('$timed', '$now')"
     if [ "$timed" = "$now" ]; then echo "The 9700X's toolchain is the one that timed ($now)."; else echo "All six builds: STALE: the 9700X's toolchain is another one ($timed, now $now)"; stale=1; fi
 fi
 for name in $("$work/times" names | cut -d' ' -f1); do
+    if [ "$only" != all ] && [[ ",$only," != *",$name,"* ]]; then echo "$name: not timed in this comparison"; continue; fi
     said=
     for side in base head; do
         a=$work/$side-timed/$name.txt b=$work/$side-now/$name.txt

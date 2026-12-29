@@ -66,7 +66,15 @@ estimates with each other, and never one with a real compile.
   in between.
 - `deal.py`'s real splits agree with the calculated ones in all 93 edits at three numbers.
 
-**The final comparison** comes after the review, on the head that is to be merged. `candidate.sh` then says for each of the six builds whether its times still hold when
+**The final comparison** comes after the review of `bf1a1f10a`, in two halves, because each merge of a compiler change makes four of the six builds stale and
+leaves the two of the linker's side alone:
+
+| Build (`times-3a`, `bf1a1f10a` against `46d2a75af`, five rounds) | Wall time | CPU time |
+| --- | ---: | ---: |
+| The edit beside the arena's declarations | 4.48 → 1.77 s, −60.6% | 24.3 → 5.3 s, −78.4% |
+| The edit of `import.c` | 3.84 → 3.82 s, −0.5% (−1.0 to +0.1) | 11.5 → 10.5 s, **−9.2%** (−9.3 to −9.1) |
+
+`candidate.sh` then says for each of the six builds whether its times still hold when
 `main` has moved on. `faults-candidate.txt` has what it says about nine changes, among them one that both sides share and that only one side's edit
 optimizes again.
 
