@@ -28,3 +28,9 @@ Ryzen 7 9700X, `wf_bench --sweep` at eight placements, times after the build its
 Both are within the limit: the slowest cell reads 1.0063 with `buster-cc` and 1.0086 with `buster-opt` (musl's batch in both, where main's own copies differ by up to 2%).
 
 `buster-cc/` and `buster-opt/` have the command's report with its evidence lines, its log with the controls, the manifest with the hashes of the inputs and programs, and the raw samples (`raw.tar.xz`).
+
+## What `buster-opt` generates
+
+The programs of the `runtime` profile (buster#5520) are the same with both builds, so there is nothing to time: each object of speedtest1 (`speedtest1.c`, sha256 b5eaf4bbcbb3, and `sqlite3.c` 3.53.2),
+of radbin and of Lua (33 files) is byte for byte what `buster-opt` at `e0ea14e56` makes, at `-O2` and `-O1`, and at `-O2 -march=x86-64-v3` for speedtest1 and Lua.
+`runtime-same-objects/same.tsv` has the counts and hashes, `same.py` made it.
