@@ -1,6 +1,6 @@
 # Jumps from statement expressions (#6253): compile time
 
-28 December 2026 · Ryzen 7 9700X · [PR #6935](https://github.com/buster14a/buster/pull/6935), issue #6253
+29 December 2026 · Ryzen 7 9700X · [PR #6935](https://github.com/buster14a/buster/pull/6935), issue #6253
 
 **Within the 1% gate.** Times of the head over its base:
 
