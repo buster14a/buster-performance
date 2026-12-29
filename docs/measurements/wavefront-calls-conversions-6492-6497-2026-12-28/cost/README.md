@@ -9,6 +9,9 @@ with four copies of its file, and the arms take turns. A table in `tables/` has 
 `sweep-opt/`: `buster-opt -O2`, head 95214c081, within the gate (slowest 1.0077). `sweep-cc-first/`: `buster-cc`, the same head, over it (slowest
 1.0231, `sqlite3.c` 1.0151 on average).
 
+`sweep-cc-second/`: `buster-cc`, head 8315697ea with the log of calls, over its base 43a150287. The averages are 1.0082 (`sqlite3.c`), 1.0108
+(`shell.c`), 1.0056, 1.0082 and 1.0050, and the slowest placement reads 1.0147: still over.
+
 ## Which part of the change costs it
 
 32 builds with different halves of the parts, and a regression over them: a part's price then comes from all builds, to ±0.07 to 0.12%, while one
