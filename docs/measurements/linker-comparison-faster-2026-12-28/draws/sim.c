@@ -7,7 +7,7 @@
 #include "bench.c"
 #undef main
 #define MOST_CELLS 128
-typedef struct { double (*times)[BUSTER_LINKER_RUNS]; uint32_t rounds; } Cell;
+typedef struct { double (*times)[BUSTER_LINKER_RUNS]; uint32_t rounds; double middle; } Cell;
 static Cell cells[BUSTER_LINKER_ROWS][MOST_CELLS]; static uint32_t cell_count[BUSTER_LINKER_ROWS]; static double rounds_a_second[BUSTER_LINKER_ROWS];
 static const char* const quiet_rows[] = { "buster_self-one", "synth_g-one", "synth_o-one", "synthcpp_o-one", "synthcpp_g-one", "raddbg-one" };
 static double overhead(uint32_t row)
@@ -41,7 +41,7 @@ static void load(const char* directory, bool equal)
             for (uint32_t i = 0; i < n; i++)
             {
                 const uint32_t first = i ? row->ends[i - 1] : 0, rounds = row->ends[i] - first; const double shift = equal ? 0 : -mean + (grow - 1) * (mids[i] - mean);
-                Cell* c = &cells[which][cell_count[which]++]; c->rounds = rounds; c->times = malloc(rounds * sizeof(*c->times));
+                Cell* c = &cells[which][cell_count[which]++]; c->rounds = rounds; c->middle = mids[i] + shift; c->times = malloc(rounds * sizeof(*c->times));
                 const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
                 for (uint32_t r = 0; r < rounds; r++) for (uint32_t run = 0; run < runs; run++) c->times[r][run] = row->times[run][first + r] * (run / row->places % 2 ? exp(shift) : 1);
             }
@@ -51,9 +51,23 @@ static void load(const char* directory, bool equal)
 }
 static uint64_t seed;
 static uint32_t below(uint32_t n) { return linker_below(&seed, n); }
+// Made-up cells of two equal builds: each arm's round has normal noise and now and then a long outlier, and each hold favours one build a little.
+static double normal(uint64_t* s) { const double u = (linker_below(s, 1000000) + .5) / 1e6, v = linker_below(s, 1000000) / 1e6; return sqrt(-2 * log(u)) * cos(6.283185307 * v); }
+static void make(uint32_t count, uint32_t rounds, double noise, double outlier, double hold, uint64_t s)
+{
+    for (uint32_t which = 0; which < BUSTER_LINKER_ROWS; which++) if (!strcmp(linker_row_name(which), getenv("ROW")))
+    {
+        const uint32_t places = linker_is_relink(which) ? 1 : BUSTER_LINKER_PLACES; cell_count[which] = count;
+        for (uint32_t i = 0; i < count; i++)
+        {
+            Cell* c = &cells[which][i]; c->rounds = rounds; c->times = malloc(rounds * sizeof(*c->times)); const double favour = hold * normal(&s);
+            for (uint32_t q = 0; q < rounds; q++) for (uint32_t arm = 0; arm < 4; arm++) { const double a = noise * normal(&s) + (linker_below(&s, 100) < 8 ? outlier * (linker_below(&s, 1000) / 1e3) : 0) + (arm % 2 ? favour : 0); for (uint32_t p = 0; p < places; p++) c->times[q][arm * places + p] = 7e7 * exp(a); }
+        }
+    }
+}
 int main(int argc, char** argv)
 {
-    (void)argc; char kind[16], path[512]; FILE* f = fopen(argv[1], "r"); while (fscanf(f, "%15s %511s", kind, path) == 2) load(path, !strcmp(kind, "equal")); fclose(f);
+    (void)argc; char kind[16], path[512]; FILE* f = fopen(argv[1], "r"); if (getenv("MAKE")) make((uint32_t)atoi(getenv("MAKE")), (uint32_t)atoi(getenv("ROUNDS")), atof(getenv("NOISE")), atof(getenv("OUT")), atof(getenv("HOLD")), 5000 + strtoull(getenv("MAKESEED"), NULL, 10)); else while (fscanf(f, "%15s %511s", kind, path) == 2) load(path, !strcmp(kind, "equal")); fclose(f);
     const uint32_t draws = atoi(argv[2]); uint32_t looks[20], look_count = 0; for (char* p = strtok(argv[3], ","); p; p = strtok(NULL, ",")) looks[look_count++] = atoi(p);
     const double secs[3] = { atof(argv[4]), atof(argv[5]), atof(argv[6]) }; const uint32_t least = atoi(argv[7]); const bool verbose = argc > 8;
     static const double deltas[4] = { 0, .01, .015, .02 };
@@ -63,7 +77,7 @@ int main(int argc, char** argv)
         LinkerRow* row = calloc(1, sizeof(*row)); uint32_t which;
         while ((which = __atomic_fetch_add(next, 1, __ATOMIC_RELAXED)) < BUSTER_LINKER_ROWS)
         {
-            if (!cell_count[which]) continue;
+            if (!cell_count[which] || (getenv("ROW") && strcmp(getenv("ROW"), linker_row_name(which)))) continue;
             seed = 1000 + which; const char* name = linker_row_name(which); bool quiet = false; for (size_t i = 0; i < 6; i++) quiet |= !strcmp(quiet_rows[i], name);
             const bool lng = linker_cell_ns(which) == BUSTER_LINKER_LONG_NS; const double old = getenv("OLD") ? (lng ? 60 : 20) : 1e-9 * (double)linker_cell_ns(which); double all = 0; for (uint32_t i = 0; i < cell_count[which]; i++) all += cells[which][i].rounds;
             const double rate = all / cell_count[which] / old; const uint32_t block = linker_block(which);
@@ -71,7 +85,8 @@ int main(int argc, char** argv)
             const double cell_s = rounds / rate + overhead(which); double pass[4] = { 0 }, time[4] = { 0 }, over[4] = { 0 };
             row->places = linker_is_relink(which) ? 1 : BUSTER_LINKER_PLACES; row->block = block; row->ways = linker_ways(which); const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
             // With BOOT, each of so many times the row's cells themselves are drawn again first, so that their small number shows too. The
-            // same cells for both tools, since this draw has a seed of its own.
+            // same cells for both tools, since this draw has a seed of its own. The builds are equal, so either
+            // could have been main: each drawn hold swaps them or doesn't. So their difference is none without moving anything.
             for (uint32_t boot = 0; boot < boots; boot++)
             {
             uint32_t pick[MOST_CELLS]; uint64_t own = 77000 + 1000 * which + boot; for (uint32_t i = 0; i < cell_count[which]; i++) pick[i] = boots > 1 ? linker_below(&own, cell_count[which]) : i;
@@ -83,9 +98,11 @@ int main(int argc, char** argv)
                 {
                     for (; have < looks[l]; have++)
                     {
-                        const Cell* c = &cells[which][pick[below(cell_count[which])]]; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
-                        for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][run];
-                        row->rounds += take; for (uint32_t i = have; i < BUSTER_LINKER_TRIES; i++) row->ends[i] = row->rounds;
+                        for (int part = 0; part < (getenv("MERGE") ? atoi(getenv("MERGE")) : 1); part++) {
+                        const Cell* c = &cells[which][pick[below(cell_count[which])]]; const uint32_t arms = below(2); const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
+                        for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][(run / row->places ^ arms) * row->places + run % row->places];
+                        row->rounds += take;
+                        } for (uint32_t i = have; i < BUSTER_LINKER_TRIES; i++) row->ends[i] = row->rounds;
                     }
                     const LinkerInterval head = linker_ask(row, LINKER_HEAD); const bool level = linker_level(linker_ask(row, LINKER_MAIN_AGAIN)) && linker_level(linker_ask(row, LINKER_HEAD_AGAIN));
                     for (uint32_t k = 0; k < 4; k++) if (!done[k])

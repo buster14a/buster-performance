@@ -1,0 +1,181 @@
+--- a/src/buster/compiler/opt/b2_soa.c
++++ b/src/buster/compiler/opt/b2_soa.c
+@@ -229,7 +229,7 @@
+ // In layout order each nested header inherits its parent's bits before its members read it. A block outside
+ // all loops reads itself. Phi results are separate from these incoming bits, and homes keep their fixed point.
+ static BUSTER_B2_NOINLINE void wf_b2_soa_live_u64(const WfOptFunc* fn, const WfB2SoaCtx* ctx, const WfOptB2FuncOut* out,
+-                                                  const uint64_t* restrict b_gen, const uint64_t* restrict b_kill, uint64_t* restrict b_in,
++                                                  const uint64_t* restrict b_kill, uint64_t* restrict b_in,
+                                                   uint64_t homes, bool is_acyc)
+ {
+     const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
+@@ -262,7 +262,7 @@
+             {
+                 bo |= b_in[succs[so + s]];
+             }
+-            const uint64_t ni_m = b_gen[b] | (bo & ~b_kill[b]);
++            const uint64_t ni_m = b_in[b] | (bo & ~b_kill[b]);
+             diff |= (ni_m ^ b_in[b]);
+             b_in[b] = ni_m;
+         }
+@@ -364,10 +364,7 @@
+     }
+     else if (wf_b2_compute_rpo(&work->arena, fn, out->rpo_order, out->rpo_num, &out->rpo_count))
+     {
+-        uint64_t b_gen_stk[64];
+         uint64_t b_kill_stk[64];
+-        uint64_t* const restrict b_gen =
+-            nb <= 64u ? b_gen_stk : (uint64_t*)wf_b2_soa_alloc(&work->arena, (size_t)nb_nz * 8u);
+         uint64_t* const restrict b_kill =
+             nb <= 64u ? b_kill_stk : (uint64_t*)wf_b2_soa_alloc(&work->arena, (size_t)nb_nz * 8u);
+         uint64_t* const restrict b_in =
+@@ -382,7 +379,7 @@
+             depth_ok = wf_b2_compute_exact_loop_depth(&work->arena, fn, out->rpo_order, out->rpo_num, out->rpo_count,
+                                                       out->loop_depth, out->layout, &ctx->loops);
+         }
+-        if (depth_ok && b_gen != NULL && b_kill != NULL && b_in != NULL &&
++        if (depth_ok && b_kill != NULL && b_in != NULL &&
+             (ctx->total_phi_count == 0u || phi_rpo != NULL))
+         {
+             const uint32_t* const restrict rpo_order = out->rpo_order;
+@@ -397,7 +394,6 @@
+                     (blk->inst_count == 64u ? UINT64_MAX : ((UINT64_C(1) << blk->inst_count) - UINT64_C(1)))
+                     << blk->inst_off;
+                 b_kill[b] = km;
+-                b_gen[b] = 0u;
+                 if (rpo_num[b] != UINT32_MAX)
+                 {
+                     reach_mask |= km;
+@@ -437,7 +433,7 @@
+                     const WfOptBlock* const blk = &fn->blocks[b];
+                     const uint64_t bmask = b_kill[b];
+                     const uint64_t bmask_u = bmask & has_uses_m;
+-                    uint64_t gm = b_gen[b];
++                    uint64_t gm = b_in[b];
+                     uint64_t todo = (live & ~done_m) & bmask_u;
+                     while (todo != 0u)
+                     {
+@@ -479,7 +475,7 @@
+                                 const uint64_t vb = UINT64_C(1) << v;
+                                 live |= vb;
+                                 todo |= (vb & bmask_u & ~done_m);
+-                                b_gen[p0] |= (vb & ~b_kill[p0]);
++                                b_in[p0] |= (vb & ~b_kill[p0]);
+                             }
+                             if (p1 < nb && rpo_num[p1] != UINT32_MAX && sf_op1[i] < ni)
+                             {
+@@ -488,7 +484,7 @@
+                                 const uint64_t vb = UINT64_C(1) << v;
+                                 live |= vb;
+                                 todo |= (vb & bmask_u & ~done_m);
+-                                b_gen[p1] |= (vb & ~b_kill[p1]);
++                                b_in[p1] |= (vb & ~b_kill[p1]);
+                             }
+                         }
+                         else if (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND || op == WF_IR_OP_SYSCALL)
+@@ -528,12 +524,12 @@
+                                     const uint64_t vb = UINT64_C(1) << v;
+                                     live |= vb;
+                                     todo |= (vb & bmask_u & ~done_m);
+-                                    b_gen[pr] |= (vb & ~b_kill[pr]);
++                                    b_in[pr] |= (vb & ~b_kill[pr]);
+                                 }
+                             }
+                         }
+                     }
+-                    b_gen[b] = gm;
++                    b_in[b] = gm;
+                 }
+                 if (is_acyc || live == prev_live)
+                 {
+@@ -544,7 +540,7 @@
+             out->live_bits[0] = live;
+             out->live_inst_count = (uint32_t)__builtin_popcountll(live);
+ 
+-            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, 0u, is_acyc);
++            wf_b2_soa_live_u64(fn, ctx, out, b_kill, b_in, 0u, is_acyc);
+             out->live_in_bits = b_in;
+             out->live_in_stride_u64 = 1u;
+             ok = true;
+@@ -581,20 +577,18 @@
+     const bool two_pass = ctx->loops.from != NULL && (fn->home_count == 0u || ctx->home_in != NULL);
+     const bool has_succs = (fn->succ_count > 0u);
+ 
+-    uint64_t* const s_gen = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)nb_nz * 64u, 64u);
+     uint64_t* const s_kill = (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)nb_nz * 64u, 64u);
+     // +1 sentinel block of zeros at s_in[nb * 8] for branchless s0/s1 ZMM OR!
+     uint64_t* const s_in = (uint64_t*)wf_opt_ir_arena_zalloc(arena, (size_t)(nb_nz + 1u) * 64u, 64u);
+     uint64_t* const final_bits =
+         nstrips == 1u ? s_in : (uint64_t*)wf_opt_ir_arena_alloc(arena, (size_t)nb_nz * (size_t)stride_u64 * 8u, 64u);
+ 
+-    if (s_gen != NULL && s_kill != NULL && s_in != NULL && final_bits != NULL)
++    if (s_kill != NULL && s_in != NULL && final_bits != NULL)
+     {
+         for (uint32_t stp = 0u; stp < nstrips; stp += 1u)
+         {
+             const uint32_t xlo = stp << 9;
+             const uint32_t xhi = (xlo + 512u) < nx ? (xlo + 512u) : nx;
+-            memset(s_gen, 0, (size_t)nb * 64u);
+             memset(s_kill, 0, (size_t)nb * 64u);
+             if (stp > 0u)
+             {
+@@ -647,7 +641,7 @@
+                 if (x >= xlo && x < xhi)
+                 {
+                     const uint32_t local = x - xlo;
+-                    s_gen[(size_t)(uint32_t)(pair >> 32) * 8u + (local >> 6)] |= (UINT64_C(1) << (local & 63u));
++                    s_in[(size_t)(uint32_t)(pair >> 32) * 8u + (local >> 6)] |= (UINT64_C(1) << (local & 63u));
+                 }
+             }
+ 
+@@ -683,10 +677,9 @@
+                             }
+                         }
+                     }
+-                    const __m512i vgen = _mm512_load_si512((const void*)(s_gen + (size_t)b * 8u));
+                     const __m512i vkill = _mm512_load_si512((const void*)(s_kill + (size_t)b * 8u));
+-                    const __m512i vnew = _mm512_ternarylogic_epi64(vgen, vout, vkill, 0xF4);
+                     const __m512i vold = _mm512_load_si512((const void*)(s_in + (size_t)b * 8u));
++                    const __m512i vnew = _mm512_ternarylogic_epi64(vold, vout, vkill, 0xF4);
+                     vdiff = _mm512_or_si512(vdiff, _mm512_xor_si512(vnew, vold));
+                     _mm512_store_si512((void*)(s_in + (size_t)b * 8u), vnew);
+                 }
+@@ -1743,16 +1736,15 @@
+     const uint32_t nb_nz = nb == 0u ? 1u : nb;
+     const size_t sz_x1 = wf_b2_soa_align64((size_t)(vp + 1u) * sizeof(uint32_t));
+     const size_t sz_row = wf_b2_soa_align64((size_t)(nb_nz + 1u) * 8u);
+-    uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, sz_x1 * 2u + sz_row * 3u);
++    uint8_t* const slab = (uint8_t*)wf_b2_soa_alloc(arena, sz_x1 * 2u + sz_row * 2u);
+     if (slab != NULL)
+     {
+         uint32_t* const restrict xbb_id = (uint32_t*)(slab + 0u);
+         uint32_t* const restrict xbb_val = (uint32_t*)(slab + sz_x1);
+-        uint64_t* const restrict b_gen = (uint64_t*)(slab + sz_x1 * 2u);
+-        uint64_t* const restrict b_kill = (uint64_t*)(slab + sz_x1 * 2u + sz_row);
+-        uint64_t* const restrict b_in = (uint64_t*)(slab + sz_x1 * 2u + sz_row * 2u);
++        uint64_t* const restrict b_kill = (uint64_t*)(slab + sz_x1 * 2u);
++        uint64_t* const restrict b_in = (uint64_t*)(slab + sz_x1 * 2u + sz_row);
+         memset(xbb_id, 0xFF, (size_t)nval * sizeof(uint32_t));
+-        memset(b_gen, 0, sz_row * 3u);
++        memset(b_kill, 0, sz_row * 2u);
+         ctx->xbb_id = xbb_id;
+ 
+         const uint32_t* const restrict inst_bb = ctx->inst_bb;
+@@ -1775,7 +1767,7 @@
+             xbb_val[nx] = v;
+             nx += first;
+             b_kill[v < ni ? made_in : nb] |= bit & (0u - (uint64_t)first);
+-            b_gen[b] |= bit;
++            b_in[b] |= bit;
+         }
+ 
+         if (__builtin_expect(nx <= 64u, 1))
+@@ -1810,7 +1802,7 @@
+                     }
+                 }
+             }
+-            wf_b2_soa_live_u64(fn, ctx, out, b_gen, b_kill, b_in, b_kill[nb], is_acyc);
++            wf_b2_soa_live_u64(fn, ctx, out, b_kill, b_in, b_kill[nb], is_acyc);
+             out->live_in_xbb_val = xbb_val;
+             out->live_in_xbb_count = nx;
+             out->live_in_bits = b_in;

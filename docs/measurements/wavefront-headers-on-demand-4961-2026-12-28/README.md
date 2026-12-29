@@ -87,6 +87,76 @@ A second design switched the small pieces (`parts/effects-small-pieces.txt`, eig
 - `checks/main-batch-bugs.sh` reproduces three mistakes of `main`'s batches that this work removes: silent wrong code when an included header changes a macro
   for one file only, a refusal of more than 131,072 names in one batch, and bytes of source text in `.rodata`'s padding.
 
+## After the review: declarations that depend on their context (2026-12-29)
+
+The first version left a header's declaration out of a file that didn't name it, once an earlier file had compiled it. The review of
+[buster#6826](https://github.com/buster14a/buster/pull/6826) said that such a declaration can be invalid in the later file. It was right: 7 of the
+20 projects in `checks/contexts.py` compiled in a batch, although `main` refuses them. Now a part of a header leaves declarations out only in a
+context in which all of them compiled before: the same parts behind each name that it mentions, and behind each that those mention.
+
+What that costs, on the 9700X (`contexts/cycles.txt` by `contexts/run.py`: one placement, runs in random order, user and kernel cycles, medians), for
+all files in one process against `main` of the time:
+
+| corpus | the unsound rule (6632f812) | first sound version (113b0268) | 08582162 | instructions at 072cadd1 |
+|---|---:|---:|---:|---:|
+| musl1336 | -26.7% | -22.2% | -23.0% | 0.639 |
+| lua33 | -16.1% | -12.4% | -12.8% | 0.817 |
+| ctest220 | -4.0% | -0.7% | -1.4% | 0.986 |
+
+How the cost came down, in counted instructions of musl's batch (`main`: 287 M, the unsound rule: 173 M):
+
+| step | musl | what it does |
+|---|---:|---|
+| "something stands before it in the tile" counts as an unknown context | not counted | 2,525 parts compiled again |
+| the text before it is split into declarations, too | 188.0 M | 501 parts: only those that use a name which that text declares |
+| who uses whom is a matrix of bits, the active parts a set | | a context is an AND of a few 64-byte rows, not a walk of lists |
+| a header's first reading as text counts as its check, and a kept walk keeps its contexts | 184.8 M | 332 parts |
+| a part in a new context joins the tile as text at once | 182.2 M | no search for what it mentions |
+| strict modes ask for redefinitions through the sets (#6795) | 186.2 M, with `main` at 291.6 M | 191.5 M before |
+
+- **A fuzzer has to be tried on broken compilers.** The first one for contexts (`checks/fuzz_contexts.py`) made random projects and found nothing in
+  1,200 of them. It found nothing either in four compilers that each lacked one piece of the rule. With one changed line in files that compile, and with
+  names that are declared once and used by what follows, it finds 8 to 27 faulty projects of 150 in each of them, and none in the real one.
+- **Objects of what should have been refused** can depend on declarations that nothing names: `main` accepts a second `struct s` and takes its size from
+  whichever was needed first. The fuzzer asks clang before it counts an object that differs.
+- The call-graph check (`./build.sh check-call-graph`) isn't part of `wf_gates`, but CI has it.
+
+## The gate's sweeps
+
+`wf_bench --sweep` on the 9700X, head 26917b5f8d over `main` at 380f326ce8, eight placements of four copies each. Below 1 is faster. Both pass the 1% gate.
+
+| corpus | `buster-cc` mean | slowest placement | `buster-opt -O2` mean | slowest placement |
+|---|---:|---:|---:|---:|
+| sqlite3 | 0.9865 | 0.9970 | 0.9963 | 1.0014 |
+| shell | 0.9716 | 0.9742 | 0.9924 | 0.9988 |
+| lua33 | 0.8594 | 0.8639 | 0.9120 | 0.9148 |
+| musl1336 | 0.7245 | 0.7265 | 0.8676 | 0.8800 |
+| ctest220 | 0.9920 | 0.9986 | 0.9556 | 0.9608 |
+| raddbg | 0.9824 | 0.9846 | | |
+| radbin | 0.9907 | 0.9938 | | |
+| lnk | 0.9891 | 0.9901 | | |
+
+`sweep-cc/` and `sweep-opt/` have the reports, manifests and raw samples.
+
+## Two faults found after the review was clear
+
+`main` got its check of repeated declarations (#6665) while the sweeps ran. The fixture's rows for it, new with that merge, failed: a batch accepted
+`extern long v;` and `extern int v;` in two headers. Both faults were older than the merge and filed a check under the wrong context:
+
+- The number of waiting headers was only written in units where some waited, so a unit without any had the number of the one before.
+- A header was split into declarations before the unit in front was entered, and so didn't learn that it used names of that one's own text.
+
+Why 1,200 random projects and 1,263 pairs had not shown them: every file in them had a header in common with the others, so in hardly any of
+them nothing waited. `checks/pairs.py` (72 ways to declare one name, in pairs over two headers and the file's own text) was blind for the same reason
+until a header included the common one only where it needs it. The fuzzer now also reads each header of the last file alone first, one to three
+times. On the compiler with the first fault the pairs then differ in 384 of 94,210 batches. After the fixes: 0 of 746,730 and 0 of 2,800 projects.
+
+The same merge brought a reader of a tile's values that took the wrong one of two buffers. It compiled, and was only slower: equal parameter lists
+counted as different. The buffer has another name since, so that the next such line doesn't compile.
+
+#6786 then merged without a conflict and used the tile's second buffer of kinds, which has the depths of parentheses in this design: 427 of musl's
+1,336 files didn't compile at `-O2`. `checks/commas.py` compares random functions with commas in every kind of bracket with `main` (#6844): 0 of 50,000 differ.
+
 ## Files
 
 - `prototype/`: the report, tools and results of headers on demand as a prototype on 1c4e6c05de, with the measured ceiling of such designs.
@@ -94,7 +164,8 @@ A second design switched the small pieces (`parts/effects-small-pieces.txt`, eig
   (`facr.py`), the runs (`fac-a.tsv` batches, `fac-b.tsv` one process a file, `fac-c.tsv` small pieces, `fin-a.tsv` against `main`), and what split the
   result into commits (`series2.sh`, `lost.py`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
   instructions:u branch-misses:u l1i-misses:u faults`.
-- `checks/`: what compared the compilers, and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
+- `contexts/`: the cost of the sound rule on the 9700X.
+- `checks/`: what compared the compilers, `contexts.py`, `fuzz_contexts.py`, `pairs.py` and `later.py` (63 forms of use whose type is completed behind them, in 1,263 pairs of files), and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
   on the cloud machine.
 
 The scripts name this session's directories. They are here to be read, not to be run as they are.

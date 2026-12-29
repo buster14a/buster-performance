@@ -6,6 +6,9 @@
 # the text of each one, both sides of it, as often as there, whichever file the move has put it in. A branch that conflicts with
 # 3b's later commits, and not with MAIN, has to do so in the same texts both ways, with every other file the same: then that is the two branches' own edits, and not
 # the move, but it still is a conflict that 3b brings. The exit status is 0 only if every branch gives the same files, or MAIN's conflicts.
+# Each line also says what happens if that branch lands before 3b: which files a plain merge of the two leaves in conflict, but for those that
+# conflict with MAIN already. That doesn't change the exit status, since whoever comes second has to solve it. The two answers can differ: the tool
+# puts an #include of os_names.h into engine.h by itself, so there it merges what a plain merge can't (#6689).
 # BUSTER has build/restructure of HEAD, MAIN is the revision of main that HEAD contains, and refs/remotes/origin/pr-N are the pull requests' heads.
 export W=$(realpath "$1") D=$(mktemp -d); export B=$W/build/restructure H=$(git -C "$1" rev-parse "$2") M=$(git -C "$1" rev-parse "$3"); shift 3
 trap 'rm -rf "$D"' EXIT
@@ -41,6 +44,8 @@ one() {
     elif [ $clean = yes ]; then r="DIFFERENT: $way1 against $way2" good=1
     elif [ -s $C.main ] && cmp -s $C.main $C.over; then r="the same $(wc -l < $C.main) conflicts as with main"
     else r="OTHER CONFLICTS: $(comm -13 $C.main $C.over | wc -l) more than with main, $(comm -23 $C.main $C.over | wc -l) of main's missing" good=1; fi
+    plain=$(comm -23 <(git merge-tree --write-tree --name-only --no-messages $H $P | tail -n +2 | sort) <(git merge-tree --write-tree --name-only --no-messages $M $P | tail -n +2 | sort) | tr '\n' ' ')
+    [ -z "$plain" ] || r="$r. If it lands first, a conflict in $plain"
     echo "$n ${P:0:9}: $r. $(grep -c '^new:' $C.merge) new names $(grep -o 'a conflict in .*\|.*has no place.*' $C.merge | tr '\n' ' ')"
     return $good
 }

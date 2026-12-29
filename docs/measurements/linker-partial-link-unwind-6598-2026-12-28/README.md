@@ -1,7 +1,7 @@
 # Unwinding through `-r`, and lanes that disagreed about the reach (buster#6598, buster#6628), 2026-12-28
 
 Evidence for [buster#6685](https://github.com/buster14a/buster/pull/6685): main `1c4e6c05d` against head `98b7bbc9c`, in a hosted container
-(`results/versions.txt`). Nothing here is a timing.
+(`results/versions.txt`), and the timing of the same head on the 9700X.
 
 ## Partial links of Lua 5.4.8
 
@@ -26,9 +26,21 @@ lanes could differ from each other: `.got` had 1,064 or 1,544 bytes instead of 4
 
 ThreadSanitizer reported the race on every such link at `-O1` and on none at `-O3`: there the sum is of 32-byte loads, which it leaves alone.
 
+## The 9700X
+
+`wf_bench --linker` compared head `98b7bbc9c`, after its review, with its merge base `100934651`: all 20 rows of whole links and all 15 of relinks
+are within 1%. The geometric mean of the links is 1.000 on the default lanes and 0.999 on one lane. Every link gives main's bytes, and every
+relink takes main's path. None of the rows is a `-r` link: they show what the change costs others, which is nothing they can see.
+
+`results/gate/report.md` is the tool's report. It took 79 holds of the machine, 96 minutes in all, the longest 93 s, from 2026-12-28 14:13 to
+2026-12-29 06:53 UTC between other sessions' runs. Three rows were open after four holds and passed after eight: `hello_pie-default`,
+`synth_o-default` and `fde-synth_o`. `results/gate/manifest` has the executables' hashes, `holds.log` each hold, and `ARCHIVED.tsv` says how to
+get the samples back (`raw.tar.xz`).
+
 ## Running it again
 
 ```sh
 scripts/lua.sh MAIN_BUSTER_LD HEAD_BUSTER_LD BUSTER_CC lua-5.4.8/src WORK
 scripts/reach.sh BUSTER_LD WORK
+build/wf_bench --linker build DIR INPUTS 98b7bbc9c   # in a checkout of buster; then send DIR OWNER TITLE LINK, and report DIR
 ```
