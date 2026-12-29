@@ -226,3 +226,9 @@ The comparison of `6d2597dcc` confirms it: Lua reads 1.0022 at p3168 and 0.9992 
 
 For `2d3e50e9c` (`main` with #6965 merged) both builds have `pad.patch`, 64 bytes that never run at p2640, since p0 and p2640
 put two functions on the same page offset there.
+
+`sweeps/2d3e50e9c-opt` is the same commit with `buster-opt -O2` and all eight corpora: none of 64 cells is over 1%, the slowest reads
+1.0099 (musl at p528) and the mean 1.0023, with `main` against itself at 1.0000.
+
+`checks/streamvec.py` (302 programs) and `checks/straddle.py` (210) have vectors in declarations whose initializers are longer than a
+tile of the lexer, `checks/ovvec.py` (1,103) overloaded functions with vectors as parameters. All agree with clang.
