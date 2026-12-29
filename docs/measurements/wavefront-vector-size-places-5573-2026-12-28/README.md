@@ -155,6 +155,7 @@ file, and in these three gcc stops at another line.
 | `0c29ec926` | `a971d14ad` | Lua at p3696, 1.0116 | 1.0026 | 1.0028 |
 | `b203f8f76` | `5752ce0ab` | SQLite's shell at p0, 1.0114 | 1.0015 | 1.0020 |
 | `ce88905ab` | `ad71cd414` | none, slowest 1.009985 (Lua, p528) | 1.0019 | 1.0013 |
+| `f1685b514` | `dcd5860e2` | none, slowest 1.0059 (Lua, p528; 1.0108 at first, then timed with twice the copies) | 0.9995 | 1.0024 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -177,6 +178,8 @@ limit of 1.01 by 0.0015 percentage points; Lua reads 1.0091 at p3168 and 1.0033 
 `sweeps/ce88905ab-opt` is the same with `buster-opt -O2` and all eight corpora: none of 64 cells is over 1%, the slowest reads 1.0098 (the shell at p1584 and
 musl at p3696), the mean is 1.0019, and `main` against itself reads 1.0004. Two cells were over at first, musl at p3696 with 1.0135 and c-testsuite at
 p2640 with 1.010015. With twice the copies they read 1.0098 and 1.0082.
+
+`f1685b514` adds one store to the reset of a unit. `same-code` shows that this moves four hot functions by 16 bytes, so `buster-cc` was timed again.
 
 ## Read late, from inside a function
 
