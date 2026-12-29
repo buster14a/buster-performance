@@ -154,6 +154,9 @@ times. On the compiler with the first fault the pairs then differ in 384 of 94,2
 The same merge brought a reader of a tile's values that took the wrong one of two buffers. It compiled, and was only slower: equal parameter lists
 counted as different. The buffer has another name since, so that the next such line doesn't compile.
 
+#6786 then merged without a conflict and used the tile's second buffer of kinds, which has the depths of parentheses in this design: 427 of musl's
+1,336 files didn't compile at `-O2`. `checks/commas.py` compares random functions with commas in every kind of bracket with `main` (#6844): 0 of 50,000 differ.
+
 ## Files
 
 - `prototype/`: the report, tools and results of headers on demand as a prototype on 1c4e6c05de, with the measured ceiling of such designs.
