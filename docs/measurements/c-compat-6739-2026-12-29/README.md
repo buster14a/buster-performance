@@ -5,6 +5,12 @@
 [Input hashes](baseline/input-sha256.txt) · [Local binary hashes](baseline/binary-sha256.txt)
 
 - [C89 through C23 clause references and defect indexes](standards/README.md) with [experimental C2y](standards/experimental/README.md) separate
+- [Pinned GCC and Clang manuals, pragmas and option tables](language/manual/README.md)
+- [C23 spelling, preprocessing and bit utility checks](gates/6764/README.md)
+- [Inferred-object review controls and outstanding failures](gates/6763/review/README.md)
+- [GCC byte swap, macro saves, attribute and keyword probes](controls/selector/README.md)
+- [Revised typed dword shifts and adjacent qword checks](gates/6787/review-d2b5f3ee1/README.md)
+- [GNU comma substitution and diagnostics across C17 and C23](gates/6799/README.md)
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
 - [Compiler runtime signatures, symbols and references from C expressions](runtime/README.md)
 - [Local constant-evaluation and scalar-builtin integration](integration/bits/README.md)
