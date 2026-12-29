@@ -5,6 +5,7 @@
 [Input hashes](baseline/input-sha256.txt) · [Local binary hashes](baseline/binary-sha256.txt)
 
 [Builtin declaration index and 8,491 feature queries](inventory/README.md)
+[System V AMD64 call and return controls](controls/abi/README.md)
 
 ## Existing suites run at the source pin
 
