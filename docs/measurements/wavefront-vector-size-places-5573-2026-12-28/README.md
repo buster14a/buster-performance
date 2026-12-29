@@ -158,6 +158,7 @@ file, and in these three gcc stops at another line.
 | `f1685b514` | `dcd5860e2` | none, slowest 1.0059 (Lua, p528; 1.0108 at first, then timed with twice the copies) | 0.9995 | 1.0024 |
 | `e783d14d6` | `9f68e5fcd` | Lua at p3168, 1.0129 (first 1.0165) | 1.0014 | 1.0032 |
 | `6d2597dcc` | `9f68e5fcd` | none, slowest 1.0052 (SQLite's shell, p3168) | 1.0002 | 1.0009 |
+| `2d3e50e9c` | `5f20a9ca3` | none, slowest 1.0087 (musl, p0) | 1.0013 | 1.0022 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -222,3 +223,6 @@ two cold functions that grew, into `.text.wf_cold_end`. Then the hot functions o
 header functions at seven, with 96 bytes more at p0. In `buster-opt` none moves by more than 640 bytes, where it was up to 8,368.
 
 The comparison of `6d2597dcc` confirms it: Lua reads 1.0022 at p3168 and 0.9992 on average.
+
+For `2d3e50e9c` (`main` with #6965 merged) both builds have `pad.patch`, 64 bytes that never run at p2640, since p0 and p2640
+put two functions on the same page offset there.
