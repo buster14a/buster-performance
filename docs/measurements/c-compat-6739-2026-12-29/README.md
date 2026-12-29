@@ -5,6 +5,7 @@
 [Input hashes](baseline/input-sha256.txt) · [Local binary hashes](baseline/binary-sha256.txt)
 
 - [Builtin declaration index and 8,491 feature queries](inventory/README.md)
+- [X86 header forms, signatures and targets](headers/README.md) and [SSE2 call evidence](headers/sse/README.md)
 - [System V AMD64 call and return controls](controls/abi/README.md)
 - [Scalar integer builtin type, folding and execution controls](controls/bits/README.md)
 - [GNU language use and strict-mode diagnostics](controls/gnu/README.md)
