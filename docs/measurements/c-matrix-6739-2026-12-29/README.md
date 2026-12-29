@@ -44,3 +44,4 @@ being reconciled across editions, languages, target features and headers.
 * [C23 digit separators in macro definitions, spelling and translation](digits-df220f238/README.md)
 * [Builtin and target macro queries across five x86-64 architecture settings](isa-profiles/README.md)
 * [Leading and trailing zero counts on 16-bit operands](short-counts/README.md)
+* [Selector, header replay and module checks after #6826](selector-1b5372a66/README.md)
