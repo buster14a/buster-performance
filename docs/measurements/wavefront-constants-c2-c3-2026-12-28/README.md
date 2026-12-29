@@ -13,6 +13,8 @@ Changes: [buster#6657](https://github.com/buster14a/buster/pull/6657) (C2); C3 i
 | `last-sweep-opt/` | `2695ceef5` | `0800396d6` | `buster-opt -O2`, the same pair: within 1%; slowest placement 1.0048 |
 | `c3-first-sweep-cc/` | `c0a5db455` (C3) | `33170c211` (C2) | over 1% at one placement, Lua at p3696 with 1.0115 (1.0110 the first time); averages 1.0010 to 1.0042 |
 | `c3-second-sweep-cc/` | `205460e6c` (C3) | `d7d6075c3` | `buster-cc`: **over 1%** on Lua, 1.0148 at p3696 and 1.0057 on average; the other four corpora within 1% |
+| `c3-last-sweep-cc/` | `042f0c93e` (C3) | `e896d92e6` | `buster-cc`, after the fix: within 1%; slowest placement 1.0061, Lua 1.0017 on average |
+| `c3-last-sweep-opt/` | `3becaedce`, which is `042f0c93e` merged with its base | `1888a077b` | `buster-opt -O2`: within 1%; slowest placement 1.0090 (c-testsuite, 1.0013 on average). Over `e896d92e6` the build was refused: `wf_handle_directive` and `wf_warp_inactive_if` of the head had the same address in a page at p0 and p528 |
 
 **Why C3 was over a second time.** It ran 0.07% more instructions. Two things moved the hot code (`placement-of-c3/`):
 
