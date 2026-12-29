@@ -172,6 +172,9 @@ static void summarize(Cell *cell, const Raw *r)
         uint64_t self[25], prev[25];
         int build = inner(j);
         uint64_t cost = r->first[j] + r->warm[j];
+        // The four files from one build, in time order, get A B B A.
+        int middle = j % 8 >= 2 && j % 8 <= 5;
+        cell->split[build].x[0][middle].sec += cost * 1e-9;
         cell->first += r->first[j];
         cell->warm += r->warm[j];
         for (int i = 0; i < r->n; ++i)
@@ -187,8 +190,6 @@ static void summarize(Cell *cell, const Raw *r)
             cost += ns;
             accumulate(&cell->ab.x[i + 1][build], i + 1, self, cost);
             accumulate(&cell->quartet[j / 4 % 2].x[i + 1][build], i + 1, self, cost);
-            // Within one build the four files in time order get A B B A.
-            int middle = j % 8 == 2 || j % 8 == 3 || j % 8 == 4 || j % 8 == 5;
             accumulate(&cell->split[build].x[i + 1][middle], i + 1, self, cost);
         }
         double t = (double)self[r->n / 2];

@@ -15,7 +15,8 @@ plant=sweep-cells-at-once-2026-12-28
 git ls-tree -r --name-only "$pin" -- . | grep -E '^[^/]*2026-12-2[4-9]/.*/raw/p0-sqlite3.raw$' | sed 's@/raw/p0-sqlite3.raw$@@' > "$out/dirs"
 mapfile -t dirs < "$out/dirs"
 git archive "$pin" -- "${dirs[@]}" "$clock" "$plant" | tar -xf - -C "$out" --wildcards \
-    '*/manifest' '*/machine' '*/build.log' '*/raw/*.raw' '*/report.*' '*/table.md' "$clock/*" "$plant/*"
+    '*/manifest' '*/machine' '*/build.log' '*/run.log' '*/raw/*.raw' '*/report.*' '*/table.md' "$clock/*" "$plant/*"
+git show "$pin:docs/measurements/benchpress-clocks-6528-2026-12-27/probe/cost.tsv" > "$out/loader"
 types=wavefront-types-6202-2026-12-24
 constants=wavefront-constants-6202-2026-12-24/buster-wf-cc
 preamble=wavefront-6333-preamble-bucketing-2026-12-24/sweep
@@ -64,6 +65,13 @@ while read -r hash dir _; do
     (cd "$dir"; sha256sum raw/*.raw) | sha256sum | cut -c1-64
 done < sources.tsv > raw-digests
 paste sources.tsv raw-digests > inputs.tsv
+while read -r hash dir _; do
+    if [[ $dir == *2026-12-29* && -f $dir/run.log ]]; then
+        awk -v id="${hash:0:16}" '/^sweep: held / {n++;h+=$3;s+=$5;k+=$8}
+            /^sweep: finished$/ {done++}
+            END {if(n && done==1) print id,k,n,h,s; else exit 1}' "$dir/run.log"
+    fi
+done < sources.tsv > recent-clocks
 awk -F '\t' 'NR>1 && $1=="64037b9b36656297"{print $3,$4,$5,$6,$7,$8}' "$clock/costs.tsv" > clocks
 for k in 1 2 3; do
     awk -v k="$k" '$1=="alone" && $3=="cpu2" && $4=="rc=0" {print k,$2}' "$plant/planted-k$k.log"

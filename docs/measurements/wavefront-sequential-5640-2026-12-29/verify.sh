@@ -23,6 +23,7 @@ if [[ $mode == sanitize ]]; then
 fi
 "$CC" "${flags[@]}" "$here/study.c" -lm -o study
 ./study
+cmp <(cut -f1-14,16 tables/holds.tsv) <(cut -f1-14,16 tables/current.tsv)
 if [[ $mode == oracle ]]; then
     sort recomputed > observed
     cmp observed reference

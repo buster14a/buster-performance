@@ -7,6 +7,7 @@
 #include "uncertainty.h"
 #include "tests.h"
 #include "layout.h"
+#include "price.h"
 
 int main(void)
 {
@@ -24,6 +25,7 @@ int main(void)
     censoring();
     intervals(&reserve);
     simulations();
+    price_check();
     printf("choice %d %d %d %.1f\n", chosen.copies, chosen.rounds, chosen.cap, chosen.rho);
     return 0;
 }

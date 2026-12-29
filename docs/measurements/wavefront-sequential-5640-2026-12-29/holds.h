@@ -71,24 +71,44 @@ struct Cost
     double launch;
     double setup;
     double used;
+    double longest;
+    double budget[64];
     int holds;
     int blocks;
     int spawns;
 };
 
-static void charge(Cost *c, double launch, double setup, int spawns)
+static int new_prices;
+
+static void charge(Cost *c, double launch, double setup, int spawns, double budget)
 {
     require(launch + setup < 90, "oversize modeled cell");
-    if (c->used == 0 || c->used + launch + setup > 90)
+    int full = new_prices ? .16 + c->used + (budget > 0 ? budget : c->longest) >= 100
+                          : c->used + launch + setup > 90;
+    if (c->used == 0 || full)
     {
         c->used = 0;
+        c->longest = 0;
         ++c->holds;
     }
+    c->longest = fmax(c->longest, launch + setup);
     c->used += launch + setup;
     c->launch += launch;
     c->setup += setup;
     c->spawns += spawns;
     ++c->blocks;
+}
+
+// For today's controller reserve the full next cell using a previously
+// observed sample rate. The second stage may start in the first stage's hold.
+static void price_screen(Cost *cost, int i, int c, int pad, int again, double launch, int n, double unscored)
+{
+    double budget = again ? 2 * cost->budget[i] : pad ? cost->budget[c] : 0;
+    charge(cost, launch, overhead[c], (1 + again) * (24 + 16 * n), budget);
+    if (!again)
+    {
+        cost->budget[i] = 27 * (launch - unscored) / n;
+    }
 }
 
 typedef struct Stats Stats;
@@ -180,9 +200,11 @@ static void current_runs(FILE *f, const Pool *b, int width, int hit, int effect)
         {
             Wave u = wave(b);
             Wave v = wave(b);
-            // Give rechecks fresh holds in both policies.
-            x.used = 0;
-            y.used = 0;
+            if (!new_prices)
+            {
+                x.used = 0;
+                y.used = 0;
+            }
             for (int i = 0; i < width * 8; ++i)
             {
                 if (again && !retry[i])
@@ -202,8 +224,9 @@ static void current_runs(FILE *f, const Pool *b, int width, int hit, int effect)
                     path = (Path){ .a = &first, .b = &second };
                 }
                 Decision d = decide(path, theta, again, 25);
-                charge(&x, d.today_s, overhead[c], (1 + again) * (24 + 16 * d.today));
-                charge(&y, d.exact_s, overhead[c], (1 + again) * (24 + 16 * d.exact));
+                double unscored = again ? 0 : total(path, 0, 0).sec + theta * total(path, 0, 1).sec;
+                price_screen(&x, i, c, pad, again, d.today_s, d.today, unscored);
+                price_screen(&y, i, c, pad, again, d.exact_s, d.exact, unscored);
                 retry[i] = d.over;
                 if (again && d.over)
                 {
@@ -246,7 +269,8 @@ static void sequential_runs(FILE *f, const Pool *b, int width, int hit, int effe
                     const Plan *p = &local[c];
                     double theta = hit == width * 8 || (!c && pad < hit) ? percent(effect) : 1;
                     Block z = block(donor(w, c, pad), w.arm, w.flip, p, theta);
-                    charge(&cost, z.run.launch, overhead[c], 12 + 8 * p->rounds);
+                    charge(&cost, z.run.launch, overhead[c], 12 + 8 * p->rounds, cost.budget[c]);
+                    cost.budget[c] = fmax(cost.budget[c], z.run.launch + overhead[c]);
                     observe(&t[i], p, z, n, guard);
                     left -= t[i].done;
                 }
@@ -270,7 +294,7 @@ static void sequential_runs(FILE *f, const Pool *b, int width, int hit, int effe
 
 static void simulations(void)
 {
-    FILE *f = open_file("tables/holds.tsv", "w");
+    FILE *f = open_file(new_prices ? "tables/current.tsv" : "tables/holds.tsv", "w");
     fprintf(f, "pool\tK\tmethod\thit_cells\tbp\tN\tpass\talarm\topen\tfalse_alarm\tdetect\tAA_veto\tlaunches\tblocks\tholds\tlaunch_s\tsetup_s\tmachine_s\tmedian_s\tp95_s\tmax_s\n");
     const int effects[] = { 0, 50, 90, 100, 101, 110, 150, 200 };
     for (int j = 0; j < 2; ++j)
