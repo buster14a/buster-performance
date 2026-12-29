@@ -48,8 +48,8 @@ holds says more, and more looks end a row that is decided early.
 tool's sources (`clang -O2 -march=native -I src/buster/tools/dev sim.c -lm`), once with those of `9662e1a38` and once with the new ones.
 The samples are those of seven comparisons (`pool.txt`): five of real changes, whose rows are moved to a ratio of 1, and two
 qualifications of equal builds. They are in [linker-mold-fixes-6363](../linker-mold-fixes-6363-2026-12-27) and
-[linker-sampling-6269](../linker-sampling-6269-2026-12-25). For the new rules `BUSTER_LINKER_PATCH_WAYS` was set to 3, since those
-daemons relinked five times.
+[linker-sampling-6269](../linker-sampling-6269-2026-12-25). The new rules were first tried on them too, with `BUSTER_LINKER_PATCH_WAYS` 3, since
+those daemons relinked five times (`new.log`). The numbers below have the new rules' own samples.
 
 **What a draw keeps together.** It takes whole holds of a row at random, with replacement, out of those that were recorded. From a hold it takes
 whole blocks that followed each other, as many as fit into the cell. So rounds that share copies of the executables or sets of
@@ -61,7 +61,7 @@ to hold within one comparison.
 again first, and moved so that their mean is that of equal builds. The ranges are the 95% of the groups.
 
 **A mistake on the way:** the first version (`old.log`, `new.log`, `rows.md`) didn't move the cells back. With 5 cells of a row their mean
-alone is off by a quarter of a percent, which it took for a real difference between the builds. Its numbers were in buster#6709's discussion.
+is off by up to a few tenths of a percent, which it took for a real difference between the builds. Its numbers were in buster#6709's discussion.
 
 ## Three real comparisons with the new rules
 
@@ -70,9 +70,9 @@ are complete.
 
 | | Rows | What came out | Machine | From sending to the end |
 | --- | ---: | --- | ---: | ---: |
-| [Two equal builds](real/equal.md) | 35 | **all 35 within 1%**: 23 at the first look, 9 at the second, 2 at the third and 1 at the fourth | 2,435 s in 30 holds | 198 min |
-| [Links 25 µs slower](real/slower-links.md) (1.5% to 2.6%) | 3 | all 3 over 1%, at the first look | 63 s in 5 | 21 min |
-| [Relinks 5 µs slower](real/slower-relinks.md) (1.5% to 1.8%) | 3 | 2 over 1%, 1 undecided after 20 holds: 1.014 [1.009, 1.018] | 667 s in 20 | 95 min |
+| [Two equal builds](real/equal.md) | 35 | **all 35 within 1%**: 23 at the first look, 9 at the second, 2 at the third and 1 at the fourth | 2,435 s in 30 holds | 202 min |
+| [Links 25 µs slower](real/slower-links.md) (1.5% to 2.6%) | 3 | all 3 over 1%, at the first look | 63 s in 5 | 16 min |
+| [Relinks 5 µs slower](real/slower-relinks.md) (1.5% to 1.8%) | 3 | 2 over 1%, 1 undecided after 20 holds: 1.014 [1.009, 1.018] | 667 s in 20 | 79 min |
 
 The planted delays read as they should: 1.018, 1.026 and 1.016 for 1.019, 1.026 and 1.015, and for the relinks 1.016, 1.017 and 1.014 for
 1.017, 1.018 and 1.015.
@@ -98,7 +98,7 @@ real ones above, 5 to 28 holds a row (`one.py before.log now.log` makes [`now.md
 - **As strict and as sharp as before, in 40% of the time.** A slower head passes no more often on average, and slowdowns of 1.5% and 2% are found as
   often within what these numbers can tell.
 - **How often equal builds pass as a whole is known badly.** With five holds of a row a few odd ones decide, and the rows' rates are multiplied. The
-  one real comparison passed. To pay, a third of them have to pass where two thirds did before.
+  one real comparison passed. With 65% of 106 minutes before, 26% of 43 minutes are as many an hour, so more than that has to pass.
 - **Rows on all lanes are the weak ones:** `synthcpp_o`, `synthcpp_g` and `synth_o` stay undecided in 10% to 16%, and `text-synth_o` in 12%.
 
 **The width.** The first version of this change had intervals a tenth wider. The mean row then passed a head 1% slower more often than before, on the same
