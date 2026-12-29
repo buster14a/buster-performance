@@ -92,8 +92,9 @@ A second design switched the small pieces (`parts/effects-small-pieces.txt`, eig
 - `prototype/`: the report, tools and results of headers on demand as a prototype on 1c4e6c05de, with the measured ceiling of such designs.
 - `parts/`: the harness (`loo.c`, `loo4.sh`), the switches (`toggle.py`, `alt.py`), the designs and builds (`fact.py`, `fact2.py`, `facb.py`), the regression
   (`facr.py`), the runs (`fac-a.tsv` batches, `fac-b.tsv` one process a file, `fac-c.tsv` small pieces, `fin-a.tsv` against `main`), and what split the
-  result into commits (`series2.sh`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
+  result into commits (`series2.sh`, `lost.py`, `mkseries.py`, `sertest.py`, `commits.sh`). A row is `corpus round arm copy wall_ns cycles:u cycles:k
   instructions:u branch-misses:u l1i-misses:u faults`.
-- `checks/`: what compared the compilers.
+- `checks/`: what compared the compilers, and `nested.py`, 60 made-up files over 40 headers that include each other in turn: 8 ms instead of 41 for `main`
+  on the cloud machine.
 
 The scripts name this session's directories. They are here to be read, not to be run as they are.
