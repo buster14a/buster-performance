@@ -30,6 +30,7 @@
 - [Floating constants at file and block scope](controls/fpvalues/README.md)
 - [Dialect selection and C23 controls at 3fb216ac2](gates/6740/README.md)
 - [Selector review, checked integers and joint conditional directives at 5dbde77e6](gates/6740/review-5dbde77e6/README.md)
+- [C23 auto inference, qualification checks and typedef disagreements](gates/6763/README.md)
 - [Branch selection by elifdef and elifndef at 5b460ebbe](gates/6741/README.md)
 - [Floating comparison builtins and quiet-NaN observations at 2717ed4dd](gates/6742/README.md)
 - [Wide atomic and binary128 comparison review at 164e4e38a](gates/6742/review-164e4e38a/README.md)
