@@ -17,3 +17,4 @@ being reconciled across editions, languages, target features and headers.
 
 * [Main after #6672, C23 variadics and assertions, eight SSE2 header functions](observations/README.md)
 * [Name-by-name builtin signatures, ISA guards, dialect queries and compiler header links](index/README.md)
+* [SSE2 saturation, average, multiply-add, byte differences and narrowing](arithmetic/README.md)
