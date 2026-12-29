@@ -24,3 +24,4 @@ being reconciled across editions, languages, target features and headers.
 * [x86 declarations, macro visibility and type queries at 9484ea1fc](header-types/README.md)
 * [C23 inference review, scopes and variable extents at 62181ec8f](inference/README.md)
 * [Pointer types, alignment, short circuiting, calls, floating and UCN controls](edition-next/README.md)
+* [Module ownership and the new statement expression hooks](modules/README.md)
