@@ -49,7 +49,7 @@ tool's sources (`clang -O2 -march=native -I src/buster/tools/dev sim.c -lm`), on
 The samples are those of seven comparisons (`pool.txt`): five of real changes, whose rows are moved to a ratio of 1, and two
 qualifications of equal builds. They are in [linker-mold-fixes-6363](../linker-mold-fixes-6363-2026-12-27) and
 [linker-sampling-6269](../linker-sampling-6269-2026-12-25). The new rules were first tried on them too, with `BUSTER_LINKER_PATCH_WAYS` 3, since
-those daemons relinked five times (`new.log`). The numbers below have the new rules' own samples.
+those daemons relinked five times (`rows.md`, before the corrections below). The numbers below have the new rules' own samples.
 
 **What a draw keeps together.** It takes whole holds of a row at random, with replacement, out of those that were recorded. From a hold it takes
 whole blocks that followed each other, as many as fit into the cell. So rounds that share copies of the executables or sets of
@@ -57,11 +57,20 @@ files stay together, and so do the four daemons of a round. A daemon is one numb
 one by one. What a hold does to all of its rounds stays in them. It leaves out what rows of the same hold have in common, and a drift from hold
 to hold within one comparison.
 
-**How many.** 4,000 comparisons for each row and each slowdown, in 40 groups of 100. For each group the row's cells themselves are drawn
-again first, and moved so that their mean is that of equal builds. The ranges are the 95% of the groups.
+**What makes the builds equal.** For two equal builds either could have been main. So each drawn hold swaps them or doesn't, by chance. Their difference
+is none then, however skewed a row's samples are, and nothing has to be moved. (The rows of real changes are moved to a ratio of 1 first.)
 
-**A mistake on the way:** the first version (`old.log`, `new.log`, `rows.md`) didn't move the cells back. With 5 cells of a row their mean
-is off by up to a few tenths of a percent, which it took for a real difference between the builds. Its numbers were in buster#6709's discussion.
+**How many.** 4,000 comparisons for each row and each slowdown, in 40 groups of 100. For each group the row's holds themselves are drawn
+again first, so that the ranges, the 95% of the groups, show their small number too.
+
+**Two mistakes on the way,** whose numbers are in the discussion of buster#6709. The first version didn't make the drawn holds equal again, and took their
+chance mean for a real difference between the builds. The second moved that mean to none. But a hold's mean and a row's trimmed mean have different
+middles where the rounds are skewed, and so `synth_g-one`, with four rounds a hold, seemed to pass a head 1% slower in 8.2%.
+
+**Checked with known answers** (`known.sh`, `known.txt`): made-up samples with noise, outliers and holds that favour a build. From pools of 5 to 24 holds
+the simulation gives a pass rate for a head 1% slower of 1.7% to 2.6% where 2.3% and 2.5% are true, for equal builds 98.2% to 100% where 100% is
+true, and it finds 1.5% in 73% to 83% where 87% and 81% are true. So few holds make it a bit pessimistic, but for the false passes, which it can give
+0.7 points too low.
 
 ## Three real comparisons with the new rules
 
@@ -84,22 +93,19 @@ real ones above, 5 to 28 holds a row (`one.py before.log now.log` makes [`now.md
 
 | Mean of the 35 rows | Before | Now |
 | --- | ---: | ---: |
-| Time for equal builds | 106 min [103, 109] | 43 min [40, 47] |
-| Equal builds: pass | 98.8% [97.9, 99.7] | 97.9% [94.4, 99.7] |
-| 1% slower: pass | 1.6% [1.2, 2.1] | 1.1% [0.5, 2.0] |
-| 1% slower: pass, the worst row | 5.3% `synth_g-default` | 8.2% `synth_g-one` |
+| Time for equal builds | 106 min [103, 109] | 41 min [39, 44] |
+| Equal builds: pass | 98.7% [98.1, 99.5] | 99.4% [98.6, 99.9] |
+| 1% slower: pass | 1.4% [1.1, 1.8] | 1.3% [0.9, 1.9] |
+| 1% slower: pass, the worst row | 5.1% `synthcpp_o-one` | 4.5% `synth_o-one` |
 | 1.5% slower: pass | 0.00% [0, 0.03] | 0.01% [0, 0.11] |
-| 1.5% slower: over 1% | 77.6% [75.3, 80.2] | 77.9% [70.9, 85.4] |
-| 2% slower: over 1% | 98.7% [97.5, 99.7] | 97.7% [93.3, 99.6] |
-| Equal builds: all 35 rows pass, if independent | 65% [44, 91] | 46% [0, 89] |
-| The same from the cells as they are | 76% | 86% |
-| Comparisons of equal builds that pass, an hour of the machine | 0.37 [0.25, 0.53] | 0.65 [0, 1.33] |
+| 1.5% slower: over 1% | 77.8% [75.4, 80.1] | 81.8% [78.1, 85.6] |
+| 2% slower: over 1% | 98.7% [97.7, 99.5] | 99.3% [98.4, 99.9] |
+| Equal builds: all 35 rows pass, if independent | 63% [48, 83] | 81% [58, 95] |
+| Comparisons of equal builds that pass, an hour of the machine | 0.36 [0.26, 0.47] | 1.17 [0.80, 1.42] |
 
-- **As strict and as sharp as before, in 40% of the time.** A slower head passes no more often on average, and slowdowns of 1.5% and 2% are found as
-  often within what these numbers can tell.
-- **How often equal builds pass as a whole is known badly.** With five holds of a row a few odd ones decide, and the rows' rates are multiplied. The
-  one real comparison passed. With 65% of 106 minutes before, 26% of 43 minutes are as many an hour, so more than that has to pass.
-- **Rows on all lanes are the weak ones:** `synthcpp_o`, `synthcpp_g` and `synth_o` stay undecided in 10% to 16%, and `text-synth_o` in 12%.
+- **In 40% of the time it's as strict as before, and as sharp or sharper.** Three times as many comparisons of equal builds pass in an hour of the machine.
+- **The simulated time is the real one's:** 41 minutes against 40.6.
+- **The weak rows** are `synthcpp_o-default`, which stays undecided in 7.6% and finds 1.5% in 35%, and `grown-synth_o` with 4.3% and 54%.
 
 **The width.** The first version of this change had intervals a tenth wider. The mean row then passed a head 1% slower more often than before, on the same
 old samples (`draws/widths.txt`). A fifth is a number that fits these samples, and no bound for all looks that holds by itself.
