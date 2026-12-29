@@ -1,0 +1,201 @@
+--- a/src/buster/compiler/opt/b2.h
++++ b/src/buster/compiler/opt/b2.h
+@@ -35,8 +35,7 @@
+     uint32_t* op1;
+     uint32_t* op2;
+     uint64_t* imm_u64;
+-    uint32_t* alias_id;
+-    uint32_t* meta;
++    const WfOptInstAux* aux;
+ };
+ 
+ typedef struct WfOptSoAModule WfOptSoAModule;
+@@ -339,12 +338,8 @@
+     const __m512i f = wf_b2_soa_load4(aux, 4u, count);
+     const __m512i g = wf_b2_soa_load4(aux, 8u, count);
+     const __m512i h = wf_b2_soa_load4(aux, 12u, count);
+-    const __m512i tags0 = _mm512_permutex2var_epi64(e, odd64, f);
+-    const __m512i tags1 = _mm512_permutex2var_epi64(g, odd64, h);
+     _mm512_store_si512(sf->imm_u64 + i, _mm512_permutex2var_epi64(e, even64, f));
+     _mm512_store_si512(sf->imm_u64 + i + 8u, _mm512_permutex2var_epi64(g, even64, h));
+-    _mm512_store_si512(sf->alias_id + i, _mm512_permutex2var_epi32(tags0, even32, tags1));
+-    _mm512_store_si512(sf->meta + i, _mm512_permutex2var_epi32(tags0, odd32, tags1));
+ }
+ 
+ // One function's columns, from its rows.
+@@ -371,8 +366,8 @@
+     }
+     const size_t nval = (size_t)ni + nh + nt;
+     const size_t pad = nval == 0u ? 64u : (nval + 63u) & ~(size_t)63u;
+-    // The two 16-byte rows become nine columns. Each column spans a multiple of 64 bytes.
+-    uint8_t* const data = pad <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(arena, 32u * pad, 64u) : NULL;
++    // Keep the auxiliary rows where B1 put them. Only hot columns need padding.
++    uint8_t* const data = pad <= UINT32_MAX ? (uint8_t*)wf_opt_ir_arena_alloc(arena, 24u * pad, 64u) : NULL;
+     if (data != NULL)
+     {
+         sf->base_fn = fn;
+@@ -389,8 +384,7 @@
+         sf->op1 = (uint32_t*)(data + 8u * pad);
+         sf->op2 = (uint32_t*)(data + 12u * pad);
+         sf->imm_u64 = (uint64_t*)(data + 16u * pad);
+-        sf->alias_id = (uint32_t*)(data + 24u * pad);
+-        sf->meta = (uint32_t*)(data + 28u * pad);
++        sf->aux = fn->aux;
+ 
+         uint32_t i = 0u;
+         for (; ni - i >= 16u; i += 16u)
+@@ -416,8 +410,6 @@
+         memset(sf->op1 + ni, 0xff, tail * sizeof(*sf->op1));
+         memset(sf->op2 + ni, 0xff, tail * sizeof(*sf->op2));
+         memset(sf->imm_u64 + ni, 0, tail * sizeof(*sf->imm_u64));
+-        memset(sf->alias_id + ni, 0, tail * sizeof(*sf->alias_id));
+-        memset(sf->meta + ni, 0, tail * sizeof(*sf->meta));
+     }
+     return data != NULL;
+ }
+--- a/src/buster/compiler/opt/b2_soa.c
++++ b/src/buster/compiler/opt/b2_soa.c
+@@ -2471,7 +2471,7 @@
+     cur_m = call - acnt;
+     uint32_t gpr_i = 0u;
+     uint32_t xmm_i = 0u;
+-    uint32_t signs = sf->meta[i] >> BUSTER_WF_IR_CALL_SIGNED_SHIFT; // the next narrow argument's first
++    uint32_t signs = sf->aux[i].meta >> BUSTER_WF_IR_CALL_SIGNED_SHIFT; // the next narrow argument's first
+     int32_t stk_off = 0;
+     BUSTER_B2_NOVEC
+     for (uint32_t q = 0u; q < acnt; q += 1u)
+@@ -2500,10 +2500,10 @@
+         }
+     }
+     // al holds the number of vector registers a variadic callee may have to save.
+-    const bool maybe_variadic = (sf->meta[i] & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u;
++    const bool maybe_variadic = (sf->aux[i].meta & BUSTER_WF_IR_CALL_MAYBE_VARIADIC) != 0u;
+     (void)wf_b2_soa_push_m(call + 1, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, w,
+                            maybe_variadic ? (uint8_t)(1u + (xmms < 8u ? xmms : 8u)) : 0u, BUSTER_WF_VMOP_F_SIDE_EFFECT, i,
+-                           vd, op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->alias_id[i]);
++                           vd, op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->aux[i].alias_id);
+     return cur_m;
+ }
+ 
+@@ -3074,9 +3074,9 @@
+     };
+     const bool param = sf->op[v] == WF_IR_OP_PARAM;
+     const bool called = sf->op[v] == WF_IR_OP_CALL || sf->op[v] == WF_IR_OP_CALL_IND;
+-    const uint32_t described = called ? sf->meta[v] >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
++    const uint32_t described = called ? sf->aux[v].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT : 0u;
+     const WfOptConst128 result = described != 0u ? sf->base_fn->const_pool[described - 1u] : (WfOptConst128){ 0 };
+-    const uint8_t cls = param ? (uint8_t)(sf->meta[v] >> BUSTER_WF_IR_ABI_SHIFT) : (uint8_t)result.hi;
++    const uint8_t cls = param ? (uint8_t)(sf->aux[v].meta >> BUSTER_WF_IR_ABI_SHIFT) : (uint8_t)result.hi;
+     const uint32_t size = param ? wf_ir_aux_hi(sf->imm_u64[v]) : (uint32_t)result.lo;
+     bool ok = (param || called) && wf_b2_soa_regs_fit(cls, size) && size == count && (sf->flags[i] & BUSTER_WF_IR_F_VOLATILE) == 0u &&
+               ctx->use_cnt[v] == 1u && ctx->inst_bb[v] == b && v < i;
+@@ -3201,7 +3201,7 @@
+     const uint32_t ni = sf->val_count;
+     const uint32_t aoff = wf_ir_aux_lo(sf->imm_u64[i]);
+     const uint32_t acnt = wf_ir_aux_hi(sf->imm_u64[i]);
+-    const uint32_t meta = sf->meta[i];
++    const uint32_t meta = sf->aux[i].meta;
+     const uint32_t first = meta >> BUSTER_WF_IR_CALL_ABI_SHIFT;
+     const WfOptConst128* next = first != 0u ? &fn->const_pool[first - 1u] : NULL;
+     const bool returns_agg = sf->ty[i] == WF_IR_TY_AGG && next != NULL;
+@@ -3315,7 +3315,7 @@
+     const uint8_t how = sf->ty[i] == WF_IR_TY_F80 ? BUSTER_WF_B2_RESULT_X87 : sf->ty[i] == WF_IR_TY_I128 ? BUSTER_WF_B2_RESULT_PAIR : 0u;
+     cur_m = wf_b2_soa_push_m(cur_m, op == WF_IR_OP_CALL_IND ? WF_MOP2_CALL_IND : WF_MOP2_CALL_REL, returns_agg ? 0u : w,
+                              (uint8_t)(al | how), BUSTER_WF_VMOP_F_SIDE_EFFECT, i, returns_agg ? ni : vd,
+-                             op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->alias_id[i]);
++                             op == WF_IR_OP_CALL_IND ? sf->op0[i] : ni, ni, ni, 0, sf->aux[i].alias_id);
+     cur_m -= nregs;
+     memcpy(cur_m, regs, (size_t)nregs * sizeof(WfOptMop));
+     cur_m -= nstack;
+@@ -3326,7 +3326,7 @@
+ // Whether call row I passes or returns anything but plain integers, pointers, float and double.
+ static inline bool wf_b2_soa_call_is_plain(const WfOptSoAFunc* sf, const WfB2SoaCtx* ctx, uint32_t i)
+ {
+-    return (sf->meta[i] >> BUSTER_WF_IR_CALL_ABI_SHIFT) == 0u && !ctx->has_wide;
++    return (sf->aux[i].meta >> BUSTER_WF_IR_CALL_ABI_SHIFT) == 0u && !ctx->has_wide;
+ }
+ 
+ // Whether row I computes on __int128 or long double: only moves, same-type bitcasts, bitcasts with a vector, loads,
+@@ -4525,7 +4525,7 @@
+                             }
+                             case WF_IR_OP_PARAM:
+                             {
+-                                const uint8_t cls = (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT);
++                                const uint8_t cls = (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT);
+                                 const uint32_t nth = wf_ir_aux_lo(sf->imm_u64[i]);
+                                 if (__builtin_expect(ty == WF_IR_TY_AGG && wf_ir_abi_part(cls, 0u) + wf_ir_abi_part(cls, 1u) != 0u, 0))
+                                 {
+@@ -4553,7 +4553,7 @@
+                                 {
+                                     const bool agg = sf->ty[rv] == WF_IR_TY_AGG;
+                                     const bool none = sf_op[rv] == WF_IR_OP_UNDEF; // no return statement ran
+-                                    const uint8_t rcls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT) : 0u;
++                                    const uint8_t rcls = agg ? (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) : 0u;
+                                     const bool direct = agg && (wf_ir_abi_in_memory(rcls) || wf_b2_soa_regs_fit(rcls, fn->ret_agg_size)) &&
+                                                         wf_b2_soa_reads_source(sf, ctx, live_bar_bits, b, i, rv);
+                                     const uint8_t how = agg                              ? 0u
+@@ -4567,12 +4567,12 @@
+                                     }
+                                     cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RET, rw, how, BUSTER_WF_VMOP_F_SIDE_EFFECT, i, nval,
+                                                              none ? nval : direct ? sf->op0[rv] : rv, nval, nval,
+-                                                             agg ? (int32_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT) : 0,
++                                                             agg ? (int32_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT) : 0,
+                                                              agg ? fn->ret_agg_size : 0u);
+                                     break;
+                                 }
+                                 cur_m = wf_b2_soa_push_m(cur_m, WF_MOP2_RET, rw,
+-                                                         (sf->meta[i] & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED : 0u,
++                                                         (sf->aux[i].meta & BUSTER_WF_IR_RET_SIGNED) != 0u ? BUSTER_WF_B2_ARG_SIGNED : 0u,
+                                                          BUSTER_WF_VMOP_F_SIDE_EFFECT, i, nval, rv, nval, nval, 0, 0u);
+                                 break;
+                             }
+@@ -4606,7 +4606,7 @@
+                             {
+                                 const bool agg = ty == WF_IR_TY_AGG;
+                                 const int32_t at = agg ? wf_b2_soa_frame_object(&frame_off, 16u) : 0;
+-                                const uint8_t cls = agg ? (uint8_t)(sf->meta[i] >> BUSTER_WF_IR_ABI_SHIFT)
++                                const uint8_t cls = agg ? (uint8_t)(sf->aux[i].meta >> BUSTER_WF_IR_ABI_SHIFT)
+                                                     : ty == WF_IR_TY_F80  ? (uint8_t)WF_IR_ABI_X87
+                                                     : ty == WF_IR_TY_I128 ? (uint8_t)WF_IR_ABI_INT_INT
+                                                     : ty == WF_IR_TY_V128 ? (uint8_t)WF_IR_ABI_VEC16
+--- a/src/tests/compiler/opt/b2.c
++++ b/src/tests/compiler/opt/b2.c
+@@ -2114,7 +2114,7 @@
+     WfOptInst insts[65];
+     WfOptInstAux aux[65];
+     uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
+-    _Alignas(64) uint8_t bytes[128u * 32u];
++    _Alignas(64) uint8_t bytes[128u * 24u];
+     bool ok = true;
+     for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
+     {
+@@ -2141,24 +2141,23 @@
+         memset(bytes, 0xa5, sizeof(bytes));
+         WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
+         WfOptSoAFunc sf;
+-        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
++        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u && sf.aux == fn.aux &&
+              sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
+-             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
++             sf.val_count == values && sf.val_pad == pad && arena.used == 24u * pad;
+         for (uint32_t i = 0u; i < n && ok; i += 1u)
+         {
+             const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
+-            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
++            const WfOptInstAux extra = { sf.imm_u64[i], sf.aux[i].alias_id, sf.aux[i].meta };
+             ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
+         }
+         for (uint32_t i = n; i < pad && ok; i += 1u)
+         {
+             const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
+             ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
+-                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
+-                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
++                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u;
+         }
+         arena.used = 0u;
+-        arena.cap = 32u * pad - 1u;
++        arena.cap = 24u * pad - 1u;
+         ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
+         if (!ok)
+         {
