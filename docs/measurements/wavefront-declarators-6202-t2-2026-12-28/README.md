@@ -25,3 +25,7 @@ samples, the manifest and the report.
 
 - `sweep-buster-cc`: within the 1% gate. The means are 1.0012 to 1.0056 and the slowest of 40 cells reads 1.0090. One cell, ctest220 at
   p2112, read 1.0106 first and 1.0073 with twice the copies.
+- `sweep-buster-opt`: `buster-opt -O2`, within the gate. The means are 0.9968 to 1.0021 and the slowest cell reads 1.0062.
+- `counts.txt`: instructions in user mode of both drivers for SQLite and Lua, the first of two runs that agree to 700 instructions, for the sweeps' pair (`old-`), for `13db96268e`
+  against `c9bc9002d` (`new-`) and for `4d7d836caa` against `43a1502876` (`now-`). The change costs the same in all three, to 0.011 percentage points, so
+  the sweeps hold for the head that was queued.
