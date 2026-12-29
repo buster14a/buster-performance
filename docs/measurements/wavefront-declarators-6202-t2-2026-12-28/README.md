@@ -29,3 +29,8 @@ samples, the manifest and the report.
 - `counts.txt`: instructions in user mode of both drivers for SQLite and Lua, the first of two runs that agree to 700 instructions, for the sweeps' pair (`old-`), for `13db96268e`
   against `c9bc9002d` (`new-`) and for `4d7d836caa` against `43a1502876` (`now-`). The change costs the same in all three, to 0.011 percentage points, so
   the sweeps hold for the head that was queued.
+
+## Joining buster#6656
+
+`join-with-6656.patch` is what #6656 (`0c29ec9267`) adds to this change's `7eaa6cde40` in a tree where the two were joined, compiler sources only.
+It is a reading aid: `main` has moved since, so it doesn't apply as it is.
