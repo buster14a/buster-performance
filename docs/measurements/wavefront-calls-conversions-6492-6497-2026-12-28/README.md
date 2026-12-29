@@ -21,3 +21,13 @@ header was recorded as having no effect where its pragma changed nothing.
 
 Instructions (Pin, one build of each) against `main` a77d13306: +0.48% for `sqlite3.c`, +0.50% for `shell.c`. The objects of the eight
 corpora, 3,188 from both drivers, are the same byte for byte.
+
+## The final sweeps (2026-12-29)
+
+Head ed80dbfa0 over main 6663dfee8, five corpora, both drivers: `sweep-final-cc/` and `sweep-final-opt/`. `buster-opt -O2` is within the 1% gate (slowest 1.0099).
+`buster-cc` is over it in one of 40 cells, `musl1336` at p2112, which read 1.0122 in both passes; every other cell is 1.0087 or less, and the means are 1.0001 to 1.0051.
+
+`sweep-final-cc/musl-samples-by-function.tsv` has cycle samples (one per 200,003 cycles) of that corpus by function, for base and head at each placement, taken with
+`musl-samples.sh`. At p2112 most of the excess is in five functions whose instructions are the same in both builds: `wf_dm_redefines_cold`, `wf_hdr_seg_ok`,
+`wf_lex_tile_core`, `wf_intern_block_scan` and `wf_register_define_prehashed` take 840,000 cycles more of 122 million there, and 77,000 fewer on average at the
+other seven places.
