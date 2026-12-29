@@ -7,7 +7,7 @@
 #include "bench.c"
 #undef main
 #define MOST_CELLS 128
-typedef struct { double (*times)[BUSTER_LINKER_RUNS]; uint32_t rounds; } Cell;
+typedef struct { double (*times)[BUSTER_LINKER_RUNS]; uint32_t rounds; double middle; } Cell;
 static Cell cells[BUSTER_LINKER_ROWS][MOST_CELLS]; static uint32_t cell_count[BUSTER_LINKER_ROWS]; static double rounds_a_second[BUSTER_LINKER_ROWS];
 static const char* const quiet_rows[] = { "buster_self-one", "synth_g-one", "synth_o-one", "synthcpp_o-one", "synthcpp_g-one", "raddbg-one" };
 static double overhead(uint32_t row)
@@ -41,7 +41,7 @@ static void load(const char* directory, bool equal)
             for (uint32_t i = 0; i < n; i++)
             {
                 const uint32_t first = i ? row->ends[i - 1] : 0, rounds = row->ends[i] - first; const double shift = equal ? 0 : -mean + (grow - 1) * (mids[i] - mean);
-                Cell* c = &cells[which][cell_count[which]++]; c->rounds = rounds; c->times = malloc(rounds * sizeof(*c->times));
+                Cell* c = &cells[which][cell_count[which]++]; c->rounds = rounds; c->middle = mids[i] + shift; c->times = malloc(rounds * sizeof(*c->times));
                 const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
                 for (uint32_t r = 0; r < rounds; r++) for (uint32_t run = 0; run < runs; run++) c->times[r][run] = row->times[run][first + r] * (run / row->places % 2 ? exp(shift) : 1);
             }
@@ -71,10 +71,12 @@ int main(int argc, char** argv)
             const double cell_s = rounds / rate + overhead(which); double pass[4] = { 0 }, time[4] = { 0 }, over[4] = { 0 };
             row->places = linker_is_relink(which) ? 1 : BUSTER_LINKER_PLACES; row->block = block; row->ways = linker_ways(which); const uint32_t runs = BUSTER_LINKER_ARMS * row->places;
             // With BOOT, each of so many times the row's cells themselves are drawn again first, so that their small number shows too. The
-            // same cells for both tools, since this draw has a seed of its own.
+            // same cells for both tools, since this draw has a seed of its own. The builds are equal, so the drawn cells' mean is moved to
+            // none again, and what cells scatter less by standing around their own mean is put back.
             for (uint32_t boot = 0; boot < boots; boot++)
             {
             uint32_t pick[MOST_CELLS]; uint64_t own = 77000 + 1000 * which + boot; for (uint32_t i = 0; i < cell_count[which]; i++) pick[i] = boots > 1 ? linker_below(&own, cell_count[which]) : i;
+            double mean = 0; for (uint32_t i = 0; i < cell_count[which]; i++) mean += cells[which][pick[i]].middle / cell_count[which]; const double grow = sqrt((double)cell_count[which] / (cell_count[which] - 1));
             double before[9]; for (uint32_t k = 0; k < 4; k++) { before[k] = pass[k]; before[4 + k] = over[k]; } before[8] = time[0];
             for (uint32_t d = 0; d < draws; d++)
             {
@@ -83,8 +85,8 @@ int main(int argc, char** argv)
                 {
                     for (; have < looks[l]; have++)
                     {
-                        const Cell* c = &cells[which][pick[below(cell_count[which])]]; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
-                        for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][run];
+                        const Cell* c = &cells[which][pick[below(cell_count[which])]]; const double move = boots > 1 ? exp(-mean + (grow - 1) * (c->middle - mean)) : 1; const uint32_t take = rounds < c->rounds ? rounds : c->rounds, from = below((c->rounds - take) / block + 1) * block;
+                        for (uint32_t r = 0; r < take; r++) for (uint32_t run = 0; run < runs; run++) row->times[run][row->rounds + r] = c->times[from + r][run] * (run / row->places % 2 ? move : 1);
                         row->rounds += take; for (uint32_t i = have; i < BUSTER_LINKER_TRIES; i++) row->ends[i] = row->rounds;
                     }
                     const LinkerInterval head = linker_ask(row, LINKER_HEAD); const bool level = linker_level(linker_ask(row, LINKER_MAIN_AGAIN)) && linker_level(linker_ask(row, LINKER_HEAD_AGAIN));

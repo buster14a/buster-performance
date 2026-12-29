@@ -51,38 +51,55 @@ qualifications of equal builds. They are in [linker-mold-fixes-6363](../linker-m
 [linker-sampling-6269](../linker-sampling-6269-2026-12-25). For the new rules `BUSTER_LINKER_PATCH_WAYS` was set to 3, since those
 daemons relinked five times.
 
-**What a draw keeps together.** It takes whole holds of a row at random, with replacement, out of that row's 24 to 48. From a hold it takes
-whole blocks that followed each other, as many as fit into the shorter cell. So rounds that share copies of the executables or sets of
+**What a draw keeps together.** It takes whole holds of a row at random, with replacement, out of those that were recorded. From a hold it takes
+whole blocks that followed each other, as many as fit into the cell. So rounds that share copies of the executables or sets of
 files stay together, and so do the four daemons of a round. A daemon is one number before anything is drawn, so its relinks never count
-one by one. What a hold does to all of its rounds stays in them.
+one by one. What a hold does to all of its rounds stays in them. It leaves out what rows of the same hold have in common, and a drift from hold
+to hold within one comparison.
 
-**What it leaves out.** What rows of the same hold have in common, a drift from hold to hold within one comparison, and that there is no
-sleep and that a daemon relinks 15 times now.
+**How many.** 4,000 comparisons for each row and each slowdown, in 40 groups of 100. For each group the row's cells themselves are drawn
+again first, and moved so that their mean is that of equal builds. The ranges are the 95% of the groups.
 
-**How many.** 4,000 comparisons for each row, each slowdown and each set of rules. In 40 groups of 100, and for each group the row's
-cells themselves are drawn again first, the same ones for both sets of rules. The ranges below are the 95% of those 40 groups. So they
-show the small number of recorded holds too, which matters more than the number of draws. `rows.py old.log new.log` makes the tables, and
-[`draws/rows.md`](draws/rows.md) has all 35 rows.
+**A mistake on the way:** the first version (`old.log`, `new.log`, `rows.md`) didn't move the cells back. With 5 cells of a row their mean
+alone is off by a quarter of a percent, which it took for a real difference between the builds. Its numbers were in buster#6709's discussion.
 
-| Mean of the 35 rows | Before | Now, with the old scatter | Difference |
-| --- | ---: | ---: | ---: |
-| Time for equal builds | 104 min | 55 min | -49 [-52, -46] |
-| Equal builds: pass | 99.0% | 97.2% | -1.8 [-2.8, 0.3] |
-| 1% slower: pass | 2.9% | 2.2% | -0.7 [-1.4, 0.3] |
-| 1% slower: over / undecided | 2.1% / 95.0% | 1.7% / 96.1% | |
-| 1.5% slower: pass | 0.01% | 0.02% | 0.01 [-0.03, 0.17] |
-| 1.5% slower: over / undecided | 74.7% / 25.3% | 58.5% / 41.5% | -16 [-19, -12] / +16 |
-| 2% slower: pass | 0 of 140,000 | 0 of 140,000 | |
-| 2% slower: over / undecided | 98.0% / 2.0% | 95.9% / 4.1% | -2.1 [-4.1, -0.6] / +2.1 |
-| 1% slower: pass, the worst row | 9.8% `synthcpp_o-one` | 5.0% `fde-buster_self` | |
-| Equal builds: all 35 rows pass, if they are independent | 68% | 35% | -33 [-58, 10] |
+## Three real comparisons with the new rules
 
-*Undecided* is no pass: the command fails and names the row. *Over* is a verdict of its own, that the head is more than 1% slower.
+On the 9700X on December 28 and 29, 2026, with the wf_bench of buster#6709 (`76da16cf5`), beside other sessions' comparisons. The reports
+are complete.
 
-So the new rules let a slower head pass no more often. With the old scatter they pay for the shorter time with rows that stay undecided:
-a third of all comparisons of equal builds would pass, and not two thirds. Only the smaller scatter can make up for that, and only
-real comparisons show whether it does.
+| | Rows | What came out | Machine | From sending to the end |
+| --- | ---: | --- | ---: | ---: |
+| [Two equal builds](real/equal.md) | 35 | **all 35 within 1%**: 23 at the first look, 9 at the second, 2 at the third and 1 at the fourth | 2,435 s in 30 holds | 198 min |
+| [Links 25 µs slower](real/slower-links.md) (1.5% to 2.6%) | 3 | all 3 over 1%, at the first look | 63 s in 5 | 21 min |
+| [Relinks 5 µs slower](real/slower-relinks.md) (1.5% to 1.8%) | 3 | 2 over 1%, 1 undecided after 20 holds: 1.014 [1.009, 1.018] | 667 s in 20 | 95 min |
 
-**The width.** The first version of this change had intervals a tenth wider. The mean row then passed a head 1% slower in 2.8%, and in 1.9%
-before (1,000 to 2,000 draws a row, of the cells as they are). With a fifth it is 1.7% (`draws/widths.txt`). It's a number that fits these samples, and no bound for all looks
-that holds by itself.
+The planted delays read as they should: 1.018, 1.026 and 1.016 for 1.019, 1.026 and 1.015, and for the relinks 1.016, 1.017 and 1.014 for
+1.017, 1.018 and 1.015.
+
+## Before and now
+
+`before.log` has main's rules and the seven older comparisons' samples, 24 to 48 holds a row. `now.log` has the new rules and the samples of the three
+real ones above, 5 to 28 holds a row (`one.py before.log now.log` makes [`now.md`](draws/now.md), with all rows).
+
+| Mean of the 35 rows | Before | Now |
+| --- | ---: | ---: |
+| Time for equal builds | 106 min [103, 109] | 43 min [40, 47] |
+| Equal builds: pass | 98.8% [97.9, 99.7] | 97.9% [94.4, 99.7] |
+| 1% slower: pass | 1.6% [1.2, 2.1] | 1.1% [0.5, 2.0] |
+| 1% slower: pass, the worst row | 5.3% `synth_g-default` | 8.2% `synth_g-one` |
+| 1.5% slower: pass | 0.00% [0, 0.03] | 0.01% [0, 0.11] |
+| 1.5% slower: over 1% | 77.6% [75.3, 80.2] | 77.9% [70.9, 85.4] |
+| 2% slower: over 1% | 98.7% [97.5, 99.7] | 97.7% [93.3, 99.6] |
+| Equal builds: all 35 rows pass, if independent | 65% [44, 91] | 46% [0, 89] |
+| The same from the cells as they are | 76% | 86% |
+| Comparisons of equal builds that pass, an hour of the machine | 0.37 [0.25, 0.53] | 0.65 [0, 1.33] |
+
+- **As strict and as sharp as before, in 40% of the time.** A slower head passes no more often on average, and slowdowns of 1.5% and 2% are found as
+  often within what these numbers can tell.
+- **How often equal builds pass as a whole is known badly.** With five holds of a row a few odd ones decide, and the rows' rates are multiplied. The
+  one real comparison passed. To pay, a third of them have to pass where two thirds did before.
+- **Rows on all lanes are the weak ones:** `synthcpp_o`, `synthcpp_g` and `synth_o` stay undecided in 10% to 16%, and `text-synth_o` in 12%.
+
+**The width.** The first version of this change had intervals a tenth wider. The mean row then passed a head 1% slower more often than before, on the same
+old samples (`draws/widths.txt`). A fifth is a number that fits these samples, and no bound for all looks that holds by itself.
