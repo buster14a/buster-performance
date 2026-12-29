@@ -31,3 +31,5 @@ being reconciled across editions, languages, target features and headers.
 * [Math builtin calls and declaration diagnostics](math-diagnostics/README.md)
 * [Every GNU17 project semantic cell and the reference picks](sema-5752/README.md)
 * [C17 addresses, conversions, variadic calls and preprocessing](edition-17/README.md)
+* [ISO clause index, amendment and correction locators, per-case results and experimental C2y](clauses/README.md)
+* [Floating environment module dependencies](modules/6892/README.md)
