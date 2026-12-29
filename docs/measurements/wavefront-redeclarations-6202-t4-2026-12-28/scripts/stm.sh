@@ -1,0 +1,6 @@
+#!/bin/bash
+# stm.sh BINDIR: a tag of a statement's header or body, used behind the statement
+T='sizeof(struct S { int x; })'
+for u in 'struct S s;' 'int k = sizeof(struct S);'; do
+for h in "if (a > $T) { a--; }" "if (a > $T) a--;" "if (a + $T) { a--; }" "if (a + $T) a--;" "if ($T > a) { a--; }" "while (a > $T) { a--; }" "while (a > $T) a--;" "while (a - $T) { a--; }" "switch (a + $T) { default: a = 1; }" "switch (a > $T) { default: a = 1; }" "switch (a + $T) default: a = 1;" "do { a--; } while (a > $T);" "do a--; while (a - $T);" "for (; a > $T; ) { a--; }" "for (; a - $T; ) a--;" "for (a = $T; a; ) a--;" "for (; a; a -= $T) { }" "if (a) a = $T;" "if (a) { a = $T; }" "if (a) ; else a = $T;" "while (a) a -= $T;" "do a -= $T; while (a);" "for (; a; ) a -= $T;" "if (a) if (a > $T) a--;" "if (a) if (a > $T) a--; else a++;" "if (a) { } else if (a > $T) { a--; }"; do
+printf 'int f(int a)\n{\n    %s\n    %s\n    return a;\n}\n' "$h" "$u" > /tmp/stm.c; r=""; for d in clang gcc $1/buster-cc "$1/buster-opt --wf-opt -O2" "$1/buster-opt --wf-opt -O0"; do $d -w -c /tmp/stm.c -o /tmp/stm.o >/dev/null 2>&1; r="$r $?"; done; set -- "$1" $r; [ "$2" = "$3" ] && { [ "$2" != "$4" ] || [ "$2" != "$5" ] || [ "$2" != "$6" ]; } && echo "WRONG $r | $h | $u"; done; done; echo done

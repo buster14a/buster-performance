@@ -31,7 +31,7 @@ def case():
             a=R.choice(['void','void','int x','int y']); s+='%sint f%d(%s) { %s return s; }\n'%(q,n,a,block(f)); calls.append('f%d(%s)'%(n,'' if a=='void' else '1')); n+=1
     return s+'int use(void) { return %s; }\n'%(' + '.join(calls) or '0')
 ran=[0]
-D=tempfile.mkdtemp(dir='/dev/shm')
+D=tempfile.mkdtemp(dir='/dev/shm'); import atexit,shutil; atexit.register(shutil.rmtree,D,True)
 def run(k):
     i,s=k; f='%s/%d.c'%(D,i); open(f,'w').write(s)
     v=[subprocess.run(c+[f],capture_output=True,text=True) for c in (['clang','-std=gnu17','-w','-c','-o',f+'.c.o'],['gcc','-std=gnu17','-w','-c','-o',f+'.g.o'],

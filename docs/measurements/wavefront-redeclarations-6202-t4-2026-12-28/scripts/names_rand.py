@@ -66,7 +66,7 @@ def go(i):
         r=subprocess.run(c+['-std=gnu17','-w','-c',f,'-o',o+'.o'],capture_output=True,text=True)
         if r.returncode: v.append('NO '+(r.stderr.split('error: ')+['?'])[1][:90].split('\n')[0]); continue
         subprocess.run(['clang','-no-pie',o+'.o',D+'/other.o','-o',o+'.x'],capture_output=True)
-        try: v.append(subprocess.run([o+'.x'],capture_output=True,text=True,timeout=9).stdout)
+        try: v.append(subprocess.run(['timeout','-s','KILL','1',o+'.x'],capture_output=True,text=True).stdout)
         except Exception as e: v.append(repr(e)[:60])
         for e in ('.o','.x'):
             if os.path.exists(o+e): os.unlink(o+e)

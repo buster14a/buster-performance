@@ -57,7 +57,7 @@ def go(i):
         r=subprocess.run(c+['-std=gnu17','-w','-c',f,'-o',o+'.o'],capture_output=True,text=True)
         if r.returncode: v.append('NO '+(r.stderr.split('error: ')+['?'])[1][:70].split('\n')[0]); continue
         subprocess.run(['clang','-Wl,--unresolved-symbols=ignore-all','-no-pie',o+'.o','-o',o+'.x'],capture_output=True)
-        v.append(subprocess.run([o+'.x'],capture_output=True,text=True,timeout=9).stdout)
+        v.append(subprocess.run(['timeout','-s','KILL','1',o+'.x'],capture_output=True,text=True).stdout)
         for e in ('.o','.x'):
             if os.path.exists(o+e): os.unlink(o+e)
     return v

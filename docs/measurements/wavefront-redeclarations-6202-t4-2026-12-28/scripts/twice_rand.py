@@ -17,8 +17,9 @@ def ex(d,const):
     if r<.88: return '(%s && %s)'%(ex(d+1,const),ex(d+1,const))
     if r<.91: return '(int)_Alignof(%s)'%define()
     if r<.94: return '(int)sizeof(char[%s])'%ex(d+1,const)
+    if r<.955: return '(int)(sizeof (char[%s]){ 0 })'%ex(d+1,const)
     if const: return '%s * %s'%('('+ex(d+1,const)+')',R.randint(1,3))
-    return R.choice(['n','f(%s)'%ex(d+1,const),'(n, %s)'%ex(d+1,const),'(n += %s)'%ex(d+1,const),'(int)sizeof(char[n + %s])'%ex(d+1,const)])
+    return R.choice(['(int)sizeof(__typeof__(char[%s]))'%ex(d+1,const),'(int)(long)(char (*)[%s])%d'%(ex(d+1,const),R.randint(1,9)),'_Generic((char (*)[%s])0, char (*)[25]: 1, char (*)[26]: 2, char (*)[27]: 3, default: 4)'%ex(d+1,True),'n','f(%s)'%ex(d+1,const),'(n, %s)'%ex(d+1,const),'(n += %s)'%ex(d+1,const),'(int)sizeof(char[n + %s])'%ex(d+1,const)])
 use='s = s * 31 + A + B * 3 + sizeof(struct S) * 5 + sizeof(struct T) * 7;'
 def stmt():
     c=ex(0,True); v=ex(0,False); r=R.randint(0,17)
@@ -39,7 +40,7 @@ def go(i):
         r=subprocess.run(c+['-std=gnu17','-w','-c',f,'-o',o+'.o'],capture_output=True,text=True)
         if r.returncode: v.append('NO '+(r.stderr.split('error: ')+['?'])[1][:70].split('\n')[0]); continue
         subprocess.run(['clang',o+'.o','-o',o+'.x'],capture_output=True)
-        try: v.append(subprocess.run([o+'.x'],capture_output=True,text=True,timeout=5).stdout)
+        try: v.append(subprocess.run(['timeout','-s','KILL','1',o+'.x'],capture_output=True,text=True).stdout)
         except subprocess.TimeoutExpired: v.append('TIME')
         for e in ('.o','.x'):
             if os.path.exists(o+e): os.unlink(o+e)

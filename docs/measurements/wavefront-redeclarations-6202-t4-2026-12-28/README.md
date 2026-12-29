@@ -32,6 +32,10 @@ while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `
 `buster-opt`, 1.0075 at the slowest.
 `sweep-cc-blocks` and `sweep-opt-blocks` belong to buster#6700 (`103b3d077` over `0ec2b18bc`), the names of blocks and parameter lists:
 1.0045 to 1.0055 in `buster-cc`, 1.0083 at the slowest, and 0.9993 and 1.0020 in `buster-opt`, 1.0077 at the slowest.
+`sweep-cc-linkage` and `sweep-opt-linkage` belong to buster#6952 (`e1d32da5e` over `c794aeb0b`), what blocks declare with linkage: 0.9966 to
+1.0001 in `buster-cc`, 1.0031 at the slowest, and 1.0013 and 1.0000 in `buster-opt`, 1.0060 at the slowest.
+`sweep-cc-statements` and `sweep-opt-statements` belong to buster#6970 (`c4648fe28` over `a5e5817d5`), tags that end with their statement: 0.9986 to
+1.0026 in `buster-cc`, 1.0068 at the slowest, and 1.0031 and 1.0017 in `buster-opt`, 1.0097 at the slowest.
 
 ## Three places for one check (buster#6700)
 
@@ -142,5 +146,14 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `forms.py` | each clause pair in a plain, `static`, inline, expanded and captured function | nothing: 882 units right in both drivers |
 | `dsunits.py` | runs units that another writer made from the standard's text | names that outlive their statement: 41 of 60 wrong on main |
 | `names_rand.py` | variables, parameters, typedefs and enumerators with the names of another file's functions and objects, which blocks declare again | a prototype bound a second time over a variable: 360 of 1,500 wrong on a head that a review had cleared, 189 on main, none of 8,200 on `103b3d077`; and valid units that `buster-opt` refused since buster#6902 |
+| `stm.sh` | 52 forms of a tag in a statement's header or body, and a use behind it | 40 wrong on main, none with buster#6970 |
+| `marks.py`, `marks2.py` | text that is read twice inside statement expressions, and in every header and unbraced body, then a variable and another statement | 332 of 1,504 wrong on main. The first head of buster#6970 left a mark behind in 712 of 1,520, without a wrong value: a check that printed them found that, not the values |
+| `lists_scope.py` | a tag or an enumerator in 23 forms of an initializer and something behind it | the braces of a list ended the scope: 312 of 660 wrong on main, 29 with buster#6970 |
+| `uneval_scope.py` | the same in 30 unevaluated operands and 16 contexts | names in the parts that nobody reads aren't declared: 2,977 of 4,320 wrong, also with buster#6970 |
+| `cleanups.py` | statements that end names and cleanups at one place | nothing |
+| `empty_list.py` | `int x() { ... }` with prototypes and `int x();` in blocks and in the file, in every order | 145 of 897 that both clang and gcc refuse are accepted, and no valid one is refused |
+| `opv.sh`, `opw.sh` | operands whose end and type take a reading of their own | wrong sizes on main |
+| `r4.sh` | functions that name or complete a tag which the file declares behind them | 4 for 9, on main |
+| `reduce.py` | no generator: cuts a failing file down | |
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
