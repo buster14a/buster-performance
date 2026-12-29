@@ -1,7 +1,8 @@
 # The base and the linker on `os.h` (buster#6269, Mod 3c)
 
-December 28 and 29, 2026, in a container with 4 CPUs, with the pinned clang 23.1.4. `outputs.txt`, `rows/` and the table are of buster `7d8d218d0`, seven
-commits on `main` at `02ab6632c`, where Mod 3b has merged. `same-code` ran one step before, on `a3f797e10`, which differs in a test, a check of the build and the module table. The pull request has the same seven on `0ec2b18bc`, which differs in one tool (#6933) and its guide.
+December 28 and 29, 2026, in a container with 4 CPUs, with the pinned clang 23.1.4. `outputs.txt` is of buster `57dd3a2a6`, and `rows/` of `8eb382d7a`, against `main` at
+`6663dfee8`, after #6480 and #6920. #6939's head `f01cf1231` on `main` at `87ff319c6` makes the same linkers, byte for byte, and differs from the two in the module table,
+in `wf_bench` and in guides.
 `faults-candidate-linker.txt` is of an earlier head, `106cdcf50` on 3b's `c3c141776`.
 
 **The question:** the base and the linker call the system only through `os.h` now. Does `buster-ld` still write the same files, and when may timings of it
