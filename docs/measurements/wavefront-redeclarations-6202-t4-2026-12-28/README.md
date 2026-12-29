@@ -22,6 +22,10 @@ times didn't follow.
 | --- | --- | ---: | --- |
 | `061352c98` over `e0c6b1fbe` | `sweep-cc-third/report.md` | 1.0038 | 1.0100, musl at p3696: within the gate |
 | `bff1619c5` over `02fd8c2d1` | `sweep-cc-fourth/report.md` | 1.0057 | 1.0106, `sqlite3.c` at p1584, twice: over it |
+| `49be18325` over `e896d92e6` | `sweep-cc-fifth/report.md` | 1.0026 | 1.0146, musl at p3168, twice: over it (musl's mean is 1.0085) |
+
+`buster-opt` at `49be18325` is within the gate: `sqlite3.c` 1.0037, `shell.c` 1.0026 and Lua 1.0026 on average, 1.0079 at the slowest
+(`sweep-opt-first/report.md`). `sweep-opt-do-condition` belongs to buster#6850, a fix of `buster-opt` that came out of this work: 0.9998 on both.
 
 The third was within the gate, but another session found a regression in that head, so it never landed.
 
@@ -42,6 +46,35 @@ minutes in a container. `scripts/lines.py` gives the counts to source lines, wit
 | Prototypes that are read since the definition is spelled differently | about 150,000 | 46 of them |
 
 `c2b5b19e5` takes 0.370% more than main on `sqlite3.c`, 0.201% on `shell.c` (0.280% before) and 0.207% on Lua (0.255%).
+
+## musl pays by code lines
+
+The fifth sweep's head took only 0.46% more instructions than main on musl, but 0.85% more time. musl is one process with 1,336 units of about
+19 microseconds, and each walks through 5,570 different code lines of 64 bytes, 350 KB, so L1I never has them. `scripts/codelines.py` counts them
+from the stepper's counts over every eighth unit: main 5,568 a unit, that head 5,608.
+
+| Function | Code lines a unit over main |
+| --- | ---: |
+| `wf_declare_fn_by_tokens` | +11.3 |
+| `wf_lower_tile` | +10.3 |
+| `wf_parse_struct_spec_cold` | +4.6 |
+| The comparison by types and what it calls | about +10 |
+
+Three plain cases took that comparison by types: 188 of 425 have a tag among the parameters, 95 are `(void)`, and most of the other 142 have
+`_Complex`. `95f5fafd0` settles them by the tokens. It also drops a range check from the loop that resets the last unit's 575 macros.
+
+Counted once at each of the eight pads (`scripts/cntp.sh`: one file for each build, so a single cell is off by up to 1%):
+
+| Over main, mean of eight pads | Instructions before | Cycles before | Instructions after | Cycles after |
+| --- | ---: | ---: | ---: | ---: |
+| `sqlite3.c` | +0.39% | +0.34% | +0.40% | -0.37% |
+| `shell.c` | +0.22% | +0.34% | +0.23% | +0.34% |
+| Lua | +0.21% | +0.08% | +0.08% | -0.18% |
+| musl | +0.46% | +0.88% | -0.22% | +0.23% |
+
+**The order of the hot functions had changed, too.** LLVM emits the functions of one section in the order of the call graph's cycles, and a new
+call edge made the page-aligned `wf_lower_function` the last instead of the first, with a hole of 3.4 KB in front of it. Pinning it took 0.2% to
+0.4% off at p1584 and nothing at p0. L1I misses vary by 15% between placements for other reasons, too.
 
 ## Where the time went
 
@@ -75,3 +108,6 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `batch_lists.py` | such units together in one process and alone | nothing |
 | `seqs.py`, `krs.py`, `pairs.py` | sequences of declarations, old-style definitions, all pairs of declarations | the counts are in the pull request |
 | `scopes_rand.py` | functions and objects that blocks declare with linkage, for the third pull request | wrong conversions of a call, on main |
+| `stmts_rand.py` | tags and enumerators in the headers and the unbraced bodies of statements | a `do`'s condition that reads the body's variables, in `buster-opt` on main (buster#6850) |
+| `dorand.py` | loops and variables that hide each other | the same: 499 of 1,200 wrong on main, none with the fix |
+| `twice_rand.py` | constants and values that declare a name behind a use of an outer one | text that is read twice: 419 of 1,107 wrong on main, none in constants with the fix |
