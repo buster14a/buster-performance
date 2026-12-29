@@ -15,6 +15,9 @@ with four copies of its file, and the arms take turns. A table in `tables/` has 
 `sweep-opt-second/`: `buster-opt -O2`, the same head and base. The averages are 1.0049, 1.0064, 1.0010, 1.0064 and 1.0028, and the slowest placement
 reads 1.0133 (`musl1336`).
 
+`sweep-cc-third/`: `buster-cc`, head c0a25edbb with the log of 128 calls and three tables out of the shared page, over its base 0c6c3389b. The averages
+are 1.0081 (`sqlite3.c`), 1.0107 (`shell.c`), 1.0061, 1.0074 and 1.0044, and the slowest placement reads 1.0138: still over.
+
 Two more tries, sampled over eight placements each (`tools/w.sh`, 24 rounds, `cycles:u`):
 
 | change on 8315697ea | `sqlite3.c` | `shell.c` |
