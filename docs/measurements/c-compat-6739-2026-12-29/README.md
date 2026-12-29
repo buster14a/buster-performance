@@ -21,6 +21,7 @@
 - [X87, packed, vector, mixed-register, variadic and complex calls](controls/abi-more/README.md)
 - [Scalar integer builtin type, folding and execution controls](controls/bits/README.md)
 - [C11 atomic header controls and pointer-step disagreement](controls/atomic/README.md)
+- [Translation limits, direct GNU operations and the public atomic API at 71b739ef7](controls/main-71b739ef7/README.md)
 - [GNU language use and strict-mode diagnostics](controls/gnu/README.md)
 - [Preprocessor value and vendor diagnostic controls](controls/pp/README.md)
 - [Floating constants at file and block scope](controls/fpvalues/README.md)
