@@ -18,6 +18,7 @@
 - [Dialect selection and C23 controls at 3fb216ac2](gates/6740/README.md)
 - [Branch selection by elifdef and elifndef at 5b460ebbe](gates/6741/README.md)
 - [Floating comparison builtins and quiet-NaN observations at 2717ed4dd](gates/6742/README.md)
+- [Wide atomic and binary128 comparison review at 164e4e38a](gates/6742/review-164e4e38a/README.md)
 - [Fixed-width bit reversal at c97f249f3](gates/6753/README.md)
 - [Rotation feature queries at a975291aa](gates/6756/README.md)
 - [Redundant sign bits at 0ce984e68](gates/6757/README.md)
