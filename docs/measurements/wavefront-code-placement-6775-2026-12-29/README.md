@@ -4,6 +4,7 @@ Offline ELF experiment for [buster #6775](https://github.com/buster14a/buster/is
 The driver is from `c9bc9002d44b010be71917b8c7b3b02bc70ceee6`.
 The proposed link and the test are in `fdadc03e58ca4ee9c384386b6e86b673434b18f2`.
 There are no new timings here.
+See the [review follow-up](review/README.md) for the updated base and two-copy debug controls.
 
 ## Why these controls
 
