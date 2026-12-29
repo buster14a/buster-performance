@@ -159,6 +159,7 @@ file, and in these three gcc stops at another line.
 | `e783d14d6` | `9f68e5fcd` | Lua at p3168, 1.0129 (first 1.0165) | 1.0014 | 1.0032 |
 | `6d2597dcc` | `9f68e5fcd` | none, slowest 1.0052 (SQLite's shell, p3168) | 1.0002 | 1.0009 |
 | `2d3e50e9c` | `5f20a9ca3` | none, slowest 1.0087 (musl, p0) | 1.0013 | 1.0022 |
+| `a27da50f5` | `c3bb5d119` | none, slowest 1.0063 (musl, p2112) | 1.0024 | 1.0015 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
