@@ -7,7 +7,7 @@ overlapping relocation and fixup checks. The diagnostic changes apply only to
 the new 128-bit dword operations. Existing qword behavior is separate.
 
 [All 16 gates](wf_gates.log) passed with
-`wf_gates --require-qemu --arch vector --inputs "$INPUTS"` on the same hosts
+`wf_gates --require-qemu --arch vector --inputs "$INPUTS"` on the same host
 and inputs as the [parent run](../README.md). [Programs](binary-sha256.txt)
 
 The separate, unmodified module check still fails on two inherited
@@ -26,7 +26,7 @@ only, using the same baseline names and updated driver paths.
   60 immediate or variable controls and 24 static controls passed. GCC alone
   rejected six static initializers. [Hashes](sse-sha256.txt)
 * [Instruction sets](lowering.tsv) differ only by an added LEA on optimized
-  cases 21 through 24, outside the three changed shift cases. Both optimized
+  cases 21 through 23, outside the three changed shift cases. Both optimized
   configurations agree.
 * All six [query files](query-sha256.txt) and the [52 run entries](../query-runs.tsv)
   matched the earlier candidate. [Three changed names](../changes.tsv)
