@@ -22,3 +22,4 @@ being reconciled across editions, languages, target features and headers.
 * [C90, C99, C11 and C23 controls in ISO and GNU modes](editions/README.md)
 * [Arithmetic, C95 tokens, compound literals, generic selection, TLS and unions](edition-more/README.md)
 * [x86 declarations, macro visibility and type queries at 9484ea1fc](header-types/README.md)
+* [C23 inference review, scopes and variable extents at 62181ec8f](inference/README.md)
