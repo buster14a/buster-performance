@@ -1,0 +1,113 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index ad96f9eda..3526fa53a 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -2502,7 +2502,7 @@ static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end);
+ BUSTER_WF_COLD static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
+ static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end);
+ static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
+-static inline bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end);
++static inline __attribute__((always_inline)) bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end);
+ BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_s, uint32_t* out_e, uint32_t* out_next);
+ BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
+ BUSTER_WF_COLD static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty);
+@@ -3189,7 +3189,7 @@ static inline bool wf_has_kind(const uint8_t* kinds, uint32_t p, uint32_t end, u
+ 
+ // Whether one of the tokens [p, end) is a `[` or a `?`. Without them each `,` outside parentheses and braces separates two values, two arguments
+ // or two declarators; it is an operator in a subscript, and between a `?` and its `:`. tile->paren_depth doesn't count brackets.
+-static inline bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end)
++static inline __attribute__((always_inline)) bool wf_may_have_comma_operator(const uint8_t* kinds, uint32_t p, uint32_t end)
+ {
+     __mmask64 found = 0u;
+     for (uint32_t i = p; i < end && found == 0u; i += 64u)
+@@ -19077,6 +19077,11 @@ static inline bool wf_starts_literal(uint8_t kind)
+     return kind == WF_TOK_LPAREN || kind == WF_TOK_KW_EXTENSION;
+ }
+ 
++__attribute__((naked, noinline, used, cold)) static void wf_fill_cold(void)
++{
++    __asm__(".skip 416, 0xcc");
++}
++
+ BUSTER_WF_PRESERVE_COLD
+ static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_lbrace, uint8_t* out_outer_p, uint32_t* out_cty)
+ {
+@@ -21180,6 +21185,8 @@ static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+ {
+     const WfTile* const tile = eng->tile;
+     const uint8_t* const kinds = tile->kind;
++    const uint8_t* const pdepths = tile->paren_depth;
++    const uint8_t* const bdepths = tile->brace_depth;
+     WfType type = wf_type_int(WF_RANK_INT, false);
+     uint32_t q = p + 1u;
+     while (q < limit && (kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE || kinds[q] == WF_TOK_KW_RESTRICT ||
+@@ -21213,7 +21220,13 @@ static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit)
+     else
+     {
+         const uint32_t init_s = q + 1u;
+-        const uint32_t e = wf_list_value_end_cold(kinds, init_s, limit);
++        const uint8_t pd = pdepths[p];
++        const uint8_t bd = bdepths[p];
++        uint32_t e = init_s;
++        while (e < limit && !((kinds[e] == WF_TOK_COMMA || kinds[e] == WF_TOK_SEMI) && pdepths[e] == pd && bdepths[e] == bd))
++        {
++            e += 1u;
++        }
+         if (init_s >= e || kinds[init_s] == WF_TOK_LBRACE)
+         {
+             wf_fail_cold(eng, "cannot deduce '__auto_type' from an empty or braced initializer");
+diff --git a/src/buster/compiler/lower_always_inline.c b/src/buster/compiler/lower_always_inline.c
+index 4e0c716f3..132f165de 100644
+--- a/src/buster/compiler/lower_always_inline.c
++++ b/src/buster/compiler/lower_always_inline.c
+@@ -607,7 +607,7 @@ static uint32_t wf_ai_argument_end(const WfTile* tile, uint32_t s, uint32_t rp,
+     {
+         e = wf_next_bit(tile->comma_mask, e + 1u, rp);
+     }
+-    return BUSTER_UNLIKELY(wf_may_have_comma_operator(tile->kind, s, e)) ? wf_find_comma(tile->kind, s, rp) : e;
++    return BUSTER_UNLIKELY(wf_has_kind(tile->kind, s, e, WF_TOK_LBRACKET)) ? wf_find_comma(tile->kind, s, rp) : e;
+ }
+ 
+ // Loads v into reg as a value of the scalar type ty, as the initializer of a variable of that type is.
+diff --git a/src/buster/compiler/opt/b1_sink.c b/src/buster/compiler/opt/b1_sink.c
+index 6c2eb1a68..e7d8e57ea 100644
+--- a/src/buster/compiler/opt/b1_sink.c
++++ b/src/buster/compiler/opt/b1_sink.c
+@@ -5304,6 +5304,19 @@ static uint32_t wf_sink_init_current(const WfB1FnCtx* fc, const WfB1InitLevel* l
+     return wty;
+ }
+ 
++// Skips the value at P, one that has no subobject left to go to.
++static uint32_t wf_sink_init_skip(const uint8_t* kinds, uint32_t p, uint32_t limit)
++{
++    while (p < limit && kinds[p] != WF_TOK_COMMA && kinds[p] != WF_TOK_RBRACE)
++    {
++        p = kinds[p] == WF_TOK_LBRACE     ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE)
++            : kinds[p] == WF_TOK_LPAREN   ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN)
++            : kinds[p] == WF_TOK_LBRACKET ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET)
++                                          : p + 1u;
++    }
++    return p;
++}
++
+ // Where LV fills its aggregate next, in bytes; behind the bits before it when that is inside a byte.
+ static uint32_t wf_sink_init_pos(const WfEngine* eng, const WfB1InitLevel* lv)
+ {
+@@ -5985,7 +5998,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
+             }
+             if (wf_sink_init_ended(&lv[top]))
+             {
+-                p = wf_list_value_end_cold(kinds, p, end - 1u); // too many values
++                p = wf_sink_init_skip(kinds, p, end - 1u); // too many values
+                 fc->unread = true;
+             }
+             else
+@@ -6453,7 +6466,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
+                 {
+                     semi += 1u;
+                 }
+-                p = wf_list_value_end_cold(kinds, p, semi);
++                p = wf_sink_init_skip(kinds, p, semi);
+             }
+             init_e = p;
+         }
