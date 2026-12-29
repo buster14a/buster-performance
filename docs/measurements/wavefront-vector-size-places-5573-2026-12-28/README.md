@@ -174,6 +174,10 @@ buster#6775 found the same with cold code that never runs. David allowed the exc
 `ce88905ab` has buster#6694 and buster#6887, so the readers of declarators that the change was in are gone, and it was timed again. It is within the
 limit of 1.01 by 0.0015 percentage points; Lua reads 1.0091 at p3168 and 1.0033 on average. The exception isn't used for it.
 
+`sweeps/ce88905ab-opt` is the same with `buster-opt -O2` and all eight corpora: none of 64 cells is over 1%, the slowest reads 1.0098 (the shell at p1584 and
+musl at p3696), the mean is 1.0019, and `main` against itself reads 1.0004. Two cells were over at first, musl at p3696 with 1.0135 and c-testsuite at
+p2640 with 1.010015. With twice the copies they read 1.0098 and 1.0082.
+
 ## Read late, from inside a function
 
 `checks/late_reads.py`: 1,386 programs with `vector_size(N * sizeof(T))` in a member, parameter, body, typedef or object that is read while a
