@@ -19,6 +19,20 @@ be used again for another `main`?
 **The rows found two tests that hadn't followed the change,** both before the pull request: `src/tests/lane_resources.c` read `errno` after a refused reservation, where `arena` only keeps the
 error in `arena_failure` now, and the fingerprint of `src/tests/app/main.c`'s shared declarations was the old one. The programs that ship had nothing wrong.
 
+## The linker's timings
+
+`linker/table.txt`, on the Ryzen 7 9700X, December 29, 17:18 to 18:16 UTC, by `wf_bench --linker`: `main` at `87ff319c6` against `f01cf1231`. **All 35 rows are within their limits.**
+
+| | Rows | Within |
+| --- | ---: | --- |
+| Whole links, one lane | 10 | 1% each. The ratios are 0.996 to 1.001, 0.999 on average |
+| Whole links, default lanes | 10 | 1% for four, 2% for the six that the comparison calls noisy. 0.997 to 1.006, 1.000 on average |
+| Relinks through the daemon | 15 | 1% for three, 2% for the twelve noisy ones. 0.989 to 1.007. Each edit is patched or linked in full on both sides alike |
+| All 18 noisy rows together | | 1%: 0.9986 (0.9943 to 1.0018) |
+
+`linker/manifest` has the hashes of the eight executables, of `wf_bench` and of the inputs' sources. The samples are `linker/raw.tar.xz`, archived (`ARCHIVED.tsv`).
+Two starts before it, at 17:11 and 17:15, were ended before their first turn, because `wf_bench` had changed.
+
 ## When old timings still hold
 
 `candidate-linker.sh BUSTER TIMED PARENT CANDIDATE INPUTS NOW` decides whether the timings of a finished `wf_bench --linker` still hold for a candidate and
