@@ -30,6 +30,7 @@
 - [Fixed-width bit reversal at c97f249f3](gates/6753/README.md)
 - [Rotation feature queries at a975291aa](gates/6756/README.md)
 - [Redundant sign bits at 0ce984e68](gates/6757/README.md)
+- [Redundant sign bits after the vector argument correction](gates/6757/review-489b8a128/README.md)
 
 ## Existing suites run at the source pin
 
