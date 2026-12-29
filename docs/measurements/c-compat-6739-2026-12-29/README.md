@@ -18,6 +18,7 @@
 - [Floating comparison builtins and quiet-NaN observations at 2717ed4dd](gates/6742/README.md)
 - [Fixed-width bit reversal at c97f249f3](gates/6753/README.md)
 - [Rotation feature queries at a975291aa](gates/6756/README.md)
+- [Redundant sign bits at 0ce984e68](gates/6757/README.md)
 
 ## Existing suites run at the source pin
 
