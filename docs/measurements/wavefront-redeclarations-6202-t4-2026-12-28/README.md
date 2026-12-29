@@ -1,8 +1,7 @@
 # Redeclarations at file scope (buster#6202, T4, buster#6665), 2026-12-28
 
 The wavefront compiler had no rule for a file-scope name that is declared again. buster#6665 adds one, and most of its work is to compare a
-function's definition with its prototype: 1,372 times in `sqlite3.c`. This record has what that cost and how the cost was found. The final
-sweep comes after the review and gets a directory of its own here.
+function's definition with its prototype: 1,372 times in `sqlite3.c`. This record has what that cost and how the cost was found.
 
 All times are from `benchpress`, a Ryzen 7 9700X, under its lock.
 
@@ -23,9 +22,11 @@ times didn't follow.
 | `061352c98` over `e0c6b1fbe` | `sweep-cc-third/report.md` | 1.0038 | 1.0100, musl at p3696: within the gate |
 | `bff1619c5` over `02fd8c2d1` | `sweep-cc-fourth/report.md` | 1.0057 | 1.0106, `sqlite3.c` at p1584, twice: over it |
 | `49be18325` over `e896d92e6` | `sweep-cc-fifth/report.md` | 1.0026 | 1.0146, musl at p3168, twice: over it (musl's mean is 1.0085) |
+| `dd1a7b4b6` over `9484ea1fc` | `sweep-cc-sixth/report.md` | 1.0032 | 1.0097, Lua at p1584: within the gate. It landed (buster#6665). musl's mean is 1.0042 |
 
 `buster-opt` at `49be18325` is within the gate: `sqlite3.c` 1.0037, `shell.c` 1.0026 and Lua 1.0026 on average, 1.0079 at the slowest
-(`sweep-opt-first/report.md`). `sweep-opt-do-condition` belongs to buster#6850, a fix of `buster-opt` that came out of this work: 0.9998 on both.
+(`sweep-opt-first/report.md`). The head that landed is, too: 1.0025, 1.0012 and 1.0016, 1.0064 at the slowest (`sweep-opt-second/report.md`).
+`sweep-opt-do-condition` belongs to buster#6850, a fix of `buster-opt` that came out of this work: 0.9998 on both.
 
 The third was within the gate, but another session found a regression in that head, so it never landed.
 
