@@ -40,3 +40,4 @@ being reconciled across editions, languages, target features and headers.
 * [Variable-size type fields and the combined module check on T2](modules/6908/README.md)
 * [Compound literal identity, static storage and constexpr forms](compound-storage/README.md)
 * [Sequencing, enum constants, numerical operations and identifier spellings](edition-operators/README.md)
+* [Hosted and freestanding C11 and C17 headers and fast integer ABI differences](free-headers/README.md)
