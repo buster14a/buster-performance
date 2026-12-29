@@ -138,6 +138,17 @@ How the cost came down, in counted instructions of musl's batch (`main`: 287 M, 
 
 `sweep-cc/` and `sweep-opt/` have the reports, manifests and raw samples.
 
+The same once more for c4bbcf09ab over 43a1502876, with the fixes of the next section and nine more pull requests of `main` on both sides (`sweep-cc-c4bbcf09/`,
+`sweep-opt-c4bbcf09/`). Both pass.
+
+| corpus | `buster-cc` mean | slowest placement | `buster-opt -O2` mean | slowest placement |
+|---|---:|---:|---:|---:|
+| sqlite3 | 0.9882 | 0.9943 | 0.9987 | 1.0031 |
+| shell | 0.9716 | 0.9750 | 0.9951 | 0.9985 |
+| lua33 | 0.8592 | 0.8618 | 0.9130 | 0.9169 |
+| musl1336 | 0.7281 | 0.7328 | 0.8652 | 0.8711 |
+| ctest220 | 0.9900 | 0.9918 | 0.9577 | 0.9608 |
+
 ## Two faults found after the review was clear
 
 `main` got its check of repeated declarations (#6665) while the sweeps ran. The fixture's rows for it, new with that merge, failed: a batch accepted
