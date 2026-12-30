@@ -36,26 +36,27 @@ Medians of 210 rounds in two holds (`h66`, `h67`), each build at four code place
 
 ## The sweeps for the 1% gate
 
-After the review had cleared `fde5f7b1`: `wf_bench --sweep` over its base ef7f31cd, all corpora, eight placements, four copies a build, `buster-cc` and `buster-opt` over eight corpora and `buster-cxx` over its one. The time over `main`'s; the gate allows 1.01.
+On `5fb81ca75`, the head that the review cleared, over its base fd767edc3, whose compilers are ef7f31cd4's: `wf_bench --sweep`, all corpora, eight placements, four copies a build, `buster-cc` and `buster-opt` over eight corpora and `buster-cxx` over its one. The time over `main`'s; the gate allows 1.01.
 
 | corpus | `buster-cc` | slowest placement | `buster-opt -O2` | slowest placement |
 |---|---:|---:|---:|---:|
-| sqlite3 | 0.8946 | 0.8985 | 0.9709 | 0.9758 |
-| shell | 0.8740 | 0.8770 | 0.9523 | 0.9564 |
-| lua33 | 0.7729 | 0.7757 | 0.9224 | 0.9261 |
-| musl1336 | 0.8637 | 0.8673 | 0.9608 | 0.9665 |
-| ctest220 | 0.8100 | 0.8116 | 0.9079 | 0.9106 |
-| raddbg | 0.9096 | 0.9117 | 0.9776 | 0.9792 |
-| radbin | 0.8643 | 0.8662 | 0.9720 | 0.9741 |
-| lnk | 0.8531 | 0.8583 | 0.9783 | 0.9802 |
-| geometric mean | 0.8542 | | 0.9549 | |
+| sqlite3 | 0.8938 | 0.8963 | 0.9726 | 0.9790 |
+| shell | 0.8750 | 0.8791 | 0.9515 | 0.9600 |
+| lua33 | 0.7721 | 0.7755 | 0.9214 | 0.9288 |
+| musl1336 | 0.8641 | 0.8681 | 0.9618 | 0.9713 |
+| ctest220 | 0.8100 | 0.8114 | 0.9078 | 0.9105 |
+| raddbg | 0.9095 | 0.9114 | 0.9756 | 0.9788 |
+| radbin | 0.8640 | 0.8663 | 0.9704 | 0.9724 |
+| lnk | 0.8536 | 0.8567 | 0.9776 | 0.9809 |
+| geometric mean | 0.8542 | | 0.9545 | |
 
-`buster-cxx` on its corpus `headers`: 0.9810, slowest placement 0.9898.
+`buster-cxx` on its corpus `headers`: 0.9814, slowest placement 0.9907.
 
-All rows are within the gate. `main`'s `buster-opt` has two placements at one page offset (p0 and p528), which the tool refuses. So both sides of that sweep have 64 bytes more in `.text.wf_warm_fe` at p528 (`sweep-fde5f7b19-opt/pad.patch`, made by `tools/mkpad.sh`), as #6656's had.
-The raw samples are `results.tgz` in each directory, or where `ARCHIVED.tsv` says.
+All rows are within the gate. `main`'s `buster-opt` has two placements at one page offset (p0 and p528), which the tool refuses. So both sides of that sweep have 64 bytes more in `.text.wf_warm_fe` at p528 (`sweep-5fb81ca75-opt/pad.patch`, made by `tools/mkpad.sh`), as #6656's had.
+Both arms are in `sweep-5fb81ca75-opt/opt-arms.bundle`: `git fetch BUNDLE refs/sweep/base refs/sweep/head` in a clone that has the pull request's head. The raw samples are `results.tgz` in each directory, or where `ARCHIVED.tsv` says.
 
-These are the sweeps of `fde5f7b19`, which had two faults ("After the pull request was opened"). The head that repairs them is swept again.
+The programs that `buster-opt` makes of the `runtime` profile are `main`'s, file for file (`review/same-objects.tsv`), and so are `buster-ld` and `buster-ldc` themselves (`review/same-code-buster-ld.txt`), so neither needs a comparison of its own.
+`sweep-fde5f7b19-*` are the sweeps of the head before, which had two faults ("After the pull request was opened"). They read the same within 0.7%.
 
 **Build times** (`times-fde5f7b19/`, `wf_bench --build-times`, five rounds of two builds each): a clean Release build takes 4.45% longer (CPU 2.48%), a clean Develop build 3.89% (3.60%), a build after a change in the shared header 3.50% (5.85%) or in the C compiler 3.64% (6.67%), and after one in the arena or the linker as long as before.
 The limit is 1%. The owner accepted this for #6997 on 2026-12-30; #7008 is for bringing it down.
