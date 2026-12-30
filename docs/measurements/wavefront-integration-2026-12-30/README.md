@@ -30,3 +30,15 @@ The [B1 operation families and T1 suite](b1plus.log) passed at [cb63af331](https
 ## Math library table
 
 The [combined tree](https://github.com/buster14a/buster/commit/1ca698efc) for #6893, #6905 and #6914 adds all 15 names. The [library fixture](math-execution.log) matched Clang with both drivers. The optimizer ran with strict mode and verification. For `modules check buster-wf wf_opt_b1_test`, local libclang 22 needed the matching Clang 22 resource headers to parse the intrinsics. [Main](main-modules22.log) and the [combined tree](math-modules22.log) each reported the same five problems. This comparison covers only those two programs.
+
+## Joining the C23 changes
+
+The four PRs keep their own branches. The [first combined rehearsal](https://github.com/buster14a/buster/commit/3ccdac0ad) exposed [18 failures](c23/stack-all.log) in two fixtures despite the separate option suites passing. The generated lookup entries in #6837 still contained the token codes from before the two Boolean tokens were added. For example, `__builtin_va_start` read as `true` and `__builtin_offsetof` as `__builtin_va_end`.
+
+[Regenerating the entries](https://github.com/buster14a/buster/commit/a781f1768) fixed [all 20 combinations](c23/fixed-keywords.log) of the two sources, five standard options and two drivers. The [updated rehearsal](https://github.com/buster14a/buster/commit/e3d08c8c5) passed the [whole options fixture](c23/stack-restored.log). The [small combined program](c23/combined.c) exercises macro overrides, inference, digit separators and `typeof_unqual` together. [Both drivers and Clang](c23/mixed.log) passed that program even before the lookup correction.
+
+The optimizer tests also named a type table and deferred-declaration lists removed from main. The new tests assert types on actual declarations in the captured unit and inspect the capture and dialect resets. The [combined assertions](c23/stack-opt2.log) passed all 13 Opt-1 groups before the lookup correction. So did [#6859 at adaefec87](c23/opt-6859.log) and [#6828 at ae77f7ea0](c23/opt-6828.log) independently. The unsupported-option messages in those logs exercise expected rejections.
+
+## Integrating #7052 after its merge
+
+The merged main tree at [1c55876969](https://github.com/buster14a/buster/commit/1c55876969) equals the tree tested for #7052. The #6895 checkpoint [e5e04ca79](https://github.com/buster14a/buster/commit/e5e04ca79) has the exact tree of the rehearsal that [passed the string placement fixture, B1 operations and T1 tests](after-7052/aftertest.log). The #6605 checkpoint [db7d37aef](https://github.com/buster14a/buster/commit/db7d37aef) keeps the calls to both `wf_test_rela_tails` and `wf_test_const_string_work`. [Both passed for vector and v3](after-7052/6605-new.log).
