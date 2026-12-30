@@ -36,6 +36,10 @@ while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `
 1.0001 in `buster-cc`, 1.0031 at the slowest, and 1.0013 and 1.0000 in `buster-opt`, 1.0060 at the slowest.
 `sweep-cc-statements` and `sweep-opt-statements` belong to buster#6970 (`c4648fe28` over `a5e5817d5`), tags that end with their statement: 0.9986 to
 1.0026 in `buster-cc`, 1.0068 at the slowest, and 1.0031 and 1.0017 in `buster-opt`, 1.0097 at the slowest.
+`sweep-cc-later-tags` and `sweep-opt-later-tags` belong to buster#6989 (`097e13554` over `b697bdf1d`), tags that the file declares behind a
+function: 0.9991 to 1.0017 in `buster-cc`, 1.0049 at the slowest, and 1.0014 and 1.0009 in `buster-opt`, 1.0044 at the slowest. Its hot
+functions grow by 37 bytes. The first version had the comparison inline, 170 bytes in two of them, and Lua at +0.45% cycles over main in
+`count4.sh`, where its predecessor had +0.17%.
 
 ## The same change, over the gate after a merge (buster#6970)
 
