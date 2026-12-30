@@ -33,6 +33,50 @@ error in `arena_failure` now, and the fingerprint of `src/tests/app/main.c`'s sh
 `linker/manifest` has the hashes of the eight executables, of `wf_bench` and of the inputs' sources. The samples are `linker/raw.tar.xz`, archived (`ARCHIVED.tsv`).
 Two starts before it, at 17:11 and 17:15, were ended before their first turn, because `wf_bench` had changed.
 
+**Again with #6959,** a large change of the linker that `main` got at 21:50 UTC on December 29: `linker-6959/`, `main` at `0db47719a` against the trial merge `0f93ba5c9` of #6939's head `a7b5218ee`.
+**All 35 rows are within their limits.** The whole links have 0.997 on average on the default lanes and 0.999 on one lane, the relinks 0.997 to 1.006, and the 18 noisy rows together
+1.0003 (0.9971 to 1.0062).
+
+## The build times
+
+`builds/`, by `wf_bench --build-times` on the same machine, December 29 and 30. In each directory `samples.txt` has every build, and `manifest` the two revisions. A build passes if the upper end of
+the 95% interval is within 1%, for its wall time and for its CPU time. If 15 rounds leave a clean build's wall time open, its CPU time decides.
+
+| | The first two edits, `t3` | #6939 with `os_calls.c`, `t4` | On `main` with #6959, `t6` |
+| --- | --- | --- | --- |
+| `main` and head | `87ff319c6`, `f01cf1231` | `cb0713440`, `77369408f` | `7bb719935`, `b2b1fc18c` |
+| After an edit of `arena.h` | Passes | Wall -0.02% (at most +0.19%), CPU +0.12% (at most +0.59%) | Wall +0.26% (at most +0.77%), CPU +0.35% (at most +0.66%) |
+| After an edit of `import.c` | **Undecided:** wall +0.63% (+0.22 to +1.04%) | Wall +0.21% (at most +0.45%), CPU +0.08% (at most +0.46%) | Wall +0.13% (at most +0.45%), CPU +0.11% (at most +0.30%) |
+| After an edit of `base.h` | Not timed | Wall -0.29% (at most +0.10%), CPU -0.05% (at most +0.21%) | Wall -0.15% (at most +0.25%), CPU -0.07% (at most +0.11%) |
+| After an edit of `lower.c` | Not timed | Wall 0.00% (at most +0.16%), CPU -0.02% (at most +0.15%) | Wall +0.02% (at most +0.57%), CPU +0.08% (at most +0.32%) |
+| Clean, Develop | Not timed | CPU +0.24% (at most +0.54%), wall open | CPU -0.20% (at most +0.09%), wall open |
+| Clean, Release | Not timed | CPU -0.03% (at most +0.35%), wall open | CPU +0.68% (+0.34 to +1.03%), wall open: **undecided**, see below |
+
+### Why an edit of `import.c` took longer at first
+
+The build after that edit waits for three steps of `build/compiler`'s executable unit, which `steps.sh` counts one by one, eight times a side (`steps.txt`):
+
+| Step | CPU time on `main` | On the first head | More cycles |
+| --- | ---: | ---: | ---: |
+| Clang's front end, to bitcode | 1,240 ms | 1,242 ms | 0.2% |
+| The split into parts | 1,085 ms | 1,089 ms | 0.3% |
+| Clang on the edited part, `part0` | 1,780 ms | 1,808 ms | **1.6%** |
+
+`os.h` had the calls as `static inline` functions, and clang inlined 85 of them into that one part. `part0.sh` counts three versions of the part against `main`'s in turns, ten times each (`part0.txt`): the first head has 2.0% more
+instructions, with functions that aren't inlined (`new2`) 0.9%, and if they also share the function that makes the call (`new3`) 0.7%. What was left were the copies that each unit has for itself. So #6939 has 39 of the
+functions once, in `os_calls.c`, since `9bec4e048`, and `t4` and `t6` are with it.
+
+### The clean Release build
+
+With #6959 its CPU time came out at +0.68% after 15 rounds, and the upper end is above the limit. The same build had -0.03% before #6959. So the work itself was counted, which hardly varies:
+
+- **Whole builds,** two a hold and four a side (`whole.sh`, `whole.txt`): 1,270.7 against 1,267.2 thousand million user instructions, **+0.27%**, each time the same within 0.02%. Their cycles vary by almost 2% from one build to the next.
+- **Command by command** (`units.sh`, `units.txt`): 1.8 of the 3.5 thousand million are in `main.c` of `build/compiler`, +4.2%, in the same CPU time (7.90 and 7.86 s). It is the unit with `os_calls.c`'s functions. `cc.c`, `opt.c` and `cxx.c` differ
+  by 0.02% at most. `units.sh` leaves out `buster-ld`'s own compile, the split and the links.
+
+So no step stands out that would explain 0.68%. What was decided before any further round ran: up to 15 more, on the `main` of December 30, and `pool.py` counts the rounds of both comparisons together by the formula of
+`bench_times.c`. They are being timed.
+
 ## When old timings still hold
 
 `candidate-linker.sh BUSTER TIMED PARENT CANDIDATE INPUTS NOW` decides whether the timings of a finished `wf_bench --linker` still hold for a candidate and

@@ -33,7 +33,8 @@ hashes() {
 }
 hashes "$timed" "$work/timed"
 only=$(head -n 1 "$timed/manifest" | cut -d' ' -f1)
-linked=$(cat "$timed/raw/inputs" 2> /dev/null) || fail "$timed doesn't say what was linked: nothing was timed there"
+[ -e "$timed/raw" ] && raw=$timed/raw || raw=$timed/results/raw # where `report` puts it
+linked=$(cat "$raw/inputs" 2> /dev/null) || fail "$timed doesn't say what was linked: nothing was timed there"
 [[ $linked =~ ^[0-9a-f]{16}$ ]] || fail "$timed has '$linked' as the hash of what was linked"
 # The candidate's harness, compiled as docs/commands/linker-comparison.md says, since its hash counts.
 mkdir "$work/harness" && git archive "$candidate" | tar -x -C "$work/harness"
