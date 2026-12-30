@@ -251,3 +251,6 @@ to the same 74 objects as with `main`'s driver, at `-O2` with and without `--wf-
 
 `sweeps/7043c9c1b-cxx` is `buster-cxx` on libstdc++'s headers: none of eight cells is over 1%, the slowest reads 1.0047 (p528) and the mean
 0.9984, with `main` against itself at 1.0001.
+
+`sweeps/7043c9c1b-opt`: none of 64 cells is over 1%, the slowest reads 1.0078 (the shell at p2640) and the mean 1.0006, with `main` against
+itself at 1.0000.
