@@ -13,6 +13,17 @@ in 3,540 scopes. `wf_bench --sweep` on the 9700X, `buster-cc`, five corpora, eig
 | marks of one operand, tested without a branch on the operator (`9fb060313`) | `sweep-cc-9fb060313` | 1.0098 | 1.0088 | 1.0156 | 1.0121 | 1.0042 | 1.0209 |
 | the same, `buster-opt`: four tokens settle most stores | `sweep-opt-9fb060313` | 1.0111 | 1.0107 | 1.0149 | 1.0124 | 1.0083 | 1.0177 |
 
+**On main's new walk** (buster#6997), over buster#7000's `e841bd100`, all eight corpora:
+
+| design | directory | sqlite3 | shell | lua33 | musl1336 | ctest220 | raddbg | radbin | lnk | slowest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| one mark for a statement, tested where an assignment is applied (`05fd59073`) | `sweep-cc-05fd59073` | 1.0137 | 1.0099 | 1.0166 | 1.0131 | 1.0037 | 1.0138 | 1.0110 | 1.0152 | 1.0224 |
+
+Counted with Pin on `sqlite3.c`: marks of one operand, moved there as they were, +2.1% instructions; no marks and a look at the last tokens at each assignment +3.3% (1.028 timed); the
+function's `const` locals marking all of its statements +2.6%; one mark for a statement +1.8% (1.016 timed), and +1.5% once casts, enums and literals no longer mark for nothing. The walk
+reads 82,600 names and 29,600 members and applies 14,600 plain assignments. More than the marks cost what they did to the function around them: a second compare of the member cache's
+key 270,000 instructions, and values that had to live across a call. `annot.py EXE BLOCKS FUNCTION` prints a function's instructions with how often each ran.
+
 `buster-opt` with the trimmed marks (`e151628f3`), which looked at each store token by token: `report-opt-e151628f3.txt`, up to 1.0288.
 
 All are over the 1% gate. What samples of cycles said about each:
@@ -30,6 +41,8 @@ All are over the 1% gate. What samples of cycles said about each:
 
 Each compares what the drivers accept and refuse with clang (`SCRATCH` stands for a directory with the drivers).
 
+- `lvfuzz.py DIR SEED N`: 200 x N random nested expressions with `&`, `++`, `--` and assignments. `headfuzz.py DIR`: every store behind every head of a statement. `regnames.py CC OPT CLANG`:
+  `register` in every place of a parameter list, crossed with declarators, names in parentheses and kinds of functions.
 - `storefuzz.py DIR SEED N`, `storefuzz2.py DIR SEED N`: N random functions with a store each, to objects of 45 declared types with `const` at every level, through 20 kinds of steps.
 - `slots.py DRIVER [TYPE...]`: 98 kinds of values of ten types as the target of 21 kinds of stores. Clang crashes on `++*h.n` for a complex array, and refuses `v++` for a vector, which gcc takes.
 - `castp.py DRIVER`: 10,192 stores through casts, of which 4,303 are valid. The first design refused 864 of those after it had passed every gate.
