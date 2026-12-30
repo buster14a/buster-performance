@@ -83,7 +83,8 @@ def run(d,f,o): return subprocess.run([S+D+'/'+d[0],*d[1:],'-w','-c',f,'-o',o],c
 stat=collections.Counter(); shown=0; pool=ThreadPoolExecutor(3)
 for b in range((N+199)//200):
     F=[func(b*200+k) for k in range(200)]; F=[x for x in F if 'BAD' not in x]; head=(PRE+GL).count('\n'); open('a.c','w').write(PRE+GL+'\n'.join(F)+'\n')
-    c=subprocess.run(['clang','-w','-std=gnu17','-fsyntax-only','-ferror-limit=0','a.c'],capture_output=True,text=True).stderr
+    cp=subprocess.run(['clang','-w','-std=gnu17','-fsyntax-only','-ferror-limit=0','a.c'],capture_output=True,text=True); c=cp.stderr
+    if cp.returncode not in (0,1): stat['clang died']+=1; continue
     wrong=collections.defaultdict(list)
     for m in re.finditer(r'^a\.c:(\d+):\d+: (?:fatal )?error: (.*)$',c,re.M): wrong[int(m[1])-head-1].append(m[2])
     good=[x for i,x in enumerate(F) if i not in wrong]; bad=[(x,wrong[i]) for i,x in enumerate(F) if i in wrong and all(OK.search(m) for m in wrong[i])]
