@@ -48,6 +48,9 @@ definitions: 0.9986 to 1.0005 in `buster-cc`, 1.0067 at the slowest, and 0.9994 
 front of readers that look ahead: 0.9994 to 1.0037 in `buster-cc`, 1.0084 at the slowest, and 0.9991 and 1.0019 in `buster-opt`, 1.0056 at the
 slowest. Two of the eight places of main's `buster-opt` had one page offset there, so `scripts/shimsweep.sh` put the same 64 bytes into both
 sides at p528. That is why the manifest names two commits which no branch has.
+`sweep-cc-read-again`, `sweep-opt-read-again` and `sweep-cxx-read-again` belong to buster#7001's final head (`349ad009e` over `0c50033cd`), where
+whoever begins to read text puts the names aside that it has declared before: 1.0023 to 1.0071 in `buster-cc`, 1.0099 at the slowest, 1.0017 and 1.0011
+in `buster-opt`, 1.0079 at the slowest, and 1.0005 in `buster-cxx`. `cc.layout` was main's, so the changed lines had no counts.
 
 ## The same change, over the gate after a merge (buster#6970)
 
@@ -201,6 +204,8 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `pos.py` | a legal or a second definition at the same token positions of a late body or list and of the file's text | nothing in 960 units |
 | `order_matrix.py` | a name that a skipped part of a `_Generic` or a `__builtin_choose_expr` declares, in a later association's type or behind a string that gives an array its size | main gets 1,462 of 2,198 wrong and takes 119 of 418 invalid ones |
 | `ahead_matrix.py` | a use and a hiding declaration in one expression, list or declaration, in both orders, some 220 forms | main gets 154 of 1,938 wrong in `buster-cc` and 144 in `buster-opt`; none is wrong with buster#7001, which refuses 36 with `asm` by name |
+| `again_matrix.py` | 81 kinds of expressions with two holes, filled in 15 ways with uses in front of a hiding declaration, inside of it and behind it, in 21 contexts that read their text more than once | main (`0c50033cd`) gets 4,525 of 21,003 wrong in `buster-cc` and 4,154 in `buster-opt`; none is wrong with buster#7001 |
+| `again_batch.py` | units of that in one process, forwards and backwards, against the object that each gives alone | nothing in 6 x 400 |
 | `reduce.py` | no generator: cuts a failing file down | |
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
