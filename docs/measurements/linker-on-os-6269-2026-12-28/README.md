@@ -50,7 +50,7 @@ the 95% interval is within 1%, for its wall time and for its CPU time. If 15 rou
 | After an edit of `base.h` | Not timed | Wall -0.29% (at most +0.10%), CPU -0.05% (at most +0.21%) | Wall -0.15% (at most +0.25%), CPU -0.07% (at most +0.11%) |
 | After an edit of `lower.c` | Not timed | Wall 0.00% (at most +0.16%), CPU -0.02% (at most +0.15%) | Wall +0.02% (at most +0.57%), CPU +0.08% (at most +0.32%) |
 | Clean, Develop | Not timed | CPU +0.24% (at most +0.54%), wall open | CPU -0.20% (at most +0.09%), wall open |
-| Clean, Release | Not timed | CPU -0.03% (at most +0.35%), wall open | CPU +0.68% (+0.34 to +1.03%), wall open: **undecided**, see below |
+| Clean, Release | Not timed | CPU -0.03% (at most +0.35%), wall open | CPU **+0.40%** (at most +0.65%) over 30 rounds, wall open, see below |
 
 ### Why an edit of `import.c` took longer at first
 
@@ -74,8 +74,17 @@ With #6959 its CPU time came out at +0.68% after 15 rounds, and the upper end is
 - **Command by command** (`units.sh`, `units.txt`): 1.8 of the 3.5 thousand million are in `main.c` of `build/compiler`, +4.2%, in the same CPU time (7.90 and 7.86 s). It is the unit with `os_calls.c`'s functions. `cc.c`, `opt.c` and `cxx.c` differ
   by 0.02% at most. `units.sh` leaves out `buster-ld`'s own compile, the split and the links.
 
-So no step stands out that would explain 0.68%. What was decided before any further round ran: up to 15 more, on the `main` of December 30, and `pool.py` counts the rounds of both comparisons together by the formula of
-`bench_times.c`. They are being timed.
+So no step stands out that would explain 0.68%. What was decided before any further round ran: up to 15 more, on the `main` of December 30. `pool.py` counts the rounds of both comparisons together by the formula of
+`bench_times.c` (`t6-t7-release.txt`):
+
+| | Rounds | CPU time | Wall time |
+| --- | ---: | ---: | ---: |
+| `t6-release`, on `main` at `7bb719935` | 15 | +0.68% (+0.34 to +1.03%) | -0.08% (-1.83 to +1.68%) |
+| `t7-release`, on `main` at `ef7f31cd4`, against `228d298d7` | 15 | +0.13% (-0.20 to +0.45%) | +0.55% (-0.90 to +2.00%) |
+| **Together** | 30 | **+0.40% (+0.16 to +0.65%)** | +0.24% (-0.84 to +1.31%) |
+
+So it passes, and the instructions' +0.27% are in the interval. **All six builds and the linker's 35 rows still hold on `main` at `ef7f31cd4`,** twelve merges of the C compiler later, by `candidate-linker.sh` and the
+`candidate.sh` of `base-modules-6269-2026-12-28`: both sides still make the same objects of the C compiler.
 
 ## When old timings still hold
 
