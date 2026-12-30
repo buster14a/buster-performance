@@ -28,3 +28,13 @@ BUSTER_SWEEP_DRIVER=buster-opt build/wf_bench --sweep build build/sweep-6569-bus
 s=build/sweep-6569-buster-opt
 bash samerun.sh "$s/base/p0/buster-cc" "$s/head/p0/buster-cc" "$INPUTS" "$SPEEDTEST1"
 ```
+
+## C++ driver
+
+Using the cloud workspace's Debian Clang 22.1.8 on both sides, the unchanged harness accepted all eight default placements for all seven symbols. The [complete C++ report](cxx-8f2207703a1bad0c/report.md) has a slowest ratio of 1.0021. The [manifest](cxx-8f2207703a1bad0c/manifest) shows that the base and head executables at each pad were identical. The [rejected Clang 23.1.4 builds](cxx-rejected-hashes.txt) also match within each pair. The measured variation cannot be attributed to changed C++ code. The run held the Ryzen 7 9700X for 19.57 seconds. See [raw samples](cxx-8f2207703a1bad0c/results/raw) and [machine](cxx-8f2207703a1bad0c/results/machine).
+
+The compiler on PATH for this build was Debian Clang 22.1.8. The C and optimizer measurements used Clang 23.1.4. No padding or placement rule was changed.
+
+```sh
+BUSTER_TOOLCHAIN=path BUSTER_SWEEP_DRIVER=buster-cxx build/wf_bench --sweep build build/sweep-6569-cxx-cloud "$INPUTS" c00a15b25a
+```
