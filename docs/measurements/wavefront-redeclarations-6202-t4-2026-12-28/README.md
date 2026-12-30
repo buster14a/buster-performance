@@ -224,3 +224,5 @@ The copies of macro calls (buster#7017, a fault that the merge queue's fuzzer fo
 `82724c2a9` with `5314f69e8`, buster-cc and buster-opt on eight corpora. All rows are within 1%.
 `sweep-{cc,opt,cxx}-scope-notes` compare its second head, `f82b11f3b`, with the same base: the walk to a name's scope isn't repeated for each declarator.
 All rows are within 1%. `again_scale.py BINDIR...` times declarations that name 1,000 to 8,000 things again.
+`sweep-{cc,opt,cxx}-scope-notes-landed` compare buster#7017 as it landed, `0805d055`, with `1c5587696`, and `sweep-{cc,opt,cxx}-block-lists-joined`
+buster#7015's last head, `704aa2ef2`, with `0805d055`. All rows are within 1%.
