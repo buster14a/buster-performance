@@ -33,3 +33,14 @@ bash samerun.sh "$SWEEP/base/p528/buster-cc" "$SWEEP/head/p528/buster-cc" "$INPU
 ```
 
 The sweep harness names its executable `buster-cc` for every driver. The selected driver here was `BUSTER_SWEEP_DRIVER=buster-opt`.
+
+## Optimizer
+
+The [complete optimizer report](opt-5fc698ceb9e5056e/report.md) covers the five corpora in the `text` profile at all eight placements. The change touches the preprocessor's answers to feature queries. It leaves the implementations of the rotations unchanged. All 40 cells passed, with a slowest ratio of 1.0062 for musl at p3168. The two p528 program identifiers in the report match the generated-program comparison above.
+
+The [manifest](opt-5fc698ceb9e5056e/manifest), [machine](opt-5fc698ceb9e5056e/results/machine) and [raw samples](opt-5fc698ceb9e5056e/results/raw) identify the comparison. Reproduce the build with the same harness, inputs and toolchain used for C++.
+
+```sh
+BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220 \
+  build/wf_bench --sweep build build/sweep-6789-opt "$INPUTS" a975291aa
+```
