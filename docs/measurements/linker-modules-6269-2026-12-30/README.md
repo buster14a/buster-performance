@@ -15,7 +15,7 @@ into modules that each compile alone, and builds `buster-ld` from one file that 
 
 | Question | Answer |
 | --- | --- |
-| Is it the same machine code? | All five programs, by `same-code --strict` on the 9700X. No function has another address (`same-code.txt`). Four are the same files. `buster-ld`'s file differs in names that no code reads |
+| Is it the same machine code? | All five programs, by `same-code --strict`, on the 9700X for the first pair and in the container for the second (`same-code.txt` has this one). No function has another address. Four are the same files. `buster-ld`'s file differs in names that no code reads |
 | Is every definition there again? | `restructure account`: 7,352 definitions, 4,321 texts, 0 differences. 17 of them were changed by hand, each with its reason in `restructure.linker.names`. One of these ships: `foreign_open_input`, whose `#if` for the daemon has gone |
 | Can the move be repeated? | `restructure apply --staged` on its parent gives the same tree, and a second time it changes nothing |
 | Does the list still fit? | Made anew on this `main` (`relist.sh` of [its record](../linker-names-6269-2026-12-30/README.md)), it is the committed one |
@@ -25,6 +25,21 @@ into modules that each compile alone, and builds `buster-ld` from one file that 
 
 - `benchmark-foreign` has the question for the daemon now, once for each input file: 14 instructions of the 16,016 of its lane function.
 - `benchmark-floors` no longer holds the tests of its input, so one helper has a single caller and is inlined. The rest of its code differs in registers alone.
+
+**They also measure the same** (`benchmarks-timed.txt`, on the 9700X, asked for in the review of buster#7014): both were run from `main`'s build and from 4b's in turn (`pair.sh`:
+base, head, head, base), and `pairs.py` compares each figure.
+
+| Benchmark | Figures | 4b over `main`, mean | `main` against itself, median |
+| --- | ---: | ---: | ---: |
+| `benchmark-foreign`, 3 rounds | 54 | 1.003 | 0.8% |
+| `benchmark-floors`: files | 18 | 1.000 | 0.6% |
+| threads | 60 | 1.000 | 0.9% |
+| memory | 18 | 1.002 | 0.4% |
+| calls | 8 | 0.998 | 0.0% |
+| teardown | 6 | 0.972 | 2.4% |
+
+The smallest program of `foreign` takes 113.9 us and not 111.9, all of it where the archives' indices are mapped. In the teardown, the two figures for 64 MB are 8% lower for 4b, where `main`'s own runs
+differ by 5% and 18%. The other four are within 0.6%.
 
 ## The build
 
@@ -53,6 +68,9 @@ it first read the sanitizer's shadow of the page, which faulted, and that took 6
 then the test passes three times of three with each sanitizer. CI doesn't see the failure: "the kernel refused to collapse it", says its log about the test's file.
 
 In the container all 18 groups pass with each of the three sanitizers.
+
+**One fault passed all of this and failed in CI:** `check-call-graph` needs Develop's precompiled headers, and with only Release built nothing made them. In each of the trees above
+Develop had been built too. buster's `e169d7cc0` fixes the rule and has the build's regressions ask for it. The whole row passes in a fresh tree with Release alone since then (9700X).
 
 **Each suite has as many checks as on `main`** (`checks.txt`, Release on the 9700X on both sides, `main-row.sh`), but for `test-lanes`: 240 and not 263. The 20
 checks that compared `build/compiler`'s four units with each other are gone with the units, and so are the three about its start page.
