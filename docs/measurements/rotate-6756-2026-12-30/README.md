@@ -21,3 +21,15 @@ BUSTER_SWEEP_DRIVER=buster-cxx build/wf_bench --sweep build build/sweep-6789-cxx
 ```
 
 Use the shared machine's normal `wf_bench --sweep send` and `report` workflow. The [earlier C results](https://github.com/buster14a/buster-performance/tree/e1d93bcc0f/docs/measurements/c-compat-6739-2026-12-29/gates/6756/sweep-3f790a1926f4abac) are recorded separately.
+
+## Generated programs
+
+The [object comparison](runtime/same-objects.txt) found 74 byte-identical pairs and zero differences. It used the p528 base and head builds of `buster-opt` and the [project comparison script](../wavefront-vector-size-places-5573-2026-12-28/runtime/samerun.sh). Both invocations, `-O2` and `-O2 --wf-opt`, compiled the same 37 units on each side.
+
+The inputs were the pinned Wavefront corpus, including SQLite 3.53.2, the Lua source files and RAD's radbin, together with [speedtest1.c](https://github.com/sqlite/sqlite/blob/version-3.53.2/test/speedtest1.c) from the matching SQLite release. The [full hashes](runtime/sha256.txt) identify the two compilers and the additional source file.
+
+```sh
+bash samerun.sh "$SWEEP/base/p528/buster-cc" "$SWEEP/head/p528/buster-cc" "$INPUTS" "$SPEEDTEST1"
+```
+
+The sweep harness names its executable `buster-cc` for every driver. The selected driver here was `BUSTER_SWEEP_DRIVER=buster-opt`.
