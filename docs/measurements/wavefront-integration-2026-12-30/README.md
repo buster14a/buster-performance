@@ -60,3 +60,21 @@ At [1c45f4c44](https://github.com/buster14a/buster/commit/1c45f4c44), the early 
 - The [sanitizer run](gates-6677/u6677-save.log) timed out on the driver self-test. The [driver, batch and downstream tests](gates-6677/isolated-6677-san.log) passed outside the concurrent run. The [C++ and calls checks](gates-6677/u6677.log) also passed.
 
 The three earlier timing misses on the previous PR revision remain a reason to hold the PR until review and fresh performance qualification are complete.
+
+## Atomic destinations on #6522
+
+A review of [51ad0a441](https://github.com/buster14a/buster/commit/51ad0a441) raised the possibility that a 16-byte object could reach a single-register compare-and-swap. The [caller](https://github.com/buster14a/buster/blob/51ad0a441/src/buster/compiler/lower.c#L13131-L13138) requires `wf_ty_atomic_rmw`. The [predicate](https://github.com/buster14a/buster/blob/51ad0a441/src/buster/compiler/lower.c#L10711-L10727) excludes 128-bit integers. [The floating-point test](https://github.com/buster14a/buster/blob/51ad0a441/src/buster/compiler/engine.h#L759-L762) excludes long double.
+
+The [probe](atomic-destinations/assignments.c) and [harness](atomic-destinations/check.c) check a carry into bit 64, a long double addition and single evaluation of the address and right operand of a narrow assignment. Both drivers passed. The [C](atomic-destinations/cc.asm) and [optimized](atomic-destinations/opt.asm) disassemblies use `__atomic_fetch_add_16` for the wide integer and `__atomic_load` and `__atomic_compare_exchange` for long double. See the [symbol references](atomic-destinations/results.log). The narrow case checks evaluation counts in one thread. The threaded fixture above covers contention separately.
+
+From the directory of the probe, with the two tested compilers on PATH, reproduce with the following commands.
+
+```sh
+buster-cc -c assignments.c -o cc.o
+buster-opt -O2 -c assignments.c -o opt.o
+for app in cc opt; do
+    objdump -dr "$app.o" > "$app.asm"
+    clang -Wno-atomic-alignment -no-pie check.c "$app.o" -latomic -o "$app-test"
+    timeout 10 "./$app-test"
+done
+```
