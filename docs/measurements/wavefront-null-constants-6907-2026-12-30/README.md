@@ -6,13 +6,15 @@
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | **`2439ec745`**, the last | `733266c7c` | `buster-cc` | 1.0007 | 0.9991 | 1.0045 | 1.0016 | 1.0062 | 1.0094 |
 | **`2439ec745`** | `733266c7c` | `buster-opt` | 0.9996 | 0.9995 | 1.0013 | 1.0037 | 1.0008 | 1.0067 |
+| **`2439ec745`** | **`ef7f31cd4`**, with a shim at p528 | `buster-opt` | 1.0010 | 1.0021 | 1.0018 | 1.0048 | 1.0022 | 1.0096 |
 | **`2439ec745`** | `ef7f31cd4` | `buster-cxx` | headers: 1.0018 | | | | | 1.0094 |
 | `fdc3ae8c7` | `ef7f31cd4` | `buster-cc` | 1.0003 | 1.0010 | 1.0026 | 1.0024 | 1.0040 | 1.0078 |
 | `fdc3ae8c7` | `733266c7c` | `buster-opt` | 1.0000 | 1.0000 | 1.0026 | 1.0034 | 1.0022 | 1.0081 |
 
 **Why two bases.** `main` was `ef7f31cd4`, with buster#6988, a change of `buster-opt` alone. That `buster-opt` has one function at the same place at two paddings (`wf_warp_inactive_if` at
-p0 and p528), and then no sweep can be built. The commit before it, `733266c7c`, is the base for `buster-opt`, so its numbers have #6988 in them as well. For `buster-cc` the bases are
-the same program, byte for byte at each of the eight paddings (compare the two manifests).
+p0 and p528), and then no sweep can be built. The first sweep of `buster-opt` took the commit before it, `733266c7c`, so it has #6988 in it as well. The second, `sweep-opt-over-ef7f31cd4/`, is
+over the real base: `shimsweep.sh` puts the same 64 bytes into the front end's warm section of both sides at p528, in two commits that no branch has. The seven other paddings are the programs
+as they are. For `buster-cc` the two bases are the same program, byte for byte at each of the eight paddings (compare the manifests).
 
 **The earlier heads** (`before/`, reports only) were over the gate, and why:
 
