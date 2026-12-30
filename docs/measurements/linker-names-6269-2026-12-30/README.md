@@ -1,0 +1,38 @@
+# The linker's list of names, and how it is made (#6269)
+
+December 30, 2026. Mod 4a of [the structure](https://github.com/buster14a/buster/blob/main/docs/structure.md) brings
+`src/buster/tools/ci/restructure.linker.names`: where each definition of the linker and of its tests goes when they become modules. It isn't
+in force. These scripts made it, and Mod 4b makes it anew with them on the `main` that it merges into.
+
+- **Tree:** buster's `bcd9631aa`, on the branch of Mod 4a, on top of Mod 3c.
+- **Tools:** the pinned clang 23.1.4 and its library, in a container with 4 CPUs. `/buster` and `/work` stand for the checkout and a directory
+  for what comes between.
+
+| Script | Does |
+| --- | --- |
+| `table.py` | Writes `table.txt` for `modules --table`: the 12 builds with the linker's code, the modules of `modules.txt`, and each other file as one of its own |
+| `names.py` | Reads `modules raw` and `restructure cut`, decides who declares what, and writes the list with the first lines of each new file |
+| `sizes.py` | Asks clang how many elements a table has whose declaration needs a size (`sizes.json`) |
+| `system.py`, `sysuse.c` | Which of the system's headers each new file needs, by the names that it uses itself (`system.json`) |
+| `make.sh` | Makes the list and the move in a worktree, with the few changes by hand (`hand.py`) that let each file compile alone |
+| `alone.sh` | Compiles each new file alone |
+| `account.sh` | `restructure account`, for `build/compiler` and `buster-ld` |
+
+`make.sh` runs twice: `sizes.py` and `system.py` need the moved files.
+
+## Results
+
+| | |
+| --- | --- |
+| The move | 4,670 pieces of 69 files, into 145 files. 2,141 lines dropped: first lines, `#include` lines, conditions about units |
+| Each file alone | 149 files, 0 fail. With `-Wall -Werror -Wmissing-prototypes`, with `-Wmissing-variable-declarations`, and with the headers of glibc 2.39 (the container), 2.43 (CI) and 2.44 (the 9700X) |
+| The account | `restructure: 6878 definitions in 2 builds, 3917 texts, 37 objects that units share, 0 more that programs have given up: 0 differences` |
+| Time | About 30 s for all of it |
+
+**The first run of the account had 51 differences.** One was a condition of `driver.c` that the tool couldn't decide, and is written in another
+form now. The other 50 were none, and came from what the tool took for one: an assertion under the name of what stands before it, `inline` as clang
+has it in one unit, a structure that a new header only names, and names that the C library has.
+
+**It isn't shown here** that `buster-ld` made of these files has today's machine code.
+[The trial of December 28](../linker-modules-trial-6269-2026-12-28/README.md) had shown that for its own list, and Mod 4b shows it for the
+list that it merges.
