@@ -17,7 +17,7 @@ W=dict(x.split('\t') for x in open(os.path.join(D,'..','builds.tsv')).read().str
 for h in sorted(A,key=lambda x:(re.sub(r'\d','',x),int(re.sub(r'\D','',x) or 0))):
     f=os.path.join(D,h+'.txt')
     if not os.path.exists(f): continue
-    R=load(f); arms=[a[0] for a in A[h][1]]; names={a[0]:a[1].split('/')[-1] for a in A[h][1]}; base=arms[0]
+    R=load(f); arms=[a[0] for a in A[h][1]]; names={a[0]:re.sub(r'\+0$','',a[1].split(',')[0].replace('/buster-cc','').split('/')[-1]) for a in A[h][1]}; base=arms[0]
     print('\n### `%s`\n'%h); print(' '.join('**%s** = `%s`%s;'%(a,names[a],' ('+W[names[a]]+')' if names[a] in W else '') for a in arms)[:-1]+'.\n')
     print('| row | %s ms |'%base+' | '.join(arms[1:])+' | rounds |'); print('|---|---:|'+'---:|'*len(arms[1:])+'---:|')
     G=collections.defaultdict(list)

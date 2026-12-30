@@ -990,3 +990,143 @@
 | radbint32 | 8.999 |  | 200 |
 | radbint64 | 9.012 |  | 200 |
 | geometric mean | |  | |
+
+### `h60`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn19` (main 4b9722fe); **H** = `vz` (b9dbbe2d: constants and code in one segment, no protected pages).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 81.140 | 1.116 | 1.082 | 1.511 | 105 |
+| lua33:1 | 26.261 | 1.037 | 0.994 | 1.368 | 105 |
+| ctest220:1 | 31.444 | 1.098 | 1.040 | 1.623 | 105 |
+| musl1336 | 26.462 | 1.302 | 1.253 | 1.425 | 105 |
+| lua33 | 7.974 | 1.165 | 1.125 | 1.447 | 105 |
+| ctest220 | 2.715 | 1.010 | 0.951 | 1.160 | 105 |
+| sqlite3 | 9.430 | 1.015 | 0.979 | 1.090 | 105 |
+| shell | 3.688 | 1.032 | 0.994 | 1.133 | 105 |
+| lnk | 13.643 | 1.013 | 0.961 | 1.109 | 105 |
+| radbin | 10.382 | 1.013 | 0.955 | 1.093 | 105 |
+| raddbg | 36.166 | 1.021 | 0.948 | 1.039 | 105 |
+| geometric mean | | 1.071 | 1.022 | 1.258 | |
+
+### `h61`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn19` (main 4b9722fe); **H** = `vz` (b9dbbe2d: constants and code in one segment, no protected pages).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 81.081 | 1.115 | 1.080 | 1.507 | 106 |
+| lua33:1 | 26.344 | 1.041 | 0.999 | 1.370 | 106 |
+| ctest220:1 | 31.400 | 1.097 | 1.038 | 1.625 | 106 |
+| musl1336 | 26.315 | 1.293 | 1.237 | 1.415 | 106 |
+| lua33 | 7.981 | 1.164 | 1.124 | 1.444 | 106 |
+| ctest220 | 2.715 | 1.010 | 0.931 | 1.176 | 106 |
+| sqlite3 | 9.413 | 1.016 | 0.979 | 1.088 | 106 |
+| shell | 3.673 | 1.021 | 0.987 | 1.127 | 106 |
+| lnk | 13.567 | 1.011 | 0.956 | 1.106 | 106 |
+| radbin | 10.304 | 1.010 | 0.952 | 1.093 | 106 |
+| raddbg | 35.892 | 1.020 | 0.946 | 1.042 | 106 |
+| geometric mean | | 1.069 | 1.017 | 1.258 | |
+
+### `h62`
+
+**H** = `vz` (b9dbbe2d: constants and code in one segment, no protected pages); **R** = `vzr` (b9dbbe2d with the read-only segment, which is 296492cb); **P** = `vzp` (vzr with lld's -z relro).
+
+| row | H ms |R | P | rounds |
+|---|---:|---:|---:|---:|
+| ctest220:1 | 19.348 | 0.997 | 0.965 | 202 |
+| lua33:1 | 19.331 | 0.997 | 0.987 | 202 |
+| musl1336:4 | 53.428 | 0.998 | 0.973 | 202 |
+| ctest220 | 2.394 | 0.978 | 1.002 | 202 |
+| shell | 3.241 | 1.002 | 0.995 | 202 |
+| sqlite3 | 8.681 | 1.002 | 1.006 | 202 |
+| lua33 | 5.475 | 0.999 | 1.000 | 202 |
+| geometric mean | | 0.996 | 0.990 | |
+
+### `h63`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn19` (main 4b9722fe); **H** = `vzr` (b9dbbe2d with the read-only segment, which is 296492cb).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 81.072 | 1.113 | 1.080 | 1.502 | 106 |
+| lua33:1 | 26.232 | 1.037 | 0.993 | 1.368 | 106 |
+| ctest220:1 | 31.396 | 1.096 | 1.040 | 1.615 | 106 |
+| musl1336 | 26.284 | 1.295 | 1.232 | 1.424 | 106 |
+| lua33 | 7.980 | 1.164 | 1.127 | 1.449 | 106 |
+| ctest220 | 2.724 | 1.018 | 0.950 | 1.189 | 106 |
+| sqlite3 | 9.413 | 1.015 | 0.978 | 1.094 | 106 |
+| shell | 3.677 | 1.026 | 0.985 | 1.131 | 106 |
+| lnk | 13.604 | 1.009 | 0.955 | 1.111 | 106 |
+| radbin | 10.363 | 1.009 | 0.952 | 1.095 | 106 |
+| raddbg | 35.771 | 1.020 | 0.946 | 1.039 | 106 |
+| geometric mean | | 1.070 | 1.018 | 1.260 | |
+
+### `h64`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn19` (main 4b9722fe); **H** = `vzr` (b9dbbe2d with the read-only segment, which is 296492cb).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 81.603 | 1.116 | 1.080 | 1.510 | 105 |
+| lua33:1 | 26.387 | 1.036 | 0.996 | 1.360 | 105 |
+| ctest220:1 | 31.520 | 1.087 | 1.033 | 1.611 | 105 |
+| musl1336 | 26.407 | 1.282 | 1.228 | 1.421 | 105 |
+| lua33 | 8.006 | 1.162 | 1.125 | 1.444 | 105 |
+| ctest220 | 2.721 | 1.005 | 0.945 | 1.175 | 105 |
+| sqlite3 | 9.448 | 1.012 | 0.979 | 1.094 | 105 |
+| shell | 3.694 | 1.024 | 0.994 | 1.134 | 105 |
+| lnk | 13.617 | 1.006 | 0.956 | 1.111 | 105 |
+| radbin | 10.364 | 1.008 | 0.953 | 1.097 | 105 |
+| raddbg | 36.038 | 1.017 | 0.946 | 1.041 | 105 |
+| geometric mean | | 1.066 | 1.018 | 1.259 | |
+
+### `h65`
+
+**H** = `m9` (fde5f7b1: the pull request's head when the last table was made); **N** = `m9n` (m9's object linked without the protected pages); **R** = `m9r` (m9's object linked with lld's -z relro and without them).
+
+| row | H ms |N | R | rounds |
+|---|---:|---:|---:|---:|
+| musl1336:4 | 53.650 | 0.997 | 0.975 | 305 |
+| lua33:1 | 19.308 | 1.000 | 0.993 | 305 |
+| ctest220:1 | 19.186 | 1.000 | 0.970 | 305 |
+| geometric mean | | 0.999 | 0.979 | |
+
+### `h66`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn21` (main ef7f31cd (#6988), whose buster-cc is mn20's file); **H** = `m9` (fde5f7b1: the pull request's head when the last table was made).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 80.959 | 1.115 | 1.083 | 1.502 | 105 |
+| lua33:1 | 26.334 | 1.040 | 0.999 | 1.363 | 105 |
+| ctest220:1 | 31.304 | 1.099 | 1.047 | 1.614 | 105 |
+| musl1336 | 26.345 | 1.294 | 1.250 | 1.409 | 105 |
+| lua33 | 7.987 | 1.163 | 1.130 | 1.436 | 105 |
+| ctest220 | 2.717 | 1.007 | 0.963 | 1.183 | 105 |
+| sqlite3 | 9.452 | 1.016 | 0.978 | 1.090 | 105 |
+| shell | 3.674 | 1.023 | 0.988 | 1.124 | 105 |
+| lnk | 13.640 | 1.013 | 0.961 | 1.114 | 105 |
+| radbin | 10.411 | 1.010 | 0.954 | 1.094 | 105 |
+| raddbg | 36.356 | 1.020 | 0.948 | 1.043 | 105 |
+| geometric mean | | 1.069 | 1.024 | 1.256 | |
+
+### `h67`
+
+**A** = `A3` (d916139e with nothing added: A at four placements); **B** = `B3` (de36fcc4: B at four placements); **M** = `mn21` (main ef7f31cd (#6988), whose buster-cc is mn20's file); **H** = `m9` (fde5f7b1: the pull request's head when the last table was made).
+
+| row | A ms |B | M | H | rounds |
+|---|---:|---:|---:|---:|---:|
+| musl1336:4 | 80.878 | 1.110 | 1.080 | 1.497 | 105 |
+| lua33:1 | 26.366 | 1.040 | 0.999 | 1.366 | 105 |
+| ctest220:1 | 31.233 | 1.096 | 1.044 | 1.614 | 105 |
+| musl1336 | 26.400 | 1.293 | 1.244 | 1.426 | 105 |
+| lua33 | 7.967 | 1.163 | 1.125 | 1.433 | 105 |
+| ctest220 | 2.722 | 1.011 | 0.958 | 1.199 | 105 |
+| sqlite3 | 9.466 | 1.018 | 0.983 | 1.093 | 105 |
+| shell | 3.689 | 1.026 | 0.991 | 1.130 | 105 |
+| lnk | 13.653 | 1.010 | 0.963 | 1.118 | 105 |
+| radbin | 10.427 | 1.011 | 0.956 | 1.096 | 105 |
+| raddbg | 36.584 | 1.019 | 0.950 | 1.043 | 105 |
+| geometric mean | | 1.069 | 1.023 | 1.260 | |

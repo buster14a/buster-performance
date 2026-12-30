@@ -5,31 +5,31 @@ What was measured while making the Wavefront compiler faster for a cold process 
 [`claude/ecstatic-newton-c7koz0`](https://github.com/buster14a/buster/tree/claude/ecstatic-newton-c7koz0) of buster14a/buster.
 
 **The goal was not reached.** It was 1.5 times the speed of `main` before #6826 on 8 of 11 rows, three of the five single files among them, and 1.25 times on
-the others. Two rows passed 1.5: c-testsuite and musl with a process a file, at 1.63 and 1.51. Lua's batch
-got to 1.46, musl's to 1.43 and Lua's files alone to 1.38. The five single files are at 1.05 to 1.13. The geometric mean of the eleven is 1.265, and 1.235 over the `main` of the last day.
+the others. One row passed 1.5: c-testsuite with a process a file, at 1.61. musl with a process a file is at 1.498, Lua's batch at 1.43, musl's at 1.41, Lua's
+files alone at 1.37. The five single files are at 1.04 to 1.13. The geometric mean of the eleven is 1.258, and 1.228 over the `main` of the day. The pull request is [#6997](https://github.com/buster14a/buster/pull/6997).
 
 All times are from the Ryzen 7 9700X under its lock, one thread on CPU 2, whole cold processes, objects written to tmpfs, the arms in random order within each
 round. They are runs for tuning. The sweep that decides the 1% gate comes after the review and is in the pull request.
 
-**A** is `main` at d916139e51, right before #6826 was merged. **B** is #6826's head, de36fcc4. "main" is ba2f255b, which the branch contains. A row is a corpus: one process for all of its files,
+**A** is `main` at d916139e51, right before #6826 was merged. **B** is #6826's head, de36fcc4. "main" is ef7f31cd, which the branch contains. A row is a corpus: one process for all of its files,
 or, with `:1`, one process a file (`musl1336:4`: each fourth file).
 
 | row | A, ms | B | main | this branch | 90% interval | over main |
 |---|---:|---:|---:|---:|---:|---:|
-| raddbg_main.c | 35.88 | 1.019 | 0.954 | **1.046** | 1.044 to 1.046 | 1.095 |
-| radbin_main.c | 10.31 | 1.011 | 0.958 | **1.099** | 1.097 to 1.101 | 1.147 |
-| lnk.c | 13.60 | 1.012 | 0.963 | **1.114** | 1.113 to 1.116 | 1.158 |
-| sqlite3.c | 9.43 | 1.014 | 0.981 | **1.093** | 1.092 to 1.094 | 1.114 |
-| shell.c | 3.68 | 1.025 | 0.992 | **1.132** | 1.131 to 1.135 | 1.143 |
-| c-testsuite, 220 files, one process | 2.72 | 1.012 | 0.947 | **1.184** | 1.177 to 1.190 | 1.246 |
-| Lua, 33 files, one process | 7.98 | 1.168 | 1.128 | **1.459** | 1.452 to 1.464 | 1.295 |
-| musl, 1,336 files, one process | 26.35 | 1.304 | 1.252 | **1.431** | 1.422 to 1.438 | 1.151 |
-| c-testsuite, one process a file | 31.22 | 1.095 | 1.044 | **1.631** | 1.628 to 1.634 | 1.561 |
-| Lua, one process a file | 26.44 | 1.040 | 1.016 | **1.375** | 1.371 to 1.380 | 1.362 |
-| musl, one process a file (each fourth) | 81.07 | 1.111 | 1.084 | **1.511** | 1.508 to 1.514 | 1.393 |
-| geometric mean | | 1.070 | 1.025 | **1.265** | | 1.235 |
+| raddbg_main.c | 36.47 | 1.020 | 0.949 | **1.043** | 1.042 to 1.043 | 1.099 |
+| radbin_main.c | 10.42 | 1.010 | 0.955 | **1.096** | 1.094 to 1.097 | 1.146 |
+| lnk.c | 13.65 | 1.012 | 0.963 | **1.116** | 1.114 to 1.118 | 1.158 |
+| sqlite3.c | 9.46 | 1.016 | 0.981 | **1.092** | 1.090 to 1.093 | 1.113 |
+| shell.c | 3.69 | 1.025 | 0.989 | **1.127** | 1.124 to 1.129 | 1.140 |
+| c-testsuite, 220 files, one process | 2.72 | 1.010 | 0.960 | **1.186** | 1.182 to 1.198 | 1.236 |
+| Lua, 33 files, one process | 7.98 | 1.163 | 1.128 | **1.434** | 1.430 to 1.440 | 1.274 |
+| musl, 1,336 files, one process | 26.35 | 1.294 | 1.248 | **1.413** | 1.409 to 1.420 | 1.124 |
+| c-testsuite, one process a file | 31.25 | 1.097 | 1.045 | **1.614** | 1.612 to 1.616 | 1.543 |
+| Lua, one process a file | 26.36 | 1.040 | 0.999 | **1.365** | 1.361 to 1.368 | 1.364 |
+| musl, one process a file (each fourth) | 80.89 | 1.113 | 1.082 | **1.498** | 1.496 to 1.502 | 1.386 |
+| geometric mean | | 1.069 | 1.024 | **1.258** | | 1.228 |
 
-Medians of 212 rounds in two holds (`h58`, `h59`), each build at four code placements with a file copy of its own for each, all copied anew before each hold. The interval is that of the median, from resampled rounds.
+Medians of 210 rounds in two holds (`h66`, `h67`), each build at four code placements with a file copy of its own for each, all copied anew before each hold. The interval is that of the median, from resampled rounds.
 
 `results/holds.md` has all timing holds with their arms, `builds.tsv` says which commit each build was, `results/raw/` has the samples
 (a line for each process or row: wall time, user and kernel cycles, instructions, mispredictions, L1I misses, faults); they were moved off `main`, and `ARCHIVED.tsv` says how to get them.
@@ -63,7 +63,7 @@ placement alone moves a build by 0.3 to 0.5%, so smaller numbers mean little.
 
 | part | what it does | worth |
 |---|---|---|
-| layout | blocks inside functions and the order of functions by a profile that `src/buster/tools/dev/layout.c` makes from the corpora; constants and code in one segment on 64 KiB | ctest220:1 1.13, musl1336:4 1.10, lua33:1 1.05, the batches 1.02 to 1.04, sqlite3 1.01, radbin 1.006 |
+| layout | blocks inside functions and the order of functions by a profile that `src/buster/tools/dev/layout.c` makes from the corpora; segments on 64 KiB | ctest220:1 1.13, musl1336:4 1.10, lua33:1 1.05, the batches 1.02 to 1.04, sqlite3 1.01, radbin 1.006 |
 | one memory plan | each table starts at the size that nine of ten such units need, in an order that puts together what is touched together, and grows; a small process takes 24 to 43 page faults where A took 109 to 169 | in steps: ctest220:1 1.16, musl1336:4 1.11, lua33:1 1.04 (`h6`, the first form); then ctest220:1 1.020, musl1336:4 1.026, lnk and radbin 1.013 (`h14`) |
 | macro plans | what a macro's use becomes is written once, from left to right, and a call then places its arguments by vectors; calls through an argument stay in the plan | lua33 1.055, lua33:1 1.044, ctest220:1 1.016, ctest220 and shell 1.012, radbin 1.009, lnk 1.006, musl 1.00 |
 | one planner for macros | `main`'s first plan compiler and its 34 helpers are gone, 3,100 lines less | nothing: 0.9995 over 11 rows (`h51`); musl one file each 0.991, and 0.997 after nested plans shared their arrays (`h52`), since the larger frames had reached below the part of the stack that is ready at the start |
@@ -104,15 +104,15 @@ with what was measured and why.
 
 | row | now, ms | 1.5 times A, ms | missing | the largest parts of today's time |
 |---|---:|---:|---:|---|
-| raddbg_main.c | 34.30 | 23.92 | 30% | bodies 22%, lexer and names 22%, preprocessor 20%, declarations 15%, kernel 12% |
-| radbin_main.c | 9.38 | 6.87 | 27% | preprocessor 28%, lexer and names 19%, bodies 18%, kernel 14%, declarations 13% |
-| lnk.c | 12.18 | 9.06 | 26% | bodies 24%, preprocessor 23%, lexer and names 17%, declarations 14%, kernel 12% |
-| sqlite3.c | 8.62 | 6.29 | 27% | bodies 36%, preprocessor 21%, lexer and names 17%, declarations 10%, kernel 7% |
-| shell.c | 3.24 | 2.45 | 24% | bodies 28%, preprocessor 26%, lexer and names 17%, kernel 12%, declarations 9% |
-| c-testsuite, one process | 2.30 | 1.81 | 21% | kernel 28%, preprocessor 20%, declarations 11%, bodies 11%, lexer and names 10% |
-| Lua, one process a file | 19.14 | 17.63 | 8% | preprocessor 44%, kernel 27%, lexer and names 13% |
-| musl, one process | 18.51 | 17.56 | 5% | kept headers 17%, kernel 16%, bodies 16%, declarations 14%, preprocessor 12% |
-| Lua, one process | 5.48 | 5.32 | 3% | preprocessor 26%, bodies 21%, kept headers 16%, lexer and names 10%, declarations 10% |
+| raddbg_main.c | 34.97 | 24.31 | 30% | bodies 22%, lexer and names 22%, preprocessor 20%, declarations 15%, kernel 12% |
+| radbin_main.c | 9.51 | 6.95 | 27% | preprocessor 28%, lexer and names 19%, bodies 18%, kernel 14%, declarations 13% |
+| lnk.c | 12.23 | 9.10 | 26% | bodies 24%, preprocessor 23%, lexer and names 17%, declarations 14%, kernel 12% |
+| sqlite3.c | 8.66 | 6.31 | 27% | bodies 36%, preprocessor 21%, lexer and names 17%, declarations 10%, kernel 7% |
+| shell.c | 3.27 | 2.46 | 25% | bodies 28%, preprocessor 26%, lexer and names 17%, kernel 12%, declarations 9% |
+| c-testsuite, one process | 2.29 | 1.81 | 21% | kernel 28%, preprocessor 20%, declarations 11%, bodies 11%, lexer and names 10% |
+| Lua, one process a file | 19.31 | 17.57 | 9% | preprocessor 44%, kernel 27%, lexer and names 13% |
+| musl, one process | 18.65 | 17.57 | 6% | kept headers 17%, kernel 16%, bodies 16%, declarations 14%, preprocessor 12% |
+| Lua, one process | 5.56 | 5.32 | 4% | preprocessor 26%, bodies 21%, kept headers 16%, lexer and names 10%, declarations 10% |
 
 - *The single files* need a quarter to a third of today's time, and that is a whole part of the compiler for free, or a third of every part. Nothing that I tried took more than 2% from any of them in one step. In sqlite3.c 510,000 mispredictions cost about a third of
   the user cycles: without them, and nothing else changed, it would be at about 1.64 times A. That is the only bound with room. Each design that I built without some branch paid the time back in longer chains of dependent work or in more instructions.
@@ -123,7 +123,7 @@ with what was measured and why.
 ## What the last reviews found
 
 When all corpora, all gates and 25 generators were clean, each large part went to a session that hadn't written it. In eight hours these reviews and the generators that came out of them found the faults below, all fixed, nearly all with a
-fixture that fails without the fix. `notes/campaign.md` has the generators' runs: more than 1.3 million programs with each of two builds, 135,000 conditions and 77,000 batches.
+fixture that fails without the fix. `notes/campaign.md` has the generators' runs: 1.2 and 1.3 million programs with the two builds, 230,000 conditions and 77,000 batches.
 
 **This branch's own**, each of which would have been in the pull request:
 
@@ -142,14 +142,33 @@ Seven merges of `main` in that time built and gave equal objects, and each neede
 with an alignment of their own, bodies of structures that are read in place, prototypes that wait, scopes of statements and the ring of micro-ops, `vector_size`, tags that the file declares later. The suites found three of the seven, reading the merge the others.
 
 **`main`'s**, which this branch no longer has, are in the pull request. The silent ones are in the expansion of macros
-(`callfuzz.py`: 1 of 870 valid programs made for it), in `#if !!2 == 2`, and in the encoder, whose tables overflow behind 700 conditional calls with arguments on the stack. A third, the `vector_size` that a function's other typedefs took, was repaired in `main` by #6656 meanwhile.
+(1 of 194 valid programs made for it), and in `#if !!2 == 2`. Two more were repaired in `main` meanwhile: the `vector_size` that a function's other typedefs took (#6656), and the encoder's tables, which overflowed behind 700 conditional calls with arguments on the stack (#6994).
 
-`main` was no cleaner. Of 51,470 valid tiny programs whose macros are made of each other (`tools/tinymac.py`, seed 4), it expands 4 otherwise than clang and gcc, the version of this branch with two planners 3, the one with one planner 2,
-and after the repairs none. A second check isn't random: `tools/macall.py` makes every short text over 14 macros that stand for a `,`, a `(`, a `)`, another
-macro's name or one that a `##` makes. Of 1,193,311 such texts with two atoms, and 1,185,332 with more or in other places, none is wrong now. The planner of the day before had 5.7% of a sample wrong, `main` has 0.7%.
+`main` was no cleaner. It expands 221 of 42,927 valid random programs (`callfuzz.py`, seed 77) otherwise than clang and gcc, and 45 of 128,481 tiny ones whose macros are made of each other (`tinymac.py`, seed 4). This branch had 2 of 51,470 of the latter
+before the reviews and has none of either now. A last check isn't random: `tools/macall.py` makes every short text over 14 macros that stand for a `,`, a `(`, a `)`, another macro's name or one that a `##` makes. None of 9,412,893 is wrong now (modes 2, `p`, `v` and `n`); the planner of
+the day before had 5.7% of a sample wrong, and `main` has 0.7%.
 
 Letting each system call fail, one at a time and all of a kind (`tools/sysfail.py`), 338 compiles ended with the same object or an error, none by a signal and none with another object but where the clock failed, for which C lets the
 implementation choose the date.
+
+## After the pull request was opened
+
+Four merges of `main` (#6712, #6996, #6983 with #6999, #6988) and three rounds of review. `review/` answers the reviewer's questions one by one.
+
+**Faults of this branch that turned up then:**
+
+| fault | effect | found by |
+|---|---|---|
+| a called function's parameters were kept as an address into a table that a type among the arguments can move (it came with #6712, and again with #6983) | none seen in the shipped build | `callstmt.py`, new, with tables that always move |
+| a parameter that is a pointer to a pointer to a function counted as narrow, by the bits of what the function returns | with `-Wno-int-conversion` a negative `int` passed there lost its sign | one object of 40,000 random programs had an instruction fewer than `main`'s; `ptrfn.py`, new, has all such types in all places |
+| `strncmp` with a count of 0 read a byte | a fault at the end of a mapping | the review |
+| a failed `mprotect` and an address formed from "no slot" passed without a word | none seen | the review |
+
+**What I had wrong.** I had put constants and code into one segment and left `-z relro` out, and wrote that the two are worth 0.7 to 1.4% and 1 to 3% of a small process. Measured apart (`h62`, 202 rounds) the first is worth 0.2 to 0.3%, so the constants are read-only again. The second
+is worth that much only because LLD gives the region a segment of its own. With the same sections on pages of their own inside the data's segment, and a call that protects them when glibc has started, it costs nothing (`h65`). A change of the default protection
+was never needed for the speed.
+
+The merges cost little: musl with a process a file went from 1.506 (`h63`, `h64`) to 1.498, the mean stayed at 1.26. The new typing walk of #6983 made a short reader of places superfluous that this branch had, 87 lines.
 
 ## Method
 
