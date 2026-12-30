@@ -38,3 +38,6 @@ has it in one unit, a structure that a new header only names, and names that the
 **It isn't shown here** that `buster-ld` made of these files has today's machine code.
 [The trial of December 28](../linker-modules-trial-6269-2026-12-28/README.md) had shown that for its own list, and Mod 4b shows it for the
 list that it merges.
+
+**The pull request that brings the list** ([buster#7011](https://github.com/buster14a/buster/pull/7011)) changes one line of the shipped sources, a condition of `driver.c`. `same-code.txt` compares its head `0fbebb691` with
+its base, `main` at `98cde024a`, on the 9700X with the pinned clang 23.1.4: all five programs are the same files.
