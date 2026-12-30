@@ -37,6 +37,32 @@ while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `
 `sweep-cc-statements` and `sweep-opt-statements` belong to buster#6970 (`c4648fe28` over `a5e5817d5`), tags that end with their statement: 0.9986 to
 1.0026 in `buster-cc`, 1.0068 at the slowest, and 1.0031 and 1.0017 in `buster-opt`, 1.0097 at the slowest.
 
+## The same change, over the gate after a merge (buster#6970)
+
+| Head over base | Reports | Lua's mean | Slowest of `buster-cc` | Slowest of `buster-opt` |
+| --- | --- | ---: | --- | --- |
+| `c4648fe28` over `a5e5817d5` | `sweep-*-statements` | 0.9997 | 1.0068, Lua | 1.0097 |
+| `c163af9b1` over `7bb719935`, only a merge of main | `sweep-*-statements-merged` | 1.0048 | **1.0127**, Lua at p2640, twice | 1.0071 |
+| `faa3403d3` over `7bb719935` | `sweep-*-statements-placed` | 1.0009 | 1.0071, musl | 1.0064 |
+| `7ee6e5e27` over `7bb719935`, the head that goes in | `sweep-*-statements-final` | 1.0023 | 1.0087, musl at p2112 | 1.0030 |
+
+The change is the same 111 bytes in a hot function and 2.7 KB of new cold ones in the first two rows, and Lua takes 0.02% more instructions in
+all four. `scripts/count4.sh` counts arms by turns at the sweep's eight placements, Lua over main:
+
+| | Cycles | Mispredictions |
+| --- | ---: | ---: |
+| `c163af9b1` | +0.42% | +0.60% |
+| the hot function's `for` only without a tag: +42 bytes in place of 111 | +0.39%, +0.34% | +0.51%, +0.49% |
+| and the functions that hardly any unit runs in `.text.wf_cold` | +0.22%, +0.17% | +0.19%, +0.22% |
+
+So it wasn't the hot function. The new cold functions stood among cold functions that every unit runs a few times, and moved those.
+
+**The second row's fix made worse code.** It sent a `for` in a function with a local struct to another reader, which I took for a copy of the hot
+one. That kept `int i = 0` in memory. No unit of the corpora has it, so all objects were main's. The reviewer asked for a comparison of both
+routes: `for-headers/gen.py` makes 3,312 functions, each with a local struct and without, and `compare_with_main.py` compares them with main's
+bytes. `for-headers/small.c` is the smallest one: with `-DT` it has the struct, and both ways have to give the same loop. Both routes have one
+reader now, and all 6,624 are main's bytes in both drivers.
+
 ## Three places for one check (buster#6700)
 
 Each stored prototype is asked whether its list has a name twice. First the check stood inline in the three readers that store prototypes.
@@ -154,6 +180,8 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `empty_list.py` | `int x() { ... }` with prototypes and `int x();` in blocks and in the file, in every order | 145 of 897 that both clang and gcc refuse are accepted, and no valid one is refused |
 | `opv.sh`, `opw.sh` | operands whose end and type take a reading of their own | wrong sizes on main |
 | `r4.sh` | functions that name or complete a tag which the file declares behind them | 4 for 9, on main |
+| `waiting_tags.py` | a struct's body that names a new tag early, one of a list's own later, and the file's behind it, on both sides of 64 tokens | 16 of 384 wrong on main, none with buster#6989 |
+| `clocks.py` | a prototype, a body that is read late and a tag, in five orders | the same words of two prototypes taken for the same types: 532 of 2,000 wrong on main, 352 on buster#6989's first head, none now |
 | `reduce.py` | no generator: cuts a failing file down | |
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
