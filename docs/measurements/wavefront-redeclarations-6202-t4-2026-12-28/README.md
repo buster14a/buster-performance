@@ -44,6 +44,10 @@ functions grow by 37 bytes. The first version had the comparison inline, 170 byt
 one in front of it: 0.9997 to 1.0017 in `buster-cc`, 1.0052 at the slowest, and 0.9996 and 0.9992 in `buster-opt`, 1.0034 at the slowest.
 `sweep-cc-list-tags` and `sweep-opt-list-tags` belong to buster#6999 (`325114b5c` over `4b9722fe1`), tags in a list's sizes and second
 definitions: 0.9986 to 1.0005 in `buster-cc`, 1.0067 at the slowest, and 0.9994 and 1.0007 in `buster-opt`, 1.0047 at the slowest.
+`sweep-cc-unread` and `sweep-opt-unread` belong to buster#7001 (`7de329cad` over `ef7f31cd4`), names in the unread parts of operands and in
+front of readers that look ahead: 0.9994 to 1.0037 in `buster-cc`, 1.0084 at the slowest, and 0.9991 and 1.0019 in `buster-opt`, 1.0056 at the
+slowest. Two of the eight places of main's `buster-opt` had one page offset there, so `scripts/shimsweep.sh` put the same 64 bytes into both
+sides at p528. That is why the manifest names two commits which no branch has.
 
 ## The same change, over the gate after a merge (buster#6970)
 
@@ -195,6 +199,8 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `redecl.txt` with `tab.sh` | 55 of those by hand | main refuses 20 valid ones |
 | `twice_matrix.py` | a tag or an enumerator defined twice in one scope, in every pair of places, and a control with two names for each | main takes 5,877 of 12,540 that C17 forbids, and refuses no control |
 | `pos.py` | a legal or a second definition at the same token positions of a late body or list and of the file's text | nothing in 960 units |
+| `order_matrix.py` | a name that a skipped part of a `_Generic` or a `__builtin_choose_expr` declares, in a later association's type or behind a string that gives an array its size | main gets 1,462 of 2,198 wrong and takes 119 of 418 invalid ones |
+| `ahead_matrix.py` | a use and a hiding declaration in one expression, list or declaration, in both orders, some 220 forms | main gets 154 of 1,938 wrong in `buster-cc` and 144 in `buster-opt`; none is wrong with buster#7001, which refuses 36 with `asm` by name |
 | `reduce.py` | no generator: cuts a failing file down | |
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
