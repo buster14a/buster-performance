@@ -1,0 +1,12 @@
+import sys,random
+R=random.Random(5)
+def f(n,k,t='double',s=''): open(f'{k}.c','w').write(f'{t} {k}[]={{'+','.join(f'{i}.{(i*7)%1000}{s}' for i in range(n))+f'}};\n')
+f(32767,'f1');f(32768,'f2');f(32769,'f3');f(65535,'f4');f(65536,'f5');f(65537,'f6');f(140000,'f7');f(300000,'f8');f(40000,'f9','float','f');f(70000,'f10','long double','L')
+open('f11.c','w').write('double f11(double x){return x'+''.join(f'+{i}.25*x' for i in range(35000))+';}\n')
+open('f12.c','w').write('#define K(a) a.5,a.25f,a.125\ndouble f12[]={'+','.join(f'K({i})' for i in range(30000))+'};\n')
+open('f13.c','w').write('double a=1.5,b=2.5;float c=3.5f;double f13(void){return a*4.5+b;}\n')
+def r(n,k,q=''): open(f'{k}.c','w').write(f'int x{k}[1000];{q} int*{k}[]={{'+','.join(f'&x{k}[{i%1000}]' for i in range(n))+'};\n')
+r(131071,'r1');r(131072,'r2');r(131073,'r3');r(140000,'r4','_Thread_local');r(400000,'r5')
+open('r6.c','w').write('const char*r6[]={'+','.join(f'"s{i}"' for i in range(165000))+'};\n')
+open('r7.c','w').write('int q7;int*_Thread_local t7[]={'+','.join('&q7' for i in range(140000))+'};int*r7[]={'+','.join('&q7' for i in range(150000))+'};\n')
+open('r8.c','w').write('extern int e;int*r8[]={&e,&e};\n')
