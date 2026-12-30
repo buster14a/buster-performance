@@ -213,9 +213,12 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |
 | `places_scale.py` | units with N objects, N prototypes and N late bodies, N from 1,000 to 16,000, and up to 40,000 definitions with an empty list | buster#7015's first head took 127 ms where main takes 20; its second takes 22 |
-| `unread_errors.py` | 26 errors, each with a valid control, in parts of operands that nobody evaluates, in several contexts | main (`2b3f55126`) takes 2,735 of 4,004 invalid units in each driver |
+| `unread_errors.py` | 14 errors, each with a valid control, in 35 parts of operands that nobody evaluates, in 10 contexts | main (`2b3f55126`) takes 2,735 of 4,004 invalid units in each driver |
 | `proto_tags.py` | tags of another kind in prototypes that nobody calls | main (`2b3f55126`) takes 302 of 2,411 invalid units in each driver |
 | `unread_rand.py` | random expressions, literals, statements and declarations in operands that nobody evaluates | main (`2b3f55126`) takes 95 of 140 invalid units |
 
 Block declarations against the file's (buster#7015): `sweep-{cc,opt,cxx}-block-lists` compare `423784206` with `050e9117b`, and
 `sweep-{cc,opt,cxx}-block-lists-merged` its merge with `f821eb1cf` against that. All rows are within 1%: the slowest placement reads 1.0068 and 1.0055.
+
+The copies of macro calls (buster#7017, a fault that the merge queue's fuzzer found beside buster#7015): `sweep-{cc,opt,cxx}-macro-copies` compare
+`82724c2a9` with `5314f69e8`, buster-cc and buster-opt on eight corpora. All rows are within 1%.
