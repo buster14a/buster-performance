@@ -2,7 +2,7 @@
 # cmpq.py BASEDIR NEWDIR [cc|opt|both] [filter]: each unit's object by both drivers. Prints the units that differ.
 import sys,os,subprocess,glob,hashlib,tempfile
 from concurrent.futures import ThreadPoolExecutor
-S='/tmp/claude-0/s/848741719886/scratchpad'; I='/tmp/wf-inputs'; R=S+'/wt-c4'
+S='/tmp/claude-0/s/848741719886/scratchpad'; I='/tmp/wf-inputs'; R=S+'/wt-split'
 base,new=[os.path.abspath(x) for x in sys.argv[1:3]]; which=sys.argv[3] if len(sys.argv)>3 else 'both'; flt=sys.argv[4] if len(sys.argv)>4 else ''
 U=[]
 def add(name,cwd,flags,src): U.append((name,cwd,flags,src))
@@ -30,7 +30,7 @@ def one(job):
     for k,d in enumerate((base,new)):
         o=f'{T}/{i}.{m[0]}.{k}.o'
         try:
-            r=subprocess.run([d+'/'+m[1],*u[2],*m[2],'-c',u[3],'-o',o],cwd=u[1],capture_output=True,timeout=60); rc=r.returncode; err=r.stderr.decode(errors='replace')
+            r=subprocess.run([d+'/'+m[1],*u[2],*m[2],'-c',u[3],'-o',o],cwd=u[1],capture_output=True,timeout=10); rc=r.returncode; err=r.stderr.decode(errors='replace')
         except subprocess.TimeoutExpired: rc,err=-99,'timeout'
         b=open(o,'rb').read() if rc==0 and os.path.exists(o) else b''
         out.append((rc,hashlib.sha256(b).hexdigest(),err.strip().split('\n')[0][:200],len(b)))
@@ -40,7 +40,8 @@ n=0; bad=[]; okc=0
 with ThreadPoolExecutor(4) as ex:
     for u,m,o in ex.map(one,[(i,u,m) for m in modes for i,u in enumerate(U)]):
         n+=1; okc+=o[0][0]==0
-        if o[0][:2]!=o[1][:2]:
+        if o[0][:2]!=o[1][:2] and -99 in (o[0][0],o[1][0]): bad.append((u,m,o))
+        elif o[0][:2]!=o[1][:2]:
             for _ in range(3): # __TIME__
                 if o[0][:2]!=o[1][:2]: o=one((n,u,m))[2]
             if o[0][:2]!=o[1][:2]: bad.append((u,m,o))

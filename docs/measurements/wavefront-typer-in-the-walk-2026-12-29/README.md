@@ -1,13 +1,63 @@
 # Operands that aren't evaluated, read by the walk
 
 What slice C4 of [buster#6202](https://github.com/buster14a/buster/issues/6202)
-([buster#6983](https://github.com/buster14a/buster/pull/6983)) costs the two drivers' compile time on the 9700X, and what its tests ran.
-`wf_bench --sweep` over eight corpora and eight code placements, head `e8e533978` over base `7bb719935`. A value over 1 means that the head is
-slower.
+([buster#6983](https://github.com/buster14a/buster/pull/6983)) costs the drivers' compile time on the 9700X, and what its tests ran.
+`wf_bench --sweep` at eight code placements, head over base. A value over 1 means that the head is slower. All sweeps are within the 1% gate.
+The raw samples and logs of each are its `results.tgz`, which `ARCHIVED.tsv` names.
 
-Both drivers are within the 1% gate. The raw samples and logs of each sweep are its `results.tgz`, which `ARCHIVED.tsv` names.
+The pull request was timed twice. `main` got #6970, #6656 and others between the review of `e8e533978` and the merge, so its merged head
+`041f205d7` was reviewed and timed again.
 
-## `buster-cc`
+## Head `041f205d7` over `ba2f255bd`
+
+### `buster-cc`
+
+Manifest `0bcde3d5027cb5f8`, files in `sweep-041f205d7-cc/`.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 1.0036 (19 rounds) | 0.9962 (19 rounds) | 0.9993 (17 rounds) | 0.9953 (21 rounds) | 1.0010 (19 rounds) | 1.0018 (19 rounds) | 0.9987 (19 rounds) | 1.0013 (17 rounds) | **0.9997** | 1.0036 | 1.0000 | 1.45% |
+| shell | 1.0040 (21 rounds) | 0.9986 (17 rounds) | 0.9989 (17 rounds) | 0.9980 (21 rounds) | 1.0010 (17 rounds) | 0.9983 (19 rounds) | 0.9992 (19 rounds) | 0.9949 (17 rounds) | **0.9991** | 1.0040 | 0.9992 | 1.32% |
+| lua33 | 0.9959 (17 rounds) | 0.9992 (17 rounds) | 1.0009 (17 rounds) | 0.9944 (21 rounds) | 0.9963 (15 rounds) | 0.9951 (15 rounds) | 0.9973 (17 rounds) | 0.9970 (15 rounds) | **0.9970** | 1.0009 | 1.0008 | 0.49% |
+| musl1336 | 0.9964 (21 rounds) | 0.9980 (19 rounds) | 0.9960 (17 rounds) | 1.0046 (19 rounds) | 0.9966 (17 rounds) | 0.9933 (15 rounds) | 0.9954 (19 rounds) | 1.0007 (17 rounds) | **0.9976** | 1.0046 | 1.0014 | 1.44% |
+| ctest220 | 0.9869 (21 rounds) | 0.9861 (17 rounds) | 0.9898 (17 rounds) | 0.9853 (19 rounds) | 0.9835 (19 rounds) | 0.9877 (17 rounds) | 0.9872 (19 rounds) | 0.9848 (17 rounds) | **0.9864** | 0.9898 | 1.0060 | 1.23% |
+| raddbg | 0.9994 (17 rounds) | 1.0000 (15 rounds) | 0.9999 (15 rounds) | 0.9973 (15 rounds) | 1.0027 (15 rounds) | 0.9981 (15 rounds) | 0.9966 (15 rounds) | 0.9995 (15 rounds) | **0.9992** | 1.0027 | 1.0001 | 0.71% |
+| radbin | 0.9948 (21 rounds) | 0.9998 (23 rounds) | 0.9987 (17 rounds) | 0.9968 (19 rounds) | 0.9984 (17 rounds) | 0.9983 (15 rounds) | 0.9982 (15 rounds) | 0.9967 (15 rounds) | **0.9977** | 0.9998 | 1.0004 | 0.59% |
+| lnk | 0.9873 (19 rounds) | 0.9943 (17 rounds) | 0.9927 (17 rounds) | 0.9916 (17 rounds) | 0.9965 (15 rounds) | 0.9935 (15 rounds) | 0.9947 (15 rounds) | 0.9946 (15 rounds) | **0.9932** | 0.9965 | 1.0011 | 1.05% |
+
+### `buster-opt -O2`
+
+Manifest `9b7b5fab5c58010e`, files in `sweep-041f205d7-opt/`.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| sqlite3 | 0.9997 (15 rounds) | 1.0009 (15 rounds) | 1.0076 | 0.9984 (21 rounds) | 0.9981 (15 rounds) | 1.0040 (23 rounds) | 0.9970 (17 rounds) | 0.9955 (15 rounds) | **1.0002** | 1.0076 | 1.0009 | 0.54% |
+| shell | 1.0009 (15 rounds) | 1.0017 (15 rounds) | 1.0084 | 0.9998 (15 rounds) | 1.0003 (15 rounds) | 1.0066 (23 rounds) | 1.0014 (19 rounds) | 0.9981 (15 rounds) | **1.0022** | 1.0084 | 0.9998 | 0.56% |
+| lua33 | 0.9998 (15 rounds) | 0.9978 (15 rounds) | 1.0032 (15 rounds) | 0.9959 (15 rounds) | 0.9976 (15 rounds) | 0.9996 (15 rounds) | 0.9984 (17 rounds) | 0.9978 (15 rounds) | **0.9988** | 1.0032 | 1.0002 | 0.36% |
+| musl1336 | 0.9984 (15 rounds) | 0.9888 (17 rounds) | 1.0059 (23 rounds) | 0.9896 (17 rounds) | 0.9972 (17 rounds) | 0.9939 (19 rounds) | 0.9963 (17 rounds) | 0.9948 (17 rounds) | **0.9956** | 1.0059 | 0.9991 | 1.11% |
+| ctest220 | 0.9917 (21 rounds) | 0.9952 (19 rounds) | 0.9952 (19 rounds) | 0.9934 (19 rounds) | 0.9958 (21 rounds) | 0.9963 (21 rounds) | 0.9984 (23 rounds) | 0.9930 (19 rounds) | **0.9949** | 0.9984 | 1.0002 | 0.83% |
+| raddbg | 0.9974 (19 rounds) | 1.0060 (23 rounds) | 1.0066 (21 rounds) | 0.9937 (17 rounds) | 0.9958 (15 rounds) | 1.0069 (21 rounds) | 1.0053 (19 rounds) | 0.9935 (17 rounds) | **1.0007** | 1.0069 | 1.0006 | 0.73% |
+| radbin | 1.0032 (17 rounds) | 1.0038 (15 rounds) | 1.0013 (21 rounds) | 0.9877 (17 rounds) | 0.9937 (15 rounds) | 1.0011 (23 rounds) | 0.9980 (21 rounds) | 0.9894 (19 rounds) | **0.9973** | 1.0038 | 1.0008 | 0.78% |
+| lnk | 0.9986 (15 rounds) | 0.9963 (15 rounds) | 1.0023 (15 rounds) | 0.9874 (17 rounds) | 0.9917 (15 rounds) | 0.9983 (15 rounds) | 0.9952 (15 rounds) | 0.9876 (15 rounds) | **0.9947** | 1.0023 | 1.0003 | 0.46% |
+
+### `buster-cxx`
+
+Manifest `db10640dda2a66e7`, files in `sweep-041f205d7-cxx/`.
+
+| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| headers | 0.9914 (21 rounds) | 0.9890 (23 rounds) | 0.9979 (21 rounds) | 1.0019 (21 rounds) | 0.9915 (21 rounds) | 0.9914 (21 rounds) | 0.9920 (21 rounds) | 1.0001 (23 rounds) | **0.9944** | 1.0019 | 1.0024 | 4.63% |
+
+### What `buster-opt` generates
+
+`objects-041f205d7.txt` is the report of `wf_gates --only build,objcheck` with `--parent-cc` and `--parent-opt`, drivers of `ba2f255bd` with the same
+flags. All 1,899 objects at `-O0` and 1,899 at `-O2` are the same, byte for byte: SQLite, its shell, Lua's 33 files, musl's 1,336, c-testsuite's
+220, RAD's three units and the samples. They include what the `runtime` programs are made of but `speedtest1.c` itself: SQLite, Lua and radbin. The run had `main`'s versions of three
+samples (`const_values`, `expr_types`, `tag_scope`), as `main` can't compile the new ones.
+
+## Head `e8e533978` over `7bb719935`
+
+### `buster-cc`
 
 Manifest `02a17506f425e0a8`, files in `sweep-e8e533978-cc/`.
 
@@ -22,7 +72,7 @@ Manifest `02a17506f425e0a8`, files in `sweep-e8e533978-cc/`.
 | radbin | 1.0005 (15 rounds) | 1.0012 (17 rounds) | 0.9940 (17 rounds) | 0.9952 (19 rounds) | 0.9941 (15 rounds) | 1.0009 (17 rounds) | 0.9971 (15 rounds) | 0.9986 (17 rounds) | **0.9977** | 1.0012 | 1.0002 | 0.65% |
 | lnk | 0.9939 (19 rounds) | 0.9940 (19 rounds) | 0.9885 (19 rounds) | 0.9925 (19 rounds) | 0.9909 (15 rounds) | 1.0023 (19 rounds) | 0.9890 (17 rounds) | 0.9936 (15 rounds) | **0.9931** | 1.0023 | 0.9993 | 1.43% |
 
-## `buster-opt`
+### `buster-opt`
 
 Manifest `06bdff416743ed21`, files in `sweep-e8e533978-opt/`.
 
@@ -39,7 +89,7 @@ Manifest `06bdff416743ed21`, files in `sweep-e8e533978-opt/`.
 
 ## Executed instructions
 
-`buster-cc` for x86-64-v3 under callgrind, head over base:
+`buster-cc` for x86-64-v3 under callgrind, `e8e533978` over `7bb719935`:
 
 | unit | base | head | ratio |
 | --- | ---: | ---: | ---: |
@@ -71,4 +121,5 @@ The scripts of the checks that the pull request names are in `tests/`. They have
 - `tyfuzz.py`: random operands against clang by size, alignment and `_Generic`. `nestfuzz.py`, `values.py`, `crashes.py`: random constants that
   nest and declare. `sizes.py`: random sizes in parameter lists.
 - `deep.py`, `deep2.py`, `nest*.py`: time by depth. `slices.py`, `collide.py`: bodies that wait, at each distance between two of them.
+- `vecfuzz.py`: random expressions with vectors against `main` and clang, by verdict and object. `newacc.py`: what only the head takes.
 - `shrink.py`, `shrinkv.py`: make a failing program small. `selfdiff.py`, `incl.py`: callgrind's counts by function, head against base.
