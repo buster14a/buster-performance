@@ -16,3 +16,15 @@ BUSTER_SWEEP_DRIVER=buster-cc build/wf_bench --sweep build build/sweep-6569-bust
 ## C++ placement check
 
 The [initial Clang 23.1.4 C++ build](cxx-placement-refusal.log) failed before timing. Base placements p0 and p1584 coincided in the low 12 bits of three addresses, including `wf_handle_directive`. This set was never sent to the machine.
+
+## Optimizer and generated programs
+
+The [complete optimizer report](opt-4b76342fa052515d/report.md) covers the same two default corpora. All 16 cells passed. The slowest ratio was 1.0034. The comparison held the Ryzen 7 9700X for 98.07 seconds. See the [manifest](opt-4b76342fa052515d/manifest), [raw samples](opt-4b76342fa052515d/results/raw) and [machine](opt-4b76342fa052515d/results/machine).
+
+The [object comparison](runtime/same-objects.txt) and [driver and input hashes](runtime/sha256.txt) cover 37 units built with `-O2` and with `-O2 --wf-opt` on both revisions. All 74 pairs were byte-identical. The driver pair comes from p0 of the optimizer manifest. The comparison used the [same script](../wavefront-vector-size-places-5573-2026-12-28/runtime/samerun.sh) and the [SQLite 3.53.2 speed test](https://github.com/sqlite/sqlite/blob/version-3.53.2/test/speedtest1.c) with the pinned inputs.
+
+```sh
+BUSTER_SWEEP_DRIVER=buster-opt build/wf_bench --sweep build build/sweep-6569-buster-opt "$INPUTS" c00a15b25a
+s=build/sweep-6569-buster-opt
+bash samerun.sh "$s/base/p0/buster-cc" "$s/head/p0/buster-cc" "$INPUTS" "$SPEEDTEST1"
+```
