@@ -1,0 +1,1 @@
+grep -c '^ok' $1; grep -oE 'agreed [0-9]+ of [0-9]+' $1 | awk '{a+=$2;b+=$4}END{print a" of "b" agreed"}'; grep '^ok' $1 | grep "\[" | head -${2:-5}; echo "seeds with differences: $(grep '^ok' $1 | grep -c "\[")"; grep -v '^ok' $1 | cut -c1-200 | sort | uniq -c | sort -rn | head -4
