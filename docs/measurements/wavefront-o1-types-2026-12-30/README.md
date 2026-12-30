@@ -4,7 +4,7 @@
 follow here after the review.
 
 `review/` has the patches of the four largest files, for tools that get none from GitHub because of their size. Head `523c148b80`
-adds tests and two lines of documentation, so they hold for it, too.
+adds tests and three rows of documentation, so they hold for it, too.
 
 ## Joins with open pull requests
 
