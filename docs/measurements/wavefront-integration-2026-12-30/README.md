@@ -50,3 +50,13 @@ The merged main tree at [1c55876969](https://github.com/buster14a/buster/commit/
 - The [first run](gates-6522/u6522-primary.log) passed twelve gates, then timed out in the optimizer's SQLite execution. Its [isolated rerun](6522-sqlite.log) matched the IR. [C++ and calls](gates-6522/u6522-remain.log) passed.
 - The [sanitizer run](gates-6522/u6522.log) timed out in the driver's self-test and in B2 execution. Running [the driver, batch and downstream checks](gates-6522/isolated-6522-san.log) separately passed, as did [B2 with 40 inputs](gates-6522/isolated-6522-b2.log). The driver rerun called the original gate routines in order without running the independent optimizer tests concurrently.
 - The [generator](gates-6522/gen6522.log) matched 1,937 initializers, 6,000 expressions and 3,998 wide cases per driver. The known list accounts for the other 65 inputs. Neither driver had an unexpected failure.
+
+## Local qualification for #6677
+
+At [1c45f4c44](https://github.com/buster14a/buster/commit/1c45f4c44), the early IR check precedes the scan of physical moves. All default checks passed across the following staged runs with Clang 23.1.4 on the vector host. The logs substitute CHECKOUT and TMP for absolute paths and omit trailing spaces. No local QEMU result is claimed.
+
+- The [first run](gates-6677/u6677-primary.log) timed out in the values suite. Its [separate run](6677-values.log) passed.
+- The [other compiler suites](gates-6677/u6677-remain.log) reached the SQLite optimizer timeout. Its [separate execution](gates-6677/isolated-6677-opt.log) matched 42,346 functions.
+- The [sanitizer run](gates-6677/u6677-save.log) timed out on the driver self-test. The [driver, batch and downstream tests](gates-6677/isolated-6677-san.log) passed outside the concurrent run. The [C++ and calls checks](gates-6677/u6677.log) also passed.
+
+The three earlier timing misses on the previous PR revision remain a reason to hold the PR until review and fresh performance qualification are complete.
