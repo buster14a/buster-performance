@@ -4,12 +4,29 @@
 
 | head | base | driver | sqlite3 | shell | lua33 | musl1336 | ctest220 | slowest |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`2439ec745`**, the last | `733266c7c` | `buster-cc` | 1.0007 | 0.9991 | 1.0045 | 1.0016 | 1.0062 | 1.0094 |
+| **`c5788b5e3`**, the last, `joined-cc/` | `9a3377c2f` | `buster-cc` | 0.9977 | 0.9946 | 0.9964 | 0.9913 | 0.9958 | 1.0047 |
+| **`c5788b5e3`**, `joined-opt/` | `9a3377c2f` | `buster-opt` | 0.9998 | 1.0020 | 0.9974 | 0.9980 | 0.9993 | 1.0062 |
+| **`c5788b5e3`**, `joined-cxx/` | `9a3377c2f` | `buster-cxx` | headers: 0.9991 | | | | | 1.0037 |
+| `2439ec745` | `733266c7c` | `buster-cc` | 1.0007 | 0.9991 | 1.0045 | 1.0016 | 1.0062 | 1.0094 |
 | **`2439ec745`** | `733266c7c` | `buster-opt` | 0.9996 | 0.9995 | 1.0013 | 1.0037 | 1.0008 | 1.0067 |
 | **`2439ec745`** | **`ef7f31cd4`**, with a shim at p528 | `buster-opt` | 1.0010 | 1.0021 | 1.0018 | 1.0048 | 1.0022 | 1.0096 |
 | **`2439ec745`** | `ef7f31cd4` | `buster-cxx` | headers: 1.0018 | | | | | 1.0094 |
 | `fdc3ae8c7` | `ef7f31cd4` | `buster-cc` | 1.0003 | 1.0010 | 1.0026 | 1.0024 | 1.0040 | 1.0078 |
 | `fdc3ae8c7` | `733266c7c` | `buster-opt` | 1.0000 | 1.0000 | 1.0026 | 1.0034 | 1.0022 | 1.0081 |
+
+**The join with buster#6997 and buster#7001.** `buster-cc` has a file of its own layout since #6997, by line numbers. That of `main` was made before #7001 and is a little stale at `9a3377c2f`, the
+head's is new: that explains why the head reads faster than its base there. The reports of the heads on the way are in `before/`, two of them over the gate:
+
+| head | base | driver | means | slowest | what changed then |
+| --- | --- | --- | --- | ---: | --- |
+| `57dd5a837` | `0c50033cd` | `buster-cc` | 1.0009 to 1.0056, ctest220 1.0099 | **1.0140** | the look at a condition takes half the instructions |
+| `d5f639b00` | `0c50033cd` | `buster-cc` | 1.0012 to 1.0062, ctest220 1.0098 | **1.0135** | that had moved nothing: the head's own `cc.layout` and `cc.order` |
+| `a38afcb67` | `0c50033cd` | `buster-cc` | 0.9990 to 1.0041 | 1.0085 | |
+| `57dd5a837` | `0c50033cd`, a shim at p2640 | `buster-opt` | 0.9982 to 1.0006 | 1.0083 | |
+| `a38afcb67` | `0c50033cd` | `buster-opt` | 0.9994 to 1.0017 | **1.0107**, musl at p1584 | 0.01% more instructions; one store per statement had moved B1's hot code, and is gone |
+| `57dd5a837`, `a38afcb67` | `0c50033cd` | `buster-cxx` | 1.0013, 1.0000 | 1.0038, 1.0072 | |
+
+**Objects:** all 3,188 of the corpora, `radbin`, Lua and speedtest1.c among them, are the same from `c5788b5e3` and `9a3377c2f`, with both drivers.
 
 **Why two bases.** `main` was `ef7f31cd4`, with buster#6988, a change of `buster-opt` alone. That `buster-opt` has one function at the same place at two paddings (`wf_warp_inactive_if` at
 p0 and p528), and then no sweep can be built. The first sweep of `buster-opt` took the commit before it, `733266c7c`, so it has #6988 in it as well. The second, `sweep-opt-over-ef7f31cd4/`, is
@@ -26,5 +43,7 @@ as they are. For `buster-cc` the two bases are the same program, byte for byte a
 
 - `icefuzz.py DRIVERS SEED N`: zeros made of several folded conditions, with as few parentheses as C allows, converted to a pointer in blocks, initializers, arms and expanded functions
   (`NOCALL=1` leaves out arguments of direct calls, which aren't checked yet, buster#6492). 360,000 with the last head: no difference. `main`: 1,714 in 20,000.
+- `pendfuzz.py CC OPT SEED N`: folded conditions inside of indexes, arguments and operands that wait. It found the crash of the merge with #6997 in 208 of 4,000 functions; the last head has none in
+  16,000, and 48,000 on the way.
 - `zerofuzz.py`: constants of every other form as pointers. `condfuzz.py`: the values of conditions in expanded functions, with `--opt-verify`; it found nothing in 60,000 functions, and
   the wrong value that buster#7000 fixes in 11 of 1,500 units on `main`.
