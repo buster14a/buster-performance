@@ -1,30 +1,63 @@
 # buster-opt's types come from the engine (O1 of buster#6202)
 
-[The pull request](https://github.com/buster14a/buster/pull/7005), head `9712e3266c` over `main` at `0c50033cd1`, which has #6997. Its
-timings on the 9700X follow here after the review.
+[The pull request](https://github.com/buster14a/buster/pull/7005), head `a123f711b7` over `main` at `9a3377c2fe`, which has #6997, #7004,
+#7001 and #7011. `review/` has the patches of the four largest files at that head, for tools that get none from GitHub because of their size.
 
-`review/` has the patches of the four largest files at that head, for tools that get none from GitHub because of their size.
+## Compile times on the 9700X
+
+Head against `main`, whole comparisons by `wf_bench --sweep` at eight placements with two copies of each build. `sweep-cc/`, `sweep-opt/` and
+`sweep-cxx/` have the reports, the manifests and the samples.
+
+| | `buster-cc` | slowest place | `buster-opt` | slowest place |
+| --- | ---: | ---: | ---: | ---: |
+| sqlite3 | **1.0006** | 1.0052 | **0.9515** | 0.9544 |
+| shell | **1.0000** | 1.0034 | **0.9553** | 0.9601 |
+| lua33 | **1.0001** | 1.0034 | **0.8371** | 0.8406 |
+| musl1336 | **0.9997** | 1.0023 | **0.6496** | 0.6553 |
+| ctest220 | **1.0006** | 1.0046 | **0.8254** | 0.8300 |
+| raddbg | **0.9995** | 1.0004 | **0.9448** | 0.9481 |
+| radbin | **1.0000** | 1.0017 | **0.9288** | 0.9361 |
+| lnk | **0.9988** | 1.0045 | **0.9490** | 0.9536 |
+
+`buster-cxx` over the headers: **0.9998**, slowest place 1.0026.
+
+## Run times of what `buster-opt` makes
+
+`runtime/` has the profile that [docs/commands/ci.md](https://github.com/buster14a/buster/blob/main/docs/commands/ci.md) names: 25 interleaved pairs at each of
+three placements, in three holds of the 9700X, with the drivers `base+0` and `head+0` of the sweep above. The kit is that of
+[#5763](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-opt-tail-merge-5763-2026-12-27): `make.sh` builds, `hold.sh` runs
+`trial.c` once, and `table.py` makes this table. p0 to p2 are ratios of medians in cycles.
+
+| Program | p0 | p1 | p2 | cycles | time | instructions | limit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| speedtest1 | 0.9875 | 1.0198 | 1.0072 | **1.0072** | 1.0069 | 0.9993 | 1.01 |
+| speedtest1 (`main`, `-march=x86-64-v3`) | 0.9975 | 1.0082 | 0.9841 | **0.9975** | 0.9975 | 0.9996 | 1.01 |
+| radbin | 0.9971 | 1.0083 | 0.9988 | **0.9988** | 0.9993 | 1.0000 | 1.01 |
+| lua-arithmetic | 0.9776 | 0.9998 | 0.9944 | **0.9944** | 0.9934 | 1.0000 | 1.02 |
+| lua-calls | 0.9991 | 0.9997 | 0.9975 | **0.9991** | 0.9996 | 1.0000 | 1.02 |
+| lua-closures | 0.9948 | 1.0003 | 1.0013 | **1.0003** | 1.0009 | 1.0008 | 1.02 |
+| lua-strings | 0.9993 | 0.9943 | 0.9968 | **0.9968** | 0.9977 | 1.0000 | 1.02 |
+| lua-tables | 0.9997 | 1.0127 | 1.0017 | **1.0017** | 1.0017 | 1.0000 | 1.02 |
+
+1,200 runs, all with every counter scheduled the whole time, and no program over its limit.
+
+- **Only SQLite's programs differ.** Lua and `radbin` are the same files on both sides, so their rows show what the machine adds: up to 0.8% at one placement of
+  `radbin`, and 2.2% of `lua-arithmetic`.
+- `speedtest1` runs 0.07% fewer instructions, and its code is 1.3 KB smaller. The 1.0198 at one placement and 0.9875 at another come from where the code lies.
+- Each run's answer is clang's. For the first program, `mix1`, that is checked once per build and placement.
 
 ## Objects at this head
 
-`objects/` has every function whose machine code differs from `main`'s, of 43,302 in 2,532 units, with the number of its instructions in
-both and the first two that differ. `scripts/objclass.py` makes the lists.
+`objects/` has every function whose machine code differs from that of `main` with #7001, of 43,302 in 2,532 units, with the number of its
+instructions in both and the first two that differ. `scripts/objclass.py` makes the lists. At `-O1` 71 functions differ, 11 of them only in
+an `xor %eax,%eax` that is gone in front of a call, and at `-O2` 572 and 13. Those 13 and 11 aren't in the lists. 518 of the 572 come from the
+quick reader of local declarations, which `-O1` had before. The design document gives the reason for each kind
+([O1's section](https://github.com/buster14a/buster/blob/a123f711b7/docs/c-types-and-constants.md)).
 
-| | `-O1` | `-O2` |
-| --- | ---: | ---: |
-| Functions with other code | 70 | 572 |
-| of these, only without `xor %eax,%eax` in front of a call (not in the lists) | 11 | 13 |
-| shorter / longer | 19 / 31 | 489 / 38 |
-| Instructions, all together | -628 | -1,927 |
+`buster-cc` makes `main`'s object for 2,392 of 2,394 units. The other two are `array_param.c`, where the qualifiers in a parameter's own
+brackets count now, and `const_values.c`, which `main` refuses.
 
-The 70 are those that head `523c148b80` had against the old `main`, and the design document gives the reason for each kind
-([O1's section](https://github.com/buster14a/buster/blob/9712e3266c/docs/c-types-and-constants.md)). 518 of the 572 come from the quick reader of
-local declarations, which `-O1` had before. `buster-cc` makes `main`'s object for 2,392 of 2,393 units. The other one is `array_param.c`,
-where the qualifiers in a parameter's own brackets count now.
-
-The objects are the same with and without the last fix (`0f7fd06da2`), but for its own fixture, which `main` refuses.
-
-## What the review of `0868bd044d` found
+## What the reviews found
 
 `programs/` has two programs in which a parameter got the value of a `const` object whose scope had ended:
 
@@ -33,13 +66,17 @@ The objects are the same with and without the last fix (`0f7fd06da2`), but for i
 | `next-function.c` | `5 8` | `5 4` | `5 8` |
 | `block-prototype.c` | `206` (clang) | `106` | `206` |
 
+`scripts/scopegen.py SEED COUNT DIR...` crosses eight ways to end such a scope with five ways to name a parameter like the object. It found the two
+places that the first fix had missed. 1,100 programs are right with the branch and 500 with the joined head; `buster-cc` of `main` gets 129 of 700 wrong.
+
 `scripts/attrsym.py` compiles 114 attributes on 8 kinds of declaration inside a function, with other declarations behind them, and compares the
-symbols that `main` and this head make. The 912 units have no difference in `buster-cc`, nor in `buster-opt` at `-O1` and `-O2`.
+symbols that `main` and this branch make. The 912 units have no difference in `buster-cc`, nor in `buster-opt` at `-O1` and `-O2`.
 
 ## Joins with open pull requests
 
 `review/join-6997.py` and `review/join-7004.py` resolve the conflicts of head `523c148b80` with #6997 (`5fb81ca757`, which is on `main` now)
-and #7004 (`94d722cd07`). Each runs on a tree with the merge's conflicts in it:
+and #7004 (`94d722cd07`). `review/join-7001.py` does it for #7001 (`349ad009e1`) on top
+of those two. Each runs on a tree with the merge's conflicts in it:
 
 ```sh
 git merge --no-commit HEAD_OF_THE_OTHER
