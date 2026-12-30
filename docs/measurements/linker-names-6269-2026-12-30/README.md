@@ -8,6 +8,9 @@ in force. These scripts made it, and Mod 4b makes it anew with them on the `main
 - **Tools:** the pinned clang 23.1.4 and its library, in a container with 4 CPUs. `/buster` and `/work` stand for the checkout and a directory
   for what comes between.
 
+- **Made again** on `9538a55a8`, with `main` at `0c50033cd`, which has #6997, and #6939's `31d0c1da7`. It is the same list, and the account has the same numbers. `table.py` also has the two fuzzing builds since `483052738`,
+  whose entries use some of the names.
+
 | Script | Does |
 | --- | --- |
 | `table.py` | Writes `table.txt` for `modules --table`: the 12 builds with the linker's code, the modules of `modules.txt`, and each other file as one of its own |

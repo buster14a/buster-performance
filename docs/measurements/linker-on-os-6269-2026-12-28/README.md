@@ -98,6 +98,13 @@ merge `0517d88b5` of `main` (`fd767edc3`) and #6997's `5fb81ca75`, tree `3ff921c
 | After an edit of `import.c` | The same: wall +0.05% (at most +0.59%), CPU -0.02% (at most +0.28%) |
 | The other four builds | Not timed again. David decided that they count for a `main` in which only the C compiler has changed. The count that was agreed with him as a check, with a limit of 0.5%: all 22 compiles together have **+0.24%** instructions (`count-6997/units.txt`), a whole clean Release build **+0.14%** (`count-6997/whole.txt`), both sides with the same CPU time |
 
+### The queue refused it once, over a test
+
+At 13:28 UTC #6939's `a3996d429` fell out of the merge queue: `os_overflow` lets a child read past a buffer, AddressSanitizer writes its report into CI's directory, and the audit at the row's end refuses any report. The rows in
+`rows/` had run all of the tests, but not that last step. `31d0c1da7` keeps the report in the test. `rows-31d0c1da7/` has the three sanitizer rows again as CI has them, with `sanitizers configure`, `probe` and `audit`,
+and `wf_gates` in full for AVX2: on the 9700X, with the pinned clang 23.1.4 and each part in a hold of its own, and `csmith` in the container. On `main` at `0c50033cd` all of it passes, and `candidate-linker.sh` and `candidate.sh` say that all
+timings still hold.
+
 ## When old timings still hold
 
 `candidate-linker.sh BUSTER TIMED PARENT CANDIDATE INPUTS NOW` decides whether the timings of a finished `wf_bench --linker` still hold for a candidate and

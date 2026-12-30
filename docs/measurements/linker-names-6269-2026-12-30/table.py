@@ -7,6 +7,7 @@ units+=[('buster-ld','src/buster/app/ld.c',F),('buster-ldc','src/buster/app/ldc.
 units+=[('bench-'+b,'src/buster/tools/dev/%s_benchmark.c'%b,F+' -DBUSTER_HOST_STATIC=1 -DBUSTER_EXECUTABLE_UNIT') for b in 'lane write import link resolve floors'.split()]
 T=open(TREE+'/src/buster/tools/ci/modules.txt').read().split('\n')
 a=next(i for i,l in enumerate(T) if l.startswith('area base')); b=next(i for i,l in enumerate(T) if l.startswith('area compiler_base'))
+units+=[('fuzz-'+e,'src/buster/app/main.c',F+' -DBUSTER_FUZZ_AVAILABLE=1 -DBUSTER_FUZZ_ENTRY=<tests/%s.c>'%e) for e in ('fuzz','fuzz_entry_override')]
 flags=[]
 for l in T[:a]:
     if re.match(r'(flags|switch|alone) ',l) or (flags and flags[-1].endswith('\\')): flags.append(l)
