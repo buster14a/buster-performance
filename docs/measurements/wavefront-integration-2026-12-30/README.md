@@ -78,3 +78,11 @@ for app in cc opt; do
     timeout 10 "./$app-test"
 done
 ```
+
+## Local selector checks at 5b55c5f91
+
+The [selector](https://github.com/buster14a/buster/commit/5b55c5f91) and the [combined rehearsal](https://github.com/buster14a/buster/commit/e3d08c8c5) are different trees. These [gate logs](gates-6776) are for the selector alone with Clang 23.1.4 and the vector host profile. CHECKOUT and TMP stand for local paths. Trailing spaces are omitted. No QEMU result is claimed.
+
+- The [first run](gates-6776/u6776-save.log) timed out in six parallel self-test fixtures. Separate runs passed for the [batch](gates-6776/retry6776-batch.log), [driver](gates-6776/retry6776-driver.log), [options](gates-6776/retry6776-options.log), [target](gates-6776/retry6776-target.log) and [references](gates-6776/retry6776-references.log) fixtures.
+- [Values](gates-6776/retry6776-values.log) passed 312 units. Clang hit its 120-second limit on a separate vector-size control. On its own, `timeout 120 clang -w -c` accepted `int v __attribute__((vector_size(1ull << 33)));` and [the saved compiler rejected it with the expected message](gates-6776/large-vector.log).
+- The [remaining ordinary gates](gates-6776/u6776-remaining.log) all passed. In the [sanitizer run](gates-6776/u6776.log), the driver and B2 execution timed out. The [isolated driver](gates-6776/isolated-6776-san.log) passed its self-test but reached a timeout in the all-values batch. The [batch and downstream checks](gates-6776/isolated-6776-batch.log) and [B2](gates-6776/isolated-6776-b2.log) passed separately. There was no uninterrupted full pass.
