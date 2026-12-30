@@ -1,0 +1,22 @@
+# buster-opt's types come from the engine (O1 of buster#6202)
+
+[The pull request](https://github.com/buster14a/buster/pull/7005), head `0669c5b610` over `main` at `ef7f31cd4a`. Its timings on the 9700X
+follow here after the review.
+
+`review/` has the patches of the four largest files, for tools that get none from GitHub because of their size.
+
+## What went, and what does its work now
+
+Function definitions, counted from both revisions: `capture.c` had 125 and has 61, `b1.c` 273 and 268, `b1_c17.c` 42 and 31.
+
+| What went | Its work | What does it now |
+| --- | --- | --- |
+| **capture.c: the table of types.** `wf_opt_intern_type`, `wf_opt_type_hash_*`, `wf_opt_make_{prim,ptr,array,func}`, `wf_opt_add_quals*`, `wf_opt_add_fn_sig`, `wf_opt_proven_extent`, `wf_opt_intern_str`, `wf_opt_type_from_wftype` | a type with its qualifiers, signatures and extents | the type's word and code. The rules are `type.c`'s, signatures are in `fn_sigs` |
+| **capture.c: alias classes.** `wf_opt_default_tbaa` | a class for each load and store | nothing: no pass read it. The code that emits still has the parameter, and every caller gives 0 |
+| **capture.c: lost qualifiers.** `wf_type_has_volatile_cold`, `wf_opt_volatile_type*`, `wf_opt_refine_ident_volatile_cold` | puts `volatile` back where the table had lost it | nothing: a code doesn't lose it |
+| **capture.c: attributes.** `wf_opt_parse_attrs`, `wf_opt_strip_attr_name`, `wf_opt_record_attr`, `wf_opt_make_vector_cold` | 22 attributes of each name | `wf_attr_kind`, `wf_apply_attr_item_cold` and `wf_note_decl_link_cold`, which calls `wf_opt_note_attributes`. Only `noinline` (with `noipa` and `optnone`), `cold`, `returns_twice` and `target` had a reader |
+| **capture.c: declarations.** `wf_opt_parse_decl_spec*`, `wf_opt_fast_base_spec`, `wf_opt_spec_*`, `wf_opt_parse_bracket`, `wf_opt_parse_ptr_quals`, `wf_opt_parse_*param*`, `wf_opt_param_declarator`, `wf_opt_parse_declarator*`, `wf_opt_decl_item_end`, `wf_opt_find_*`, `wf_opt_eval_const_leaf`, `wf_opt_record_{typedef_struct,struct_fields,file_decl}_cold`, `wf_opt_stream_*` | reads each declaration, structure and parameter list a second time | nothing: the engine has read them |
+| **capture.c: reading them late.** `wf_opt_can_defer_decl`, `wf_opt_materialize_*`, `wf_opt_flush_pending_decls_cold`, `wf_opt_pending_decl_has_typeof` | puts that off until a name is used | nothing. In a batch, `demand.c` puts off the engine's own reading |
+| **capture.c: names.** `wf_opt_log_name_raw_cold`, `wf_opt_puts_apart`, `wf_opt_set_ident_meta`, `wf_opt_ensure_ident_meta` | keeps the second type of a name for the functions that were stored before it changed | `wf_opt_log_name_cold`, which keeps the binding, the tag, the code, the alignment and the parameter list, as before |
+| **b1.c.** `wf_b1_extract_opt_mem_meta`, `wf_b1_opt_*`, `wf_b1_v_opt_ty`, `wf_b1_v_alias`, `wf_b1_split_opt_ty_cold`, `wf_b1_*_opt_type`, `wf_b1_member_field_opt_ty_cold`, `wf_b1_field_opt_ty`, `wf_b1_scan_struct_opt_meta_cold`, `wf_b1_member_lookup_l2_warm` | takes flags and classes from the second type | `wf_b1_v_type`, `wf_b1_type_mfl`, `wf_b1_v_target`, `wf_b1_fn_type` and `wf_b1_address_code`, about 40 lines, on `type.c` |
+| **b1_c17.c.** `wf_b1d_requested_align`, `wf_b1d_decl_attrs`, `wf_b1d_make_vector`, `wf_b1d_quals`, `wf_b1d_*_opt_*`, `wf_b1d_add_dim`, `wf_b1d_parse_{grouped,plain}_declarator`, `wf_b1d_declarator_is_grouped`, `wf_b1d_refuse_runtime_extents` | reads local declarations and type names | `wf_read_local_specs`, `wf_read_type_name_cold`, `wf_parse_decl_item_cold` and `wf_read_type_attr_cold`, as at `-O0`. `wf_b1d_take_attributes` refuses what B1 has no code for |
