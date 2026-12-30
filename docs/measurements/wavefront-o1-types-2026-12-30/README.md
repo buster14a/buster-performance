@@ -1,15 +1,45 @@
 # buster-opt's types come from the engine (O1 of buster#6202)
 
-[The pull request](https://github.com/buster14a/buster/pull/7005), head `0669c5b610` over `main` at `ef7f31cd4a`. Its timings on the 9700X
-follow here after the review.
+[The pull request](https://github.com/buster14a/buster/pull/7005), head `9712e3266c` over `main` at `0c50033cd1`, which has #6997. Its
+timings on the 9700X follow here after the review.
 
-`review/` has the patches of the four largest files, for tools that get none from GitHub because of their size. Head `523c148b80`
-adds tests and three rows of documentation, so they hold for it, too.
+`review/` has the patches of the four largest files at that head, for tools that get none from GitHub because of their size.
+
+## Objects at this head
+
+`objects/` has every function whose machine code differs from `main`'s, of 43,302 in 2,532 units, with the number of its instructions in
+both and the first two that differ. `scripts/objclass.py` makes the lists.
+
+| | `-O1` | `-O2` |
+| --- | ---: | ---: |
+| Functions with other code | 70 | 572 |
+| of these, only without `xor %eax,%eax` in front of a call (not in the lists) | 11 | 13 |
+| shorter / longer | 19 / 31 | 489 / 38 |
+| Instructions, all together | -628 | -1,927 |
+
+The 70 are those that head `523c148b80` had against the old `main`, and the design document gives the reason for each kind
+([O1's section](https://github.com/buster14a/buster/blob/9712e3266c/docs/c-types-and-constants.md)). 518 of the 572 come from the quick reader of
+local declarations, which `-O1` had before. `buster-cc` makes `main`'s object for 2,392 of 2,393 units. The other one is `array_param.c`,
+where the qualifiers in a parameter's own brackets count now.
+
+The objects are the same with and without the last fix (`0f7fd06da2`), but for its own fixture, which `main` refuses.
+
+## What the review of `0868bd044d` found
+
+`programs/` has two programs in which a parameter got the value of a `const` object whose scope had ended:
+
+| | clang, gcc | `main`, all drivers | this head |
+| --- | --- | --- | --- |
+| `next-function.c` | `5 8` | `5 4` | `5 8` |
+| `block-prototype.c` | `206` (clang) | `106` | `206` |
+
+`scripts/attrsym.py` compiles 114 attributes on 8 kinds of declaration inside a function, with other declarations behind them, and compares the
+symbols that `main` and this head make. The 912 units have no difference in `buster-cc`, nor in `buster-opt` at `-O1` and `-O2`.
 
 ## Joins with open pull requests
 
-`review/join-6997.py` and `review/join-7004.py` resolve the conflicts of head `523c148b80` with #6997 (`fde5f7b195`) and #7004
-(`94d722cd07`). Each runs on a tree with the merge's conflicts in it:
+`review/join-6997.py` and `review/join-7004.py` resolve the conflicts of head `523c148b80` with #6997 (`5fb81ca757`, which is on `main` now)
+and #7004 (`94d722cd07`). Each runs on a tree with the merge's conflicts in it:
 
 ```sh
 git merge --no-commit HEAD_OF_THE_OTHER

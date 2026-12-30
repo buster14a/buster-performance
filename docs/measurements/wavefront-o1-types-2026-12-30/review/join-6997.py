@@ -17,8 +17,9 @@ sh='(32u - BUSTER_WF_MEMB_L1_SHIFT)'
 def cache(o,t): assert o.count(sh)==1; return o.replace(sh,'eng->member_l1_shift')
 def plain(o,t): return ''.join(l for l in t.splitlines(True) if 'opt_sig' not in l)
 res(C+'opt/b1.c',[ours,cache,plain,ours])
-res(C+'opt/b1_sink.c',[plain,lambda o,t:o.replace('plain_words != NULL','plain != 0u')])
-res(C+'opt/capture.c',[ours])
+res(C+'opt/b1_sink.c',[plain,lambda o,t:o.replace('plain_words != NULL','plain != 0u'),ours])
+res(C+'opt/state.h',[ours])
+res(C+'opt/capture.c',[ours]*5)
 res('src/tests/compiler/opt/opt.c',[ours])
 def cnt(o,t):
     a,b=[int(re.search(r', (\d+)u',x)[1]) for x in (o,t)]; return re.sub(r', \d+u',', %du'%(a+b-39),o,count=1)
