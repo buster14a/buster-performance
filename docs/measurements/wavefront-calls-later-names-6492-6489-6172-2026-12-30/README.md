@@ -17,5 +17,5 @@ Each compares both drivers with clang (`SCRATCH` stands for a directory with the
 **What it cost, found with Pin on the RAD Debugger's programs:** each expansion of an `always_inline` body went through all names that were declared while functions waited, 3,400 for each of
 360 expansions in radbin, 14.5% more instructions. sqlite3.c and shell.c have few such bodies and were at +0.3%. A body's rows are found once now.
 
-The audit of buster#5564 with all branches together (buster `82226515b`, a merge that is only a checkpoint): 22 of its violations are accepted without a message, by either driver, where main
-accepts 85 with `buster-cc` and 80 with `buster-opt`. Ten of the 22 are in a `static inline` function that nothing calls (buster#6501).
+The audit of buster#5564 with all branches together (buster `82226515b`, a merge that is only a checkpoint): 21 of its violations are accepted without a message, by either driver, where main
+accepts 84 with `buster-cc` and 79 with `buster-opt`. Ten of the 21 are in a `static inline` function that nothing calls (buster#6501).
