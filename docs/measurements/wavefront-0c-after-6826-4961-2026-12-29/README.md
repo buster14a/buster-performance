@@ -34,6 +34,27 @@ Medians of 210 rounds in two holds (`h66`, `h67`), each build at four code place
 `results/holds.md` has all timing holds with their arms, `builds.tsv` says which commit each build was, `results/raw/` has the samples
 (a line for each process or row: wall time, user and kernel cycles, instructions, mispredictions, L1I misses, faults); they were moved off `main`, and `ARCHIVED.tsv` says how to get them.
 
+## The sweeps for the 1% gate
+
+After the review had cleared `fde5f7b1`: `wf_bench --sweep` over its base ef7f31cd, all corpora, eight placements, four copies a build, `buster-cc` and `buster-opt` over eight corpora and `buster-cxx` over its one. The time over `main`'s; the gate allows 1.01.
+
+| corpus | `buster-cc` | slowest placement | `buster-opt -O2` | slowest placement |
+|---|---:|---:|---:|---:|
+| sqlite3 | 0.8946 | 0.8985 | 0.9709 | 0.9758 |
+| shell | 0.8740 | 0.8770 | 0.9523 | 0.9564 |
+| lua33 | 0.7729 | 0.7757 | 0.9224 | 0.9261 |
+| musl1336 | 0.8637 | 0.8673 | 0.9608 | 0.9665 |
+| ctest220 | 0.8100 | 0.8116 | 0.9079 | 0.9106 |
+| raddbg | 0.9096 | 0.9117 | 0.9776 | 0.9792 |
+| radbin | 0.8643 | 0.8662 | 0.9720 | 0.9741 |
+| lnk | 0.8531 | 0.8583 | 0.9783 | 0.9802 |
+| geometric mean | 0.8542 | | 0.9549 | |
+
+`buster-cxx` on its corpus `headers`: 0.9810, slowest placement 0.9898.
+
+All rows are within the gate. `main`'s `buster-opt` has two placements at one page offset (p0 and p528), which the tool refuses. So both sides of that sweep have 64 bytes more in `.text.wf_warm_fe` at p528 (`sweep-fde5f7b19-opt/pad.patch`, made by `tools/mkpad.sh`), as #6656's had.
+The raw samples are `results.tgz` in each directory, or where `ARCHIVED.tsv` says.
+
 ## Where a compile's time goes now
 
 Milliseconds in A and in this branch, by kind of work: all cycles of the core, sampled every 400,003 (`prF`; `tools/prof.sh`, `tools/profkind.py`), scaled to the times of `h58`. `kernel` is all that the kernel does for the process, from `vfork` to its end;
