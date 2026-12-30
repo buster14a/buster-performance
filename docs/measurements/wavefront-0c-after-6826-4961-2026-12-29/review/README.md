@@ -16,6 +16,6 @@ All of it is about buster-cc as the pull request ships it, on `fde5f7b1` unless 
 
 **Random programs.** `campaign.txt` is the last round, `main` ef7f31cd against a build of `fde5f7b1` whose tables always move. What differs is what differed before the last merges, too: `main`'s frames for `T *y = { 0 };`, the number of errors behind the first one,
 the place of an error that `main` gives without a line. `main` hangs on some batches of `declfuzz.py` (2 of 3,000 with seed 530006), which had ended that generator early; it counts them now. #6983's generators (`wavefront-typer-in-the-walk-2026-12-29/tests`) have
-41,513 valid operands, 34,811 calls and assignments, 1,399 nested constants and 21,520 vector expressions with `main`'s answers.
+41,513 valid operands, 34,811 calls and assignments, 1,541 nested constants and 21,520 vector expressions (part of each, and all vectors, on the merged code before the last fixes) with `main`'s answers.
 
 **Seen in `main` and left there**, as they have nothing to do with speed: the hang above, a `for`'s step that declares something the body doesn't see, a value longer than a tile after expansion that is refused, and keywords that the search for the error's line counts as names.
