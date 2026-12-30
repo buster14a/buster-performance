@@ -51,8 +51,27 @@ which buster#6712 adds, the drivers compile what clang does with them.
 113 programs pass in neither form with `buster-cc`: 29 need a builtin that isn't supported, 21 have nested functions, 15 an implicit `int` that the harness doesn't write out, 14 an unknown option,
 7 a constant that is none in C17, 7 complex integers. None of them compiles to something else than a message.
 
+## 2026-12-30, later: `main` at `ef7f31cd4`
+
+With buster#6712 (conversions, switches), #6656 (vectors) and #6983 (the types' walk) on `main`.
+
+| compiler | pass as written | pass once patched | fail | refused as written |
+| --- | ---: | ---: | ---: | ---: |
+| `buster-cc` | 907 | 1,570 | 10 | 762 |
+| `buster-opt -O2` | 903 | 1,547 | 17 | 759 |
+
+**No program compiles to wrong code any more.** `scal-to-vec1`, `2` and `3`, the last ones, are right since buster#6656. The ten and seventeen that fail when run are the others of the
+table above: no defects, things that only gcc has, and missed optimizations.
+
+With what waits for review or for its predecessor on top (buster#7000, #6998, the arguments of direct calls of #6492 and the associations of a `_Generic` of #6489, joined), each of the 1,680
+programs has the same result in both drivers.
+
+What is still refused in both forms by `buster-cc`: 15 programs with nested functions, 15 with an implicit `int` that the harness doesn't write out, 14 with an unknown option, 32 that need a
+builtin that isn't supported, 7 with a constant that is none in C17, 7 with complex integers. Each has a message.
+
 ## Files
 
 - `results-main.tsv.xz`: a row for each program and compiler, as the guide describes them, with the container's paths removed.
 - `summary-main.md`: the harness's own summary.
 - `results-2026-12-30.tsv.xz`, `summary-2026-12-30.md`: the same of the later run.
+- `results-main-ef7f31cd4.tsv.xz`, `results-joined-2026-12-30.tsv.xz` and their summaries: the two last runs.
