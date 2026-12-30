@@ -40,6 +40,8 @@ while a declaration of the file is read from inside of it: 1.0010 to 1.0033 in `
 function: 0.9991 to 1.0017 in `buster-cc`, 1.0049 at the slowest, and 1.0014 and 1.0009 in `buster-opt`, 1.0044 at the slowest. Its hot
 functions grow by 37 bytes. The first version had the comparison inline, 170 bytes in two of them, and Lua at +0.45% cycles over main in
 `count4.sh`, where its predecessor had +0.17%.
+`sweep-cc-vm-params` and `sweep-opt-vm-params` belong to buster#6996 (`69dafa57c` over `fa15a94c5`), a parameter's type that takes the size of
+one in front of it: 0.9997 to 1.0017 in `buster-cc`, 1.0052 at the slowest, and 0.9996 and 0.9992 in `buster-opt`, 1.0034 at the slowest.
 
 ## The same change, over the gate after a merge (buster#6970)
 
@@ -186,6 +188,10 @@ Instructions sampled at a fixed period (`instructions:u`) are right in total and
 | `r4.sh` | functions that name or complete a tag which the file declares behind them | 4 for 9, on main |
 | `waiting_tags.py` | a struct's body that names a new tag early, one of a list's own later, and the file's behind it, on both sides of 64 tokens | 16 of 384 wrong on main, none with buster#6989 |
 | `clocks.py` | a prototype, a body that is read late and a tag, in five orders | the same words of two prototypes taken for the same types: 532 of 2,000 wrong on main, 352 on buster#6989's first head, none now |
+| `vmparams_rand.py` | parameters whose types take the sizes of earlier ones, in prototypes and old-style definitions | main refused all 355 of the first 400 units that clang and gcc agree about; none is wrong with buster#6996 |
+| `listtags_rand.py` | two or three declarations of one function whose lists declare tags, in a type or only in a size | main refuses 986 of 1,883 valid ones |
+| `redecl.txt` with `tab.sh` | 55 of those by hand | main refuses 20 valid ones |
+| `twice_matrix.py` | a tag or an enumerator defined twice in one scope, in every pair of places, and a control with two names for each | main takes 3,778 of 8,028 that C17 forbids, and refuses no control |
 | `reduce.py` | no generator: cuts a failing file down | |
 | `protos.sh` | 29 forms of a list with a name twice | a second declaration like the first was never looked at |
 | `later.sh` | 90 programs whose block declares a function in front of the file's prototype | nothing in the 75 valid ones |

@@ -1,0 +1,3 @@
+#!/bin/bash
+# tab.sh FILE BINDIR...: one unit a line; clang, gcc, and cc/opt of each; marks what differs from clang where gcc agrees
+f=$1; shift; n=0; bad=0; while IFS= read -r l; do n=$((n+1)); echo "$l" > /tmp/li/w.c; c=$(clang -std=gnu17 -w -c /tmp/li/w.c -o /tmp/li/w.o 2>/dev/null; echo $?); g=$(gcc -std=gnu17 -w -c /tmp/li/w.c -o /tmp/li/w.o 2>/dev/null; echo $?); r=""; m=""; for b in "$@"; do a=$($b/buster-cc -w -c /tmp/li/w.c -o /tmp/li/w.o >/dev/null 2>&1; echo $?); o=$($b/buster-opt --wf-opt -O2 -w -c /tmp/li/w.c -o /tmp/li/w.o >/dev/null 2>&1; echo $?); r="$r | $a $o"; { [ $a != $c ] || [ $o != $c ]; } && m="$m <==$(basename $b)"; done; [ -n "$m" -o $c != $g ] && echo "$c $g $r :: $l$m"; done < $f; echo "$n units"
