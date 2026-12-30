@@ -21,7 +21,9 @@ def home(f,n):
         if g==f and fnmatch.fnmatchcase(n,p): m=x
     return m
 linker=[m for m in order if areaof[m]=='linker']; base=[m for m in order if areaof[m]=='base']
-TESTS=[f for f in mods if f.startswith('src/tests/linker/') or f=='src/tests/process.c']; tmods=[mods[f] for f in TESTS]
+TOOLS=['src/buster/tools/dev/%s.c'%t for t in ('call_graph','profile','parallel')]   # build/compiler's, whose tests use their private functions
+TESTS=TOOLS+[f for f in mods if f.startswith('src/tests/linker/') or f=='src/tests/process.c' or (f.startswith('src/tests/tools/dev/') and f.replace('tests','buster') in TOOLS)]; tmods=[mods[f] for f in TESTS]
+TOOLM=[mods[f] for f in TOOLS]
 files=[f for f in mods if areaof[mods[f]]=='linker']+TESTS
 STATIC=['BUSTER_LINKER_ENTRY']; INLINE=['BUSTER_INLINE','BUSTER_ELSEWHERE']
 text={f:open(TREE+'/'+f).read().split('\n') for f in files}
@@ -80,7 +82,7 @@ for (f,n),us in list(users.items()):
         for uf,un in us:
             x=home(uf,un)
             if x==m: need(f,n,1 if uf!=f else 0)
-            elif x is not None: need(f,n,2 if m in tmods or areaof[x]!='tests' or x=='T_buster.app.ld' else 1)
+            elif x is not None: need(f,n,(2 if x=='T_buster.app.main' else 1) if m in TOOLM else 2 if m in tmods or areaof[x]!='tests' or x=='T_buster.app.ld' else 1)
 FORWARD=collections.defaultdict(set)  # module: structures of later modules that it points to
 while work:
     f,n=work.pop(); l=level[(f,n)]; m=home(f,n)
@@ -237,8 +239,8 @@ def emit(o,L):
     out.append('new '+o); out.extend('|'+(' '+l if l else '') for l in L); out.append('')
 for m in linker+tmods:
     own=[f for f in files if mods[f]==m]
-    if HEAD(m) in exists: emit(HEAD(m),SPDX+['//','// '+(FOR[m] if m in FOR else 'What other tests use of %s.'%own[0].split('/')[-1]),'#pragma once'])
-    if INTERNAL(m) in exists: emit(INTERNAL(m),SPDX+['//','// What the files of `%s` share, and what its tests look at.'%m,'#pragma once'])
+    if HEAD(m) in exists: emit(HEAD(m),SPDX+['//','// '+(FOR[m] if m in FOR else 'What build/compiler calls of %s.'%own[0].split('/')[-1] if m in TOOLM else 'What other tests use of %s.'%own[0].split('/')[-1]),'#pragma once'])
+    if INTERNAL(m) in exists: emit(INTERNAL(m),SPDX+['//','// What the files of `%s` share, and what its tests look at.'%m.split('.')[-1],'#pragma once'])
     for f in own:
         if f not in KEEP and not f.endswith('.h'): emit(f,lead(f))
 json.dump(tables,open(W+'/tables.json','w'))
