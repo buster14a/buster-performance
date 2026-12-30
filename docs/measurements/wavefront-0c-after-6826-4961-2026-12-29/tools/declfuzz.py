@@ -240,7 +240,9 @@ def batch(a):
             if j==k-1 or run(b,c,d+'/t.o')[0]==0: break
         N.append('../s/u%d.c'%j)
     for m,x in enumerate((b,n)):
-        o='%s/o%d'%(d,m); os.makedirs(o); p=subprocess.run([x,'-c']+N+EX,cwd=o,capture_output=True,timeout=60)
+        o='%s/o%d'%(d,m); os.makedirs(o)
+        try: p=subprocess.run([x,'-c']+N+EX,cwd=o,capture_output=True,timeout=20)
+        except subprocess.TimeoutExpired: return i,('BASE hangs' if m==0 else 'NEW HANGS',)
         R.append((p.returncode,p.stderr+p.stdout,{f:open(o+'/'+f,'rb').read() for f in sorted(os.listdir(o))}))
     if R[0]!=R[1]:
         z='%s/%d_%d.batch'%(OUT,seed,i); shutil.rmtree(z,ignore_errors=True); shutil.move(d,z); return i,(R[0][0],R[1][0],'message' if R[0][1]!=R[1][1] else 'objects '+' '.join(sorted(f for f in set(R[0][2])|set(R[1][2]) if R[0][2].get(f)!=R[1][2].get(f))[:4]),z)
