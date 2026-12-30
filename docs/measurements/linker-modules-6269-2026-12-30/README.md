@@ -1,0 +1,66 @@
+# The linker as modules, in one build (#6269, Mod 4b)
+
+December 30, 2026. Mod 4b of [the structure](https://github.com/buster14a/buster/blob/main/docs/structure.md) turns the linker and its tests
+into modules that each compile alone, and builds `buster-ld` from one file that includes them.
+
+- **Trees:** `main` at `9a3377c2f`, which has the tool (buster#7011), against `2f5cf7611`, where the move is `618145391`. `ee44327da` came
+  after that, for the sanitizer builds alone: `same-code --strict` finds the same code for it too (in the container).
+- **Tools:** the pinned clang 23.1.4, on the 9700X (glibc 2.44, 8 cores, under its lock) and in a container with 4 CPUs (glibc 2.39).
+- **What isn't here yet:** the build times and the receipt. They're taken once, after the review.
+
+## The code
+
+| Question | Answer |
+| --- | --- |
+| Is it the same machine code? | All five programs, by `same-code --strict` on the 9700X. No function has another address (`same-code.txt`). Four are the same files. `buster-ld`'s file differs in names that no code reads |
+| Is every definition there again? | `restructure account`: 7,352 definitions, 4,321 texts, 0 differences. 17 of them were changed by hand, each with its reason in `restructure.linker.names`. One of these ships: `foreign_open_input`, whose `#if` for the daemon has gone |
+| Can the move be repeated? | `restructure apply --staged` on its parent gives the same tree, and a second time it changes nothing |
+| Does the list still fit? | Made anew on this `main` (`relist.sh` of [its record](../linker-names-6269-2026-12-30/README.md)), it is the committed one |
+| Does each file compile alone? | 221 files, with `-Wall -Werror -Wmissing-prototypes`, for the headers of glibc 2.39, 2.43 (CI) and 2.44 (the 9700X) |
+
+**The six benchmarks** (`benchmarks.txt`): four have the same code. The other two differ, but not in what they time:
+
+- `benchmark-foreign` has the question for the daemon now, once for each input file: 14 instructions of the 16,016 of its lane function.
+- `benchmark-floors` no longer holds the tests of its input, so one helper has a single caller and is inlined. The rest of its code differs in registers alone.
+
+## The build
+
+| Question | Answer |
+| --- | --- |
+| `-O1` or `-O3` for Develop? | `-O1`. On the 9700X all 19 groups of tests take 76.3 s and 156.4 s of CPU time at `-O1`, and 76.3 s and 157.2 s at `-O3`, each in a fresh tree. A second run takes 57.6 s at both, with 99.1 s and 99.3 s of CPU time (`tests4b.sh`) |
+| And for the sanitizers? | In the container `-O1` builds in 16, 9 and 20 s (ASan, TSan, MSan) and not in 30, 14 and 41 s. The tests need 227, 339 and 230 s of CPU time and not 269, 347 and 286 s. All pass. CI follows in Mod 4c |
+| Does the build notice what it should? | Ten faults planted in it, one at a time, and each is found (`mutate4b.sh`): missing dependencies, a precompiled header that isn't one, tests that are optimized, a text written anew each time, `--unity` ignored under a sanitizer, a test file left out or doubled |
+| Does an editor read the files? | clangd 18.1.3 on 232 files: no error, but for a CPU feature in two tests that it doesn't know. The jump from `driver.c` to `foreign_arguments` ends in `resolve.c` (`jump.py`) |
+
+**The jump needed a line in `.clangd`.** At first it ended at the declaration. clangd's index had `buster-ld`'s one file too, where each function is
+`internal_linkage`, and so another function than the one that the header declares. `src/buster/unity/` isn't indexed any more.
+
+## The tests
+
+`correctness.tests` in full, on the 9700X (`g4b.sh`):
+
+| Build | Result |
+| --- | --- |
+| Develop, Release | 19 of 19 groups pass, in 76 s and 58 s |
+| MSan | 18 pass. One is skipped there, as in CI: Buster's own linker isn't built with a sanitizer. CI's last step finds no report |
+| ASan with UBSan, TSan | All but `exit_helper_pages`, which fails on `main` as well (`main-asan.sh`). No report |
+
+**`exit_helper_pages`** asks whether a read of a page that a huge page maps takes fewer than 128 ticks. The function that takes the time was instrumented:
+it first read the sanitizer's shadow of the page, which faulted, and that took 608 to 3,344 ticks. `ee44327da` keeps the sanitizers out of it, and
+then the test passes three times of three with each sanitizer. CI doesn't see the failure: "the kernel refused to collapse it", says its log about the test's file.
+
+In the container all 18 groups pass with each of the three sanitizers.
+
+**Each suite has as many checks as on `main`** (`checks.txt`, Release on the 9700X on both sides, `main-row.sh`), but for `test-lanes`: 240 and not 263. The 20
+checks that compared `build/compiler`'s four units with each other are gone with the units, and so are the three about its start page.
+
+`wf_gates --only build,self` passes there too, with the new `buster-ld` as linker.
+
+## Branches over the move
+
+`open.sh` brings each open pull request that touches these files over in two ways, which have to give the same tree (`open.txt`). Nine of eleven do,
+or have exactly the conflicts that they have with `main` already. The other two:
+
+- buster#6915 gets one conflict more, in `modules.txt`.
+- buster#6684 includes a new file of tests, `tests/linker/options.c`, in a unit that has gone. Whoever brings it over says where it belongs.
+
