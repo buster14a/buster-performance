@@ -15,7 +15,7 @@ process each.
 Two parts of `main`'s cost, by the functions that they are in:
 
 - The capture's second reading of all declarations is 2.77% of `shell.i`, 2.18% of `sqlite3.i` and 2.55% of `lnk.i`.
-- The alias classes, which no pass reads, are 0.25% of `sqlite3.i`, 0.35% of `shell.i` and 0.27% of `lnk.i`: the prototype
+- The alias classes, which no pass reads, are 0.25% of `sqlite3.i`, 0.35% of `shell.i` and 0.26% of `lnk.i`: the prototype
   with and without `-fno-strict-aliasing`.
 
 `buster-cc` takes 1.0000 to 1.0005 of `main`'s instructions.
