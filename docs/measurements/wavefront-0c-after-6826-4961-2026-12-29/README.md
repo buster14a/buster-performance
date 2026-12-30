@@ -55,6 +55,11 @@ After the review had cleared `fde5f7b1`: `wf_bench --sweep` over its base ef7f31
 All rows are within the gate. `main`'s `buster-opt` has two placements at one page offset (p0 and p528), which the tool refuses. So both sides of that sweep have 64 bytes more in `.text.wf_warm_fe` at p528 (`sweep-fde5f7b19-opt/pad.patch`, made by `tools/mkpad.sh`), as #6656's had.
 The raw samples are `results.tgz` in each directory, or where `ARCHIVED.tsv` says.
 
+These are the sweeps of `fde5f7b19`, which had two faults ("After the pull request was opened"). The head that repairs them is swept again.
+
+**Build times** (`times-fde5f7b19/`, `wf_bench --build-times`, five rounds of two builds each): a clean Release build takes 4.45% longer (CPU 2.48%), a clean Develop build 3.89% (3.60%), a build after a change in the shared header 3.50% (5.85%) or in the C compiler 3.64% (6.67%), and after one in the arena or the linker as long as before.
+The limit is 1%. The owner accepted this for #6997 on 2026-12-30; #7008 is for bringing it down.
+
 ## Where a compile's time goes now
 
 Milliseconds in A and in this branch, by kind of work: all cycles of the core, sampled every 400,003 (`prF`; `tools/prof.sh`, `tools/profkind.py`), scaled to the times of `h58`. `kernel` is all that the kernel does for the process, from `vfork` to its end;
@@ -184,6 +189,11 @@ Four merges of `main` (#6712, #6996, #6983 with #6999, #6988) and three rounds o
 | a parameter that is a pointer to a pointer to a function counted as narrow, by the bits of what the function returns | with `-Wno-int-conversion` a negative `int` passed there lost its sign | one object of 40,000 random programs had an instruction fewer than `main`'s; `ptrfn.py`, new, has all such types in all places |
 | `strncmp` with a count of 0 read a byte | a fault at the end of a mapping | the review |
 | a failed `mprotect` and an address formed from "no slot" passed without a word | none seen | the review |
+| in a unit compiled alone the evaluator of constants computes where the raw tokens' data was, and two others still used that memory: the index of the functions that wait for a use, and `buster-opt`'s copy of a function's kept tokens | `buster-cc` left functions out of the object, without a message, in small files with 64 or more waiting functions; `buster-opt` refused valid lists of parameters with sizes in them | the session behind #7001 (the second), and tracing it (the first), after the review had cleared fde5f7b19 |
+
+The last row was the worst of all. All corpora, eight gate runs, 25 generators and four reviews had passed. Each generator varied the *forms* and had few of each, so none reached 64 waiting functions in a small file, and the one for lists of parameters ran `buster-cc` alone. `scalefuzz.py`, new, varies the *numbers*: 0 to a few
+thousand functions, types, members, constants, labels, cases, strings, macros, headers and levels, few kinds in most files. It finds the first fault in 5 of 300 files of the old head. With the fix 36,000 files and 900 batches of six are `main`'s in object, message and exit code, from `buster-cc` and from `buster-opt` at -O0, -O1 and
+-O2. The build that moves its tables now also fills that memory with garbage before each constant; a scratch build did the same to the interner's queues, which lie under the micro-ops. Every pair of uses that shares memory needs both: garbage as soon as one of them is over, and a generator that makes each table large.
 
 **What I had wrong.** I had put constants and code into one segment and left `-z relro` out, and wrote that the two are worth 0.7 to 1.4% and 1 to 3% of a small process. Measured apart (`h62`, 202 rounds) the first is worth 0.2 to 0.3%, so the constants are read-only again. The second
 is worth that much only because LLD gives the region a segment of its own. With the same sections on pages of their own inside the data's segment, and a call that protects them when glibc has started, it costs nothing (`h65`). A change of the default protection
