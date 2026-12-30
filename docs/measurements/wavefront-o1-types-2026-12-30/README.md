@@ -3,7 +3,23 @@
 [The pull request](https://github.com/buster14a/buster/pull/7005), head `0669c5b610` over `main` at `ef7f31cd4a`. Its timings on the 9700X
 follow here after the review.
 
-`review/` has the patches of the four largest files, for tools that get none from GitHub because of their size.
+`review/` has the patches of the four largest files, for tools that get none from GitHub because of their size. Head `523c148b80`
+adds tests and two lines of documentation, so they hold for it, too.
+
+## Joins with open pull requests
+
+`review/join-6997.py` and `review/join-7004.py` resolve the conflicts of head `523c148b80` with #6997 (`fde5f7b195`) and #7004
+(`94d722cd07`). Each runs on a tree with the merge's conflicts in it:
+
+```sh
+git merge --no-commit HEAD_OF_THE_OTHER
+git checkout --conflict=diff3 -- $(git diff --name-only --diff-filter=U)
+python3 join-6997.py .
+```
+
+`join-6997.py` also changes two places that git merges without a conflict and that are wrong then. #6997's `wf_fs_define` queues a
+function's body, which the optimizer has to store. Its `wf_fs_record` keeps a structure's body, and the optimizer has to know which
+functions came before it.
 
 ## What went, and what does its work now
 
