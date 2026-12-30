@@ -86,6 +86,18 @@ So no step stands out that would explain 0.68%. What was decided before any furt
 So it passes, and the instructions' +0.27% are in the interval. **All six builds and the linker's 35 rows still hold on `main` at `ef7f31cd4`,** twelve merges of the C compiler later, by `candidate-linker.sh` and the
 `candidate.sh` of `base-modules-6269-2026-12-28`: both sides still make the same objects of the C compiler.
 
+### With #6997, a faster C compiler
+
+#6997 goes into `main` before #6939. It makes `buster-cc` with a profile and a new link, and adds 157 lines to `os.c` and `os.h`, which the linker is built with too. Everything was checked on December 30 with a trial
+merge `0517d88b5` of `main` (`fd767edc3`) and #6997's `5fb81ca75`, tree `3ff921ca0`, against #6939's head merged with it, `7854e2b87`:
+
+| | |
+| --- | --- |
+| The linker's 35 rows | Still hold: `buster-ld` is the timed one on both sides, at all four places (`count-6997/candidate-linker.txt`) |
+| After an edit of `arena.h` | Timed again (`t8-arena-import`): wall -0.29% (at most +0.38%), CPU -0.13% (at most +0.20%) |
+| After an edit of `import.c` | The same: wall +0.05% (at most +0.59%), CPU -0.02% (at most +0.28%) |
+| The other four builds | Not timed again. David decided that they count for a `main` in which only the C compiler has changed. The count that was agreed with him as a check, with a limit of 0.5%: all 22 compiles together have **+0.24%** instructions (`count-6997/units.txt`), a whole clean Release build **+0.14%** (`count-6997/whole.txt`), both sides with the same CPU time |
+
 ## When old timings still hold
 
 `candidate-linker.sh BUSTER TIMED PARENT CANDIDATE INPUTS NOW` decides whether the timings of a finished `wf_bench --linker` still hold for a candidate and
