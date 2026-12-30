@@ -161,6 +161,7 @@ file, and in these three gcc stops at another line.
 | `2d3e50e9c` | `5f20a9ca3` | none, slowest 1.0087 (musl, p0) | 1.0013 | 1.0022 |
 | `a27da50f5` | `c3bb5d119` | none, slowest 1.0063 (musl, p2112) | 1.0024 | 1.0015 |
 | `476c045fc` | `3204fc704` | none, slowest 1.0085 (SQLite, p3168) | 0.9997 | 1.0011 |
+| `7043c9c1b` | `7bb719935` | none, slowest 1.0059 (Lua, p3168) | 1.0013 | 1.0014 |
 
 For `0c29ec926` both sides have `pad.patch`, 64 bytes that never run at p1584: two placements of that base were one otherwise.
 
@@ -247,3 +248,6 @@ drivers. `checks/fndiff.py` lists the functions whose code differs between a swe
 
 `runtime/7043c9c1b-same-objects.txt` is the `same-objects` profile for what `buster-opt` generates: `speedtest1`, Lua and `radbin` compile
 to the same 74 objects as with `main`'s driver, at `-O2` with and without `--wf-opt`.
+
+`sweeps/7043c9c1b-cxx` is `buster-cxx` on libstdc++'s headers: none of eight cells is over 1%, the slowest reads 1.0047 (p528) and the mean
+0.9984, with `main` against itself at 1.0001.
