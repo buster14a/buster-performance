@@ -34,7 +34,25 @@ With the changes for [buster#5564](https://github.com/buster14a/buster/issues/55
 lvalues, bounds, members and designators; `ef3d7f9f4`) every program but one ends the same. `20001111-1` stores an `int` in a pointer, which is
 refused then, as clang does without `-Wno-error=int-conversion`.
 
+## 2026-12-30
+
+The same run with the merged changes of the two days and those that wait for review: conversions, calls and switches (buster#6712), modifiable lvalues (#6496), missing operands
+and null pointer constants (#6907), at `e09f2cae7` on the branch `claude/exciting-noether-fb7z4k-wip`.
+
+| compiler | pass as written | pass once patched | fail | refused as written |
+| --- | ---: | ---: | ---: | ---: |
+| `buster-cc` | 904 | 1,567 | 13 | 762 |
+| `buster-opt -O2` | 900 | 1,544 | 20 | 759 |
+
+The programs that fail when run are those of the table above, each for the reason given there. No program is worse than on 2026-12-28. Better are `20070614-1`, `alias-1`,
+`builtin-types-compatible-p`, `pr19449`, `pr79043` and `20001111-1` in both drivers and `pr92904` in `buster-cc`: with `-Wno-error=int-conversion` and `-Wno-error=incompatible-pointer-types`,
+which buster#6712 adds, the drivers compile what clang does with them.
+
+113 programs pass in neither form with `buster-cc`: 29 need a builtin that isn't supported, 21 have nested functions, 15 an implicit `int` that the harness doesn't write out, 14 an unknown option,
+7 a constant that is none in C17, 7 complex integers. None of them compiles to something else than a message.
+
 ## Files
 
 - `results-main.tsv.xz`: a row for each program and compiler, as the guide describes them, with the container's paths removed.
 - `summary-main.md`: the harness's own summary.
+- `results-2026-12-30.tsv.xz`, `summary-2026-12-30.md`: the same of the later run.
