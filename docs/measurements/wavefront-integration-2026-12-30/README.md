@@ -42,3 +42,11 @@ The optimizer tests also named a type table and deferred-declaration lists remov
 ## Integrating #7052 after its merge
 
 The merged main tree at [1c55876969](https://github.com/buster14a/buster/commit/1c55876969) equals the tree tested for #7052. The #6895 checkpoint [e5e04ca79](https://github.com/buster14a/buster/commit/e5e04ca79) has the exact tree of the rehearsal that [passed the string placement fixture, B1 operations and T1 tests](after-7052/aftertest.log). The #6605 checkpoint [db7d37aef](https://github.com/buster14a/buster/commit/db7d37aef) keeps the calls to both `wf_test_rela_tails` and `wf_test_const_string_work`. [Both passed for vector and v3](after-7052/6605-new.log).
+
+## Local qualification for #6522
+
+[51ad0a441](https://github.com/buster14a/buster/commit/51ad0a441) used Clang 23.1.4 and the vector host profile. No QEMU run is included. The logs substitute CHECKOUT and TMP for absolute paths and omit trailing spaces. All default checks passed across the runs below, with the original timeouts retained in the logs. There was no single uninterrupted green run.
+
+- The [first run](gates-6522/u6522-primary.log) passed twelve gates, then timed out in the optimizer's SQLite execution. Its [isolated rerun](6522-sqlite.log) matched the IR. [C++ and calls](gates-6522/u6522-remain.log) passed.
+- The [sanitizer run](gates-6522/u6522.log) timed out in the driver's self-test and in B2 execution. Running [the driver, batch and downstream checks](gates-6522/isolated-6522-san.log) separately passed, as did [B2 with 40 inputs](gates-6522/isolated-6522-b2.log). The driver rerun called the original gate routines in order without running the independent optimizer tests concurrently.
+- The [generator](gates-6522/gen6522.log) matched 1,937 initializers, 6,000 expressions and 3,998 wide cases per driver. The known list accounts for the other 65 inputs. Neither driver had an unexpected failure.
