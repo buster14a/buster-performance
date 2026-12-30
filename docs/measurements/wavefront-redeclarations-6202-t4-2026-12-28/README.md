@@ -222,3 +222,5 @@ Block declarations against the file's (buster#7015): `sweep-{cc,opt,cxx}-block-l
 
 The copies of macro calls (buster#7017, a fault that the merge queue's fuzzer found beside buster#7015): `sweep-{cc,opt,cxx}-macro-copies` compare
 `82724c2a9` with `5314f69e8`, buster-cc and buster-opt on eight corpora. All rows are within 1%.
+`sweep-{cc,opt,cxx}-scope-notes` compare its second head, `f82b11f3b`, with the same base: the walk to a name's scope isn't repeated for each declarator.
+All rows are within 1%. `again_scale.py BINDIR...` times declarations that name 1,000 to 8,000 things again.

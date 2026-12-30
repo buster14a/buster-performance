@@ -3,7 +3,7 @@
 import random,subprocess,sys,os,tempfile,collections,atexit,shutil
 from concurrent.futures import ThreadPoolExecutor
 B,N,SEED=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); SHOW=int(sys.argv[4]) if len(sys.argv)>4 else 8
-D=tempfile.mkdtemp(dir='/dev/shm'); atexit.register(shutil.rmtree,D,True); SLIP=float(os.environ.get('SLIP','0.01'))
+TAGS=int(os.environ.get('TAGS','1')); DECL={'int','unsigned','char','const','__auto_type','double','float','struct','typedef','enum','static','_Static_assert'}; D=tempfile.mkdtemp(dir='/dev/shm'); atexit.register(shutil.rmtree,D,True); SLIP=float(os.environ.get('SLIP','0.01'))
 PRE='''typedef unsigned long size_t; typedef int V __attribute__((vector_size(16)));
 struct P { int x, y; }; union U { int i; double d; char c[8]; }; struct Q { struct P p; union U u; const char *s; int b : 3; int a[4]; int (*f)(int); struct { int an; long bn; }; struct P r[2]; };
 extern int gi; extern unsigned gu; extern long gl; extern double gd; extern float gf; extern char gc; extern _Bool gb; extern int *gp; extern const char *gs; extern void *gv; extern struct P sp, *pp; extern struct Q sq, *pq; extern union U un; extern int ga[5]; extern int gm[2][3]; extern V gV; extern int (*gf1)(int); extern enum E { E0, E1 = 5 } ge;
@@ -43,7 +43,7 @@ class G:
     def rec(o,d):
         r=o.r
         if o.slip(): return '{ .nope = 1 }'
-        return r.choice([lambda:'{ %s, %s }'%(o.e('int',d),o.e('int',d)),lambda:'{ .y = %s }'%o.e('int',d),lambda:'{ .y = %s, .x = %s }'%(o.e('int',d),o.e('int',d)),lambda:'{ %s }'%o.e('int',d),lambda:'{ 0 }',lambda:'{ .x = %s, %s }'%(o.e('int',d),o.e('dbl',d))])()
+        return r.choice([lambda:'{ x: %s, y: %s }'%(o.e('int',d),o.e('int',d)),lambda:'{ 1, 2, %s, { x: %s } }'%(o.e('int',d),o.e('int',d)),lambda:'{ %s, %s }'%(o.e('int',d),o.e('int',d)),lambda:'{ .y = %s }'%o.e('int',d),lambda:'{ .y = %s, .x = %s }'%(o.e('int',d),o.e('int',d)),lambda:'{ %s }'%o.e('int',d),lambda:'{ 0 }',lambda:'{ .x = %s, %s }'%(o.e('int',d),o.e('dbl',d))])()
     def big(o,d):
         r=o.r; M={'p':lambda:r.choice([o.rec(d),o.e('rec',d)]),'u':lambda:r.choice(['{ %s }'%o.e('int',d),'{ .d = %s }'%o.e('dbl',d),'{ .c = "ab" }','un']),'s':lambda:o.e('str',d),'b':lambda:o.e('int',d),'a':lambda:o.arr(d),'f':lambda:r.choice(['f1','&f1','0','gf1']),'an':lambda:o.e('int',d),'p.y':lambda:o.e('int',d),'a[2]':lambda:o.e('int',d),'r[1].x':lambda:o.e('int',d),'r':lambda:'{ %s, %s }'%(o.rec(d),o.e('rec',d)),'u.c[1]':lambda:o.e('int',d)}
         ks=r.sample(list(M),r.randint(1,4)); return '{ '+', '.join('.%s = %s'%(k,M[k]()) for k in ks)+' }' if r.random()<.8 else '{ %s, %s, %s, %s, %s, %s }'%(o.rec(d),'{ %s }'%o.e('int',d),o.e('str',d),o.e('int',d),o.arr(d),'f1')
@@ -56,12 +56,17 @@ class G:
         elif k<.34: s='struct P %s = %s;'%(n,o.rec(d)); t='rec'
         elif k<.4: s='typedef int T%s; T%s %s = %s;'%(n,n,n,o.e('int',d)); t='int'
         elif k<.45: s='enum { K%s = 3 }; int %s = K%s + %s;'%(n,n,n,o.e('int',d)); t='int'
-        elif k<.5: s='static int %s = %s;'%(n,r.choice(['1','E1 + 2','sizeof(int)'])); t='int'
+        elif k<.5: s='static int %s = %s;'%(n,'gi' if o.slip() else r.choice(['1','E1 + 2','sizeof(int)','sizeof(gi)'])); t='int'
         elif k<.55 and c!='__auto_type': s='%s %s;'%(c.replace('const ',''),n)
         else: s='%s %s = %s;'%(c,n,o.e(t,d))
         o.sc[-1].append((n,t)); return s
     def stmt(o,d):
-        r=o.r; k=r.randrange(16) if d>0 else r.randrange(3); c=lambda:o.e(r.choice(['int','int','ptr','dbl']),d-1)
+        r=o.r; k=r.randrange(19) if d>0 else r.randrange(3)
+        if TAGS and r.random()<.15: return o.tag()+';'
+        if k==16: return r.choice(['_Static_assert(sizeof(int) == 4, "a");','_Static_assert(E1 == 5, "b");','_Static_assert(%s, "c");'%('0' if o.slip() else '1')])
+        if k==17: return 'switch (%s) { case 1: __attribute__((fallthrough)); case sizeof(int (*)(int, ...)) ... 10: case (int)sizeof(sp.x) - 1 ... 5: %s; }'%(o.e('int',d-1),o.e('int',d-1))
+        if k==18: return 'if (%s) %s else if (%s) %s else %s'%(o.e('int',d-1),o.sub(d-1),o.tag() if TAGS else o.e('int',d-1),o.sub(d-1),o.sub(d-1))
+        c=lambda:o.e(r.choice(['int','int','ptr','dbl']),d-1)
         if k<2: return o.e(r.choice(['int','dbl','ptr','void','rec']),d)+';'
         if k==2: return ';'
         if k==3: return 'if (%s) %s'%(c(),o.sub(d-1))+(' else %s'%o.sub(d-1) if r.random()<.5 else '')
@@ -77,8 +82,17 @@ class G:
         if k in (10,11): return o.sub(d,brace=1)
         if k==12: return '__asm__("" : "=r"(gi) : "r"(%s));'%o.e('int',d-1)
         return o.decl(d-1)
+    def tag(o):
+        r=o.r; t=r.choice('ST'); o.n+=1
+        return r.choice(['sizeof(struct %s { int a[%d]; })'%(t,o.n),'sizeof(struct %s)'%t,'sizeof(struct %s *)'%t,'sizeof(union %s *)'%t,'sizeof(union %s { int b; })'%t,'sizeof(enum %s { X%s = %d })'%(t,r.choice('AB'),o.n),'(int)X%s'%r.choice('AB'),'sizeof(enum { X%s = %d })'%(r.choice('AB'),o.n),'sizeof(int[sizeof(struct %s)])'%t])
+    def bare(o,d):
+        for _ in range(9):
+            s=o.stmt(d) if d>0 else o.e('int',0)+';'
+            if s.split(' ')[0].rstrip('*') not in DECL and not s.startswith(('L','struct','enum','union')): return s
+        return ';'
     def sub(o,d,loop=0,brace=0):
-        if not brace and o.r.random()<.3: return o.e('int',d)+';'
+        if not brace and o.r.random()<.45:
+            o.sc.append([]); s=o.bare(d) if TAGS==0 or o.r.random()<.6 else o.tag()+';'; o.sc.pop(); return s
         o.sc.append([]); s='{ '+' '.join(o.stmt(d) for _ in range(o.r.randint(0,3)))+(o.r.choice([' break;',' continue;','']) if loop else '')+' }'; o.sc.pop(); return s
     def st(o,d):
         o.sc.append([]); s='({ '+' '.join(o.stmt(d) for _ in range(o.r.randint(0,4)))+' '+o.e('int',d)+'; })'; o.sc.pop(); return s
