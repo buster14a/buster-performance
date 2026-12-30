@@ -227,4 +227,5 @@ All rows are within 1%. `again_scale.py BINDIR...` times declarations that name 
 `sweep-{cc,opt,cxx}-scope-notes-landed` compare buster#7017 as it landed, `0805d055`, with `1c5587696`, and `sweep-{cc,opt,cxx}-block-lists-joined`
 buster#7015's last head, `704aa2ef2`, with `0805d055`. All rows are within 1%.
 `objects-buster-*.txt.xz` have the first 16 digits of the SHA-256 of each object that both drivers write for the 1,725 corpus files and `speedtest1.c` (`objreceipt.sh`), for the
-base and the head: `0805d055` and `704aa2ef2` for buster#7015, `ed2971085` and `863e6c4ab` for buster#7172. All are the same but for `lnk.o`, which has the time in it.
+base and the head: `0805d055` and `704aa2ef2` for buster#7015, `ed2971085` and `c944b513e` for buster#7172. All are the same but for `lnk.o`, which has the time in it.
+`sweep-{cc,opt,cxx}-unread-errors` compare buster#7172's head `c944b513e` with `ed2971085`. All rows are within 1%.
