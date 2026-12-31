@@ -198,7 +198,7 @@ Written before the measurements, and set beside the results in any case:
   - *A configuration is a mode:* the level, `-march`, PIC or PIE, and the host version. It isn't a program. Defects, containment (A7) and each version's shares (A5) are recorded by mode. Today `buster-cc` is the mode `-O0`, and `buster-opt` has the others.
   - *A snapshot brings the command for each mode,* and the tools take these commands. So a program can be renamed or joined within a cohort without changing a version.
   - *Our own drivers are no reference for each other.* A find needs clang, gcc or the clause that says so. 85 of the 103 compiler defects of the development set are in both drivers, and with one front end there is little left to compare.
-- **31 December 2026, 13:50 UTC, B3.** What the second run did differently from the protocol, and what was decided after seeing its finds:
+- **31 December 2026, 13:28 UTC, B3.** What the second run did differently from the protocol, and what was decided after seeing its finds:
   - *It was stopped once* by the container's limit of two hours for a program, with 143 of 180 shares done. The shares that were under way began again from nothing, with the same programs.
   - *Two rows of `pilot/version0-matches.tsv`* (`D-0016`, `D-0115`) were added after reading the programs behind merges that fixed a defect of the set. Five more such merges had finds that are something else, and got no row.
   - *A judge for libFuzzer's inputs* was added to `scripts/attribute.py` before its only find was judged.
