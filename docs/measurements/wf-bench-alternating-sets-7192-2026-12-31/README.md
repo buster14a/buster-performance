@@ -19,7 +19,7 @@ Pre-timing verification, review round 1 fault injections (pre-edit and post-edit
 
 ## Post-review 9700X harness validations (Done when 4 — validation only)
 
-Both sweeps ran on `benchpress` (AMD Ryzen 7 9700X 8-Core Processor) via standard `wf_bench --sweep --clocks send`, pinned to CPU 2, standard comparison line (CI first), `exclusive.sh`, `BUSTER_SWEEP_LOCK` unset, on pinned `sqlite3,shell` across the 8 standard pads (`p0..p3696`).
+Both sweeps ran on `benchpress` (AMD Ryzen 7 9700X 8-Core Processor) via standard `wf_bench --sweep --clocks send`, pinned to CPU 2, standard comparison line (CI first), `exclusive.sh`, `BUSTER_SWEEP_LOCK` unset, on pinned `sqlite3,shell` across the 8 standard pads (`p0`, `p528`, `p1056`, `p1584`, `p2112`, `p2640`, `p3168`, `p3696`).
 
 ### Validation 1: A/A control (`control/`, manifest `f49c63c17c31a4e4`)
 
@@ -42,7 +42,7 @@ Both sweeps ran on `benchpress` (AMD Ryzen 7 9700X 8-Core Processor) via standar
   - Static ELF (`static-elf-check.log`): all 8 pads have `base_entry == wf_cc_start` (`wf_delay_start` absent) and `head_entry == wf_delay_start` with `wf_cc_start` at the exact same address; `readelf -l` differs only in entry point and `+128 B` `R E` segment size.
   - Placements (`placements.log`): `--check-placements` passed (`7/7` hot symbols distinct across 8 pads and identical addresses between `base` and delayed `head` at every pad).
   - Non-timed `minipc` invocation trace (`strace-probe-full.log`, `strace-probe-summary.log`): `base/p0/buster-cc` made `0` `clock_gettime(CLOCK_MONOTONIC_RAW)` calls; delayed `head/p0/buster-cc` executed `1` entry spin loop (penultimate stamp `+184,584 ns`, final stamp `+200,013 ns`) followed by `exit_group(0)`.
-  - Modes & output equivalence (`mode-and-output-check.log`): all 8 copied delayed heads passed `buster-cc` mode checks (`-O0 == -O2`, `wf_bench_plain` only); probe `.o`, `sqlite3.o`, and `shell.o` matched `base` byte-for-byte.
+  - Modes & output equivalence (`mode-and-output-check.log`, full commands and initial errors in `commands-and-statuses.log` and `relink-and-manifest-recipe.md`): all 8 copied delayed heads passed `buster-cc` mode checks (`-O0 == -O2`, `wf_bench_plain` only); an initial wrong hardcoded path `/tmp/wf-inputs/corpus/sqlite3.c` failed (`EXIT: 1`, retained verbatim in `mode-and-output-check.log`), and corrected follow-up probes verified byte-identical `.o` outputs for `probe.o`, `/tmp/wf-inputs/corpus/sqlite/sqlite3.c`, `/tmp/wf-inputs/raddebugger/src/shell/shell.c`, and `/tmp/wf-inputs/corpus/sqlite/shell.c` (`EXIT: 0`).
 - **Execution:** 2 clean holds (`94.19 s` timing 26 cells + `31.55 s` timing 6 cells; `exclusive.sh` quiet settle `0.80 s`, `0.03` busy CPUs; no SMT sibling online). `wf_bench --sweep report` exited **`1`** (expected intentional over-1% refusal). All 16 first-pass cells and all 16 4-set retest cells ran full 25 rounds (32 `order=alternating-sets` raw receipts, zero early stops).
 - **Per-corpus calibration summary (full per-pad first-pass and retest table in `injected/calibration.txt`):**
 
@@ -53,7 +53,7 @@ Both sweeps ran on `benchpress` (AMD Ryzen 7 9700X 8-Core Processor) via standar
 | `shell` | first-pass (`2`) | 3,173,884.1 | **+204,348.0** | `[+197,162.0, +215,206.5]` | `1.064385` | `1.063014` | `+0.001370` | `1.0005` |
 | `shell` | retest (`4`) | 3,181,036.0 | **+197,666.3** | `[+187,686.9, +202,949.2]` | `1.062139` | `1.062873` | `-0.000733` | `0.9997` |
 
-- Artifacts: `injected/wf_delay.S`, `injected/delay-object.sha256`, `injected/relink-recipe.txt`, `injected/object-and-binary-hashes.log`, `injected/static-elf-check.log`, `injected/strace-probe-full.log`, `injected/strace-probe-summary.log`, `injected/mode-and-output-check.log`, `injected/placements.log`, `injected/manifest.orig`, `injected/manifest`, `injected/revisions`, `injected/owner`, `injected/report.md`, `injected/calibration.txt`, `injected/clocks.tsv`, `injected/line.log`, `injected/commands-and-statuses.log`, `injected/results/machine`, `injected/results/run.log`, and all 32 `injected/results/raw/*.raw`.
+- Artifacts: `injected/wf_delay.S`, `injected/delay-object.sha256`, `injected/relink-recipe.txt`, `injected/relink-and-manifest-recipe.md`, `injected/object-and-binary-hashes.log`, `injected/static-elf-check.log`, `injected/strace-probe-full.log`, `injected/strace-probe-summary.log`, `injected/mode-and-output-check.log`, `injected/placements.log`, `injected/manifest.orig`, `injected/manifest`, `injected/revisions`, `injected/owner`, `injected/report.md`, `injected/calibration.txt`, `injected/clocks.tsv`, `injected/line.log`, `injected/commands-and-statuses.log`, `injected/results/machine`, `injected/results/run.log`, and all 32 `injected/results/raw/*.raw`.
 
 ## Fault injections (A, B, C — exact transcripts from previous heads `5a21371663` and `2909164703`)
 
