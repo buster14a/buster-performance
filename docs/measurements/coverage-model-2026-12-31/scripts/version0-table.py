@@ -78,7 +78,7 @@ for d in defects:
 if len(finds):  # pilot/version0-finds.tsv: one line for all finds of a seed that say the same
     rows = {}
     for f in sorted(finds, key=lambda f: float(f["cpu"])):
-        message = re.sub(r"\\b0x[0-9a-f]+|\\d+", "N", re.sub(r"/\\S+: (error: )?", "", f["reason"]))[:110] if f["result"] not in ("wrong", "beside") else ""
+        message = re.sub(r"0x[0-9a-f]+|\d+", "N", re.sub(r"/tmp/\S+ (error: )?|status \d+: ", "", f["reason"]))[:110] if f["result"] not in ("wrong", "beside") else ""
         key = (f["revision"], f["seed"], f["tool"], f["mode"], f["driver"], f["result"][:60], f["merge"], message)
         rows.setdefault(key, [0, f["cpu"], f["case"]])[0] += 1
     lines = ["revision\tseed\ttool\tmode\tdriver\tresult\tmerge\tmessage\tfinds\tfirst after CPU s\tfirst case"]

@@ -2,7 +2,7 @@
 """run-programs.py OUT.tsv REV... [-- ISSUE...]: runs development/programs/*.sh on the drivers that build-rev.sh made for each revision.
 
 A script's `# on:` line names what it is run with: cc (buster-cc), O1, O2, Os (buster-opt at that level) and ld (buster-ld).
-OUT gets a line for each script, configuration and revision: right, wrong or unsure, and what the script saw."""
+ON="cc O2" in the environment runs the compiler's scripts with those configurations instead. OUT gets a line for each script, configuration and revision: right, wrong or unsure, and what the script saw."""
 import concurrent.futures
 import os
 import pathlib
@@ -53,7 +53,7 @@ def main():
     for script in sorted((here / "programs").glob("*.sh")):
         if only is None or script.stem in only:
             found = re.search(r"^# on: (.*)$", script.read_text(), re.M)
-            for on in found.group(1).split() if found else ["cc"]:
+            for on in (os.environ["ON"].split() if "ON" in os.environ and found and found.group(1) != "ld" else found.group(1).split() if found else ["cc"]):
                 jobs += [(script, on, rev) for rev in arguments]
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
         lines = list(pool.map(run, jobs))

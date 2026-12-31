@@ -55,6 +55,9 @@ the 59 defects and gaps. So an issue can't simply be turned into one row of a ta
   in that week, by five merges, and stayed for 8.7 to 110 hours, the median 13.9.
 - **Two full runs** of the first 116 programs on the four revisions gave the same 744 verdicts.
 
+- **Do the two drivers check each other?** Hardly. 85 of the 103 compiler defects are in both `buster-cc` and `buster-opt -O2` (83%, 74% to 89%), nine only in `-O0`'s code and nine only in the optimizer. So comparing our two drivers with each other, as `wf_tokfuzz` does, can't show most of them. For this the programs of the 36 reports that
+  name one driver ran with the other one, too. (`#6396` stays the optimizer's: its program asks for a report that `buster-cc` doesn't have.)
+
 Six DeepSeek workers wrote first versions of most programs from the reports' texts. I ran each on all four revisions and rewrote or repaired those that
 didn't fail where the report says so, or failed for another reason.
 
