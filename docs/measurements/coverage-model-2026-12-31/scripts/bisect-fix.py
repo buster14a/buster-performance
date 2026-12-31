@@ -2,7 +2,7 @@
 """bisect-fix.py ISSUE CONFIGURATION OLDER NEWER: the merge on main's first-parent line between two revisions at which a development program's verdict changes.
 
 build-fast.sh builds the driver of each revision asked for. OLDER and NEWER have to differ. A revision whose verdict is unsure is stepped over.
-Prints the merge, its pull request, the verdict on its first parent and its own."""
+With UNSURE_IS_RIGHT=1 it counts as right, for a defect that hid behind another refusal. Prints the merge, its pull request, the verdict on its first parent and its own."""
 import importlib.util
 import os
 import pathlib
@@ -21,6 +21,8 @@ def verdict(issue, on, rev, seen):
     if rev not in seen:
         subprocess.run(["bash", str(here / "build-fast.sh"), rev, "cc" if on == "cc" else "opt"], check=True)
         seen[rev] = programs.run((programs.here / "programs" / (issue + ".sh"), on, rev)).split("\t")[3]
+        if os.environ.get("UNSURE_IS_RIGHT") and seen[rev] == "unsure":
+            seen[rev] = "right"
     return seen[rev]
 
 
