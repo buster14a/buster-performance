@@ -15,3 +15,14 @@ BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336
 s=build/join5-6789-opt
 bash samerun.sh "$s/base/p0/buster-cc" "$s/head/p0/buster-cc" "$INPUTS" "$SPEEDTEST1"
 ```
+
+## C and C++ drivers
+
+All 40 cells in the [C text profile](cc-396c2cad7b83e0f6/report.md) passed, with a slowest ratio of 1.0069. All eight [C++ header measurements](cxx-5aa4500956416a3e/report.md) passed, with a slowest ratio of 1.0008. The review head, base and trial merge are identical across the three reports.
+
+```sh
+export BUSTER_SWEEP_BASE=5b305c1e240813975f556cae2072967cc3e6d250
+BUSTER_SWEEP_DRIVER=buster-cc BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220 \
+  build/wf_bench --sweep build build/join5-6789-cc "$INPUTS" 013c230c4
+BUSTER_SWEEP_DRIVER=buster-cxx build/wf_bench --sweep build build/join5-6789-cxx "$INPUTS" 013c230c4
+```
