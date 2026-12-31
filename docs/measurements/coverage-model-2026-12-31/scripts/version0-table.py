@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""version0-table.py RUN ATTRIBUTION.tsv...: PROTOCOL.md, B3. Which defects of the development set each seed found, on each revision.
+
+A find belongs to a defect if the merge that makes it pass is the defect's fix and version0-matches.tsv, written by hand, says that the find's
+behaviour is the defect's. (A merge often fixes more than one thing.) Prints a line for each revision and seed, the spread, the finds by
+merge, and what was found outside the development set."""
+import collections
+import json
+import pathlib
+import statistics
+import sys
+
+here = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+sys.dont_write_bytecode = True
+import intervals
+
+record = here.parent
+REVISIONS = {"07992c42": "23 Dec", "703deb72": "27 Dec", "a59d6f22": "29 Dec"}
+
+
+def table(path):
+    lines = path.read_text().splitlines()
+    head = lines[0].split("\t")
+    return [dict(zip(head, l.split("\t"))) for l in lines[1:] if not l.startswith("#")]
+
+
+defects = [d for d in table(record / "development/defects.tsv") if d["kind"] == "compiler"]
+matches = record / "pilot/version0-matches.tsv"
+judged = {(m["merge"], m["tool"], m["mode"]): m for m in table(matches)} if matches.exists() else {}
+finds = [f for name in sys.argv[2:] for f in table(pathlib.Path(name))]
+done = [json.loads(p.read_text()) for p in pathlib.Path(sys.argv[1]).glob("*/*/*/done.json")]
+print("revision  seed  CPU min  defects of the set  found  share  95% interval  finds attributed")
+for rev, day in REVISIONS.items():
+    has = {d["id"] for d in defects if d[day] == "wrong"}
+    shares, union = [], set()
+    for seed in sorted({d["seed"] for d in done if d["revision"] == rev}):
+        mine = [f for f in finds if f["revision"] == rev and f["seed"] == str(seed)]
+        found = set()
+        for f in mine:
+            m = judged.get((f["merge"], f["tool"], f["mode"])) or judged.get((f["merge"], f["tool"], "any"))
+            if m:
+                found |= set(m["defects"].split()) & has
+        cpu = sum(d["cpu"] for d in done if d["revision"] == rev and d["seed"] == seed) / 60
+        low, high = intervals.wilson(len(found), len(has))
+        shares.append(len(found) / len(has))
+        union |= found
+        print("%s  %d  %.1f  %d  %d  %.1f%%  %.1f%% to %.1f%%  %d   %s" % (rev, seed, cpu, len(has), len(found), 100 * shares[-1], 100 * low, 100 * high, len(mine), " ".join(sorted(found))))
+    if len(shares) > 1:
+        print("%s  all  found by any seed %d of %d, mean %.1f%%, from %.1f%% to %.1f%%, standard deviation %.1f points" % (rev, len(union), len(has), 100 * statistics.mean(shares), 100 * min(shares), 100 * max(shares), 100 * statistics.stdev(shares)))
+by = collections.Counter((f["merge"], f["tool"], f["mode"], f["result"] if f["tool"] != "calls" else "") for f in finds)
+print("\nfinds by merge")
+fixes = collections.defaultdict(list)
+for d in defects:
+    fixes[d["merge"]].append(d["id"])
+for (merge, tool, mode, result), n in by.most_common():
+    print("%6d  %-28s %-8s %-7s %-10s %s" % (n, merge, tool, mode, result, " ".join(fixes.get(merge, []))))

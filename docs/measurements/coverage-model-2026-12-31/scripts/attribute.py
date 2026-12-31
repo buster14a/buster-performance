@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""attribute.py RUN OUT.tsv: PROTOCOL.md, A1 and B3. For the finds of version0.py, the merge on main that makes each one pass.
+"""attribute.py RUN OUT.tsv [SEED...]: PROTOCOL.md, A1 and B3. For the finds of version0.py, the merge on main that makes each one pass.
 
 Finds are grouped first, so that one bisection serves many:
   gen      refusals by their message; wrong values, crashes and `beside` one by one
-  calls    by the set of wrong pairings and refusals
+  calls    refusals by their words, wrong pairings one by one; where clang and gcc don't call each other, the case isn't a find (B3)
   tokfuzz  only those where a driver accepts what clang and gcc refuse, refuses what both accept, crashes or hangs; by who does what and the message
 A find is first tried on the merges that other finds have led to (wrong on the first parent, right on the merge) and bisected over main's first
 parents between its revision and H otherwise. OUT has a line for each find that isn't only a difference in wording."""
@@ -100,9 +100,11 @@ def group(find):
     """The key by which finds share a bisection, or None for a find that is only a difference in wording."""
     if find["tool"] == "gen":
         if find["result"] == "refused":
-            message = re.sub(r"0x[0-9a-f]+|\d+", "N", find["reason"].split(": ", 1)[-1])
+            message = re.sub(r"0x[0-9a-f]+|\d+", "N", re.sub(r"^/\S+: (error: )?", "", find["reason"].split(": ", 1)[-1]))
             return ("gen", find["driver"], "refused", message[:100])
         return ("gen", find["driver"], find["result"], find["case"])
+    if find["tool"] == "calls" and ("clang>gcc" in find["result"] or "gcc>clang" in find["result"]):
+        return None
     if find["tool"] == "calls":
         return ("calls", find["mode"], find["result"], find["case"] if ">-" not in find["result"] and "->" not in find["result"] else re.sub(r"\d+", "N", find["reason"])[:120])
     if find["tool"] == "tokfuzz":
@@ -121,6 +123,7 @@ def group(find):
 
 chains = {}
 leaders = collections.OrderedDict()  # merge: its first parent
+hits = collections.Counter()
 
 
 def merge_of(find):
@@ -132,9 +135,10 @@ def merge_of(find):
     if passes(find, H) is not True:
         return "fails on H"
     with lock:
-        known = [(m, p) for m, p in leaders.items() if m in steps]
+        known = [(m, p) for m, p in sorted(leaders.items(), key=lambda x: -hits[x[0]]) if m in steps]
     for merge, parent in known:
         if passes(find, merge) and passes(find, parent) is False:
+            hits[merge] += 1
             return merge
     low, high = 0, len(steps) - 1
     while high - low > 1:
@@ -156,7 +160,9 @@ def merge_of(find):
 
 def main():
     finds = []
-    for path in sorted(pathlib.Path(sys.argv[1]).rglob("finds.jsonl")):
+    for path in sorted(pathlib.Path(sys.argv[1]).glob("*/*/*/finds.jsonl")):
+        if sys.argv[3:] and path.parts[-3] not in sys.argv[3:] or not (path.parent / "done.json").exists():
+            continue
         finds += [json.loads(line) for line in path.read_text().splitlines()]
     groups = collections.OrderedDict()
     wording = 0
@@ -166,7 +172,7 @@ def main():
             wording += 1
         else:
             groups.setdefault((f["revision"],) + key, []).append(f)
-    print("%d finds, %d only differences in wording, %d groups" % (len(finds), wording, len(groups)), flush=True)
+    print("%d finds, %d of them differences in wording or between the references, %d groups" % (len(finds), wording, len(groups)), flush=True)
     rows = []
 
     def work(item):

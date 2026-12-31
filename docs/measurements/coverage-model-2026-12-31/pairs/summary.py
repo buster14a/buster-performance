@@ -63,4 +63,15 @@ for base in sorted({b for b, v in hits_by if v}):
     low, high = intervals.unpaired(a, m, b, n)
     out.append("# %s, third factor (%s): with it %d of %d, without %d of %d, difference %.1f points, 95%% interval %.1f to %.1f" % (base, rows[base]["third factor"], a, m, b, n, 100 * (a / m - b / n), 100 * low, 100 * high))
 (here / "results.tsv").write_text("\n".join(out) + "\n")
-print("\n".join(l.replace("\t", " | ") for l in out))
+if "--markdown" in sys.argv:
+    print("| Defect | Report | First row | Second row | Hits | Lower bound | Contexts needed |\n| --- | --- | --- | --- | ---: | ---: | ---: |")
+    for l in out[1:]:
+        if l.startswith("D-"):
+            c = l.split("\t")
+            r = rows[c[0]]
+            second = r["second row"] or "none"
+            if c[4]:
+                second += ". Third, %s: %s" % (c[4], r["third factor"])
+            print("| %s | #%s | %s | %s | %s of %s | %s | %s |" % (c[0], c[1], r["first row"], second, c[7], c[5], c[10] or "none", c[12]))
+else:
+    print("\n".join(l.replace("\t", " | ") for l in out))
