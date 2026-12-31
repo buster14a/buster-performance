@@ -12,6 +12,22 @@ Correctness, byte-identity, runtime same-objects, header-replay probe, and fault
 | --- | --- | --- | --- |
 | Top-level (`byte-identity/`, `runtime-proof/`, `gates/`, `tests/`, `faults/`, `checks/`) | `121f20e2cd45f65504e7a6a24e8e15cac48b23d1` (tree `ea6109374d5db50ff94a8a8a7c79ac022ff44b61`) | `46a5ed2c1921b5810147037794c3c9849ffa1c5b` & `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` | Pre-merge implementation & round-1 review verification (preserved untouched) |
 | **`post-merge-12b11b051b/`** | **`92bcea820ba2a89bbec7e591817215795dd31429`** (tree `b710f3fe75641dbf23e702fa6234390bf3b5dc0f`, after PR #6586) | **`12b11b051b70f67c4089f78a36acb924d1d463e6`** (tree `4f2b5705f4161d74199fb57dfd0788c2daa2f4b9`, parents `64ff3394637f` + `92bcea820ba2`) | Real merge commit resolving the single `opt/capture.c` conflict with `#6586` (`__SPMD_C__ 1`) and full refreshed verification |
+| **`merge-tree-2e171310fc/`** | **`2e171310fce52cd0307a8fbc513c6270e79eb66e`** (tree `251f6848c80e20c0f194d90f2e013f1f6d6033f5`, after PRs #6851 and #7175) | Throwaway `git merge-tree --write-tree` tree **`0e665d7be8f4cd6a675be38909db77357dd6b7d3`** joining `2e171310fc` + PR head `12b11b051b` | Off-branch `git archive` integration check (PR #7205 unchanged at `12b11b051b`): byte identity + Release/ASan+UBSan+LSan `wf_opt_test --opt1` + new `#6851` dynamic macro baseline audit |
+
+---
+
+## Off-branch `merge-tree` integration check (`merge-tree-2e171310fc/`, throwaway tree `0e665d7be8f4cd6a675be38909db77357dd6b7d3` vs base `2e171310fce52cd0307a8fbc513c6270e79eb66e`)
+
+- **No PR changes:** PR #7205 remains untouched at `12b11b051b70f67c4089f78a36acb924d1d463e6`. This check joins `origin/main` `2e171310fce52cd0307a8fbc513c6270e79eb66e` (tree `251f6848c80e20c0f194d90f2e013f1f6d6033f5`, including `#6851` `__FILE_NAME__`/`__INCLUDE_LEVEL__`/`__TIMESTAMP__` and `#7175` warm-reset name state) with `12b11b051b` via `git merge-tree --write-tree`, yielding `0e665d7be8f4cd6a675be38909db77357dd6b7d3` with the identical 6-file delta (`merge-tree-stat.txt`).
+- **Toolchain:** Pinned upstream Clang `23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`, SHA-256 `c336d48383874cffaab0dc4c5c359456d871f21380b746520dde5c7f4c125a67`), equal paths via sequential `git archive`, official `drivers.flags`, `BUSTER_HOST_ARCH=znver5`. No 9700X timing.
+
+### Files in `merge-tree-2e171310fc/`
+
+- `merge-tree-stat.txt`: exact `git merge-tree --write-tree` tree IDs and 6-file `git diff --stat` (`1290 insertions(+), 132 deletions(-)`).
+- `matrix-23.1.4.txt`: equal-path Release byte-identity matrix (`251f6848c8` vs `0e665d7be8`): `buster-cc` (`3,414,112` B), `buster-cxx` (`3,037,800` B), `wf_cxx.o` (`2,947,760` B), `wf_cc_strip.o` (`4,125,832` B), `wf_cc_g0.o` (`4,127,512` B) all `cmp=0`; `cc_glibc.allow` `unexpected_undef_count=0`; raw `wf_cc.o` (`7,114,424` B) differs only inside `.debug_line` source MD5s; `wf_opt.o` (`4,617,616` -> `4,617,632` B) and `buster-opt` (`4,747,040` B) `cmp=1`.
+- `wf_cc_elf_diff_23.1.4.txt`, `wf_cc_md5_proof.txt`: raw ELF section proof + `cmp -l` + `llvm-dwarfdump --debug-line` + `git show` `md5sum` for `wf_cc.o`: `5,329 / 5,330` ELF sections identical, `bytes_outside_debug_line=0`, only section `#5325 .debug_line` (`sh_offset=0x311ad8`, `sh_size=1,546,890`) differs by `47` bytes (`cmp_l_line_count=47`, `cmp_s_exit=1`), all strictly inside the three 16-byte DWARF-5 MD5 fields (`engine.h` 16/16, `unit.c` 15/16 as byte 6 is `0x44` in both, `pp.c` 16/16). Zero non-checksum bytes changed.
+- `opt1-release-cand.log`, `opt1-san-cand.log`: unmodified candidate `wf_opt_test --opt1` runs in Release (`EXIT=0`, `1.949s`) and ASan+UBSan+LSan (`EXIT=0`, `19.463s`), both confirming `N=28 configs, 756 ordered pairs/variant: direct=756 header=756 direct+fail=756/756 header+fail=756/756 reset-before-mutate=64, 276 fresh macros baseline, hdr_pool_vars=1` and `ALL 13 TEST GROUPS PASS`.
+- `dyn-macros-baseline.log`: separate disposable probe on `0e665d7be8` printing all `WF_MAC_DYNAMIC` entries in `ref_direct[0]` (`276` macros) and `ref_header[0]` (`279` macros), confirming all 11 built-in dynamic macro kinds (`D:0`..`D:10`, including `#6851`'s `__FILE_NAME__ = D:8`, `__INCLUDE_LEVEL__ = D:9`, `__TIMESTAMP__ = D:10`) are present on the new baseline and compared on every transition.
 
 ---
 
