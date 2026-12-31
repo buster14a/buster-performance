@@ -1,0 +1,180 @@
+# What lets defects through Buster's tests, measured before the coverage model is built
+
+The evidence behind buster's `docs/coverage-model.md` ([#5715](https://github.com/buster14a/buster/issues/5715)), taken on 31 December 2026.
+`PROTOCOL.md` was pushed before anything was measured (`a3769df2c5`, 07:32 UTC). Its last section lists every later change and what had been seen by
+then. Buster `main` was `00bf3038` (H); R1, R2 and R3 are the last merges of 23, 27 and 29 December.
+
+**Nothing here is a timing of Buster, and nothing is a comparison of two versions of the generators.** A cloud container ran everything
+(4 virtual CPUs of an Intel Xeon at 2.60 GHz, 15 GB, Ubuntu 24.04, clang 23.1.8, gcc 13.3.0, Csmith 2.3.0). The defects of the development set shaped the design. So
+what is measured on them tests the procedure and gives first numbers, but no evidence that the new tables are right.
+
+## The predictions and what came out
+
+| | Predicted | Measured | |
+| --- | --- | --- | --- |
+| B1 | At most 10 of 100 classes are wrong | 19 of 100 (13 to 28) | Wrong |
+| B2 | At least 110 of the 129 reports get a program that is wrong on R1 to R3, and right on H if fixed | 123 of 129 | Right |
+| B3 | No seed finds more than 15% of the compiler's defects that its revision has | running | |
+| B4 | At least 20 of 30 pairs have a rate whose lower bound is 1% or more | 28 of 30, the three with a third value among them | Right |
+| B5 | The reference compilers take more than half of the CPU time in every mode | to come | |
+| B6 | 10% to 30% of the compiler's regions aren't run by anything | 8.1% | Wrong |
+
+## 1. The issues by kind (B1)
+
+`issues/classes.tsv` has the 1,129 issues created from 17 December to 31 December, 07:20 UTC, each with a class by its title. `issues/checked.tsv` has the 100
+that were read. `scripts/check-classes.py` prints this table:
+
+| Group | By title | Corrected by the sample | 95% interval | Share |
+| --- | ---: | ---: | ---: | ---: |
+| Compiler defects | 429 | 384 | 333 to 435 | 34% |
+| Linker defects | 70 | 36 | 0 to 72 | 3% |
+| Gaps: builtins, attributes, flags, C23 | 111 | 122 | 86 to 159 | 11% |
+| Missed optimizations, fallbacks to `-O0` | 172 | 149 | 107 to 192 | 13% |
+| Planned work and studies | 259 | 304 | 253 to 355 | 27% |
+| Tests, CI, tools, messages, other | 88 | 133 | 92 to 175 | 12% |
+
+All defects and gaps together are 692 issues (634 to 749), 61% of the tracker, not the 782 of the titles. 37 of the 100 have more than one part, and 21 of
+the 59 defects and gaps. So an issue can't simply be turned into one row of a table, and no issue can be closed from its title.
+
+## 2. The development set (B2)
+
+129 reports of defects filed from 24 to 30 December, 102 of the compiler and 27 of the linker.
+
+| File in `development/` | What it has |
+| --- | --- |
+| `programs/*.sh` | A program for each defect that judges itself: right, wrong, or can't say. The reference is C17, clang or gcc, GNU ld or lld |
+| `ids.tsv`, `defects.tsv` | The IDs `D-0001` to `D-0131`, and for each its verdict on the four revisions, its fix, when it came to `main`, and my reading of what was missing |
+| `results.tsv` | Every run: program, configuration, revision, verdict and what the program saw |
+| `fixes.tsv`, `bisections.tsv`, `introduced.tsv` | The merge that fixed each defect, and those that were found by bisecting with its program |
+
+- **131 defects from 129 reports.** #6732 and #6541 hold two each. 129 have a program that fails on an affected revision. The two others are #6565, which only the
+  optimizer's own IR can show, and #6628, a race that needs a linker built with ThreadSanitizer.
+- **117 are confirmed** (a merge makes the program pass, and it lies between the last wrong and the first right revision), 12 are provisional.
+- **In 12 cases the merge wasn't the one that closed the report,** or none was named. A bisection with the program found it.
+- **Age.** 96 of the 103 compiler defects with a program are wrong on R1 already, so they were on `main` before the week in which they were reported. The other seven came
+  in that week, by five merges, and stayed for 8.7 to 110 hours, the median 13.9.
+- **Two full runs** of the first 116 programs on the four revisions gave the same 744 verdicts.
+
+Six DeepSeek workers wrote first versions of most programs from the reports' texts. I ran each on all four revisions and rewrote or repaired those that
+didn't fail where the report says so, or failed for another reason.
+
+**What was missing,** by my reading (`reading.tsv`): 20 reports need one unusual value, 99 need two together, 10 need three. It is a reading and
+not a proof. The pairs below test it for 30 of them.
+
+## 3. Version 0: what today's tools find on three old revisions (B3)
+
+*Running. The five seeds take 7.5 CPU hours, and `pilot/` gets the results.*
+
+## 4. Is a pair of rows enough? (B4)
+
+30 of the 99 compiler defects that can be seen on R1 to R3 were drawn. `pairs/pairs.tsv` says what the two rows of each are, `pairs/pairs.py` turns them into a program,
+and `pairs/contexts.py` draws all the rest. Both were pushed before the run. `pairs/results.tsv`, by `pairs/summary.py`:
+
+| Defect | Report | First row | Second row | Hits | Lower bound | Contexts needed |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| D-0003 | #6255 | store to a bit-field | a member right beside it that may not be written (a read-only page) | 310 of 500 | 58.28% | 4 |
+| D-0009 | #6263 | float constant beside the middle of two floats | none | 500 of 500 | 99.40% | 1 |
+| D-0017 | #6303 | -include of a file that isn't there | none | 500 of 500 | 99.40% | 1 |
+| D-0023 | #6317 | _Atomic | type: pointer to function | 5 of 500 | 0.39% | 758 |
+| D-0025 | #6319 | if with a constant zero condition | observer: undefined symbols (the branch calls a function that nothing defines) | 500 of 500 | 99.40% | 1 |
+| D-0026 | #6323 | declaration reached again by a goto | initializer that reads its own object | 284 of 500 | 53.03% | 4 |
+| D-0032 | #6378 | extern declaration in a block | #pragma GCC visibility push(hidden) | 500 of 500 | 99.40% | 1 |
+| D-0042 | #6454 | if with a constant zero condition of 128 bits | observer: undefined symbols | 500 of 500 | 99.40% | 1 |
+| D-0044 | #6458 | initializer longer than a tile | another declarator behind it | 0 of 500 | none | insufficient evidence |
+| D-0045 | #6486 | old-style definition that returns a pointer to a function | a tile that ends in its head | 258 of 500 | 47.82% | 5 |
+| D-0052 | #6572 | __builtin_complex | static initializer | 500 of 500 | 99.40% | 1 |
+| D-0053 | #6573 | function that returns a long double _Complex | a local with a cleanup in it. Third, with: the cleanup calls such a function itself | 302 of 500 | 56.66% | 4 |
+| D-0053 | #6573 | function that returns a long double _Complex | a local with a cleanup in it. Third, without: the cleanup calls such a function itself | 0 of 500 | none | insufficient evidence |
+| D-0059 | #6579 | exact conversion of a floating value to an unsigned 64-bit type | observer: the FP environment's flags | 219 of 500 | 40.08% | 6 |
+| D-0076 | #6635 | macro whose expansion ends in another macro's name and an object-like macro with its arguments | read again inside another macro's argument. Third, with: the called macro's body names the first macro | 500 of 500 | 99.40% | 1 |
+| D-0076 | #6635 | macro whose expansion ends in another macro's name and an object-like macro with its arguments | read again inside another macro's argument. Third, without: the called macro's body names the first macro | 0 of 500 | none | insufficient evidence |
+| D-0088 | #6675 | atomic builtin | side effect in its memory order | 497 of 500 | 98.46% | 1 |
+| D-0089 | #6676 | atomic builtin on an integer | operand of a floating type | 172 of 500 | 30.88% | 9 |
+| D-0092 | #6691 | attribute packed | enum | 496 of 500 | 98.18% | 1 |
+| D-0093 | #6695 | array parameter with a size | the size names an earlier parameter | 335 of 500 | 63.37% | 3 |
+| D-0094 | #6699 | cast to a union | static initializer | 500 of 500 | 99.40% | 1 |
+| D-0100 | #6727 | array without a size | element with a comma in parentheses | 164 of 500 | 29.33% | 9 |
+| D-0109 | #6809 | #pragma pack(pop, name) | pushes behind the one it names | 326 of 500 | 61.54% | 4 |
+| D-0112 | #6890 | automatic array without a size | struct with an anonymous struct in it. Third, with: the anonymous struct's initializer has braces of its own | 105 of 500 | 18.04% | 16 |
+| D-0112 | #6890 | automatic array without a size | struct with an anonymous struct in it. Third, without: the anonymous struct's initializer has braces of its own | 0 of 500 | none | insufficient evidence |
+| D-0113 | #6912 | union with an unnamed bit-field in it | initializer without braces for it | 271 of 500 | 50.42% | 5 |
+| D-0114 | #6913 | _Complex member | both parts in braces | 500 of 500 | 99.40% | 1 |
+| D-0120 | #6956 | struct nested more than 32 levels deep | passed by value to another compiler's function | 481 of 500 | 94.47% | 2 |
+| D-0121 | #6966 | more than 65,536 floating constants in a unit | none | 500 of 500 | 99.40% | 1 |
+| D-0122 | #6967 | operands that aren't evaluated, 14 to 16 deep in each other | none | 87 of 500 | 14.66% | 19 |
+| D-0125 | #6980 | , ## __VA_ARGS__ | macro call in the pasted argument | 500 of 500 | 99.40% | 1 |
+| D-0128 | #7010 | static pointer that gets a string literal through a const pointer | observer: comparison with the literal's address | 336 of 500 | 63.58% | 3 |
+| D-0131 | #7146 | intrinsic that isn't there (_mm_pause and six others) | none | 500 of 500 | 99.40% | 1 |
+
+*Lower bound* is the exact one-sided 95% bound of the rate, and *contexts needed* what finds the defect with 95% probability at that bound.
+
+- **28 of the 30 show in at least 17% of the contexts,** and 20 contexts would find any of them. The prediction was 20 of 30 with a lower bound of 1%.
+- **Contexts alone never fail.** The control, an ordinary integer operation, had no failure in 3,000 contexts on R1, R2 and R3 with both drivers.
+- **A third value decided in ten of the 30.**
+  - Three were suspected and written down before the run. With them 60%, 100% and 21% of the contexts fail, and without them none of 1,500. The three intervals of the difference are far from zero.
+  - In five more, one choice that the context drew decided nearly alone: a compound literal and not a variable (`D-0100`), a size with `sizeof` and not `n + 1` (`D-0093`), an integer member in front (`D-0113`), an automatic pointer and not
+    a static one (`D-0128`), the values 1 to 1024 and neither 0 nor 2^62 and more (`D-0059`). It came from a list of two to eight, so chance found it. This is a look at the results afterwards, not a planned test.
+  - Two hid behind a choice that wasn't on any list. `D-0023` shows five times in 500: only with the spelling `_Atomic(type)`, in a block, and with a value that doesn't fit into 32 bits. `D-0044` never shows. The template's long initializer had numbers of one and
+    two digits, and the fault needs five digits or wider gaps between them (`{ 0, 1, 2, ... 29999 }` fails, 30,000 or 60,000 short numbers don't). By the protocol that is *insufficient evidence*, not a rate.
+- **15 programs of `D-0089` are wrong on H too.** They are [#7184](https://github.com/buster14a/buster/issues/7184).
+- **What it doesn't show.** The rows were chosen by someone who knew the defects. That a pair of rows finds a defect says nothing about whether a table would have had these rows.
+
+## 5. What a case costs (B5)
+
+*To come, once the machine is free.*
+
+## 6. Code that nothing runs (B6)
+
+Drivers of H with clang's source coverage ran the fixture suites, every C file of `src/samples/compiler` at five levels, the eight corpora, and the merge queue's fixed cases of the
+generators. Not run by any of them:
+
+| | Functions | Regions | Branches |
+| --- | ---: | ---: | ---: |
+| All of `src/buster/compiler/` | 218 of 5,334, 4.1% | 14,078 of 173,777, 8.1% | 22,401 of 117,272, 19.1% |
+| The optimizer (`opt/`) | 151 of 1,628, 9.3% | 6,932 of 57,255, 12.1% | 9,013 of 37,492, 24.0% |
+| The rest | 67 of 3,706, 1.8% | 7,146 of 116,522, 6.1% | 13,388 of 79,780, 16.8% |
+| Left out by the fixture suites alone | 10.0% | 17.4% | 28.9% |
+| Left out by the generators alone | 11.8% | 18.6% | 31.4% |
+
+`coverage/files.tsv` has it by file, and `coverage/functions-not-run.tsv` names the functions (with those that a header gives to several files counted once a file).
+
+- **The optimizer's own test programs aren't in this.** They compile its sources themselves (`wf_opt_b1_test`, `wf_opt_b2_test` and others), so its row is an upper bound. All 33 functions of `opt/period.c`
+  belong to an option that only those tests turn on.
+- Also left out: the sanitizer builds, `wf_equiv`, `wf_fuzz`, the linker, and one unit of the corpora (`raddbg_main.c`) that didn't compile in this set-up. The `options`, `driver` and `target` suites report failures with these drivers, since an instrumented
+  driver writes a file of its own. Their code ran all the same.
+- **Would new code have pointed at the defects?** Mostly not (`coverage/defects-new-code.tsv`, `scripts/coverage-old.sh`). R1 has 96 of the compiler's defects, and nobody had reported them yet. Its drivers were built with coverage, and ran R1's fixtures,
+  the corpora and the generators' cases. Then each defect's program ran. 67 of 95 ran no counter that the tests hadn't run (71%, 61% to 79%). 28 did, two of them a whole function. The fixture suites' command lines are missing from the base, so 28 is an upper bound.
+  The 96th program crashes before a profile is written.
+
+## 7. Generators that sessions wrote (`inventory/generators.tsv`)
+
+331 Python scripts that draw programs, 22,777 lines under 242 names in 119 records of this repository, all since 17 December (at `0176b3b06b`). None is in Buster's repository or in CI. 58 have the name
+`mutants.py`. The search looks at names and first lines, so the number is an estimate.
+
+## 8. What references list about themselves (`inventory/surface.txt`)
+
+`scripts/surface.sh` asks the installed clang 23.1.8, GNU ld and lld, in two seconds: 939 builtins, 361 attributes, 6,183 functions and 2,144 macros of `<immintrin.h>`, 4,804 flags, 412 predefined macros in C17 and 445 in C23, 246 and 293 linker options.
+
+## Found on the way
+
+- [#7184](https://github.com/buster14a/buster/issues/7184), a silent wrong result in `buster-cc` that nobody had reported. The first trial of the template of `D-0089` failed on H itself. A table of 27,540 atomic calls then showed how far it goes, in seconds.
+- [#7185](https://github.com/buster14a/buster/issues/7185): some builtins' names compile without a call. The token fuzzer's pilot drew one, and one unit for each of clang's 939 builtins showed all 14.
+- [#7186](https://github.com/buster14a/buster/issues/7186): `wf_gen replay` refuses every token that its `wide` mode prints. The attribution of the pilot's finds needed it.
+- **A slow refusal, not reported:** an invalid program of `wf_tokfuzz` with 13 errors in a unit of some 200,000 tokens took both drivers 6.8 s on the busy container, and 0.1 s without the errors. Each further message seems to read the unit again.
+- The first program of #6416 compiled at the revision that the report names. It broke on 28 December (#6669) and worked again on 30 December (#6997), while the report was open. No test noticed either.
+
+## Running it again
+
+```sh
+export COV=/dev/shm/cov BUSTER=~/buster                       # a checkout with full history, and room for 2 GB
+for r in 07992c42 703deb72 a59d6f22 00bf3038; do scripts/build-rev.sh $r; done
+python3 scripts/run-programs.py results.tsv 07992c42 703deb72 a59d6f22 00bf3038   # 2: 4 minutes
+python3 pairs/run.py pairs-out $(tail -n +2 pairs/pairs.tsv | cut -f1)            # 4: 40 minutes with three jobs
+python3 pairs/summary.py pairs-out
+scripts/build-coverage.sh 00bf3038 && scripts/coverage.sh suites levels corpora generated report   # 6
+scripts/build-fuzz.sh && python3 scripts/version0.py run v0 4                     # 3: 7.5 CPU hours
+python3 scripts/attribute.py v0 attributed && python3 scripts/version0-table.py v0 attributed/*.tsv
+scripts/costs.sh costs.tsv                                                        # 5
+```
+
+`$COV/tools` needs H's `wf_gen`, `wf_calls`, `wf_tokfuzz`, `wf_opt_diff` and `wf_gates`, and `$COV/inputs` the corpora of `fetch-pinned wavefront`.

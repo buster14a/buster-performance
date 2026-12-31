@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""attribute.py RUN OUT.tsv [SEED...]: PROTOCOL.md, A1 and B3. For the finds of version0.py, the merge on main that makes each one pass.
+"""attribute.py RUN OUT: PROTOCOL.md, A1 and B3. OUT gets a table for each share that is done; one that has its table is skipped. For the finds of version0.py, the merge on main that makes each one pass.
 
 Finds are grouped first, so that one bisection serves many:
   gen      refusals by their message; wrong values, crashes and `beside` one by one
   calls    refusals by their words, wrong pairings one by one; where clang and gcc don't call each other, the case isn't a find (B3)
   tokfuzz  only those where a driver accepts what clang and gcc refuse, refuses what both accept, crashes or hangs; by who does what and the message
-A find is first tried on the merges that other finds have led to (wrong on the first parent, right on the merge) and bisected over main's first
+H's wf_gen can't replay the tokens of its `wide` mode (gen_parse_token knows two of the three modes), so tools/wf_gen_replay is H's gen.c with that line
+corrected. A find is first tried on the merges that other finds have led to (wrong on the first parent, right on the merge) and bisected over main's first
 parents between its revision and H otherwise. OUT has a line for each find that isn't only a difference in wording."""
 import collections
 import concurrent.futures
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 COV = pathlib.Path(os.environ.get("COV", "/dev/shm/cov"))
 BUSTER = os.environ.get("BUSTER", "/home/user/buster")
@@ -69,7 +71,7 @@ def judge(find, rev):
         path = driver(rev, find["driver"])
         if path is None:
             return None
-        command = [TOOLS / "wf_gen", "replay", find["case"], "--wf-cc", path] + (["--wf-arg", "-O2"] if find["driver"] == "opt" else [])
+        command = [TOOLS / "wf_gen_replay", "replay", find["case"], "--wf-cc", path] + (["--wf-arg", "-O2"] if find["driver"] == "opt" else [])
         out = sh(command)[1]
         last = out.strip().splitlines()[-1] if out.strip() else ""
         return True if last == "right" else False if last.startswith(("wrong", "refused", "crash")) else None
@@ -133,7 +135,7 @@ def merge_of(find):
     if passes(find, rev):
         return "passes on its own revision"
     if passes(find, H) is not True:
-        return "fails on H"
+        return "fails on H" if passes(find, H) is False else "can't be judged"
     with lock:
         known = [(m, p) for m, p in sorted(leaders.items(), key=lambda x: -hits[x[0]]) if m in steps]
     for merge, parent in known:
@@ -158,12 +160,8 @@ def merge_of(find):
     return steps[high]
 
 
-def main():
-    finds = []
-    for path in sorted(pathlib.Path(sys.argv[1]).glob("*/*/*/finds.jsonl")):
-        if sys.argv[3:] and path.parts[-3] not in sys.argv[3:] or not (path.parent / "done.json").exists():
-            continue
-        finds += [json.loads(line) for line in path.read_text().splitlines()]
+def share(directory, out):
+    finds = [json.loads(line) for line in (directory / "finds.jsonl").read_text().splitlines()]
     groups = collections.OrderedDict()
     wording = 0
     for f in finds:
@@ -171,25 +169,37 @@ def main():
         if key is None:
             wording += 1
         else:
-            groups.setdefault((f["revision"],) + key, []).append(f)
-    print("%d finds, %d of them differences in wording or between the references, %d groups" % (len(finds), wording, len(groups)), flush=True)
-    rows = []
+            groups.setdefault(key, []).append(f)
 
-    def work(item):
-        key, members = item
+    def work(members):
         tried = members[:SAMPLE]
         answers = [merge_of(f) for f in tried]
         common = collections.Counter(answers).most_common(1)[0][0]
         return [(f, answers[i] if i < len(answers) else common, "tried" if i < len(answers) else "as its group") for i, f in enumerate(members)]
 
+    rows = []
     with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
-        for part in pool.map(work, groups.items()):
+        for part in pool.map(work, groups.values()):
             rows += part
-            print("%s %d finds: %s" % (" ".join(str(k) for k in (part[0][0]["revision"], part[0][0]["tool"], part[0][0]["driver"], part[0][0]["result"]))[:80], len(part), part[0][1]), flush=True)
-    with open(sys.argv[2], "w") as out:
-        out.write("revision\tseed\ttool\tmode\tdriver\tresult\tmerge\thow\tcpu\tcase\treason\n")
-        for f, merge, how in rows:
-            out.write("\t".join(str(x) for x in (f["revision"], f["seed"], f["tool"], f["mode"], f["driver"], f["result"], merge, how, f["cpu"], f["case"][:200], re.sub(r"\s+", " ", f["reason"])[:200])) + "\n")
+    lines = ["revision\tseed\ttool\tmode\tdriver\tresult\tmerge\thow\tcpu\tcase\treason"]
+    for f, merge, how in rows:
+        lines.append("\t".join(str(x) for x in (f["revision"], f["seed"], f["tool"], f["mode"], f["driver"], f["result"], merge, how, f["cpu"], f["case"][:200], re.sub(r"\s+", " ", f["reason"])[:200])))
+    out.write_text("\n".join(lines) + "\n")
+    print("%s: %d finds, %d of them differences in wording or between the references, %d groups: %s" % (out.stem, len(finds), wording, len(groups), dict(collections.Counter(m for _, m, _ in rows).most_common(6))), flush=True)
+
+
+def main():
+    out = pathlib.Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    while True:
+        done = sorted(p.parent for p in pathlib.Path(sys.argv[1]).glob("*/*/*/done.json"))
+        todo = [d for d in done if not (out / ("-".join(d.parts[-3:]) + ".tsv")).exists()]
+        for d in todo:
+            share(d, out / ("-".join(d.parts[-3:]) + ".tsv"))
+        if not todo and len(done) >= int(os.environ.get("SHARES", "180")):
+            break
+        if not todo:
+            time.sleep(20)
 
 
 if __name__ == "__main__":

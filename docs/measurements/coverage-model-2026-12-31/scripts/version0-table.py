@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""version0-table.py RUN ATTRIBUTION.tsv...: PROTOCOL.md, B3. Which defects of the development set each seed found, on each revision.
+"""version0-table.py RUN ATTRIBUTION/*.tsv: PROTOCOL.md, B3. Which defects of the development set each seed found, on each revision.
 
-A find belongs to a defect if the merge that makes it pass is the defect's fix and version0-matches.tsv, written by hand, says that the find's
+A find belongs to a defect if the merge that makes it pass is the defect's fix and pilot/version0-matches.tsv, written by hand, says that the find's
 behaviour is the defect's. (A merge often fixes more than one thing.) Prints a line for each revision and seed, the spread, the finds by
 merge, and what was found outside the development set."""
 import collections
 import json
 import pathlib
+import re
 import statistics
 import sys
 
@@ -27,7 +28,7 @@ def table(path):
 
 defects = [d for d in table(record / "development/defects.tsv") if d["kind"] == "compiler"]
 matches = record / "pilot/version0-matches.tsv"
-judged = {(m["merge"], m["tool"], m["mode"]): m for m in table(matches)} if matches.exists() else {}
+judged = table(matches) if matches.exists() else []
 finds = [f for name in sys.argv[2:] for f in table(pathlib.Path(name))]
 done = [json.loads(p.read_text()) for p in pathlib.Path(sys.argv[1]).glob("*/*/*/done.json")]
 print("revision  seed  CPU min  defects of the set  found  share  95% interval  finds attributed")
@@ -38,9 +39,9 @@ for rev, day in REVISIONS.items():
         mine = [f for f in finds if f["revision"] == rev and f["seed"] == str(seed)]
         found = set()
         for f in mine:
-            m = judged.get((f["merge"], f["tool"], f["mode"])) or judged.get((f["merge"], f["tool"], "any"))
-            if m:
-                found |= set(m["defects"].split()) & has
+            for m in judged:
+                if m["merge"] == f["merge"] and m["tool"] == f["tool"] and m["mode"] in ("any", f["mode"]) and re.search(m["reason"], f["reason"]):
+                    found |= set(m["defects"].split()) & has
         cpu = sum(d["cpu"] for d in done if d["revision"] == rev and d["seed"] == seed) / 60
         low, high = intervals.wilson(len(found), len(has))
         shares.append(len(found) / len(has))
