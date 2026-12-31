@@ -60,7 +60,7 @@ We have **not** reproduced the precise historical `353`-input (`310` accepted / 
 
 ### Direct ELF64 Verification of All 43 Mismatched Objects (`baseline/elf-43-*`)
 
-Direct full-buffer ELF64 verification across all 43 mismatched pairs (`baseline/scripts/analyze_43_elfs.py`, `baseline/elf-43-summary.txt`, `baseline/elf-43-per-unit.tsv`, `baseline/elf-43-sections.tsv`, plus GNU `readelf`/`objdump` diffs in `baseline/elf-representative-diffs.txt`):
+Direct full-buffer ELF64 verification across all 43 mismatched pairs (`baseline/scripts/analyze_43_elfs.py`, synthetic validator self-tests in `baseline/elf-analyzer-selftest.log` — `7/7` PASS, `baseline/elf-43-summary.txt`, `baseline/elf-43-per-unit.tsv`, `baseline/elf-43-sections.tsv`, plus GNU `readelf`/`objdump` diffs in `baseline/elf-representative-diffs.txt`):
 
 - **`.text` bytes:** **43/43 byte-identical** (direct SHA-256 and full-buffer byte compare; 0 diffs) and **43/43** have identical defined `.text` `FUNC` symbol sets `(name, value, size, bind)`.
 - **Non-`.text` differences quantified across the 43 units:**
@@ -68,11 +68,17 @@ Direct full-buffer ELF64 verification across all 43 mismatched pairs (`baseline/
   - `.rodata` bytes differ: **23/43**; size differs: **2/43** (`shell.c [sys0]` `68,909 -> 68,929` `+20 B`; `shell.c [cli14]` `77,295 -> 77,315` `+20 B`). Exact raw byte, offset, and NUL-terminated string multiset proof (`baseline/shell-rodata-plus20-proof.txt`): in both `sys0` and `cli14`, `buster-opt` emits one extra `b'   Options:\x00'` (`12 B`, count `1 -> 2`) and two extra `b'off\x00'` (`4 B` each, count `23 -> 25`), summing to `+12 + 8 = +20 B`.
   - `.data` bytes differ: **14/43**; size differs: **10/43** (`libpng/pngerror.c` `-5 B`, `pnggetset.c` `+4 B`, `lua/{lbaselib,ldblib,loslib,lutf8lib}.c` `-8 B` each, `shell.c [sys0]` `+6 B`, `shell.c [cli14]` `+22 B`, `sqlite3.c [sys0]` `+32 B`, `sqlite3.c [cli14]` `+8 B`).
   - `.bss` (`NOBITS`) size differs: **3/43** (`libpng/pngvalid.c` `-4 B`, `sqlite3.c [sys0]` `-32 B`, `sqlite3.c [cli14]` `-32 B`).
-  - `.rela.text` raw bytes differ: **40/43** (all 43 have identical entry count; all 43 differ only in symtab indices and/or section-relative addends with `0/43` offset/type/symbol-name mismatches; **23/43** have `>= 1` changed section-relative addend pointing to moved offsets in `.rodata`/`.data`/`.bss`).
+  - `.rela.text` raw bytes differ: **40/43** (identical entry count on `43/43`: **35,602** entries on `buster-cc`, **35,602** on `buster-opt`; `17,568` raw-equal + `18,034` raw-differing). Validating **both** sides' resolved symbol descriptors `(name, type, bind, other, section, st_value, st_size)` on every entry (never trusting equal literal `sym_idx` alone, since `.symtab` differs on `43/43`):
+    - `14,190`: named symbol exact match (same literal `sym_idx` and identical resolved descriptor & `r_addend`).
+    - `7,985`: named symbol literal `sym_idx` shift only (different `sym_idx`, identical resolved descriptor & `r_addend`).
+    - `2,221` across **14/43** units: named defined `.rodata`/`.data`/`.bss` `OBJECT` whose section offset (`st_value`) moved while `(name, type, bind, other, sec, st_size, r_addend)` matched (**`25`** at the **same** literal `sym_idx` across the 4 `sqlite3.c`/`shell.c` units + **`2,196`** at a different literal `sym_idx`).
+    - `3,353`: section-relative (`STT_SECTION`, same section, same `sym_idx`, same `r_addend`; `0` at different `sym_idx`).
+    - `7,853` across **23/43** units: section-relative (`STT_SECTION`, same section, same `sym_idx`, **different `r_addend`**; `0` at different `sym_idx`).
+    - **`0` errors** across all `35,602` entries (`0` invalid/out-of-bounds/`STN_UNDEF` symbol indices, `0` `r_offset`/`r_type` diffs, `0` same-index different resolved symbol, `0` diff-index different resolved symbol, `0` named `r_addend` diffs, `0` size or non-data/section `st_value` diffs).
   - `.rela.data` differs: **27/43**.
   - `.eh_frame` raw bytes differ: **20/43** (`0/43` size diffs; **43/43** have identical FDE multisets `(pc_begin, pc_len, CFI bytes)`, **20/43** differ in FDE emission order).
   - `.symtab` and `.strtab` raw bytes differ: **43/43**.
-- **Machine-code equality vs relocation semantics and runtime equivalence:** Identical `.text` machine-code bytes do **not** establish identical relocation targets/addends (`40/43` raw `.rela.text` diffs; `23/43` changed section-relative addends; `11/43` section-size changes across `.rodata`/`.data`/`.bss`) and do **not** establish link or runtime equivalence. No link+execute differential test was run in Stage 0; runtime equivalence is **not** claimed.
+- **Machine-code equality vs relocation semantics and runtime equivalence (what is NOT established):** Identical `.text` machine-code bytes and zero `.rela.text` descriptor errors do **not** establish byte-for-byte target-content equivalence at the `7,853` shifted section-relative addends (`23/43` units), do **not** compare per-object initialized payload bytes for the `2,221` moved defined data/rodata/bss objects (`14/43` units), do **not** verify `.rela.data` target semantics (`27/43` diffs) or section-size differences (`2/43` `.rodata`, `10/43` `.data`, `3/43` `.bss`), and do **not** establish link or runtime equivalence. No link+execute differential test was run in Stage 0; runtime equivalence is **not** claimed, and the 43 actual plain `-O0` object mismatches remain unresolved with no waiver.
 - **Plausible mechanism (not proven for all 43 by the unmodified pair alone):** Frozen `src/buster/app/opt.c:87` sets `cfg.force_capture = true` (introduced in PR `#6586`), and `wf_opt_captures()` (`src/buster/compiler/opt/capture.c:1154`) enables function-body capture whenever `opt_level != WF_OPT_O0 || force_capture`. Raw `-O0 --opt-capture-stats` readbacks (`baseline/capture-stats.log`, verified byte-identical `.o` to plain `-O0`) confirm `buster-opt -O0` captures `2,550` functions (`3,329,249 B`) on `sqlite3.c [sys0]`, `552` functions (`882,290 B`) on `shell.c [sys0]`, `3,759` functions (`4,719,129 B`) on `sqlite3.c [cli14]`, and `666` functions (`999,422 B`) on `shell.c [cli14]`. Deferred end-of-unit lowering is a plausible explanation for the symbol/data/rodata/FDE ordering and size diffs, **not** proven by the unmodified pair alone to account for all 43 units; no compiler edits were made to test disabling it in Stage 0.
 
 ### Separate Extra CLI / Usage / Fatal / Manifest Probes (`baseline/cli-extra-probes.log`)
@@ -87,8 +93,8 @@ Kept strictly outside the 424-unit plain corpus:
 ### Comparator Controls & Hardening (`baseline/compare-o0-run1.log`, `controls-*`, `hardening-pre-post.log`)
 
 1. **First run (`baseline/compare-o0-run1.log`):** `10/11` controls passed; `I1b_stale_wrong_valid_elf_despite_exit0` **failed** because `c-testsuite/00001.c` (`return 0;`) and `00002.c` (`return 3-3;`) compile to byte-identical `.o` files under `buster-cc -O0`. Preserved verbatim (path-sanitized).
-2. **Second run (`baseline/controls-run2-11of11.log`):** `11/11` PASS after switching `I1b`'s substitute unit to `00003.c`.
-3. **Post-review hardening (`baseline/scripts/compare_o0.py` vs preserved `compare_o0_pre_hardening.py`):**
+2. **Second run (`baseline/controls-run2-11of11.log`):** `11/11` PASS after changing `I1b`'s substitute unit in place from `00002.c` to `00003.c`. The archived `baseline/scripts/compare_o0_pre_hardening.py` corresponds to this later `11/11` (`00003.c`) state prior to post-review hardening.
+3. **Post-review hardening (`baseline/scripts/compare_o0.py` vs preserved `11/11` `compare_o0_pre_hardening.py`):**
    - Demonstrated pre-hardening bugs (`baseline/hardening-pre-post.log`): two wrappers dying via `SIGSEGV` (`rc=-11`) or exiting `139` / silent `1` passed as `exact_match=True`, and `main()` exited `0` on valid-ELF or diagnostic mismatches whenever controls passed.
    - Hardened `compare_o0.py` classifies signal exits (`rc < 0`), shell/exec/signal-encoded exits (`rc >= 126`), abnormal exits (`rc not in {0, 1}`), and silent non-zero exits (empty stdout & stderr) as `harness_error`, fixes the stale `V2` docstring (`bad_missing_hdr.c`, not `libpng/example.c`), separates overall exit codes (`0` exact match, `1` unit mismatch with passing controls and 0 harness faults, `2` harness/signal/control fault), and adds read-only `--reaggregate`.
    - Verified post-hardening: `17/17` controls PASS (`baseline/controls-hardened-17of17.log`), PRE/POST matrix passes (`baseline/hardening-pre-post.log`), and read-only `--reaggregate` on the untouched saved 424×2 baseline tables exits **`1` (`UNIT_MISMATCH`, `controls_ok=True`, `harness_errors=0`, `86` unit-mode mismatches = `43` `no_w` + `43` `with_w`)** (`baseline/reaggregate-saved.log`).
@@ -110,13 +116,14 @@ Kept strictly outside the 424-unit plain corpus:
 | `baseline/results_with_w.tsv` | Complete 424-row plain `-O0` comparison table with `-w` |
 | `baseline/rejected-diagnostics.log` | Raw un-normalized stderr/stdout for all 23 rejected plain-corpus units |
 | `baseline/cli-extra-probes.log` | Separate 8-case plain `-O0` CLI/usage/fatal/`@manifest` probes |
-| `baseline/elf-43-summary.txt` | Quantified ELF64 summary across all 43 mismatched units |
-| `baseline/elf-43-per-unit.tsv` | 43-row per-unit ELF64 breakdown |
+| `baseline/elf-43-summary.txt` | Quantified ELF64 summary and exact `35,602`-entry full-descriptor `.rela.text` totals across all 43 mismatched units |
+| `baseline/elf-43-per-unit.tsv` | 43-row per-unit ELF64 section & full-descriptor relocation breakdown |
 | `baseline/elf-43-sections.tsv` | Section-by-section ELF64 table across all 43 mismatched pairs |
+| `baseline/elf-analyzer-selftest.log` | Raw synthetic ELF64 relocation-validator self-test output (`7/7` PASS) |
 | `baseline/shell-rodata-plus20-proof.txt` | Exact raw bytes, offsets, and count math for `shell.c` `.rodata` `+20 B` |
 | `baseline/elf-representative-diffs.txt` | Raw GNU `readelf` 2.47 / `objdump` 2.47 excerpts for 6 representative units |
 | `baseline/pmu-event-sources.txt` | Zen 5 PMU event provenance from existing repo docs/notes (no remote work, no counts taken) |
-| `baseline/scripts/compare_o0_pre_hardening.py` | Preserved pre-hardening comparator script |
+| `baseline/scripts/compare_o0_pre_hardening.py` | Preserved pre-hardening `11/11` (`00003.c`) comparator script |
 | `baseline/scripts/compare_o0.py` | Hardened one-off comparator script (external record only) |
-| `baseline/scripts/analyze_43_elfs.py` | One-off ELF64 43-unit verification script |
+| `baseline/scripts/analyze_43_elfs.py` | Hardened one-off ELF64 43-unit full-descriptor verification script with synthetic `--self-test` |
 | `baseline/sha256sums.txt` | SHA-256 sums of archived files plus frozen binaries, inputs, and unredacted originals |

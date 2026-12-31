@@ -142,4 +142,54 @@ python3 <WORK>/compare_o0.py \
   2>&1 | tee <WORK>/compare_o0.log
 ```
 
-(Note: the initial full run used `baseline/scripts/compare_o0_pre_hardening.py` prior to the `I1b` `00003.c` fix and post-review hardening; the saved `results_no_w.tsv` and `results_with_w.tsv` from that run were never overwritten and were re-verified read-only via hardened `compare_o0.py --reaggregate`, exiting `1` `UNIT_MISMATCH` with `17/17` controls passing.)
+**Script-version provenance:**
+- The initial full `424 × 2` corpus run (`baseline/compare-o0-run1.log`) ran the first version of `compare_o0.py`, in which `I1b_stale_wrong_valid_elf_despite_exit0` still used `c-testsuite/00002.c` and failed (`10/11` controls). That first-run log is preserved unmodified (path-sanitized) in `baseline/compare-o0-run1.log`.
+- `I1b` was then edited in place from `c-testsuite/00002.c` to `c-testsuite/00003.c`, producing the `11/11` controls-only run preserved in `baseline/controls-run2-11of11.log`. The archived `baseline/scripts/compare_o0_pre_hardening.py` corresponds to this later `11/11` (`00003.c`) version, captured immediately before post-review hardening.
+- The saved `results_no_w.tsv`, `results_with_w.tsv`, and raw `.o` files under `<WORK>/compare_o0/` from the initial run were never overwritten; they were re-verified read-only via the hardened `baseline/scripts/compare_o0.py --reaggregate` (exiting `1` `UNIT_MISMATCH` with `17/17` controls passing, logged in `baseline/reaggregate-saved.log`).
+
+## Reconstructed Equivalent Reproduction Steps (Saved Tables & Existing Local ELF Outputs)
+
+The commands below are **reconstructed equivalent recipes** (path placeholders substituted for local directories) to re-run the saved-table check and the ELF64 verification against existing saved outputs without rebuilding or re-running the 424-unit compiler sweep.
+
+### 1. Re-verify Saved Plain `-O0` Tables (`--reaggregate`)
+
+Set `<INPUTS>` to the verified wavefront inputs directory (containing `c-testsuite/`, `corpus/`, `lua/`, `zlib/`, `libpng/`, `pcre2/`, `raddebugger/`) and `<WORK>` to the existing local evidence directory holding `<WORK>/compare_o0/results_{no_w,with_w}.tsv` and the frozen `<WORK>/bin/{buster-cc,buster-opt}` binaries. Always pass a **separate** `--out` directory (e.g. `<WORK>/reaggregate_out`, **not** `<WORK>/compare_o0`) so saved corpus tables and raw objects are never modified:
+
+```sh
+# Reconstructed equivalent command (reads saved results_no_w.tsv & results_with_w.tsv read-only;
+# runs the 17/17 comparator self-controls against the frozen drivers in a separate --out directory):
+python3 baseline/scripts/compare_o0.py \
+  --reaggregate <WORK>/compare_o0 \
+  --out <WORK>/reaggregate_out \
+  --inputs <INPUTS> \
+  --cc <WORK>/bin/buster-cc \
+  --opt <WORK>/bin/buster-opt
+# Expected exit status: 1 (UNIT_MISMATCH: controls_ok=True, harness_errors=0,
+# 86 unit-mode mismatches = 43 no_w + 43 with_w across 848 saved rows)
+```
+
+Notes:
+- `--reaggregate <DIR>` reads `<DIR>/results_no_w.tsv` and `<DIR>/results_with_w.tsv` without re-compiling any of the 424 corpus units.
+- The 17 self-controls (`V1`–`V5`, `I1a`–`I12`) **still require** the frozen `--cc` and `--opt` driver binaries and `--inputs` (`c-testsuite/00001.c`, `00003.c`).
+- Passing `--skip-controls` performs a strictly table-only aggregation check without invoking either driver binary (the script's `argparse` interface still requires `--inputs`, `--cc`, `--opt`, and `--out` to be supplied on the command line, though none are executed when `--skip-controls` is set).
+
+### 2. Re-verify All 43 Mismatched ELF64 Objects & Relocation Descriptors
+
+Uses the existing raw local compiler outputs under `<WORK>/compare_o0/raw/{no_w,with_w}/<id>/{cc,opt}.o` and saved `<WORK>/compare_o0/results_{no_w,with_w}.tsv` (no compiler rebuild or re-run; no saved `.o` file is modified):
+
+```sh
+# Reconstructed equivalent command (synthetic ELF64 validator self-tests only; touches no saved .o):
+python3 baseline/scripts/analyze_43_elfs.py --self-test
+# Expected: 7/7 PASS, exit 0 (matches baseline/elf-analyzer-selftest.log)
+
+# Reconstructed equivalent command (runs synthetic self-tests, verifies SHA-256 of every saved
+# no_w and with_w cc.o/opt.o pair against both saved TSVs, compares every ELF64 section, and
+# validates full resolved symbol descriptors across all 35,602 .rela.text entries):
+python3 baseline/scripts/analyze_43_elfs.py \
+  --work <WORK> \
+  --skip-rep-diffs
+# Writes <WORK>/elf_43_summary.txt, <WORK>/elf_43_per_unit.tsv, and <WORK>/elf_43_sections.tsv.
+# Omit --skip-rep-diffs to also regenerate <WORK>/shell_rodata_plus20_proof.txt and <WORK>/elf_representative_diffs.txt.
+# Expected exit status: 0 (43/43 .text byte-identical, 0 error entries across 35,602 .rela.text entries;
+# the 43 actual plain -O0 object mismatches remain unresolved with no waiver).
+```
