@@ -23,3 +23,15 @@ BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336
 s=build/join4-6789-opt
 bash samerun.sh "$s/base/p0/buster-cc" "$s/head/p0/buster-cc" "$INPUTS" "$SPEEDTEST1"
 ```
+
+## C and C++ drivers
+
+The [C report](cc-e539ddb4da3ed59b/report.md) covers all 40 cells of the text profile on the joined revision, with a slowest ratio of 1.0057. The [C++ report](cxx-3d36739bcc875e2f/report.md) covers all eight header placements. Its slowest ratio was 1.0030. Both comparisons passed. The [C manifest](cc-e539ddb4da3ed59b/manifest) and [C++ manifest](cxx-3d36739bcc875e2f/manifest) identify the exact pair and executables. Each comparison includes its own results/raw and results/machine.
+
+Build all three driver sets with Clang 23.1.4. The C and optimizer profiles cover the query in the common preprocessor. The C++ builds were byte-identical between revisions at every placement.
+
+```sh
+BUSTER_SWEEP_DRIVER=buster-cc BUSTER_SWEEP_CORPORA=sqlite3,shell,lua33,musl1336,ctest220 \
+  build/wf_bench --sweep build build/join4-6789-cc "$INPUTS" 6dd584a07
+BUSTER_SWEEP_DRIVER=buster-cxx build/wf_bench --sweep build build/join4-6789-cxx "$INPUTS" 6dd584a07
+```
