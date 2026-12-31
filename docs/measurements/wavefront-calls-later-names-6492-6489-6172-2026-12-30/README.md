@@ -19,3 +19,7 @@ Each compares both drivers with clang (`SCRATCH` stands for a directory with the
 
 The audit of buster#5564 with all branches together (buster `82226515b`, a merge that is only a checkpoint): 21 of its violations are accepted without a message, by either driver, where main
 accepts 84 with `buster-cc` and 79 with `buster-opt`. Ten of the 21 are in a `static inline` function that nothing calls (buster#6501).
+
+## PR #7175 on December 31
+
+[Results for ac52e07e3a](7175-ac52e07e3a/README.md) include all three Ryzen 7 9700X comparisons, the five retests and the optimizer's 74 object pairs.
