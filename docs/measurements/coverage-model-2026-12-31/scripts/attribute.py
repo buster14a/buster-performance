@@ -95,6 +95,14 @@ def judge(find, rev):
             got = [sh([p] + level + ["-w", "-I%s" % values, "-c", path, "-o", where + "/a.o"], 12)[0] for p, level in ((cc, []), (opt, ["-O2"]))]
         want_refusal = find["refs"] == "refuse"
         return all((g not in (0, 124) and 0 < g < 124) if want_refusal else g == 0 for g in got)
+    if find["tool"] == "fuzz":  # a crash, a sanitizer's report or a time-out of buster-cc: any answer in time will do
+        cc = driver(rev, "cc")
+        if cc is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="attribute-", dir="/dev/shm") as where:
+            path = pathlib.Path(where) / "a.c"
+            path.write_text(find["program"], encoding="latin-1", errors="replace")
+            return 0 <= sh([cc, "-w", "-c", path, "-o", where + "/a.o"], 12)[0] < 124
     return None
 
 
