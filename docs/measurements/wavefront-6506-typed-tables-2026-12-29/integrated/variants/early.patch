@@ -1,0 +1,153 @@
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index b19cae8..0ac5788 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -5787,7 +5787,6 @@ struct WfHdrReplayPool
+     uint32_t tmpl_i64_used;
+     uint32_t tmpl_f64_used;
+     uint32_t dep_file_used;
+-    bool has_pragmas; // A captured header can replay a pragma in any later unit of this pool.
+     uint64_t arena_used;
+     uint64_t arena_cap;
+     uint32_t cond_cap;
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 16d0af3..18b6cff 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -34618,19 +34618,6 @@ static inline __m512i wf_param_pointers(__m512i t, uint32_t ptrs, uint32_t voids
+     return _mm512_mask_blend_epi32((__mmask16)ptrs, t, out);
+ }
+
+-// Only the selected record lanes read the metadata. A zero or unknown
+-// id has neither completion nor containment flags.
+-static inline __m512i wf_record_column_flags(const WfEngine* eng, __m512i types, __mmask16 records)
+-{
+-    const __m512i ids = _mm512_srli_epi32(types, BUSTER_WF_TY_ID_SHIFT);
+-    const __m512i sid = _mm512_and_si512(ids, _mm512_set1_epi32(BUSTER_WF_TY_SID_MASK >> BUSTER_WF_TY_ID_SHIFT));
+-    const __m512i last = _mm512_set1_epi32((int)eng->struct_count);
+-    const __mmask16 in = _mm512_mask_cmplt_epu32_mask(records, _mm512_sub_epi32(sid, _mm512_set1_epi32(1)), last);
+-    const __m512i offsets = _mm512_mullo_epi32(sid, _mm512_set1_epi32(sizeof(WfStructInfo)));
+-    _Static_assert(offsetof(WfStructInfo, complete) == 20u && offsetof(WfStructInfo, lazy_flags) == 22u && BUSTER_WF_STRUCT_LAZY == 1u, "completion flags");
+-    return _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), in, offsets, &eng->structs[0].complete, 1);
+-}
+-
+ // Resolve the typedefs of up to sixteen parameter or result types.
+ // The low half of a binding supplies the type word. A code other than
+ // the rank mark (including any type row) requires ordinary type reading.
+@@ -34651,16 +34638,9 @@ static inline __attribute__((always_inline)) uint32_t wf_named_columns(const WfE
+                                                    _mm512_set1_epi32(BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK));
+     // As in wf_bind_sym_kind.
+     const __m512i sym = _mm512_and_si512(x, _mm512_set1_epi32(0x8f));
+-    uint32_t bad = missing | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
+-                   _mm512_test_epi32_mask(*codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
+-                   _mm512_test_epi32_mask(t, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
+-    // The scalar mask already excludes half precision. A typedef from an
+-    // intrinsic header only matters here if a selected record contains it.
+-    if (eng->has_half_float_typedef && *records != 0u)
+-    {
+-        const __m512i flags = wf_record_column_flags(eng, t, (__mmask16)(*records & ~bad));
+-        bad |= _mm512_test_epi32_mask(flags, _mm512_set1_epi32(BUSTER_WF_STRUCT_HF_MASK << 16));
+-    }
++    const uint32_t bad = missing | _mm512_cmpneq_epi32_mask(sym, _mm512_set1_epi32(WF_SYM_TYPEDEF)) |
++                         _mm512_test_epi32_mask(*codes, _mm512_set1_epi32((int)~BUSTER_WF_TYPE_MARK)) |
++                         _mm512_test_epi32_mask(t, _mm512_xor_si512(allowed, _mm512_set1_epi32(-1)));
+     *words = t;
+     return bad & named;
+ }
+@@ -34672,7 +34652,7 @@ static inline __attribute__((always_inline)) uint32_t wf_named_columns(const WfE
+ static inline __attribute__((always_inline)) uint32_t wf_param_columns(WfEngine* eng, uint32_t ps, uint32_t n, bool header, WfParamColumns* out)
+ {
+     uint32_t count = 0u;
+-    if (n >= 1u && n <= 31u)
++    if (n >= 1u && n <= 31u && !eng->has_half_float_typedef)
+     {
+         const __m256i k = _mm256_loadu_si256((const void*)(eng->tile->kind + ps));
+         const uint32_t valid = (1u << n) - 1u;
+@@ -34790,7 +34770,7 @@ static uint32_t wf_parse_fn_params_cold(
+     const uint32_t n = _tzcnt_u32(_mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8(WF_TOK_RPAREN)));
+     const uint32_t np = n >= 3u && p + n < count ? wf_param_columns(eng, p, n, false, &c) : 0u;
+     uint32_t next;
+-    if (np != 0u && !(eng->has_half_float_typedef && wf_ty_hf_kind(eng, base_ty) != 0u))
++    if (np != 0u)
+     {
+         wf_classify_columns(&c, np, base_ty, false, io);
+         _mm512_mask_storeu_epi32(io->dst_pids, (__mmask16)c.live, c.idents);
+@@ -36210,7 +36190,13 @@ static inline bool wf_inline_aliases_ready(const WfEngine* eng, __m512i lo, __m5
+     const __m512i shape = _mm512_and_si512(bind, _mm512_set1_epi32((mask << 8) | 0x8fu));
+     const __mmask16 records = _mm512_cmpeq_epi32_mask(shape, _mm512_set1_epi32((BUSTER_WF_TY_STRUCT << 8) | WF_SYM_TYPEDEF));
+     const __mmask16 voids = _mm512_cmpeq_epi32_mask(shape, _mm512_set1_epi32((BUSTER_WF_TY_VOID << 8) | WF_SYM_TYPEDEF));
+-    const __m512i flags = wf_record_column_flags(eng, _mm512_srli_epi32(bind, 8), records);
++    const __m512i ids = _mm512_srli_epi32(bind, 8u + BUSTER_WF_TY_ID_SHIFT);
++    const __m512i sid = _mm512_and_si512(ids, _mm512_set1_epi32(BUSTER_WF_TY_SID_MASK >> BUSTER_WF_TY_ID_SHIFT));
++    const __m512i last = _mm512_set1_epi32((int)eng->struct_count);
++    const __mmask16 in = _mm512_mask_cmplt_epu32_mask(records, _mm512_sub_epi32(sid, _mm512_set1_epi32(1)), last);
++    const __m512i offsets = _mm512_mullo_epi32(sid, _mm512_set1_epi32(sizeof(WfStructInfo)));
++    _Static_assert(offsetof(WfStructInfo, complete) == 20u && offsetof(WfStructInfo, lazy_flags) == 22u && BUSTER_WF_STRUCT_LAZY == 1u, "completion flags");
++    const __m512i flags = _mm512_mask_i32gather_epi32(zero, in, offsets, &eng->structs[0].complete, 1);
+     return voids == 0u && records == _mm512_test_epi32_mask(flags, _mm512_set1_epi32(0x10001u));
+ }
+
+@@ -36288,7 +36274,9 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
+         {
+             const WfBind* const binds = eng->binds;
+             eng->defs_end = 0u;
+-            const bool body_pragmas = BUSTER_UNLIKELY(wf_pp_may_have_pragmas(eng)) && wf_pragma_in_braces_cold(tile, safe_limit);
++            // The pipe back end can receive tokens from a different preprocessor.
++            const bool body_pragmas = BUSTER_UNLIKELY(eng->pp_has_pragmas || eng->pipe_active) &&
++                                      wf_pragma_in_braces_cold(tile, safe_limit);
+             eng->tile->body_pragmas = body_pragmas;
+             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
+                                 !eng->pipe_active && !body_pragmas &&
+diff --git a/src/buster/compiler/lower_decl_phrase.c b/src/buster/compiler/lower_decl_phrase.c
+index cf654fd..465e34a 100644
+--- a/src/buster/compiler/lower_decl_phrase.c
++++ b/src/buster/compiler/lower_decl_phrase.c
+@@ -1203,7 +1203,7 @@ static uint32_t wf_fs_proto_blocks(WfEngine* eng, uint32_t p, uint32_t limit)
+     const uint32_t* const data = tile->data;
+     // Two prototypes need at least ten tokens. Eight slots also
+     // guarantee space for a 64-token copy when the tile will roll.
+-    uint32_t room = wf_fs_room(eng);
++    uint32_t room = eng->has_half_float_typedef ? 0u : wf_fs_room(eng);
+     while (p + 9u < limit && room >= 8u)
+     {
+         uint64_t ends;
+diff --git a/src/buster/compiler/pp.c b/src/buster/compiler/pp.c
+index 60d0f2a..debf816 100644
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -1860,7 +1860,6 @@ static void wf_hdr_pool_reset_cold(WfEngine* eng)
+         }
+         pool->var_count = 0u;
+         pool->dep_file_used = 0u;
+-        pool->has_pragmas = false;
+         pool->used = (WfHdrEnds){ 0 };
+         pool->hdr_used = 0u;
+         pool->i64_used = 0u;
+@@ -2437,10 +2436,6 @@ static void wf_hdr_rec_capture_tokens_cold(WfEngine* eng, uint32_t start_idx, ui
+                 const __m512i k = _mm512_maskz_loadu_epi8(in, (const void*)(kind + i));
+                 const uint64_t high = (uint64_t)_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT));
+                 const uint64_t pragmas = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
+-                if (BUSTER_UNLIKELY(pragmas != 0u))
+-                {
+-                    pool->has_pragmas = true;
+-                }
+                 ok = (high & ~pragmas) == 0u;
+                 const uint64_t words = (uint64_t)(_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_IDENT)) |
+                                                   (_mm512_cmpge_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_FIRST)) & _mm512_cmple_epu8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_LAST))));
+@@ -13776,13 +13771,9 @@ static uint32_t wf_pp_pragma_ops_cold(WfEngine* eng, uint32_t r)
+     return r_out;
+ }
+
+-// Direct output and _Pragma mark this tile. Replayed headers can also
+-// supply pragmas without visiting either site, including on demand.
+-static inline bool wf_pp_may_have_pragmas(const WfEngine* eng)
+-{
+-    return eng->pp_has_pragmas || eng->pipe_active || (eng->hdr_pool != NULL && eng->hdr_pool->has_pragmas);
+-}
+-
++// Mark the tile here and at _Pragma expansion. A replay cannot contain this token.
++// wf_hdr_rec_capture_tokens_cold rejects kinds from WF_TOK_MACRO_IDENT on.
++_Static_assert(WF_TOK_PRAGMA_PACK >= WF_TOK_MACRO_IDENT, "a replayed pragma needs a tile marker");
+ static inline void wf_pp_emit_pragma(WfEngine* eng, uint32_t code, const char* reason)
+ {
+     WfTile* const tile = eng->tile;

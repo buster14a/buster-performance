@@ -1,0 +1,70 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index 699b38a..ea3cf8c 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -459,11 +459,6 @@ static bool wf_table_read_row(WfEngine* eng, WfTableTemplate* plan, uint32_t p,
+     const uint8_t* const kinds = eng->tile->kind;
+     const uint32_t* const data = eng->tile->data;
+     bool ok = true;
+-    for (uint32_t j = 0u; j < plan->step; j += 64u)
+-    {
+-        const uint64_t use = _bzhi_u64(~UINT64_C(0), plan->step - j);
+-        ok = ok && _mm512_mask_cmpneq_epi8_mask(use, _mm512_loadu_si512(kinds + p + j), _mm512_loadu_si512(kinds + q + j)) == 0u;
+-    }
+     for (uint32_t j = 0u; ok && j < plan->count; j += 1u)
+     {
+         WfTablePart* const part = &plan->parts[j];
+@@ -551,11 +546,12 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+         const uint32_t group = wf_table_group(&plan, stride);
+         const uint32_t shift = (uint32_t)__builtin_ctz(group);
+         uint64_t values[8][16] = { { 0u } };
+-        while (fresh && fr->idx < room)
++        uint32_t span = wf_table_span(eng->tile->kind + p, stop - p, plan.step, room - fr->idx, false);
++        while (fresh && span >= 2u)
+         {
+             uint32_t rows = 0u;
+             uint32_t q = next;
+-            while (rows < 8u && rows < room - fr->idx && plan.step <= stop - q)
++            while (rows < 8u && rows < span)
+             {
+                 uint64_t* const words = values[rows >> shift] + 1u + (rows & (group - 1u)) * plan.count;
+                 if (!wf_table_read_row(eng, &plan, p, q, words))
+@@ -602,6 +598,7 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                 }
+             }
+             next = q;
++            span -= rows;
+             fr->idx += rows;
+             *written = start - data_off + rows * stride;
+             if (rows < 8u || eng->failed)
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 19b52de..76d06d2 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -255,7 +255,7 @@ static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint
+ // A flat row has no designators. Compare the stream with itself one row earlier,
+ // including the separators. The first different token ends the run. The two
+ // loads may reach into the tile padding, so clip the distance to the live span.
+-static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining)
++static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining, bool final)
+ {
+     const uint32_t cap = remaining < 64u ? remaining : 64u;
+     const uint32_t bytes = room < cap * step ? room : cap * step;
+@@ -274,7 +274,7 @@ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32
+     }
+     uint32_t n = (pos < bytes ? pos : bytes) / step;
+     // The last record can have the array's closing brace in place of its comma.
+-    if (pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
++    if (final && pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
+     {
+         n += 1u;
+     }
+@@ -566,7 +566,7 @@ static uint32_t wf_table_array(WfEngine* eng, uint8_t* dst, uint32_t stride, con
+         {
+             const bool more = kinds[close + 1u] == WF_TOK_COMMA;
+             row->step = start + close + 2u;
+-            const uint32_t total = more ? wf_table_span(eng->tile->kind + p, stop_at - p, row->step, remaining) : 1u;
++            const uint32_t total = more ? wf_table_span(eng->tile->kind + p, stop_at - p, row->step, remaining, true) : 1u;
+             n = wf_table_repeat(eng, row, p, total, dst, stride);
+             const uint32_t end = p + n * row->step;
+             *next = end - (uint32_t)(n != 0u && eng->tile->kind[end - 1u] == WF_TOK_RBRACE);

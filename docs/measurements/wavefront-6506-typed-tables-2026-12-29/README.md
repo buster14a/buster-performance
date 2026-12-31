@@ -1,5 +1,7 @@
 # File-scope tables and declaration lowering in Wavefront
 
+The [later integration record](integrated/README.md) covers [PR #7188](https://github.com/buster14a/buster/pull/7188), its two newer base revisions, the 1,874-object checks and the [handoff for the port to main](integrated/integration.md). The numbers below remain pinned to the original experiment.
+
 The [9700X census](../wavefront-6506-filescope-census-2026-12-26/README.md) ruled out the original premise of [#6506](https://github.com/buster14a/buster/issues/6506). Unreferenced header declarations accounted for 8.9%, 29.2% and 26.4% of the respective file-scope buckets on raddbg, radbin and lnk. Live data initialization accounted for 51.7% on raddbg. Even including all unreferenced static definitions gave raddbg only 13.6% to defer.
 
 The [candidate](https://github.com/buster14a/buster/tree/5ee58bdf08ddb3f89b95ab3cfe75473d46cdc5a4) lowers groups of typed table rows, binds declaration runs in source order and waits for a reference before building eligible call signatures. The [parent](https://github.com/buster14a/buster/tree/1c0dde194b39256dc6b379df161d38f92b5c9aca) already has the prefix and worklist changes from [#6540](https://github.com/buster14a/buster/pull/6540) and [#6564](https://github.com/buster14a/buster/pull/6564). The [compiler guide](https://github.com/buster14a/buster/blob/9b9564907cb95da1f45a774932ed41feb2850ab4/docs/commands/wavefront-throughput.md#file-scope-tables-and-declaration-runs-6506) describes the readers. The guide commit changes documentation only.

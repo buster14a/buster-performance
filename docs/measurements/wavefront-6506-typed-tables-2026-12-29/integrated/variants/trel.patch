@@ -1,0 +1,67 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index 699b38a..dd7cbfd 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -378,7 +378,7 @@ static bool wf_table_template(WfEngine* eng, const WfInitFrame* fr, uint32_t p,
+
+ // Preserve the pool's source order and use the exact offset it returns, including
+ // for repeated literals. Escapes and longer strings use the constant reader.
+-static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t target)
++static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t target, uint32_t index)
+ {
+     uint32_t off;
+     const uint32_t src_off = eng->tile->data[arg];
+@@ -393,7 +393,12 @@ static inline uint32_t wf_table_put_string(WfEngine* eng, uint32_t arg, uint32_t
+         WfCe c = { .p = arg, .limit = arg + 1u };
+         off = wf_ce_put_string_cold(eng, &c, &bytes, NULL);
+     }
+-    (void)wf_add_data_reloc_cold(eng, target, BUSTER_WF_CE_SYM_RODATA, (int32_t)off, R_X86_64_64);
++    eng->data_relocs[index] = (WfObjReloc){
++        .offset = target,
++        .sym_idx = BUSTER_WF_CE_SYM_RODATA,
++        .addend = (int32_t)off,
++        .type = R_X86_64_64,
++    };
+     return bytes;
+ }
+
+@@ -565,7 +570,12 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                 rows += 1u;
+                 q += plan.step;
+             }
+-            if (rows < 2u)
++            // These rows start after all prior writes and the template checks
++            // increasing, disjoint destinations. Reserve the entire run here.
++            // Leave growth and any possible replacements to the normal reader.
++            uint32_t index = eng->data_reloc_count;
++            const uint32_t relocations = rows * (uint32_t)__builtin_popcount(plan.strings);
++            if (rows < 2u || relocations > eng->data_reloc_cap - index)
+             {
+                 break;
+             }
+@@ -586,7 +596,8 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                     {
+                         const uint32_t j = (uint32_t)_tzcnt_u32(fields);
+                         const WfTablePart* const part = &plan.parts[j];
+-                        const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + r * stride + part->at);
++                        const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + r * stride + part->at, index);
++                        index += 1u;
+                         const uint32_t op = row + part->size;
+                         const int64_t rhs = part->n == 6u ? (int64_t)(int32_t)eng->tile->data[op + 5u] : 0;
+                         const int64_t delta = part->n == 6u && eng->tile->kind[op + 4u] == WF_TOK_MINUS ? -rhs : rhs;
+@@ -601,6 +612,15 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                     _mm512_mask_storeu_epi8(eng->data_sec + pos + t, _bzhi_u64(~UINT64_C(0), nr * stride - t), bytes);
+                 }
+             }
++            if (relocations != 0u && !eng->failed)
++            {
++                eng->data_reloc_count = index;
++                const uint32_t last = eng->data_relocs[index - 1u].offset;
++                if (last > eng->data_reloc_max_off)
++                {
++                    eng->data_reloc_max_off = last;
++                }
++            }
+             next = q;
+             fr->idx += rows;
+             *written = start - data_off + rows * stride;

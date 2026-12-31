@@ -1,0 +1,68 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index 5d0118d..fe0a472 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -508,17 +508,18 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
+     return n;
+ }
+
+-// Integer columns can precede a literal or an offset. Only the template
+-// reader decides whether the tokens belong to the same complete record.
++// The first field can itself be a braced pair of a string and a length.
+ static inline bool wf_table_may_have_columns(const WfInitFrame* fr, const uint8_t* k)
+ {
+     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
+     possible = possible || (k[0] == WF_TOK_LPAREN && k[1] == WF_TOK_LPAREN && fr->stride != 0u && fr->stride <= 8u);
+     if (k[0] == WF_TOK_LBRACE && fr->stride != 0u && fr->stride <= 128u)
+     {
+-        const __m128i first = _mm_loadu_si128((const void*)(k + 1u));
+-        possible = (_mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_STR)) |
+-                    _mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_KW_BUILTIN_OFFSETOF))) != 0u;
++        const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
++        const uint8_t first = start[0];
++        possible = first == WF_TOK_KW_BUILTIN_OFFSETOF || first == WF_TOK_STR ||
++                   (first == WF_TOK_LPAREN && (start[1] == WF_TOK_STR || start[4] == WF_TOK_STR ||
++                                               start[4] == WF_TOK_LPAREN || start[3] == WF_TOK_KW_BUILTIN_OFFSETOF));
+     }
+     return possible;
+ }
+@@ -550,8 +551,6 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+         const uint32_t group = wf_table_group(&plan, stride);
+         const uint32_t shift = (uint32_t)__builtin_ctz(group);
+         uint64_t values[8][16] = { { 0u } };
+-        // Check the kinds of whole rows in one pass, including each comma.
+-        // The per-row checks below can still stop at any mismatched operand.
+         uint32_t span = wf_table_span(eng->tile->kind + p, stop - p, plan.step, room - fr->idx, false);
+         while (fresh && span >= 2u)
+         {
+@@ -610,8 +609,6 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                     _mm512_mask_storeu_epi8(eng->data_sec + pos + t, _bzhi_u64(~UINT64_C(0), nr * stride - t), bytes);
+                 }
+             }
+-            // String pooling changes only rodata. Publish all the new entries
+-            // together. The relocation index catches up at the next lookup.
+             if (relocations != 0u && !eng->failed)
+             {
+                 eng->data_reloc_count = index;
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index cbd1075..76d06d2 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -252,7 +252,7 @@ static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint
+     return wf_bind_is_imm(flags);
+ }
+
+-// For rows without designators compare the stream with itself one row earlier,
++// A flat row has no designators. Compare the stream with itself one row earlier,
+ // including the separators. The first different token ends the run. The two
+ // loads may reach into the tile padding, so clip the distance to the live span.
+ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining, bool final)
+@@ -273,7 +273,7 @@ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32
+         pos += 64u;
+     }
+     uint32_t n = (pos < bytes ? pos : bytes) / step;
+-    // Only the flat array reader accepts a closing brace in place of a comma.
++    // The last record can have the array's closing brace in place of its comma.
+     if (final && pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
+     {
+         n += 1u;

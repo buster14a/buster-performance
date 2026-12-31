@@ -1,0 +1,65 @@
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index 19b52de..ecb7ffb 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -372,6 +372,50 @@ struct WfTableLayouts
+     WfTableRow saved[4];
+ };
+
++// Repeating adjacent layouts can be packed in the same lanes. Keep the
++// source order of any union notes when advancing two records at a time.
++BUSTER_WF_PRESERVE_UNLIKELY
++static uint32_t wf_table_join(WfEngine* eng, const WfTableLayouts* layouts, uint32_t* at, uint32_t limit,
++                              uint32_t off, uint32_t stride, uint32_t room)
++{
++    const WfTableRow* const a = &layouts->saved[(layouts->count - 2u) & 3u];
++    const WfTableRow* const b = &layouts->saved[(layouts->count - 1u) & 3u];
++    uint32_t p = *at;
++    uint32_t n = 0u;
++    if (a->first + a->step == b->first && b->first + b->step == p && a->step + b->step <= 64u &&
++        a->note_end == b->notes && (a->notes == b->note_end || a->base + stride == b->base))
++    {
++        WfTableRow row;
++        row.first = a->first;
++        row.step = a->step + b->step;
++        uint32_t count = wf_table_match(eng->tile, &row, p, limit, room >> 1);
++        if (count >= 4u)
++        {
++            row.base = a->base;
++            row.notes = a->notes;
++            row.note_end = b->note_end;
++            row.count = a->count + b->count;
++            memcpy(row.columns, a->columns, a->count * sizeof(WfTableColumn));
++            const __m512i delta = _mm512_set1_epi32((int)(a->step | (stride << 19)));
++            for (uint32_t j = 0u; j < b->count; j += 16u)
++            {
++                const __m512i next = _mm512_loadu_si512(b->columns + j);
++                _mm512_storeu_si512(row.columns + a->count + j, _mm512_add_epi8(next, delta));
++            }
++            do
++            {
++                const uint32_t used = wf_table_repeat(eng, &row, p, count, eng->data_sec + off + n * stride, 2u * stride);
++                n += 2u * used;
++                p += used * row.step;
++                count = used == 64u ? wf_table_match(eng->tile, &row, p, limit, (room - n) >> 1) : 0u;
++            }
++            while (count != 0u);
++        }
++    }
++    *at = p;
++    return n;
++}
++
+ BUSTER_WF_PRESERVE_UNLIKELY
+ static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t* at, uint32_t stop_at,
+                                uint32_t base, uint32_t stride, uint32_t remaining)
+@@ -380,8 +424,8 @@ static uint32_t wf_table_mixed(WfEngine* eng, WfTableLayouts* layouts, uint32_t*
+     const uint32_t valid = count < 4u ? count : 4u;
+     const uint32_t room = (eng->data_cap - base) / stride;
+     const uint32_t cap = remaining < room ? remaining : room;
+-    uint32_t n = 0u;
+     uint32_t p = *at;
++    uint32_t n = valid >= 2u && stride <= 16u && cap >= 8u ? wf_table_join(eng, layouts, &p, stop_at, base, stride, cap) : 0u;
+     uint32_t i = 0u;
+     while (i < valid && n < cap && p < stop_at && eng->tile->kind[p] == WF_TOK_LBRACE)
+     {

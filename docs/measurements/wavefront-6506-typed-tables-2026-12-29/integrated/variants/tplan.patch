@@ -1,0 +1,144 @@
+diff --git a/src/buster/compiler/lower_init_columns.c b/src/buster/compiler/lower_init_columns.c
+index 5d0118d..9b341cd 100644
+--- a/src/buster/compiler/lower_init_columns.c
++++ b/src/buster/compiler/lower_init_columns.c
+@@ -508,17 +508,54 @@ static uint32_t wf_table_group(WfTableTemplate* plan, uint32_t stride)
+     return n;
+ }
+
+-// Integer columns can precede a literal or an offset. Only the template
+-// reader decides whether the tokens belong to the same complete record.
++// The same fields fill the same words in every output block. Expand their
++// positions just once in source order, including the optional sizeof addend.
++typedef struct WfTableLiteral WfTableLiteral;
++struct WfTableLiteral
++{
++    uint32_t arg;
++    uint32_t at;
++    uint32_t word;
++    uint32_t rhs;
++    int32_t sign;
++};
++
++static uint32_t wf_table_literals(const WfTableTemplate* plan, uint32_t stride, uint32_t group,
++                                  const uint8_t* kinds, WfTableLiteral* literals)
++{
++    uint32_t count = 0u;
++    for (uint32_t r = 0u; r < group; r += 1u)
++    {
++        const uint32_t row = r * plan->step;
++        for (uint32_t fields = plan->strings; fields != 0u; fields &= fields - 1u)
++        {
++            const uint32_t j = (uint32_t)_tzcnt_u32(fields);
++            const WfTablePart* const part = &plan->parts[j];
++            const bool extra = part->n == 6u;
++            literals[count++] = (WfTableLiteral){
++                .arg = row + part->arg,
++                .at = r * stride + part->at,
++                .word = 1u + r * plan->count + j,
++                .rhs = row + (extra ? part->size + 5u : part->arg),
++                .sign = !extra ? 0 : kinds[part->size + 4u] == WF_TOK_MINUS ? -1 : 1,
++            };
++        }
++    }
++    return count;
++}
++
++// The first field can itself be a braced pair of a string and a length.
+ static inline bool wf_table_may_have_columns(const WfInitFrame* fr, const uint8_t* k)
+ {
+     bool possible = k[0] == WF_TOK_STR && fr->stride == 8u;
+     possible = possible || (k[0] == WF_TOK_LPAREN && k[1] == WF_TOK_LPAREN && fr->stride != 0u && fr->stride <= 8u);
+     if (k[0] == WF_TOK_LBRACE && fr->stride != 0u && fr->stride <= 128u)
+     {
+-        const __m128i first = _mm_loadu_si128((const void*)(k + 1u));
+-        possible = (_mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_STR)) |
+-                    _mm_cmpeq_epi8_mask(first, _mm_set1_epi8(WF_TOK_KW_BUILTIN_OFFSETOF))) != 0u;
++        const uint8_t* const start = k + (k[1] == WF_TOK_LBRACE ? 2u : 1u);
++        const uint8_t first = start[0];
++        possible = first == WF_TOK_KW_BUILTIN_OFFSETOF || first == WF_TOK_STR ||
++                   (first == WF_TOK_LPAREN && (start[1] == WF_TOK_STR || start[4] == WF_TOK_STR ||
++                                               start[4] == WF_TOK_LPAREN || start[3] == WF_TOK_KW_BUILTIN_OFFSETOF));
+     }
+     return possible;
+ }
+@@ -549,9 +586,9 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+         const bool fresh = (eng->data_reloc_count == 0u || from > eng->data_reloc_max_off) && from - data_off >= *written;
+         const uint32_t group = wf_table_group(&plan, stride);
+         const uint32_t shift = (uint32_t)__builtin_ctz(group);
++        WfTableLiteral literals[15];
++        const uint32_t per_row = wf_table_literals(&plan, stride, group, eng->tile->kind + p, literals) >> shift;
+         uint64_t values[8][16] = { { 0u } };
+-        // Check the kinds of whole rows in one pass, including each comma.
+-        // The per-row checks below can still stop at any mismatched operand.
+         uint32_t span = wf_table_span(eng->tile->kind + p, stop - p, plan.step, room - fr->idx, false);
+         while (fresh && span >= 2u)
+         {
+@@ -571,7 +608,7 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+             // increasing, disjoint destinations. Reserve the entire run here.
+             // Growth can include the first allocation for thread-local data.
+             uint32_t index = eng->data_reloc_count;
+-            const uint32_t relocations = rows * (uint32_t)__builtin_popcount(plan.strings);
++            const uint32_t relocations = rows * per_row;
+             if (rows < 2u || (relocations > eng->data_reloc_cap - index &&
+                               (!wf_grow_data_relocs_cold(eng) || relocations > eng->data_reloc_cap - index)))
+             {
+@@ -587,20 +624,14 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                 uint64_t* const block = values[i >> shift];
+                 const uint32_t nr = rows - i < group ? rows - i : group;
+                 const uint32_t pos = start + i * stride;
+-                for (uint32_t r = 0u; r < nr && !eng->failed; r += 1u)
++                const uint32_t row = next + i * plan.step;
++                for (uint32_t j = 0u; j < nr * per_row && !eng->failed; j += 1u)
+                 {
+-                    const uint32_t row = next + (i + r) * plan.step;
+-                    for (uint32_t fields = plan.strings; fields != 0u && !eng->failed; fields &= fields - 1u)
+-                    {
+-                        const uint32_t j = (uint32_t)_tzcnt_u32(fields);
+-                        const WfTablePart* const part = &plan.parts[j];
+-                        const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + r * stride + part->at, index);
+-                        index += 1u;
+-                        const uint32_t op = row + part->size;
+-                        const int64_t rhs = part->n == 6u ? (int64_t)(int32_t)eng->tile->data[op + 5u] : 0;
+-                        const int64_t delta = part->n == 6u && eng->tile->kind[op + 4u] == WF_TOK_MINUS ? -rhs : rhs;
+-                        block[1u + r * plan.count + j] = len + 1u + (uint64_t)delta;
+-                    }
++                    const WfTableLiteral* const part = &literals[j];
++                    const uint32_t len = wf_table_put_string(eng, row + part->arg, pos + part->at, index);
++                    index += 1u;
++                    const int64_t delta = (int64_t)part->sign * (int32_t)eng->tile->data[row + part->rhs];
++                    block[part->word] = len + 1u + (uint64_t)delta;
+                 }
+                 const __m512i lo = _mm512_loadu_si512(block);
+                 const __m512i hi = _mm512_loadu_si512(block + 8u);
+@@ -610,8 +641,6 @@ static uint32_t wf_init_columns(WfEngine* eng, WfInitFrame* fr, uint32_t data_of
+                     _mm512_mask_storeu_epi8(eng->data_sec + pos + t, _bzhi_u64(~UINT64_C(0), nr * stride - t), bytes);
+                 }
+             }
+-            // String pooling changes only rodata. Publish all the new entries
+-            // together. The relocation index catches up at the next lookup.
+             if (relocations != 0u && !eng->failed)
+             {
+                 eng->data_reloc_count = index;
+diff --git a/src/buster/compiler/lower_init_table.c b/src/buster/compiler/lower_init_table.c
+index cbd1075..76d06d2 100644
+--- a/src/buster/compiler/lower_init_table.c
++++ b/src/buster/compiler/lower_init_table.c
+@@ -252,7 +252,7 @@ static bool wf_table_fold(const WfEngine* eng, const WfTableRow* row, const uint
+     return wf_bind_is_imm(flags);
+ }
+
+-// For rows without designators compare the stream with itself one row earlier,
++// A flat row has no designators. Compare the stream with itself one row earlier,
+ // including the separators. The first different token ends the run. The two
+ // loads may reach into the tile padding, so clip the distance to the live span.
+ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32_t step, uint32_t remaining, bool final)
+@@ -273,7 +273,7 @@ static inline uint32_t wf_table_span(const uint8_t* kinds, uint32_t room, uint32
+         pos += 64u;
+     }
+     uint32_t n = (pos < bytes ? pos : bytes) / step;
+-    // Only the flat array reader accepts a closing brace in place of a comma.
++    // The last record can have the array's closing brace in place of its comma.
+     if (final && pos < bytes && pos + 1u == (n + 1u) * step && kinds[pos] == WF_TOK_RBRACE)
+     {
+         n += 1u;
