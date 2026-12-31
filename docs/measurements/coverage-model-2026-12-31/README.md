@@ -142,9 +142,8 @@ generators. Not run by any of them:
   belong to an option that only those tests turn on.
 - Also left out: the sanitizer builds, `wf_equiv`, `wf_fuzz`, the linker, and one unit of the corpora (`raddbg_main.c`) that didn't compile in this set-up. The `options`, `driver` and `target` suites report failures with these drivers, since an instrumented
   driver writes a file of its own. Their code ran all the same.
-- **Would new code have pointed at the defects?** Mostly not (`coverage/defects-new-code.tsv`, `scripts/coverage-old.sh`). R1 has 96 of the compiler's defects, and nobody had reported them yet. Its drivers were built with coverage, and ran R1's fixtures,
-  the corpora and the generators' cases. Then each defect's program ran. 67 of 95 ran no counter that the tests hadn't run (71%, 61% to 79%). 28 did, two of them a whole function. The fixture suites' command lines are missing from the base, so 28 is an upper bound.
-  The 96th program crashes before a profile is written.
+- **Would code coverage have pointed at the defects?** *Withdrawn at 10:20 UTC, and being measured again.* The first answer ran R1's drivers with today's `wf_gates`, whose units include today's value fixtures, among them the regression tests of
+  these very defects, and with three generators that came after R1. So its base had code that no test ran on 23 December.
 
 ## 7. Generators that sessions wrote (`inventory/generators.tsv`)
 
