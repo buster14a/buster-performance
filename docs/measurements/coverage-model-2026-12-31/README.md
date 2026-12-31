@@ -92,6 +92,7 @@ not a proof. The pairs below test it for 30 of them.
 - **The 176 that still fail:** 82 are gcc 13's own crashes, 56 pass when the case is alone, 25 are programs that C17 forbids and that clang and gcc take only because of `-w`. Five are invalid programs that `buster-cc` still accepts: three by #6172, one by #6501, and one has a number behind `aligned()`, which nobody had reported
   ([in #5564](https://github.com/buster14a/buster/issues/5564) now). Three calls stand on rules where clang and gcc differ, and two crash clang 23.1.8 itself. The last three finds lead to **two more defects on today's `main` that nobody had reported: [#7199](https://github.com/buster14a/buster/issues/7199),** a shift by a variable that is silently wrong in `buster-cc` where six operands wait (2 finds in 380,000 programs), **and [#7200](https://github.com/buster14a/buster/issues/7200),** a misaligned parameter that crashes a program.
 - **By tool:** each of the five had a fifth of the time. Csmith's 5,000 programs showed nothing. libFuzzer's 1.15 million inputs showed one, a hang on R3 that H refuses in time.
+- **Every find by itself** (18,495 lines: share, result, merge, CPU second, token, reason) is in `pilot/version0-attributed.tsv.xz`, which `ARCHIVED.tsv` says how to get. `pilot/version0-finds.tsv` has them by merge and message. The programs come again from the seeds.
 - *This is the second run.* A restart of the container took the first one's results after a seed and a half. Seed 1 found the same defects in both.
 
 ## 4. Is a pair of rows enough? (B4)
