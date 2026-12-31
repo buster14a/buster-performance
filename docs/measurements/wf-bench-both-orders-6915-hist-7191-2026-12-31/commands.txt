@@ -2,8 +2,8 @@
 # Frozen #6915 commit: 744e18583d4b9c126f068af53d27be0e6a6d588c (PR #6915, merge-held, review INCOMPLETE)
 # Timing tool: wf_bench built from reviewed #7191 head 7a855b03363622e9d1cc7b4f970280d68554e032
 #   (SHA-256 589c8adfdeab0969520b3c01e3d48a39eac73b55b27c99fa954fc4ef2dcf5f52)
-# Scope: plain controls executed (4 attempts: existing try1/try2, new try1/try2); stopped before -g1 runs
-#   because between-rounds missed 1.000000 in 4/4 attempts due to 7.7x-25.3x SE_files/SE_rounds scale mismatch.
+# Scope: four all-plain controls (existing try1/try2, new try1/try2; all failed between-rounds) plus
+#   one authorized unqualified -g1 diagnostic per state (g1-existing, g1-new).
 
 ================================================================================
 PART A: RECORDED INVOCATIONS AS ACTUALLY EXECUTED
@@ -153,11 +153,109 @@ ls -d ~/buster-fast-bench/7191-hist-6915 /dev/shm/wf-7191-hist-* 2>&1 || true
 ps -u "$USER" -o pid,ppid,etimes,pcpu,args --sort=-pcpu | grep -F "7191-hist-6915" | grep -v grep || echo "ZERO_STRAY_PROCS"
 '
 
+## A.6 Follow-up -g1 diagnostics: hash precheck against eb973eb19f manifest.txt and fresh staging
+# Verified locally (g1-precheck.log) and on benchpress (g1-stage-benchpress.log):
+#   buster-cc-6915 = 88f73311d715c8978c55bbb46b23a6de47a54a7c40167ba3b476d6c64660c66a (4654520 B)
+#   wf_bench       = 589c8adfdeab0969520b3c01e3d48a39eac73b55b27c99fa954fc4ef2dcf5f52 (552528 B)
+#   sqlite3.c      = 0a409f1633283fa31a9126b11fbfd64a1991c5d30defad07e5745d4667f5e23d (9507037 B)
+tailscale ssh "$BENCH_USER@benchpress" 'test ! -e ~/buster-fast-bench/7191-hist-6915-g1 && mkdir -m 0700 -p ~/buster-fast-bench/7191-hist-6915-g1'
+tar -C build/hist-6915-744e1858/out -cf - buster-cc-6915 | \
+  tailscale ssh "$BENCH_USER@benchpress" 'tar -xf - -C ~/buster-fast-bench/7191-hist-6915-g1'
+tar -C build/controls-7a855b03 -cf - wf_bench | \
+  tailscale ssh "$BENCH_USER@benchpress" 'tar -xf - -C ~/buster-fast-bench/7191-hist-6915-g1'
+tar -C /tmp/wf-inputs/corpus -cf - sqlite | \
+  tailscale ssh "$BENCH_USER@benchpress" 'tar -xf - -C ~/buster-fast-bench/7191-hist-6915-g1'
+
+## A.7 Individual short exclusive.sh holds for -g1 diagnostics (run once for existing, once for new)
+# Exact remote script piped via `tailscale ssh "$BENCH_USER@benchpress" 'bash -s'`, run once with STATE="existing"
+# and EXCLUSIVE_TITLE="buster #7191 frozen diagnostic -g1 existing", and once in a separate hold with STATE="new"
+# and EXCLUSIVE_TITLE="buster #7191 frozen diagnostic -g1 new":
+tailscale ssh "$BENCH_USER@benchpress" 'bash -s' <<'REMOTE'
+set -u
+export DIR="$HOME/buster-fast-bench/7191-hist-6915-g1"
+export STATE="existing"   # run once for existing, once for new
+export TAG="g1-${STATE}"
+export RAW="$DIR/${TAG}.raw"
+export OUT="$DIR/${TAG}.stdout.log"
+export ERR="$DIR/${TAG}.stderr.log"
+export META="$DIR/${TAG}.meta.log"
+export LOCKLOG="$DIR/${TAG}.lock.log"
+
+for f in "$RAW" "$OUT" "$ERR" "$META" "$LOCKLOG"; do
+  if [ -e "$f" ]; then
+    echo "refusing to overwrite existing evidence file: $f" >&2
+    exit 1
+  fi
+done
+
+hold_rc=0
+EXCLUSIVE_OWNER=neon-7191-ref \
+EXCLUSIVE_TITLE="buster #7191 frozen diagnostic -g1 existing" \
+EXCLUSIVE_LINK="https://github.com/buster14a/buster/issues/7191" \
+  ~/buster-fast-bench/exclusive.sh \
+  bash -c '
+    set -u
+    CDIR=$(mktemp -d "/dev/shm/wf-7191-hist-g1-${STATE}.XXXXXX") || exit 1
+    trap "rm -rf \"$CDIR\"" EXIT
+    {
+      echo "=== BEFORE ==="
+      echo "utc=$(date -u --iso-8601=seconds)"
+      echo "uname=$(uname -a)"
+      echo "cpus_online=$(cat /sys/devices/system/cpu/online)"
+      echo "cpu2_siblings=$(cat /sys/devices/system/cpu/cpu2/topology/thread_siblings_list)"
+      echo "loadavg=$(cat /proc/loadavg)"
+      ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 12
+    } > "$META"
+    rc=0
+    timeout -k 10 180 "$DIR/wf_bench" \
+      --cpu 2 --reps 25 --repeat 2 --copies 8 --copy-dir "$CDIR" \
+      --bytes 9507037 --core-cycles --equalize-stack --out-state "$STATE" --raw "$RAW" \
+      --pair --both-orders -- \
+      A1 "$DIR/buster-cc-6915" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$DIR/sqlite" "$DIR/sqlite/sqlite3.c" -o "{out}" ::: \
+      B1 "$DIR/buster-cc-6915" -g1 -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$DIR/sqlite" "$DIR/sqlite/sqlite3.c" -o "{out}" ::: \
+      B2 "$DIR/buster-cc-6915" -g1 -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$DIR/sqlite" "$DIR/sqlite/sqlite3.c" -o "{out}" ::: \
+      A2 "$DIR/buster-cc-6915" -w -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$DIR/sqlite" "$DIR/sqlite/sqlite3.c" -o "{out}" \
+      > "$OUT" 2> "$ERR" || rc=$?
+    {
+      echo "=== AFTER ==="
+      echo "wf_bench_exit=$rc"
+      echo "utc=$(date -u --iso-8601=seconds)"
+      echo "cpus_online=$(cat /sys/devices/system/cpu/online)"
+      echo "loadavg=$(cat /proc/loadavg)"
+      ps -eo psr,pcpu,pid,etimes,user,comm --sort=-pcpu | head -n 12
+    } >> "$META"
+    exit "$rc"
+  ' > "$LOCKLOG" 2>&1 || hold_rc=$?
+echo "HOLD_EXIT=$hold_rc" >> "$LOCKLOG"
+exit "$hold_rc"
+REMOTE
+
+## A.8 Local replay, exact-precision checks, and benchpress cleanup for -g1 diagnostics
+build/controls-7a855b03/wf_bench --pair --both-orders \
+  --read-raw build/evidence-7191/hist-6915-744e1858/g1-existing.raw \
+  --copies 8 --reps 25 --core-cycles --bytes 9507037 > build/evidence-7191/hist-6915-744e1858/g1-existing.replay.log
+python3 build/hist-6915-744e1858/verify_both_orders.py build/evidence-7191/hist-6915-744e1858/g1-existing.raw g1-exist
+
+build/controls-7a855b03/wf_bench --pair --both-orders \
+  --read-raw build/evidence-7191/hist-6915-744e1858/g1-new.raw \
+  --copies 8 --reps 25 --core-cycles --bytes 9507037 > build/evidence-7191/hist-6915-744e1858/g1-new.replay.log
+python3 build/hist-6915-744e1858/verify_both_orders.py build/evidence-7191/hist-6915-744e1858/g1-new.raw g1-new
+
+tailscale ssh "$BENCH_USER@benchpress" '
+rm -rf ~/buster-fast-bench/7191-hist-6915-g1 /dev/shm/wf-7191-hist-g1-*
+ls -d ~/buster-fast-bench/7191-hist-6915-g1 /dev/shm/wf-7191-hist-g1-* 2>&1 || true
+ps -u "$USER" -o pid,ppid,etimes,pcpu,args --sort=-pcpu | grep -F "7191-hist-6915" | grep -v grep || echo "ZERO_STRAY_PROCS"
+'
+
 ================================================================================
 PART B: RECONSTRUCTED REPLAY-ONLY CHECK RECIPE (NOT VERBATIM FROM RUN)
 ================================================================================
-# To re-verify all four archived raw files locally with the reviewed #7191 wf_bench binary:
+# To re-verify all six archived raw files (four failed controls + two unqualified -g1 diagnostics) locally:
 for tag in ctrl-existing-try1 ctrl-existing-try2 ctrl-new-try1 ctrl-new-try2; do
   ./wf_bench --pair --both-orders --read-raw "${tag}.raw" --copies 8 --reps 25 --core-cycles --bytes 9507037
   python3 verify_both_orders.py "${tag}.raw" control || true
 done
+./wf_bench --pair --both-orders --read-raw g1-existing.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+python3 verify_both_orders.py g1-existing.raw g1-exist
+./wf_bench --pair --both-orders --read-raw g1-new.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+python3 verify_both_orders.py g1-new.raw g1-new
