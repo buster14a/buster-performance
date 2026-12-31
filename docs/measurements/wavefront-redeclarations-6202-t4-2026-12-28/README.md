@@ -231,3 +231,5 @@ base and the head: `0805d055` and `704aa2ef2` for buster#7015, `ed2971085` and `
 `sweep-{cc,opt,cxx}-unread-errors` compare buster#7172's head `c944b513e` with `ed2971085`. All rows are within 1%.
 
 `build-times-7172` compares the builds of buster#7172 (`c944b513e`) with those of `ed2971085`: all pass, with the wall time of the clean Release build open.
+
+`sweep-{cc,opt,cxx}-unread-errors-landed` compare buster#7172 as it landed, `80efe20b3`, with `2f64f4989`. All rows are within 1%.
