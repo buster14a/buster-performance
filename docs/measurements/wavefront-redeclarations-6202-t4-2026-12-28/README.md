@@ -233,3 +233,6 @@ base and the head: `0805d055` and `704aa2ef2` for buster#7015, `ed2971085` and `
 `build-times-7172` compares the builds of buster#7172 (`c944b513e`) with those of `ed2971085`: all pass, with the wall time of the clean Release build open.
 
 `sweep-{cc,opt,cxx}-unread-errors-landed` compare buster#7172 as it landed, `80efe20b3`, with `2f64f4989`. All rows are within 1%.
+
+`excess.py BINDIR...` has values without a place in their object, right and wrong, in five places: 575 units that clang and gcc take and 610 that both refuse. main
+(`80efe20b3`) and buster#7000 (`7d0801c04`) miss 6, a statement expression outside of functions.
