@@ -3,7 +3,10 @@
 December 30, 2026. Mod 4b of [the structure](https://github.com/buster14a/buster/blob/main/docs/structure.md) turns the linker and its tests
 into modules that each compile alone, and builds `buster-ld` from one file that includes them.
 
-## Qualification for [buster#7014](https://github.com/buster14a/buster/pull/7014)
+## Earlier qualification for [buster#7014](https://github.com/buster14a/buster/pull/7014)
+
+The [next record](../linker-modules-6269-2026-12-31/README.md) covers the workflow fix and the new base after buster#7210 and buster#7209.
+The receipt below applies only to the earlier queue candidate.
 
 The [receipt](receipt.txt) covers base `9459439deaad18ab904ef396ead54a6827fd42f2` and tree `d32d3bc7c8c0fbd5f106a53bcfeccb5929c390a0`.
 The measured head is [`1c26f11e4`](https://github.com/buster14a/buster/commit/1c26f11e4ba99680e87c7e38dbb6e081fc8174a1). Replaying the staged move on that base and applying the hand edits over `4a3ee5c3d` produced the same tree.
