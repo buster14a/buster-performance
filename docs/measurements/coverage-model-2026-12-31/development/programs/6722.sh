@@ -1,12 +1,12 @@
 # issue: 6722
 # on: cc O2
-# what: a string literal behind __extension__, _Generic or __builtin_choose_expr initializes a char array
+# what: a string literal behind __extension__ or _Generic initializes a char array (__builtin_choose_expr was refused for another reason before)
 . "$LIB"
 cat > a.c <<'E'
 int printf(const char *, ...);
 char a[8] = __extension__ "abc";
 char b[8] = _Generic(0, int: "abc");
-char c[8] = __builtin_choose_expr(1, "abc", 2);
+static char c[8] = (_Generic(0, int: "abc"));
 int f(void) { char d[] = __extension__ "abc"; return d[1]; }
 int main(void)
 {

@@ -103,7 +103,7 @@ class Share:
         for block in blocks:
             m = re.match(r"(base|v3|v4)\t(\d+)\t(.*)\t(\S+)\n", block)
             if m:
-                bad = [r for r in m.group(3).split() if "~" not in r]
+                bad = [r for r in re.split(r"[ ,]+", m.group(3)) if r and "~" not in r]
                 if bad:
                     self.find(m.group(4), " ".join(bad), " ".join(l.strip() for l in block.splitlines()[1:] if "'s " in l)[:600], block[:4000])
         self.programs += last - first + 1
