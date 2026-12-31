@@ -1,0 +1,247 @@
+diff --git a/docs/commands/wavefront-throughput.md b/docs/commands/wavefront-throughput.md
+index 67c6daa849ff13c025dc56b8b9bc2ae51d7a6858..c0af42683a7552d5079414b1815c0f12c7365649 100644
+--- a/docs/commands/wavefront-throughput.md
++++ b/docs/commands/wavefront-throughput.md
+@@ -319,2 +319,4 @@ of a header for the optimizer to parse.
+-  word or array number so a load keeps the alias rule at the right level. A conditional with just one
+-  `may_alias` operand uses that operand's more conservative rule.
++  word or array number so a load keeps the alias rule at the right level. A pointer typedef and its
++  pointee can both carry `may_alias`. One layer fits in the declaration. Additional layers use the same
++  sparse storage as callback qualifiers, in a separate list. A conditional with just one `may_alias`
++  operand uses that operand's more conservative rule.
+diff --git a/src/buster/compiler/engine.h b/src/buster/compiler/engine.h
+index 8097dd7aab9d151b1be256851a68452e2cbb2bc8..19d86330f2241bc1f1742ab6cfc44d40ac4bc7e5 100644
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -3428,0 +3429 @@ struct WfOutput
++#define BUSTER_WF_DECL_ALIAS_HERE (UINT32_C(1) << 23) // written on this declaration, not inherited
+@@ -3441 +3442 @@ struct WfDeclAttr
+-    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
++    uint32_t alias_word; // one plus the type word of a may_alias typedef, or a chain of such words
+@@ -3450 +3451 @@ struct WfParamNote
+-    uint32_t alias_word; // one plus the type word of a may_alias typedef, even behind a pointer
++    uint32_t alias_word; // inherited alias layers, as in WfDeclAttr
+diff --git a/src/buster/compiler/lower_c17.c b/src/buster/compiler/lower_c17.c
+index 905baf885a16f6b062a15c96b433b13619323849..95134def36c9609bd19122a06aec031deab78b29 100644
+--- a/src/buster/compiler/lower_c17.c
++++ b/src/buster/compiler/lower_c17.c
+@@ -3690 +3690 @@ static void wf_decl_advisory_cold(WfEngine* eng, const uint8_t* name, uint32_t l
+-        attr->flags |= BUSTER_WF_DECL_MAY_ALIAS;
++        attr->flags |= BUSTER_WF_DECL_MAY_ALIAS | BUSTER_WF_DECL_ALIAS_HERE;
+diff --git a/src/buster/compiler/opt/capture.c b/src/buster/compiler/opt/capture.c
+index 614de28e888f0c2789431c4fbee8f90d543ad482..41dd5342794c1a8fd5f6a6078ef9cfb9ac9a80ff 100644
+--- a/src/buster/compiler/opt/capture.c
++++ b/src/buster/compiler/opt/capture.c
+@@ -824 +824 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
+-    off = wf_opt_align_up(off + (size_t)BUSTER_WF_OPT_MAX_SIG_PARAMS * sizeof(WfOptParamQual), 4096u);
++    off = wf_opt_align_up(off + (size_t)BUSTER_WF_OPT_MAX_TYPE_NOTES * sizeof(WfOptTypeNote), 4096u);
+@@ -880 +880 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
+-        opt->param_quals = (WfOptParamQual*)(base + off_fsigp);
++        opt->type_notes = (WfOptTypeNote*)(base + off_fsigp);
+@@ -1071 +1071 @@ static void wf_opt_reset_unit_cold(WfEngine* eng)
+-        opt->param_quals_used = 0u;
++        opt->type_notes_used = 0u;
+@@ -1526,0 +1527,54 @@ static inline uint8_t wf_opt_scalar_kind(WfType t)
++// A single may_alias typedef fits in the declaration. For a pointer typedef
++// carrying its own may_alias as well, retain the inherited layers too.
++#define BUSTER_WF_OPT_ALIAS_LIST (UINT32_C(1) << 31)
++_Static_assert(BUSTER_WF_TY_MASK + 1u < BUSTER_WF_OPT_ALIAS_LIST, "a type word never denotes a list");
++
++static uint32_t wf_opt_alias_layer(WfEngine* eng, uint32_t word, uint32_t inherited)
++{
++    WfOptCtx* const opt = eng->opt;
++    uint32_t result = word + 1u;
++    if (inherited != 0u && inherited != result)
++    {
++        if (opt->type_notes_used == BUSTER_WF_OPT_MAX_TYPE_NOTES)
++        {
++            wf_fail_cold(eng, "too many type notes for optimizer capture");
++        }
++        else
++        {
++            opt->type_notes[opt->type_notes_used] = (WfOptTypeNote){
++                .alias.previous = inherited,
++                .alias.word = result,
++            };
++            result = BUSTER_WF_OPT_ALIAS_LIST | opt->type_notes_used;
++            opt->type_notes_used += 1u;
++        }
++    }
++    return result;
++}
++
++// The inferred type can start partway down the chain, as in typeof(*p).
++// _Atomic can change the word. An array behind a pointer keeps its array
++// number despite the pointer marker in its word.
++static bool wf_opt_alias_matches(const WfOptCtx* opt, uint32_t aliases, uint32_t original, uint32_t word, bool array)
++{
++    bool match = false;
++    while (aliases != 0u && !match)
++    {
++        uint32_t key = aliases;
++        if ((aliases & BUSTER_WF_OPT_ALIAS_LIST) != 0u)
++        {
++            const WfOptTypeNote* const note = &opt->type_notes[aliases & ~BUSTER_WF_OPT_ALIAS_LIST];
++            key = note->alias.word;
++            aliases = note->alias.previous;
++        }
++        else
++        {
++            aliases = 0u;
++        }
++        const uint32_t alias = key - 1u;
++        match = alias == original || alias == word ||
++                (array && (alias & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(alias) == wf_ty_arr_id(word));
++    }
++    return match;
++}
++
+@@ -1534,0 +1589 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
++    bool element_alias = false;
+@@ -1538,3 +1593 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-        // A typedef can name a pointer itself. Apply may_alias at the matching
+-        // layer, leaving any pointers declared around the typedef independent.
+-        step.flags = alias_word == t.word + 1u ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u;
++        const uint32_t original = t.word;
+@@ -1566,2 +1619 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-        // Applying _Atomic to a may_alias typedef can change its type word.
+-        if ((step.quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && alias_word == t.word + 1u)
++        if (BUSTER_UNLIKELY(alias_word != 0u))
+@@ -1569 +1621,3 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-            step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
++            const bool alias = element_alias || wf_opt_alias_matches(opt, alias_word, original, t.word, array);
++            step.flags = alias ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u;
++            element_alias = alias && array;
+@@ -1578,8 +1631,0 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-            // A pointer to this array can leave a marker in its word. The array
+-            // number stays the same. The load through it uses its element's class.
+-            const uint32_t alias = alias_word - 1u;
+-            if (alias_word != 0u && (alias & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(alias) == id)
+-            {
+-                step.flags |= BUSTER_WF_OPT_TF_MAY_ALIAS;
+-                alias_word = t.word + 1u;
+-            }
+@@ -1678 +1724 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-            while (q != 0u && opt->param_quals[q - 1u].descriptor != step.number)
++            while (q != 0u && opt->type_notes[q - 1u].callback.descriptor != step.number)
+@@ -1680 +1726 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-                q = opt->param_quals[q - 1u].previous;
++                q = opt->type_notes[q - 1u].callback.previous;
+@@ -1682 +1728 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-            if (q != 0u && opt->param_quals[q - 1u].parameter == BUSTER_WF_OPT_RESULT_QUAL)
++            if (q != 0u && opt->type_notes[q - 1u].callback.parameter == BUSTER_WF_OPT_RESULT_QUAL)
+@@ -1684 +1730 @@ static WfOptTypeId wf_opt_project_cold(WfEngine* eng, WfType t, uint32_t param_q
+-                const uint32_t own = _pdep_u32(opt->param_quals[q - 1u].quals, BUSTER_WF_TYPE_OWN);
++                const uint32_t own = _pdep_u32(opt->type_notes[q - 1u].callback.quals, BUSTER_WF_TYPE_OWN);
+@@ -1752,3 +1798,3 @@ static WfType wf_opt_sig_param(WfEngine* eng, const WfOptFnSig* sig, uint32_t in
+-            const WfOptParamQual* const notes = eng->opt->param_quals;
+-            const uint32_t descriptor = notes[sig->param_quals - 1u].descriptor;
+-            for (uint32_t q = sig->param_quals; q != 0u; q = notes[q - 1u].previous)
++            const WfOptTypeNote* const notes = eng->opt->type_notes;
++            const uint32_t descriptor = notes[sig->param_quals - 1u].callback.descriptor;
++            for (uint32_t q = sig->param_quals; q != 0u; q = notes[q - 1u].callback.previous)
+@@ -1756 +1802 @@ static WfType wf_opt_sig_param(WfEngine* eng, const WfOptFnSig* sig, uint32_t in
+-                const WfOptParamQual* const note = &notes[q - 1u];
++                const WfOptParamQual* const note = &notes[q - 1u].callback;
+@@ -2406 +2452 @@ static inline void wf_opt_note_field(WfEngine* eng, uint32_t sid, uint32_t fi)
+-                .alias_word = a->alias_word,
++                .alias_word = (a->flags & BUSTER_WF_DECL_ALIAS_HERE) != 0u ? wf_opt_alias_layer(eng, word, a->alias_word) : a->alias_word,
+@@ -2432,0 +2479,5 @@ static uint32_t wf_opt_note_decl(WfEngine* eng, uint32_t id, const WfDeclAttr* a
++            uint32_t aliases = attr->alias_word != 0u ? attr->alias_word : old->alias_word;
++            if (BUSTER_UNLIKELY((attr->flags & BUSTER_WF_DECL_ALIAS_HERE) != 0u && aliases != 0u))
++            {
++                aliases = wf_opt_alias_layer(eng, wf_val_type(eng->binds[id]), aliases);
++            }
+@@ -2439 +2490 @@ static uint32_t wf_opt_note_decl(WfEngine* eng, uint32_t id, const WfDeclAttr* a
+-                .alias_word = attr->alias_word != 0u ? attr->alias_word : old->alias_word,
++                .alias_word = aliases,
+@@ -2531 +2582 @@ static void wf_opt_note_qual(WfEngine* eng, uint32_t fnptr, uint8_t parameter, u
+-    if (opt->param_quals_used == BUSTER_WF_OPT_MAX_SIG_PARAMS)
++    if (opt->type_notes_used == BUSTER_WF_OPT_MAX_TYPE_NOTES)
+@@ -2533 +2584 @@ static void wf_opt_note_qual(WfEngine* eng, uint32_t fnptr, uint8_t parameter, u
+-        wf_fail_cold(eng, "too many callback qualifiers");
++        wf_fail_cold(eng, "too many type notes for optimizer capture");
+@@ -2537 +2588 @@ static void wf_opt_note_qual(WfEngine* eng, uint32_t fnptr, uint8_t parameter, u
+-        opt->param_quals[opt->param_quals_used++] = (WfOptParamQual){
++        opt->type_notes[opt->type_notes_used++].callback = (WfOptParamQual){
+@@ -2543 +2594 @@ static void wf_opt_note_qual(WfEngine* eng, uint32_t fnptr, uint8_t parameter, u
+-        eng->decl_attr.param_quals = opt->param_quals_used;
++        eng->decl_attr.param_quals = opt->type_notes_used;
+@@ -3348 +3399 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
+-            (uint64_t)opt->param_quals_used * sizeof(WfOptParamQual) +
++            (uint64_t)opt->type_notes_used * sizeof(WfOptTypeNote) +
+diff --git a/src/buster/compiler/opt/state.h b/src/buster/compiler/opt/state.h
+index 051ad4105c3b500ae9693865bab556be262ee525..717c260170a37621176a35c6ab84245221923edc 100644
+--- a/src/buster/compiler/opt/state.h
++++ b/src/buster/compiler/opt/state.h
+@@ -198,0 +199,13 @@ struct WfOptParamQual
++// Two independent lists of facts erased by type adjustment. A callback
++// qualifier and an additional may_alias layer each occupy one sparse slot.
++typedef union WfOptTypeNote WfOptTypeNote;
++union WfOptTypeNote
++{
++    WfOptParamQual callback;
++    struct
++    {
++        uint32_t previous;
++        uint32_t word;
++    } alias;
++};
++
+@@ -339 +352 @@ struct WfOptCaptureStats
+-#define BUSTER_WF_OPT_MAX_SIG_PARAMS 131072u
++#define BUSTER_WF_OPT_MAX_TYPE_NOTES 131072u
+@@ -429,2 +442,2 @@ struct WfOptCtx
+-    WfOptParamQual* param_quals;
+-    uint32_t param_quals_used;
++    WfOptTypeNote* type_notes;
++    uint32_t type_notes_used;
+diff --git a/src/tests/compiler/opt/opt.c b/src/tests/compiler/opt/opt.c
+index 4191536a802121b04672856142d7093f3eb7422e..92652d047d116e262198a62f2574acf45aeb43f7 100644
+--- a/src/tests/compiler/opt/opt.c
++++ b/src/tests/compiler/opt/opt.c
+@@ -446,0 +447,5 @@ static bool test_opt1_inferred_alias(void)
++        "typedef Alias *Slot __attribute__((may_alias));\n"
++        "typedef Slot *Link __attribute__((may_alias));\n"
++        "typedef int *PlainSlot __attribute__((may_alias));\n"
++        "extern struct Slots { Link first; } slots;\n"
++        "int layers(__typeof__(slots.first) *a, PlainSlot *b, Alias **c) { return ***a + **b + **c; }\n"
+@@ -492,0 +498,28 @@ static bool test_opt1_inferred_alias(void)
++        const WfOptFnDesc* const layers = wf_opt_test_find_fn(&t_eng, "layers");
++        if (ok && layers != NULL)
++        {
++            wf_opt_require_params(&t_eng, layers->fn_index);
++        }
++        // The outer pointer is ordinary in all three parameters. The two
++        // typedefs in Link and the int it reaches each carry their own rule.
++        const uint32_t classes[3][4] = {
++            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_UNIVERSAL },
++            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL, BUSTER_WF_TBAA_INT },
++            { BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_POINTER, BUSTER_WF_TBAA_UNIVERSAL },
++        };
++        ok = ok && !t_eng.failed && layers != NULL && layers->nparams == 3u;
++        for (uint32_t i = 0u; i < 3u && ok; i += 1u)
++        {
++            uint32_t ty = wf_opt_param_type(&t_eng, layers, i);
++            const uint32_t depth = i == 0u ? 3u : 2u;
++            for (uint32_t j = 0u; j <= depth && ok; j += 1u)
++            {
++                const WfOptType* const type = &t_opt.types[ty];
++                ok = type->tbaa_class == classes[i][j] && type->kind == (j < depth ? WF_OPT_TY_POINTER : WF_OPT_TY_INT);
++                if (!ok)
++                {
++                    fprintf(stderr, "FAIL [inferred_alias] run %u parameter %u layer %u class %u\n", run, i, j, type->tbaa_class);
++                }
++                ty = type->target;
++            }
++        }
+@@ -2028,2 +2061,2 @@ static bool test_opt1_nested_types(void)
+-                                   "typedef P%u *P%u;\ntypedef A%u A%u[1];\ntypedef F%u (*F%u)(void);\n",
+-                                   i - 1u, i, i - 1u, i, i - 1u, i);
++                                   "typedef P%u *P%u%s;\ntypedef A%u A%u[1];\ntypedef F%u (*F%u)(void);\n",
++                                   i - 1u, i, i % 3u == 0u ? " __attribute__((may_alias))" : "", i - 1u, i, i - 1u, i);
+@@ -2041 +2074,3 @@ static bool test_opt1_nested_types(void)
+-            ok = p->kind == WF_OPT_TY_POINTER && a->kind == WF_OPT_TY_ARRAY && a->aux == 1u &&
++            const bool alias = (levels - i) % 3u == 0u;
++            ok = p->kind == WF_OPT_TY_POINTER && p->tbaa_class == (alias ? BUSTER_WF_TBAA_UNIVERSAL : BUSTER_WF_TBAA_POINTER) &&
++                 a->kind == WF_OPT_TY_ARRAY && a->aux == 1u &&

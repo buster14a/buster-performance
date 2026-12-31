@@ -1,0 +1,112 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index da022970919ffca667282536f2eef15c47da5635..e147896993a0b67f0d91c890d7327761715f0a06 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -5944,0 +5945,2 @@ static uint32_t wf_open_nested_cold(
++        body = after_kw + 1u;
++        nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
+@@ -5948,2 +5949,0 @@ static uint32_t wf_open_nested_cold(
+-        body = after_kw + 1u;
+-        nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
+@@ -6041 +6041 @@ static void wf_parse_struct_body_cold(
+-                wf_opt_note_record(eng, fr->sid, 0u, fr->is_union, fr->is_packed, fr->type_align, true);
++                wf_opt_note_record(eng, fr->sid, 0u, fr->is_union, fr->is_packed, eng->decl_attr.align, true);
+@@ -6472,6 +6471,0 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
+-#if BUSTER_WF_OPT
+-    if (!tag_existed || has_body)
+-    {
+-        wf_opt_note_record(eng, sid, tid, top_is_union, top_packed, attr_align, false);
+-    }
+-#endif
+@@ -6615,0 +6610,6 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
++    // A deferred body has had its trailing attributes read here. A body
++    // parsed immediately reports those when it closes, before restoring these.
++    if (!tag_existed || has_body)
++    {
++        wf_opt_note_record(eng, sid, tid, top_is_union, top_packed, eng->decl_attr.align, false);
++    }
+diff --git a/src/buster/compiler/opt/capture.c b/src/buster/compiler/opt/capture.c
+index 7814deed2e354f4f1aa7994f0a382a809fb68990..914ab6bb5de5d3ca30e663048e81f4ead1118972 100644
+--- a/src/buster/compiler/opt/capture.c
++++ b/src/buster/compiler/opt/capture.c
+@@ -960 +960 @@ static inline void wf_opt_touch_struct(WfOptCtx* opt, uint32_t sid)
+-    if ((m->tag_id | m->opt_ty | m->tbaa_class | m->attr_flags | m->is_union | m->is_packed | m->fields_captured | m->qualified_fields) == 0u &&
++    if ((m->tag_id | m->opt_ty | m->tbaa_class | m->attr_flags | m->align | m->is_union | m->is_packed | m->fields_captured | m->qualified_fields) == 0u &&
+@@ -2333,6 +2333,5 @@ static void wf_opt_note_record(WfEngine* eng, uint32_t sid, uint32_t tag, bool i
+-        if (complete)
+-        {
+-            m->is_packed = packed;
+-            m->align = (uint16_t)align;
+-            m->fields_captured = true;
+-        }
++        // A pointer can be the first request for a record. Its explicit attributes
++        // are known even if the frontend has left the member list for later.
++        m->is_packed |= packed;
++        m->align = align > m->align ? align : m->align;
++        m->fields_captured |= complete;
+diff --git a/src/buster/compiler/opt/state.h b/src/buster/compiler/opt/state.h
+index 880fea1e9aa05821f9098e91cdb96ca40a1a7800..ee52150e24900eab387769a964a01d829aa5ca65 100644
+--- a/src/buster/compiler/opt/state.h
++++ b/src/buster/compiler/opt/state.h
+@@ -213 +213 @@ struct WfOptStructMeta
+-    uint16_t align;
++    uint32_t align;
+diff --git a/src/tests/compiler/opt/opt.c b/src/tests/compiler/opt/opt.c
+index a8beaa391734e8b7eb9b8bfc8caad4d4d5b8e299..dc5ff2a71144d5a01b9b5405e5b8d514c7cd128c 100644
+--- a/src/tests/compiler/opt/opt.c
++++ b/src/tests/compiler/opt/opt.c
+@@ -1989,0 +1990,51 @@ static bool test_opt1_shared_typedefs(void)
++// A pointer needs the record's attributes before it needs its fields. Request
++// the same types in both orders, including attributes on either side of a body.
++static bool wf_opt_test_record_attributes(void)
++{
++    const char* const source =
++        "struct __attribute__((packed, aligned(16))) A { int v; char x; }; struct A *a;\n"
++        "union B { int v; char x; } __attribute__((aligned(32), may_alias)); union B *b;\n"
++        "struct C { int v; char x; } __attribute__((packed)); struct C *c;\n"
++        "struct D { int v; char x; }; struct D *d;\n";
++    static const struct
++    {
++        const char* tag;
++        const char* name;
++        uint32_t kind;
++        uint32_t align;
++        uint32_t flags;
++        bool expect_lazy;
++    } cases[] = {
++        { "A", "a", WF_OPT_TY_STRUCT, 16u, BUSTER_WF_OPT_TF_PACKED, true },
++        { "B", "b", WF_OPT_TY_UNION, 32u, BUSTER_WF_OPT_TF_MAY_ALIAS, true },
++        { "C", "c", WF_OPT_TY_STRUCT, 0u, BUSTER_WF_OPT_TF_PACKED, false },
++        { "D", "d", WF_OPT_TY_STRUCT, 0u, 0u, true },
++    };
++    WfOptCfg cfg = wf_opt_test_default_cfg();
++    cfg.capture_only = true;
++    bool ok = true;
++    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
++    {
++        ok = wf_opt_test_compile_mem(source, &cfg, pass == 0u ? 0u : 64u);
++        for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]) && ok; i += 1u)
++        {
++            const uint32_t sid = t_eng.tag_struct_id[wf_opt_test_find_ident(&t_eng, cases[i].tag)];
++            if (pass != 0u && sid != 0u)
++            {
++                wf_ensure_struct_parsed(&t_eng, sid);
++            }
++            const WfOptType* const ptr = wf_opt_test_type_of(&t_eng, cases[i].name);
++            ok = sid != 0u && ptr != NULL && ptr->kind == WF_OPT_TY_POINTER &&
++                 (pass != 0u || !cases[i].expect_lazy || wf_si_is_lazy(&t_eng.structs[sid]));
++            if (ok)
++            {
++                const WfOptType* const rec = &t_opt.types[ptr->target];
++                ok = rec->kind == cases[i].kind && rec->target == sid && rec->align == cases[i].align &&
++                     (rec->flags & (BUSTER_WF_OPT_TF_PACKED | BUSTER_WF_OPT_TF_MAY_ALIAS)) == cases[i].flags &&
++                     (rec->tbaa_class == BUSTER_WF_TBAA_UNIVERSAL) == ((cases[i].flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u);
++            }
++        }
++    }
++    return ok;
++}
++
+@@ -2008 +2059 @@ static bool test_opt1_resolved_declarations(void)
+-    bool ok = wf_opt_test_compile_mem(source, &cfg, 64u);
++    bool ok = wf_opt_test_record_attributes() && wf_opt_test_compile_mem(source, &cfg, 64u);
