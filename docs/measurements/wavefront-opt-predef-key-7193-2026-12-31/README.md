@@ -1,20 +1,58 @@
 # buster#7193 verification evidence (Wavefront Opt shared predefine key)
 
-Correctness, byte-identity, runtime same-objects, and fault-injection evidence only — **no 9700X timing runs** (timing awaits independent review clearance).
+Correctness, byte-identity, runtime same-objects, header-replay probe, and fault-injection evidence only — **no 9700X timing runs** (timing awaits independent review clearance on the current head).
 
 - **Issue:** [buster14a/buster#7193](https://github.com/buster14a/buster/issues/7193) (part of #7187)
-- **Branch:** `neon/astra-7187-7193`
+- **PR / Branch:** [buster14a/buster#7205](https://github.com/buster14a/buster/pull/7205) (`neon/astra-7187-7193`)
+- **Host:** Linux/x86-64 development host (no timing; private local paths replaced with placeholders).
+
+## Revision map
+
+| Subtree | Base commit (`origin/main`) | Verified head commit | Scope |
+| --- | --- | --- | --- |
+| Top-level (`byte-identity/`, `runtime-proof/`, `gates/`, `tests/`, `faults/`, `checks/`) | `121f20e2cd45f65504e7a6a24e8e15cac48b23d1` (tree `ea6109374d5db50ff94a8a8a7c79ac022ff44b61`) | `46a5ed2c1921b5810147037794c3c9849ffa1c5b` & `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` | Pre-merge implementation & round-1 review verification (preserved untouched) |
+| **`post-merge-12b11b051b/`** | **`92bcea820ba2a89bbec7e591817215795dd31429`** (tree `b710f3fe75641dbf23e702fa6234390bf3b5dc0f`, after PR #6586) | **`12b11b051b70f67c4089f78a36acb924d1d463e6`** (tree `4f2b5705f4161d74199fb57dfd0788c2daa2f4b9`, parents `64ff3394637f` + `92bcea820ba2`) | Real merge commit resolving the single `opt/capture.c` conflict with `#6586` (`__SPMD_C__ 1`) and full refreshed verification |
+
+---
+
+## Post-merge verification (`post-merge-12b11b051b/`, head `12b11b051b70f67c4089f78a36acb924d1d463e6` vs base `92bcea820ba2a89bbec7e591817215795dd31429`)
+
+- **Merge commit:** `12b11b051b70f67c4089f78a36acb924d1d463e6` (real merge commit keeping parents `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` and `92bcea820ba2a89bbec7e591817215795dd31429`; DCO-signed). Resolves the single conflict in `src/buster/compiler/opt/capture.c` (`wf_opt_seed_predefs_cold`) by preserving the `WfOptPredefKey`-based seeder AND `main`'s unconditional `wf_pp_define_cstr_line_cold(eng, "__SPMD_C__ 1");` for all active optimizer modes including `-O0` before the `key.opt_level != WF_OPT_O0` check.
+- **Toolchains:**
+  - **Pinned upstream Clang `23.1.4`** (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`, SHA-256 `c336d48383874cffaab0dc4c5c359456d871f21380b746520dde5c7f4c125a67`): used for every post-merge build, byte-identity check, `same-code`, `samerun.sh`, `wf_gates`, `__SPMD_C__` probe, header-replay probe, and all 18 disposable fault injections.
+  - **Isolated GCC for `calls` gate:** user-local `gcc (GCC) 16.2.1 20260810` against unchanged `src/samples/compiler/calls/known.tsv` (`0 unexpected` across `base`, `v3`, `v4`).
+
+### Files in `post-merge-12b11b051b/`
+
+- `capture-diff-vs-main.patch`, `prod-diff-vs-main.patch`: exact diffs of `src/buster/compiler/opt/capture.c` and all 5 touched production files (`engine.h`, `pp.c`, `unit.c`, `opt/state.h`, `opt/capture.c`) for `92bcea820b..12b11b051b`.
+- `byte-identity/matrix-23.1.4.txt`: **Pinned upstream Clang `23.1.4`** equal-path Release builds (`drivers.flags`, `BUSTER_HOST_ARCH=znver5`) for `92bcea820b` vs `12b11b051b`: `buster-cc` (`3,412,864` B), `buster-cxx` (`3,024,408` B), `wf_cxx.o` (`2,924,864` B), `wf_cc_strip.o` (`4,106,520` B), `wf_cc_g0.o` (`4,108,384` B) all `cmp=0`; `cc_glibc.allow` `unexpected_undef_count=0`; raw `wf_cc.o` (`7,068,624` B) differs by only 48 DWARF-5 MD5 bytes; `wf_opt.o` (`4,587,720` -> `4,587,744` B) and `buster-opt` (`4,721,168` B) `cmp=1`.
+- `byte-identity/wf_cc_elf_diff_23.1.4.txt`: **Pinned upstream Clang `23.1.4`** ELF section proof on `92bcea820b` vs `12b11b051b` (`7,068,624` B): `5,281 / 5,282` ELF sections byte-identical, `bytes_outside_debug_line=0`, only section `#5277 .debug_line` (`sh_offset=0x30f590`, `sh_size=1,531,675`) differs by exact 48 bytes across the 3 contiguous 16-byte source-file MD5 checksums (`engine.h`, `unit.c`, `pp.c`), with full 48-line raw `cmp -l` output (`cmp_s_exit=1`).
+- `byte-identity/wf_cc_md5_proof.txt`: `git show` `md5sum` before/after comparison for `src/buster/compiler/{engine.h,unit.c,pp.c}` (`92bcea820b` vs `12b11b051b`) matched 1-to-1 against `llvm-dwarfdump --debug-line` on the pinned Clang `23.1.4` `wf_cc.o` pair.
+- `byte-identity/same-unaffected-23.1.4.log`, `byte-identity/same-opt-23.1.4.log`: **Pinned upstream Clang `23.1.4`** `same-code revisions --strict --file` (`92bcea820b` vs `12b11b051b`) proving all four unaffected shipped programs (`buster-cc`, `buster-cxx`, `buster-ld`, `buster-ldc`) are byte-for-byte identical, and `same-code revisions` on `buster-opt` showing only 3 of 6,622 pieces changed (`wf_predef_cfg_hash_cold`, `wf_pp_seed_cli_predefs_cold`, `wf_opt_seed_predefs_cold`).
+- `runtime-proof/samerun.log`: runtime same-objects proof comparing the pinned Clang `23.1.4` `buster-opt` pair (`92bcea820b` `99b614d810013b51` vs `12b11b051b` `7a712340d1a43b22`) at `-O2` and `-O2 --wf-opt` across `speedtest1`, `radbin`, and `Lua` (`74 same, 0 different`, all exits `0 0`).
+- `gates/wf_gates-post-merge.log`: single full `wf_gates` run compiled and executed on `12b11b051b70f67c4089f78a36acb924d1d463e6` with pinned Clang `23.1.4`, isolated GCC `16.2.1 20260810`, and `--parent-cc`/`--parent-opt` from `92bcea820b` (`16/16` gates ALL PASS in `449.16s`, including `[self]` SPMD tests, `[objcheck]` `1,926` `-O0` + `1,926` `-O2` corpus objects byte-identical vs `92bcea820b`, `[opt]` `N=28` macro matrix, `[san]` ASan+UBSan+LSan, `[cxx]`, and `[calls]` `0 unexpected`).
+- `tests/spmd-probe.c`, `tests/spmd-macro-check.log`: targeted raw compiler verification of `__SPMD_C__`, `__OPTIMIZE__`, and `__NO_INLINE__` on `92bcea820b` vs `12b11b051b` (`buster-opt -O0` => `SPMD_C=1 OPTIMIZE=0 NO_INLINE=1`, `buster-opt -O2` => `SPMD_C=1 OPTIMIZE=1 NO_INLINE=0`, `buster-opt -O2 -fno-inline` => `SPMD_C=1 OPTIMIZE=1 NO_INLINE=1`, `buster-cc -O0` => `SPMD_C=0 OPTIMIZE=0 NO_INLINE=1`; all 4 `.o` files `cmp exit=0`).
+- `tests/repro-direct.txt`, `tests/repro-header.txt`: issue `#7193` 14-setting reproduction on `12b11b051b` (`pairs=182 bad=0` in both direct and header modes).
+- `tests/hdr-replay-probe-12b11b051b.log`: isolated disposable instrumentation probe on unmodified `12b11b051b` answering Dot's PR `#7205` comment `8256629267`: proves real header replay hits (`header`: `same_key_replayed=10/10` (`dm_edge=2, flat=8, apply=10`), `diff_key_replayed=0`; `header+fail`: `same_key_replayed=10/10` (`dm_edge=5, flat=5, apply=10`), `diff_key_replayed=0`, `fail_hdr_replayed=756`; `total`: `dm_edge=27, flat=1528, apply=1555`; `273` fresh baseline macros including `__SPMD_C__`).
+- `faults/`: disposable-copy mutation diffs, commands, raw outputs, and restoration proofs on `12b11b051b` under pinned Clang `23.1.4` for all 8 `key_omit_*`, all 8 `hash_omit_*`, Fault A (`fault_A_pie_in_pic_bit.log`), Fault B (`fault_B_disable_prepare_recheck.log`), `summary.txt`, and `restored-unmutated.log` (`N=28`, `756` pairs/variant, `273` fresh baseline macros): all 18 mutants `compile_exit=0`, `test_exit=1`, `restore_diff_exit=0`; unmutated restoration `test_exit=0`.
+- `checks/`: on `12b11b051b` vs `92bcea820b`: `queue-facts-changed.log`, `all-policy.log` (`style=0`, `single_return=0`, `inventory=0`, `guide_size=0`, `modules_base=0`, `git_diff_check=0`, `queue_conflicts_local=0`, `dco_audit=0` (`4 signed, 0 missing, 0 findings`)), and `dco-status.log`.
+
+---
+
+## Pre-merge verification (top-level files, heads `46a5ed2c19` / `64ff339463` vs base `121f20e2cd`)
+
+Preserved untouched from prior evidence commits (`41161bbe63`, `566338d925`):
+
 - **Base commit (`origin/main`):** `121f20e2cd45f65504e7a6a24e8e15cac48b23d1` (tree `ea6109374d5db50ff94a8a8a7c79ac022ff44b61`)
-- **Commit where byte-identity matrices, `samerun.sh`, and fault runs were generated:** `46a5ed2c1921b5810147037794c3c9849ffa1c5b` (tree `f34e6ebe09379b610ea50e4d5d817d32403371c4`; `src/buster` tree `93adcc246bb09706c450a59d012ad5d9123a5e34`)
-- **Final verified head commit:** `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` (tree `2543e4c121740ade0c72c4537564bb7aaea90612`; `src/buster` tree `93adcc246bb09706c450a59d012ad5d9123a5e34`)
+- **Commit where top-level byte-identity matrices, `samerun.sh`, and fault runs were generated:** `46a5ed2c1921b5810147037794c3c9849ffa1c5b` (tree `f34e6ebe09379b610ea50e4d5d817d32403371c4`; `src/buster` tree `93adcc246bb09706c450a59d012ad5d9123a5e34`)
+- **Pre-merge final verified head commit:** `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` (tree `2543e4c121740ade0c72c4537564bb7aaea90612`; `src/buster` tree `93adcc246bb09706c450a59d012ad5d9123a5e34`)
   - The only change between `46a5ed2c19` and `64ff339463` is `src/tests/compiler/opt/opt.c` (`+25/-22`, adding `-fpic`/`-fpie` to the reuse matrix); `src/buster` is tree-identical (verified in `byte-identity/prod-inputs-46a5ed2c19-vs-64ff339463.txt`, and `gates/wf_gates-final.log` compiled directly from `64ff339463` produces the exact same `buster-cc` `d4c702f61696a766` and `buster-opt` `ea7d528919777fff` hashes as `byte-identity/matrix-23.1.4.txt`).
 - **Toolchains:**
   - **Pinned upstream Clang `23.1.4`** (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`, SHA-256 `c336d48383874cffaab0dc4c5c359456d871f21380b746520dde5c7f4c125a67`): used for `matrix-23.1.4.txt`, `wf_cc_elf_diff_23.1.4.txt`, `wf_cc_md5_proof.txt`, `same-unaffected-23.1.4.log`, `same-opt-23.1.4.log`, `samerun.log`, `wf_gates-final.log`, `opt1-{release,san}-N28.log`, and `fault_{A,B}_*.log`.
   - **Host Arch Clang `23.1.7`** (SHA-256 `87964f20fc40e2d1caecb7ab43723892505e7b77f93a89e3ab4ddde153ad5e42`): used for the earlier independent host-compiler `wf_cc.o` section diff preserved in `byte-identity/wf_cc_elf_diff.txt` and the initial 16 field-omission logs (`faults/{key,hash}_omit_*.log`).
   - **GCC for `calls` gate:** host `gcc (GCC) 16.2.1 20261122` reproduces the 6 `unnamed-wide-union` differences on unmodified base `121f20e2cd`; isolated `gcc (GCC) 16.2.1 20260810` passes `calls` with `0 unexpected` against unchanged `known.tsv`.
-- **Host:** Linux/x86-64 development host (no timing; private local paths replaced with placeholders).
 
-## Files
+### Top-level files (pre-merge, preserved untouched)
 
 - `byte-identity/matrix-23.1.4.txt`: **Pinned upstream Clang `23.1.4`**, generated at **`46a5ed2c1921b5810147037794c3c9849ffa1c5b`** vs `121f20e2cd45f65504e7a6a24e8e15cac48b23d1`. Release build SHA-256, byte sizes, `cmp` statuses, and `cc_glibc.allow` check (`unexpected_undef_count=0`) for `buster-cc`, `buster-cxx`, `wf_cxx.o`, `wf_cc_strip.o`, `wf_cc_g0.o` (all `cmp=0`), raw `wf_cc.o` (`7,021,392` bytes, 48-byte DWARF-5 MD5 diff), and `wf_opt.o`/`buster-opt` (`cmp=1`).
 - `byte-identity/wf_cc_elf_diff_23.1.4.txt`: **Pinned upstream Clang `23.1.4`**, exact pair from `matrix-23.1.4.txt` (`121f20e2cd` vs `46a5ed2c19`, `7,021,392` bytes). Proves `5,226 / 5,227` ELF sections are byte-identical, only section `#5222 .debug_line` (`sh_offset=0x30d288`, `sh_size=1,516,312`) differs by `48` bytes across the three contiguous 16-byte DWARF-5 MD5 checksums (`engine.h`, `unit.c`, `pp.c`), with full 48-line raw `cmp -l` output.
@@ -27,5 +65,5 @@ Correctness, byte-identity, runtime same-objects, and fault-injection evidence o
 - `gates/calls-base-121f20e2cd-gcc16.2.1-20261122.log`, `gates/calls-base-121f20e2cd-gcc16.2.1-20260810.log`, `gates/wf_gates-46a5ed2c19-gcc16.2.1-20261122.log`: reproduction of `v3:150` and `v4:53,76,113,219,346` on unmodified base `121f20e2cd` under host GCC `16.2.1 20261122` vs clean 0-unexpected pass under isolated GCC `16.2.1 20260810`.
 - `tests/opt1-{release,san}-N28.log`: standalone Release (`2.064s`) and ASan+UBSan+LSan (`20.979s`) `wf_opt_test --opt1` logs on **`64ff3394637f38814f6ad7a18ee6d80ab7047ebf`** (`N=28` configs, `756` ordered pairs/variant across `direct`, `header`, `direct+fail` (`756/756`), `header+fail` (`756/756`), `64` reset-before-mutate transitions, `-fpic`/`-fpie` level-2 aliasing verified).
 - `tests/repro-{base,final}-{direct,header}.txt`: issue `#7193` 14-setting reproduction (`182` pairs: `26` bad on `121f20e2cd` -> `0` bad on `46a5ed2c19` in both direct and header modes).
-- `faults/`: disposable-copy mutation diffs, compile/test commands, exit codes, raw outputs, and restoration proofs generated on **`46a5ed2c1921b5810147037794c3c9849ffa1c5b`** for all 8 `wf_opt_predef_key` omissions (`key_omit_*.log`, host Clang `23.1.7`), all 8 `wf_predef_cfg_hash_cold` omissions (`hash_omit_*.log`, host Clang `23.1.7`), Fault A (`fault_A_pie_in_pic_bit.log`, pinned Clang `23.1.4`: `pie` bit shifted by 19 onto `pic` bit), and Fault B (`fault_B_disable_prepare_recheck.log`, pinned Clang `23.1.4`: `wf_prepare_unit_cold` post-reset recheck disabled), all `compile_exit=0`, `test_exit=1`, `restore_test_exit=0`.
-- `checks/`: on **`64ff3394637f38814f6ad7a18ee6d80ab7047ebf`**: `queue-facts-changed.log`, `all-policy.log` (`style`, `single_return`, `inventory`, `guide-size`, `modules --area base`, `git diff --check`, `queue-conflicts --local`, `dco audit`), `ci-self-tests.log`, and `dco-status.log`.
+- `faults/`: disposable-copy mutation diffs, compile/test commands, exit codes, raw outputs, and restoration proofs generated on **`46a5ed2c1921b5810147037794c3c9849ffa1c5b`** for all 8 `wf_opt_predef_key` omissions (`key_omit_*.log`, host Clang `23.1.7`), all 8 `wf_predef_cfg_hash_cold` omissions (`hash_omit_*.log`, host Clang `23.1.7`), Fault A (`fault_A_pie_in_pic_bit.log`, pinned Clang `23.1.4`), and Fault B (`fault_B_disable_prepare_recheck.log`, pinned Clang `23.1.4`), all `compile_exit=0`, `test_exit=1`, `restore_test_exit=0`.
+- `checks/`: on **`64ff3394637f38814f6ad7a18ee6d80ab7047ebf`**: `queue-facts-changed.log`, `all-policy.log`, `ci-self-tests.log`, and `dco-status.log`.
