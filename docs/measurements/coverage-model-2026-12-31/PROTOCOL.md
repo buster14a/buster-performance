@@ -177,3 +177,12 @@ Written before the measurements, and set beside the results in any case:
   `wf_tokfuzz`'s piece K has the seed (1,000 × N + S) × 1,000 + K, and its units are the revision's own value fixtures. libFuzzer keeps its corpus over a run, and starts again after a crash with 100,000 more as its seed. Its limit for one input is 20 seconds, not CI's 5, since this machine is slower.
   Csmith is installed after all. Seen by then: one trial of each tool on R1 to test the harness, with 400 cases each of `expr` and `wide`, 60 calls, 6 Csmith programs and 300 mutants, all with other numbers than the run has or from its first piece (`expr` and `wide` 110,000,001 to 110,000,400).
 - **31 December 2026, 07:56 UTC, B3.** `version0.py` took the names of `wf_calls`' wrong programs apart at spaces, but they are separated by commas. Corrected while the first shares ran. No share of `wf_calls` had begun, and each share reads the script anew. Seen by then: the first three shares, all of `wf_tokfuzz`.
+- **31 December 2026, 08:25 UTC, B4.** Details that the protocol left open, fixed before the run on an affected revision (`pairs/pairs.tsv`, `pairs/pairs.py`, `pairs/run.py`):
+  - *The sample* comes from 99 of the 104 compiler defects. Five were left out: 6565 has no C program, and 6254, 6307, 6334 and 6637 are right on R1 to R3, since they came and went between two of them.
+  - *Two of the 30 are still open* (`D-0109`, `D-0131`), so H is wrong too. There a hit is a program on which the revision and H are both wrong by the references.
+  - *`D-0114`* has clang alone as its reference, since the braces around both parts of a `_Complex` are clang's extension. gcc gets `-fno-stack-protector`, which Ubuntu's turns on.
+  - *`D-0122`* (exponential time) is a hit if the revision takes more than 0.2 s and more than ten times H's time, the least of three compiles each.
+  - *The driver* is `buster-cc` where the report has it, and `buster-opt -O2` otherwise.
+  - *A control* that the protocol didn't have: 500 contexts around an ordinary integer operation, on R1, R2 and R3 with both drivers. It shows how often the contexts alone fail.
+  - Seen by then: 8 to 32 contexts of each template on H, with other seeds (`trial/`). Three templates were repaired (a macro had the name of the context's function, a chain of 16,000 redeclarations took clang seconds, and gcc's stack protector showed among the undefined symbols).
+    One of these programs failed on H and gave [#7184](https://github.com/buster14a/buster/issues/7184), a defect that nobody had reported.
