@@ -171,4 +171,5 @@ Written before the measurements, and set beside the results in any case:
 
 ## Changes
 
-None yet.
+- **31 December 2026, 07:50 UTC, B1.** The protocol says that the 100 issues are read in full. 43 of them, which their title and the first 760 characters of their text show to be planned work or tools, were read only that far, since their class doesn't depend on the rest. Their number of parts is
+  a lower bound. The other 57 were read without their code blocks, up to 1,500 characters. Seen by then: the 100 excerpts, on which 19 classes looked wrong. The rest of the text changed none of these 19 judgements.
