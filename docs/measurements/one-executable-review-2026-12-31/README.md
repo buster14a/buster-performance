@@ -24,7 +24,9 @@ From `samples-2-rotated.csv`: 24 runs of each program and file, medians in milli
 - **What `buster-opt` does for every unit costs more than the 1% gate.** It also takes more page faults: 342 against 249 on
   `sqlite3.c`, and 185 against 96 on `shell.c` (`faults.txt`, `buster-cc` against `optcc0`'s program). It is linked with its own
   flags, not `buster-cc`'s, so part of both may be layout.
-- All programs wrote the same objects as `buster-cc` (`sqlite3.c` for each, `shell.c` for the first four).
+- All six programs wrote the same objects from both files. The two of `buster-opt -O0` were compared on `shell.c` after the first
+  version of this record. Neither file asks for a macro that the drivers define differently: with `-march=x86-64-v3` only
+  `buster-opt` defines `__AVX2__` at `-O0`, and these runs had no `-march`.
 
 **`samples-1-fixed-order.csv` isn't good for cycles.** The programs always ran in the same order, once each, and `buster-cc` was
 both the first and the fifth. Kernel cycles were up to 19% apart by the place alone, and `cc-v1` read 2.7% more user cycles.
