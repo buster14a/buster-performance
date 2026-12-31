@@ -236,3 +236,5 @@ base and the head: `0805d055` and `704aa2ef2` for buster#7015, `ed2971085` and `
 
 `excess.py BINDIR...` has values without a place in their object, right and wrong, in five places: 575 units that clang and gcc take and 610 that both refuse. main
 (`80efe20b3`) and buster#7000 (`7d0801c04`) miss 6, a statement expression outside of functions.
+
+`objects-buster-7017-0805d055f.txt.xz` is the same receipt for buster#7017 as it landed, over `1c5587696`.
