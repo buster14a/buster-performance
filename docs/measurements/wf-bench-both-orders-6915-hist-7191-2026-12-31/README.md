@@ -1,6 +1,6 @@
 # Isolated historical `#6915` remeasurement attempt with `#7191` `wf_bench --pair --both-orders`
 
-**Status: STOPPED AT PLAIN CONTROLS (`0/4` passed `between-rounds` covering `1.000000`, `4/4` passed `between-files`; `-g1` vs plain NOT RUN).**
+**Status: PAUSED AT PLAIN CONTROLS (`0/4` passed `between-rounds` covering `1.000000`, `4/4` passed `between-files`; `-g1` vs plain NOT RUN — paused for David after two attempts per state).**
 
 > **Scope and limitations:** This is an isolated historical diagnostic requested at the end of
 > [buster14a/buster#7191](https://github.com/buster14a/buster/issues/7191) (merged as
@@ -23,19 +23,12 @@ exact live-vs-local-`--read-raw` match, exact counts `1` header / `32` `first` /
   (`+0.139%`, `-0.075%`, `-0.083%`, `-0.169%`).
 - **`between-rounds` (`R=25` rounds, `k=5`, `df=14`):** **0/4 attempts PASS** — every attempt misses `1.000000`
   (`+0.147% ± 0.014%`, `-0.066% ± 0.023%`, `-0.086% ± 0.018%`, `-0.162% ± 0.025%`).
-- **Root cause (`variance-decomposition.log`):** This is **not** order bias (`mean(y_F)` and `mean(y_R)` agree within
-  `0.01%–0.03%`, and individual outlier copies have identical medians in `F` and `R`). Instead, `#6915`'s 4.65 MiB
-  two-copy binary (which predates `cc.ld` 64 KiB segment alignment and `cc.order`) exhibits persistent per-copy
-  physical-page coloring offsets of `0.2%–2.7%` across the 32 files copied to `/dev/shm` (one outlier copy of
-  `+1.02%` to `+2.69%` appeared in every draw). Across `n=8` sets, those 32 fixed files have a realized average
-  offset `delta_files ~ N(0, SE_files)` with `SE_files = 0.084%–0.169%`, whereas `between-rounds` reuses the **same
-  32 fixed files** across all 25 rounds and produces a 95% CI of half-width `0.014%–0.025%` (`SE_files / SE_rounds =
-  7.7x–25.3x`) centered on `1 + delta_files` rather than on `1.000000`. Under an unbiased zero-effect null, the
-  single-attempt probability that `between-rounds` covers `1.000000` is only `6.8%–21.9%` (`~1%–4%` for both states
-  jointly).
-- **Decision:** Per the control-attainment stop rule, measurement stopped after 2 attempts per state (`4` holds total)
-  without fishing for a luck draw and without running `-g1` vs plain, so Astra and the owner can decide how to handle
-  `between-rounds` on `#6915`'s control prerequisite.
+- **Observed pattern (distinguished from `variance-decomposition.log`):** The raw data directly show:
+  1. **Persistent per-copy differences across both orders:** individual binary copies in `/dev/shm` maintain consistent relative timing across all 25 rounds and across both `F` and `R` orders (for example, `set7:B2` in `existing/try1` at `F=9.451 / R=9.441 ms` [`+2.69%`], `set2:B1` in `existing/try2` at `F=9.284 / R=9.297 ms` [`+1.02%`], `set3:A2` in `new/try1` at `F=9.443 / R=9.444 ms` [`+1.14%`], and `set5:A2` in `new/try2` at `F=9.572 / R=9.567 ms` [`+2.53%`]), while `mean(y_F)` and `mean(y_R)` stay within `0.01%–0.03%` of one another in all four runs.
+  2. **Much narrower `between-rounds` intervals than `between-files`:** across all four attempts, `SE_files` (`0.0838%–0.1689%`, 95% half-widths `0.1980%–0.3993%`) is `7.7x–25.3x` larger than `SE_rounds` (`0.0067%–0.0119%`, 95% half-widths `0.0143%–0.0254%`). Because all 25 rounds reuse the same 32 fixed file copies, the realized mean difference across those 32 copies persists across every round and shifts the narrow `between-rounds` interval away from `1.000000` even when `between-files` covers `1.000000`.
+- **Possible explanation and limitations (not established here):** Per-copy physical-page placement variation when copying `#6915`'s `4,654,520`-byte (`4.65 MB` / `4.44 MiB`) two-copy binary (which predates `cc.ld` 64 KiB segment alignment and `cc.order`) into `/dev/shm` is a plausible explanation consistent with earlier placement records (`#5789`, `wavefront-placement-spread-5237-2026-12-22`). However, these runs did **not** collect page-table or cache-conflict counters identifying physical page coloring as a measured root cause, and they do **not** rule out every small residual order effect.
+- **Note on unmodified `variance-decomposition.log`:** `variance-decomposition.log` is preserved unmodified as originally generated. Its `null P(|delta_files| <= hw_rounds)` values are illustrative conditional normal-model calculations under distributional assumptions not established here — never measured probabilities or a combined chance for both states — and are omitted from this summary.
+- **Pause for David:** This session paused for David after two plain-control attempts per state (four holds total) without running `-g1` vs plain, so David and Astra can decide how to proceed. There is no design-mandated maximum of two attempts or formal "control-attainment stop rule" in the guide.
 
 ## Source identity, build, mode proof, and hashes
 
@@ -108,22 +101,24 @@ Control criterion: `lo <= 1.0 <= hi` and `max(ratio - lo, hi - ratio) <= 0.005` 
 | `ctrl-new-try2` | `cycles` | `between-files` | `0.998297 [0.994837, 1.001769]` | `0.998296995183 [0.994837203790, 1.001768818852]` | `0.003459791392` | `0.003471823669` | PASS |
 | `ctrl-new-try2` | `cycles` | `between-rounds` | `0.998385 [0.998142, 0.998629]` | `0.998385222259 [0.998141860815, 0.998628643038]` | `0.000243361444` | `0.000243420779` | **FAIL** (misses `1.0`) |
 
-## Variance decomposition (`variance-decomposition.log`)
+## Observed per-copy and round spread (`variance-decomposition.log`, unmodified)
 
-| Attempt | `mean(y_F)` | `mean(y_R)` | `SE_files` (95% hw) | `SE_rounds` (95% hw) | `SE_files / SE_rounds` | Null `P(\|delta_files\| <= hw_rounds)` | Copy outliers (`>= 0.6%` from median) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `ctrl-existing-try1` | `+0.1326%` | `+0.1458%` | `0.1689%` (`0.3993%`) | `0.0067%` (`0.0143%`) | `25.3x` | `6.8%` | `set7:B2 (+2.69%, F=9.451/R=9.441 ms)` |
-| `ctrl-existing-try2` | `-0.0672%` | `-0.0821%` | `0.0838%` (`0.1980%`) | `0.0109%` (`0.0233%`) | `7.7x` | `21.9%` | `set2:B1 (+1.02%, F=9.284/R=9.297 ms)` |
-| `ctrl-new-try1` | `-0.0986%` | `-0.0670%` | `0.0872%` (`0.2062%`) | `0.0084%` (`0.0179%`) | `10.4x` | `16.3%` | `set3:A2 (+1.14%, F=9.443/R=9.444 ms)` |
-| `ctrl-new-try2` | `-0.1789%` | `-0.1588%` | `0.1477%` (`0.3492%`) | `0.0119%` (`0.0254%`) | `12.5x` | `13.7%` | `set5:A2 (+2.53%, F=9.572/R=9.567 ms)` |
+The table below lists the directly observed quantities from the four raw files (wall time). Unmodified `variance-decomposition.log` also prints an illustrative conditional normal-model column (`null P(|delta_files| <= hw_rounds)`), omitted here because its distributional assumptions are not established by these four runs.
+
+| Attempt | `mean(y_F)` | `mean(y_R)` | `SE_files` (95% hw) | `SE_rounds` (95% hw) | `SE_files / SE_rounds` | Copy outliers (`>= 0.6%` from median) |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `ctrl-existing-try1` | `+0.1326%` | `+0.1458%` | `0.1689%` (`0.3993%`) | `0.0067%` (`0.0143%`) | `25.3x` | `set7:B2 (+2.69%, F=9.451/R=9.441 ms)` |
+| `ctrl-existing-try2` | `-0.0672%` | `-0.0821%` | `0.0838%` (`0.1980%`) | `0.0109%` (`0.0233%`) | `7.7x` | `set2:B1 (+1.02%, F=9.284/R=9.297 ms)` |
+| `ctrl-new-try1` | `-0.0986%` | `-0.0670%` | `0.0872%` (`0.2062%`) | `0.0084%` (`0.0179%`) | `10.4x` | `set3:A2 (+1.14%, F=9.443/R=9.444 ms)` |
+| `ctrl-new-try2` | `-0.1789%` | `-0.1588%` | `0.1477%` (`0.3492%`) | `0.0119%` (`0.0254%`) | `12.5x` | `set5:A2 (+2.53%, F=9.572/R=9.567 ms)` |
 
 ## `-g1` vs plain runs
 
-- **`--out-state existing` (`-g1` vs plain):** **not run** (blocked on plain control prerequisite).
-- **`--out-state new` (`-g1` vs plain):** **not run** (blocked on plain control prerequisite).
+- **`--out-state existing` (`-g1` vs plain):** **not run** (paused for David after two plain-control attempts per state).
+- **`--out-state new` (`-g1` vs plain):** **not run** (paused for David after two plain-control attempts per state).
 
 ## Files
 
 - `commands.txt`: Part A (sanitized verbatim executed invocations) and Part B (clearly labeled reconstructed recipe).
 - `manifest.txt`, `raw-sha256sums.txt`, `build-6915.log`, `mode-and-input-verify.log`, `stage-benchpress.log`, `replay-diff.log`, `variance-decomposition.log`, `verify_both_orders.py`.
-- `ctrl-{existing,new}-try{1,2}.{raw,stdout.log,stderr.log,meta.log,lock.log,replay.log,precision.log}` (every `.raw` file is `627–628 KiB`, under the `1,000,000`-byte per-file limit; total record `< 3 MB`).
+- `ctrl-{existing,new}-try{1,2}.{raw,stdout.log,stderr.log,meta.log,lock.log,replay.log,precision.log}` (each `.raw` file is `627,578` bytes, `~613 KiB` / `627.6 kB`, under the `1,000,000`-byte per-file limit; total record `~2.6 MB` / `~2.5 MiB` `< 50 MB`).
