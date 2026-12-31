@@ -16,7 +16,7 @@ what is measured on them tests the procedure and gives first numbers, but no evi
 | B2 | At least 110 of the 129 reports get a program that is wrong on R1 to R3, and right on H if fixed | 123 of 129 | Right |
 | B3 | No seed finds more than 15% of the compiler's defects that its revision has | running | |
 | B4 | At least 20 of 30 pairs have a rate whose lower bound is 1% or more | 28 of 30, the three with a third value among them | Right |
-| B5 | The reference compilers take more than half of the CPU time in every mode | to come | |
+| B5 | The reference compilers take more than half of the CPU time in every mode | 62% to 76% for `init` and `expr`, 40% to 45% for `wide` | Wrong for `wide` |
 | B6 | 10% to 30% of the compiler's regions aren't run by anything | 8.1% | Wrong |
 
 ## 1. The issues by kind (B1)
@@ -121,7 +121,21 @@ and `pairs/contexts.py` draws all the rest. Both were pushed before the run. `pa
 
 ## 5. What a case costs (B5)
 
-*To come, once the machine is free.*
+6,000 fresh cases of each mode of `wf_gen`, one job on the quiet machine, in units of 200 cases (`pilot/costs.tsv`, by `scripts/costs.sh`; `scripts/childtime.c` adds up the CPU time of every child):
+
+| Mode, driver | ms of CPU time a case | clang and gcc compile | Linking | Our compiler |
+| --- | ---: | ---: | ---: | ---: |
+| `init`, `buster-cc` | 1.85 | 64% | 31% | 3% |
+| `init`, `buster-opt -O2` | 1.88 | 62% | 30% | 5% |
+| `expr`, `buster-cc` | 2.42 | 76% | 21% | 2% |
+| `expr`, `buster-opt -O2` | 2.38 | 75% | 21% | 3% |
+| `wide`, `buster-cc` | 5.44 | 45% | 33% | 20% |
+| `wide`, `buster-opt -O2` | 5.84 | 40% | 29% | 29% |
+| A program in a unit of its own, two drivers | 122 | | | |
+
+- **The prediction holds for `init` and `expr` and fails for `wide`.** There our compiler is asked again and again: 80 of the 6,000 cases are refused, and each refusal halves its unit until the case is alone.
+- **What a day pays for.** The protocol gives a version 43.2 CPU hours a day for searching: 27 to 84 million cases in shared units, or 1.3 million programs in units of their own.
+- **clang itself crashed** on `init` case 500,000,116 (clang 23.1.8, while it generated that case's function), and `wf_gen` gave up the run. The numbers come from cases that begin at 510,000,001. A search with new seeds has to survive that.
 
 ## 6. Code that nothing runs (B6)
 

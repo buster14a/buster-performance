@@ -50,6 +50,27 @@ for rev, day in REVISIONS.items():
     if len(shares) > 1:
         print("%s  all  found by any seed %d of %d, mean %.1f%%, from %.1f%% to %.1f%%, standard deviation %.1f points" % (rev, len(union), len(has), 100 * statistics.mean(shares), 100 * min(shares), 100 * max(shares), 100 * statistics.stdev(shares)))
 by = collections.Counter((f["merge"], f["tool"], f["mode"], f["result"] if f["tool"] != "calls" else "") for f in finds)
+# What the finds are. The second number counts those that attribute.py leaves out: another wording, or references that differ.
+print("\nwhat the finds are: revision, all lines, no find by B3 (wording, references differ), refused by name (a known gap), a defect of the set, another fixed fault, still fails and not refused by name")
+NAMED = re.compile(r"is not supported|unknown builtin|incompatible with -O0 fallback|takes -O0's code")
+set_merges = {d["merge"] for d in defects if d["merge"]}
+for rev in REVISIONS:
+    mine = [f for f in finds if f["revision"] == rev]
+    every = sum(d["finds"] for d in done if d["revision"] == rev and any(f["seed"] == str(d["seed"]) for f in mine))
+    kind = collections.Counter()
+    others = set()
+    for f in mine:
+        hit = any(m["merge"] == f["merge"] and m["tool"] == f["tool"] and m["mode"] in ("any", f["mode"]) and re.search(m["reason"], f["reason"]) for m in judged)
+        named = NAMED.search(f["reason"]) and f["result"] not in ("wrong", "crash", "beside", "split")
+        what = "set" if hit else "named" if named else "still" if f["merge"] in ("fails on H", "can't be judged", "passes on its own revision") else "other"
+        kind[what] += 1
+        if what == "other":
+            others.add(f["merge"])
+    print("%s  %d  %d  %d  %d  %d (%d merges)  %d" % (rev, every, every - len(mine), kind["named"], kind["set"], kind["other"], len(others), kind["still"]))
+print("\nCPU seconds and finds by tool")
+for tool in ("gen", "calls", "tokfuzz", "csmith", "fuzz"):
+    d = [x for x in done if x["share"].startswith(tool)]
+    print("%-8s %7.0f s  %8d programs  %6d lines" % (tool, sum(x["cpu"] for x in d), sum(x["programs"] for x in d), sum(x["finds"] for x in d)))
 print("\nfinds by merge")
 fixes = collections.defaultdict(list)
 for d in defects:
