@@ -4,10 +4,16 @@
 
 | head | base | driver | sqlite3 | shell | lua33 | musl1336 | ctest220 | slowest |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`e841bd100`**, the last, `last-cc/` | `5314f69e8` | `buster-cc` | 0.9974 | 0.9972 | 0.9965 | 0.9913 | 0.9918 | 1.0016 |
-| **`e841bd100`**, `last-cc/`, the RAD programs | `5314f69e8` | `buster-cc` | raddbg: 1.0023 | radbin: 1.0016 | lnk: 1.0056 | | | 1.0092 |
-| **`e841bd100`**, `last-opt/` | `5314f69e8` | `buster-opt` | 1.0012 | 1.0019 | 1.0000 | 0.9985 | 1.0012 | 1.0070 |
-| **`e841bd100`**, `last-cxx/` | `5314f69e8` | `buster-cxx` | headers: 1.0008 | | | | | 1.0038 |
+| **`95256f8d5`**, the last, `last-cc/` | `2f64f4989` | `buster-cc` | 0.9987 | 0.9975 | 0.9973 | 0.9911 | 0.9907 | 1.0022 |
+| **`95256f8d5`**, `last-cc/`, the RAD programs | `2f64f4989` | `buster-cc` | raddbg: 1.0021 | radbin: 1.0004 | lnk: 1.0020 | | | 1.0042 |
+| **`95256f8d5`**, the last, `last-opt/` | `2f64f4989` | `buster-opt` | 1.0004 | 1.0011 | 1.0002 | 1.0015 | 1.0027 | 1.0078 |
+| **`95256f8d5`**, `last-opt/`, the RAD programs | `2f64f4989` | `buster-opt` | raddbg: 1.0034 | radbin: 1.0008 | lnk: 1.0002 | | | 1.0088 |
+| **`95256f8d5`**, `last-cxx/` | `2f64f4989` | `buster-cxx` | headers: 1.0001 | | | | | 1.0032 |
+| `e841bd100`, `e841bd100-opt-eight/`, the RAD programs | `5314f69e8` | `buster-opt` | raddbg: 1.0789 | radbin: 1.0588 | lnk: 1.0414 | | | **1.0823** |
+| `e841bd100`, `e841bd100-cc/` | `5314f69e8` | `buster-cc` | 0.9974 | 0.9972 | 0.9965 | 0.9913 | 0.9918 | 1.0016 |
+| `e841bd100`, `e841bd100-cc/`, the RAD programs | `5314f69e8` | `buster-cc` | raddbg: 1.0023 | radbin: 1.0016 | lnk: 1.0056 | | | 1.0092 |
+| `e841bd100`, `e841bd100-opt/` | `5314f69e8` | `buster-opt` | 1.0012 | 1.0019 | 1.0000 | 0.9985 | 1.0012 | 1.0070 |
+| `e841bd100`, `e841bd100-cxx/` | `5314f69e8` | `buster-cxx` | headers: 1.0008 | | | | | 1.0038 |
 | `1a24690d5`, `1a24690d5-cc/` | `f821eb1cf` | `buster-cc` | 0.9963 | 0.9999 | 0.9948 | 0.9933 | 0.9922 | 1.0064 |
 | `1a24690d5`, `1a24690d5-cc/`, the RAD programs | `f821eb1cf` | `buster-cc` | raddbg: 1.0009 | radbin: 1.0006 | lnk: 1.0033 | | | 1.0064 |
 | `1a24690d5`, `1a24690d5-opt/` | `f821eb1cf` | `buster-opt` | 0.9997 | 1.0013 | 1.0009 | 0.9990 | 1.0002 | 1.0076 |
@@ -34,13 +40,19 @@ head's is new: that explains why the head reads faster than its base there. The 
 | `a38afcb67` | `0c50033cd` | `buster-opt` | 0.9994 to 1.0017 | **1.0107**, musl at p1584 | 0.01% more instructions; one store per statement had moved B1's hot code, and is gone |
 | `57dd5a837`, `a38afcb67` | `0c50033cd` | `buster-cxx` | 1.0013, 1.0000 | 1.0038, 1.0072 | |
 
-**`last-cc/` and `last-cxx/`** name the head `c30397954`. `e841bd100` changes only `opt/b1_sink.c` and a fixture, and the sixteen drivers that `wf_bench --sweep build` makes from it for each of the two are byte for byte the same as the ones that ran. `buster-opt` ran again.
+**`last-cc/`, `last-opt/` and `last-cxx/`** are the sweeps of the head `95256f8d5` over `main`'s `2f64f4989`: eight corpora for `buster-cc` (slowest 1.0042) and for `buster-opt` (1.0088), and
+`buster-cxx` (1.0032). `identity/` has the SHA-256 of the drivers, of the corpora's inputs and of each object from both revisions: `runtime-objects.tsv` for the 36 files of the runtime programs, `all-objects.sha256` for all 3,188.
+
+**`e841bd100` was over the gate** with `buster-opt`, and its five-corpus sweep (`e841bd100-opt/`) couldn't show it. `e841bd100-opt-eight/` ran the same sixteen programs on all eight: raddbg 1.0789, radbin 1.0588, lnk
+1.0414, slowest 1.0823. A function that converts a doubtful 0 to a pointer is read by `-O0`'s reader as well, and RAD's macros made that doubt in 204 of raddbg's functions: the step of a `for`, which is read behind the body,
+noted the end of the statement behind the loop, and each comma counted, whatever its right operand is. `30eb8a955` puts the note back behind the step and asks whether the operand can be a constant. Executed instructions over
+`main`, before and after: radbin 1.0653 and 1.0003, raddbg 1.0741 and 1.0020, lnk 1.0329 and 1.0002. `stepfuzz.py` compares 18,000 functions with such zeros in and around loops with clang: none differs.
 
 **The RAD programs** weren't timed before `a673367db` (`before/a673367db-cc.txt`): raddbg 1.0115, radbin 1.0156, lnk 1.0225, slowest 1.0249, while the five others were within the gate. Their
 `push_array` has `Max(8, _Alignof(T))`, whose four operands made the look at the condition ask the evaluator, 400 to 800 times in a unit. It knows sizes of types since `1a24690d5`, and of their 1.4
 to 2.4% more instructions 0.3 to 0.5% are left.
 
-**Objects:** all 3,188 of the corpora, `radbin`, Lua and speedtest1.c among them, are the same from `e841bd100` and `5314f69e8`, as they were from `c5788b5e3` and `9a3377c2f`, with both drivers.
+**Objects of the earlier heads:** all 3,188 of the corpora, `radbin`, Lua and speedtest1.c among them, are the same from `e841bd100` and `5314f69e8`, as they were from `c5788b5e3` and `9a3377c2f`, with both drivers.
 
 **Why two bases.** `main` was `ef7f31cd4`, with buster#6988, a change of `buster-opt` alone. That `buster-opt` has one function at the same place at two paddings (`wf_warp_inactive_if` at
 p0 and p528), and then no sweep can be built. The first sweep of `buster-opt` took the commit before it, `733266c7c`, so it has #6988 in it as well. The second, `sweep-opt-over-ef7f31cd4/`, is
