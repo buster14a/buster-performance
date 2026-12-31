@@ -1,17 +1,17 @@
 # buster#7193 verification evidence (Wavefront Opt shared predefine key)
 
-Correctness, byte-identity, runtime same-objects, header-replay probe, and fault-injection evidence only — **no 9700X timing runs** (timing awaits independent review clearance on the current head).
+Correctness, byte-identity, runtime same-objects, header-replay probe, fault-injection, and post-review official Ryzen 7 9700X (`benchpress`) `buster-opt -O2` sweep evidence (`post-merge-12b11b051b/sweep-opt/`).
 
 - **Issue:** [buster14a/buster#7193](https://github.com/buster14a/buster/issues/7193) (part of #7187)
 - **PR / Branch:** [buster14a/buster#7205](https://github.com/buster14a/buster/pull/7205) (`neon/astra-7187-7193`)
-- **Host:** Linux/x86-64 development host (no timing; private local paths replaced with placeholders).
+- **Hosts:** Linux/x86-64 development host (correctness/byte-identity/fault builds, private paths scrubbed) and AMD Ryzen 7 9700X `benchpress` (official `wf_bench --sweep` timing under `.wf-turns` / `exclusive.sh` on CPU 2).
 
 ## Revision map
 
 | Subtree | Base commit (`origin/main`) | Verified head commit | Scope |
 | --- | --- | --- | --- |
 | Top-level (`byte-identity/`, `runtime-proof/`, `gates/`, `tests/`, `faults/`, `checks/`) | `121f20e2cd45f65504e7a6a24e8e15cac48b23d1` (tree `ea6109374d5db50ff94a8a8a7c79ac022ff44b61`) | `46a5ed2c1921b5810147037794c3c9849ffa1c5b` & `64ff3394637f38814f6ad7a18ee6d80ab7047ebf` | Pre-merge implementation & round-1 review verification (preserved untouched) |
-| **`post-merge-12b11b051b/`** | **`92bcea820ba2a89bbec7e591817215795dd31429`** (tree `b710f3fe75641dbf23e702fa6234390bf3b5dc0f`, after PR #6586) | **`12b11b051b70f67c4089f78a36acb924d1d463e6`** (tree `4f2b5705f4161d74199fb57dfd0788c2daa2f4b9`, parents `64ff3394637f` + `92bcea820ba2`) | Real merge commit resolving the single `opt/capture.c` conflict with `#6586` (`__SPMD_C__ 1`) and full refreshed verification |
+| **`post-merge-12b11b051b/`** | **`92bcea820ba2a89bbec7e591817215795dd31429`** (tree `b710f3fe75641dbf23e702fa6234390bf3b5dc0f`, after PR #6586) | **`12b11b051b70f67c4089f78a36acb924d1d463e6`** (tree `4f2b5705f4161d74199fb57dfd0788c2daa2f4b9`, parents `64ff3394637f` + `92bcea820ba2`) | Real merge commit resolving the single `opt/capture.c` conflict with `#6586` (`__SPMD_C__ 1`), full refreshed verification, **and official 9700X `buster-opt -O2` 5-corpus sweep (`sweep-opt/`)** |
 | **`merge-tree-2e171310fc/`** | **`2e171310fce52cd0307a8fbc513c6270e79eb66e`** (tree `251f6848c80e20c0f194d90f2e013f1f6d6033f5`, after PRs #6851 and #7175) | Throwaway `git merge-tree --write-tree` tree **`0e665d7be8f4cd6a675be38909db77357dd6b7d3`** joining `2e171310fc` + PR head `12b11b051b` | Off-branch `git archive` integration check (PR #7205 unchanged at `12b11b051b`): byte identity + Release/ASan+UBSan+LSan `wf_opt_test --opt1` + new `#6851` dynamic macro baseline audit |
 
 ---
@@ -52,6 +52,9 @@ Correctness, byte-identity, runtime same-objects, header-replay probe, and fault
 - `tests/hdr-replay-probe-12b11b051b.log`: isolated disposable instrumentation probe on unmodified `12b11b051b` answering Dot's PR `#7205` comment `8256629267`: proves real header replay hits (`header`: `same_key_replayed=10/10` (`dm_edge=2, flat=8, apply=10`), `diff_key_replayed=0`; `header+fail`: `same_key_replayed=10/10` (`dm_edge=5, flat=5, apply=10`), `diff_key_replayed=0`, `fail_hdr_replayed=756`; `total`: `dm_edge=27, flat=1528, apply=1555`; `273` fresh baseline macros including `__SPMD_C__`).
 - `faults/`: disposable-copy mutation diffs, commands, raw outputs, and restoration proofs on `12b11b051b` under pinned Clang `23.1.4` for all 8 `key_omit_*`, all 8 `hash_omit_*`, Fault A (`fault_A_pie_in_pic_bit.log`), Fault B (`fault_B_disable_prepare_recheck.log`), `summary.txt`, and `restored-unmutated.log` (`N=28`, `756` pairs/variant, `273` fresh baseline macros): all 18 mutants `compile_exit=0`, `test_exit=1`, `restore_diff_exit=0`; unmutated restoration `test_exit=0`.
 - `checks/`: on `12b11b051b` vs `92bcea820b`: `queue-facts-changed.log`, `all-policy.log` (`style=0`, `single_return=0`, `inventory=0`, `guide_size=0`, `modules_base=0`, `git_diff_check=0`, `queue_conflicts_local=0`, `dco_audit=0` (`4 signed, 0 missing, 0 findings`)), and `dco-status.log`.
+- `sweep-opt/`: **Official post-review Ryzen 7 9700X (`benchpress`) `wf_bench --sweep` for `buster-opt -O2`** (`12b11b051b70f67c4089f78a36acb924d1d463e6` vs merge base `92bcea820ba2a89bbec7e591817215795dd31429`, 5-corpus text profile `sqlite3,shell,lua33,musl1336,ctest220`, 8 standard pads `0..3696`, pinned upstream Clang `23.1.4`, manifest SHA-256 `97fc11717121d0d8f097c78578e652879490893b55439df638b9e3a267248e07`):
+  - **Result (`report.txt`, exit `0`):** **Within the 1% gate — slowest placement `1.0068`** (`sqlite3` mean `0.9998` / slowest `1.0020`, `shell` mean `0.9995` / slowest `1.0026`, `lua33` mean `0.9982` / slowest `1.0001`, `musl1336` mean `1.0008` / slowest `1.0068`, `ctest220` mean `0.9993` / slowest `1.0025`; 0 retests triggered across 40 cells over 3 holds of `88.99s`, `90.46s`, `56.45s`).
+  - Sibling files for `queue-facts` replay: unedited `report.txt`, `manifest`, `machine`, `revisions`, `run.log`, and all 40 unedited sample files in `raw/` (1.4 MiB total, max file 47 KiB), plus scrubbed `build.log` and `cli-status.txt`.
 
 ---
 
