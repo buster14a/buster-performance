@@ -171,5 +171,8 @@ Written before the measurements, and set beside the results in any case:
 
 ## Changes
 
-- **31 December 2026, 07:50 UTC, B1.** The protocol says that the 100 issues are read in full. 43 of them, which their title and the first 760 characters of their text show to be planned work or tools, were read only that far, since their class doesn't depend on the rest. Their number of parts is
+- **31 December 2026, 07:40 UTC, B1.** The protocol says that the 100 issues are read in full. 43 of them, which their title and the first 760 characters of their text show to be planned work or tools, were read only that far, since their class doesn't depend on the rest. Their number of parts is
   a lower bound. The other 57 were read without their code blocks, up to 1,500 characters. Seen by then: the 100 excerpts, on which 19 classes looked wrong. The rest of the text changed none of these 19 judgements.
+- **31 December 2026, 07:45 UTC, B3.** Details that the protocol left open, fixed before the run (`scripts/version0.py`): each share runs in pieces until its CPU time is spent, `wf_gen` 1,000 cases a piece (`wide` 400), `wf_calls` 100, `wf_tokfuzz` 600 mutants, Csmith 10 programs.
+  `wf_tokfuzz`'s piece K has the seed (1,000 × N + S) × 1,000 + K, and its units are the revision's own value fixtures. libFuzzer keeps its corpus over a run, and starts again after a crash with 100,000 more as its seed. Its limit for one input is 20 seconds, not CI's 5, since this machine is slower.
+  Csmith is installed after all. Seen by then: one trial of each tool on R1 to test the harness, with 400 cases each of `expr` and `wide`, 60 calls, 6 Csmith programs and 300 mutants, all with other numbers than the run has or from its first piece (`expr` and `wide` 110,000,001 to 110,000,400).
