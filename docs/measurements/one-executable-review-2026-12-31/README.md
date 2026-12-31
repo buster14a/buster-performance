@@ -55,3 +55,18 @@ brace or a bare keyword. The walks over bodies have 121 in common of 426 and 216
 | `scripts/proto.py TREE w\|p\|wp` | Puts the tests into a copy of the source: `w` is `cc-v1`, `p` is `cc-v2`, `wp` is `cc-v3` |
 | `scripts/mk.sh` | Builds a program, with the paths of the container it ran in. `opt-ccflags` is `opt.c` with `buster-cc`'s compile line and `buster-opt`'s link line |
 | `scripts/run-1.sh`, `run-2.sh` | The two runs. The copies on the 9700X were deleted before this record was made, so these were written again from the session's log |
+
+## `reviews/`: what the reviews of the plan turned up
+
+Checks from the plan's later reviews ([buster#7187](https://github.com/buster14a/buster/issues/7187)), in a cloud container on 31 December. They count and
+compare. No new times were taken.
+
+| Files | |
+|---|---|
+| `used-engine.c`, `used-engine-unit.c`, `used-engine.txt` | An engine that changes its settings between two units, against a new one. At buster `121f20e2c` 26 of 182 pairs of settings keep a wrong `__NO_INLINE__`, `__PIC__` or `__PIE__`. With `DROP=1` none does |
+| `slow-place.c`, `slow-place.txt` | Made-up times in which one place in the round is always slower: what rounds of plain, `-g1`, `-g1`, plain read, and what both orders read |
+| `self-sweeps.py`, `self-sweeps.txt` | Four archived sweeps of a program against itself, 160 cells: the middle of the round and its ends differ by 0.000% ±0.038 on average |
+| `macros.py`, `opts.txt`, `macros.txt` | The macros of `buster-cc` and `buster-opt` at `-O0` for each option that both take, at buster `00bf30388` |
+
+The four sweeps are `64037b9b36656297` and `8d50b450355d9906` in `benchpress-clocks-6528-2026-12-27/controls` at `6c42cf3b2f`, and
+`wavefront-b2-columns-6521-merge-2026-12-26/control` and `wavefront-volatile-access-6229-2026-12-29/sweep/buster-cc` at `b8c15cfef2`.
