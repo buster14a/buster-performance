@@ -1,7 +1,7 @@
 # Finishing buster#7014
 
-What is left of Mod 4b is the build times, the receipt and the merge. [The handoff comment](https://github.com/buster14a/buster/pull/7014) has the steps in
-order. These two scripts do what the guides describe, and need nothing of the session that wrote them.
+These scripts reproduce the move and the local reports described in the [Mod 4b handoff](https://github.com/buster14a/buster/pull/7014#issuecomment-8254529098).
+The [record](../README.md) distinguishes the earlier trial from the evidence for the merge.
 
 | Script | Does |
 | --- | --- |
@@ -12,4 +12,6 @@ order. These two scripts do what the guides describe, and need nothing of the se
 five programs, 33 hot functions where they were, 30 linked files, 38 C++ results and 16 of the corpora the same. 124 of 131 results are there, and the seven missing ones are the build
 times. That trial is no evidence for the merge, which has another `main`.
 
-**`receipt check` can't pass yet,** whatever the change: [buster#7198](https://github.com/buster14a/buster/issues/7198). `same-code` and `wf_gates` build other files of the same drivers since buster#6997.
+**Driver identity.** [buster#7198](https://github.com/buster14a/buster/issues/7198) blocked the trial because the driver files built by `wf_gates` differed from those built by `same-code`.
+With the fixes in [buster#7202](https://github.com/buster14a/buster/pull/7202) and [buster#7206](https://github.com/buster14a/buster/pull/7206), the `objects` step now passes all four paths from the `hot` step to `wf_gates`.
+This lets the receipt check the hashes of both pairs of drivers against `hot.report`.

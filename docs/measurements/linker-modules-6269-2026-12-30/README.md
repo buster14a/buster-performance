@@ -3,14 +3,50 @@
 December 30, 2026. Mod 4b of [the structure](https://github.com/buster14a/buster/blob/main/docs/structure.md) turns the linker and its tests
 into modules that each compile alone, and builds `buster-ld` from one file that includes them.
 
+## Qualification for [buster#7014](https://github.com/buster14a/buster/pull/7014)
+
+The [receipt](receipt.txt) covers base `9459439deaad18ab904ef396ead54a6827fd42f2` and tree `d32d3bc7c8c0fbd5f106a53bcfeccb5929c390a0`.
+The measured head is [`1c26f11e4`](https://github.com/buster14a/buster/commit/1c26f11e4ba99680e87c7e38dbb6e081fc8174a1). Replaying the staged move on that base and applying the hand edits over `4a3ee5c3d` produced the same tree.
+The earlier timing run stopped when buster#7205 landed. All samples below come from the new comparison `2e64526becff1e9c` on the Ryzen 7 9700X.
+
+All seven scenarios passed the 1% gate, with no open wall times. The highest upper confidence bound was +0.86% for the shared-header edit. Clean Release needed ten rounds and the other six scenarios needed five each.
+
+| Build | Wall base (s) | Head (s) | Wall change (95% CI) | CPU base (s) | Head (s) | CPU change (95% CI) | Rounds | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Clean, Release | 29.18 | 28.62 | -1.86% (-3.89 to +0.17) | 182.6 | 140.9 | -22.81% (-23.14 to -22.49) | 10 | passes |
+| Clean, Develop | 26.80 | 26.40 | -1.49% (-2.92 to -0.07) | 100.3 | 83.1 | -17.20% (-17.65 to -16.75) | 5 | passes |
+| A declaration in the shared header | 26.03 | 26.10 | +0.26% (-0.33 to +0.86) | 64.9 | 64.2 | -1.02% (-1.10 to -0.94) | 5 | passes |
+| A declaration beside the system's headers | 25.98 | 0.77 | -97.04% (-97.07 to -97.02) | 64.9 | 4.7 | -92.70% (-92.74 to -92.66) | 5 | passes |
+| A declaration beside the arena's | 1.95 | 0.58 | -70.29% (-70.42 to -70.16) | 5.7 | 4.2 | -26.71% (-27.03 to -26.40) | 5 | passes |
+| A function of the linker | 4.01 | 0.87 | -78.29% (-78.37 to -78.22) | 11.0 | 0.9 | -91.71% (-91.73 to -91.70) | 5 | passes |
+| A function of the C compiler | 25.80 | 25.90 | +0.38% (+0.13 to +0.62) | 58.0 | 58.0 | +0.03% (-0.11 to +0.18) | 5 | passes |
+
+[The harness report](times.report) gives wall and CPU means in seconds and the 95% intervals for the change relative to the base.
+[Build inputs and samples](build-times/) include the manifest, revisions, host, log and each raw timing file. To reproduce the comparison, follow
+[Comparing build times](https://github.com/buster14a/buster/blob/1c26f11e4ba99680e87c7e38dbb6e081fc8174a1/docs/commands/build.md#comparing-build-times)
+with the revisions above and `BUSTER_TIMES_BASE=9459439deaad18ab904ef396ead54a6827fd42f2`.
+
+[The receipt check](finish/checks/receipt-check.txt) covers all 131 results. The seven other reports in this directory record the following checks.
+
+- [Move](move.report) and [second application](again.report) found nothing left to move.
+- [Strict comparison](code.report) found identical machine code and unchanged function addresses in five programs. Four files were identical. The file hash of `buster-ld` changed. All [33 hot functions](hot.report) kept their addresses.
+- All [16 object comparisons](objects.report) passed with both driver pairs from the same `same-code` build. The inventory contained 1,927 units at each of `-O0` and `-O2`. The [C++ comparison](cxx.report) matched 38 results.
+- All [30 linked files](linked.report) matched across ten inputs and three invocation modes. The daemon comparison ran with local Unix sockets available.
+
+[Local checks](finish/checks/local.txt) account for 7,363 definitions and include the [221 files](finish/checks/standalone-files.txt) checked individually.
+Develop and Release each passed 19 groups on `9c50c6112`. AddressSanitizer, ThreadSanitizer and MemorySanitizer each passed all 18 applicable groups, with the own-linker group skipped by the inventory.
+After buster#7205, all five build configurations had zero files to compile. The SHA-256 hashes of all ten tested executables stayed the same.
+[Six open branches](finish/checks/open.txt) gave the two previously known exceptions described below for buster#6915 and buster#6684.
+
+## Earlier measurements
+
 - **Trees:** `main` at `9a3377c2f`, which has the tool (buster#7011), against `2f5cf7611`, where the move is `618145391`. `ee44327da` came
   after that, for the sanitizer builds alone: `same-code --strict` finds the same code for it too (in the container).
 - **Tools:** the pinned clang 23.1.4, on the 9700X (glibc 2.44, 8 cores, under its lock) and in a container with 4 CPUs (glibc 2.39).
 - **Once more on `main` at `2b3f55126`,** which has #7003 and #6990, a change of the linker. The list that buster#7011 had brought covers it, and the
   move made with it is `4a3ee5c3d`, the head `1872dea53`. Checked again for this pair, in the container: the code of all five programs (the same), the
   account (7,363 definitions, 0 differences), each of the 221 files alone, all tests in Develop and Release, the 30 linked files, and the open branches (seven of nine, and the same two).
-- **Handed over on December 31:** `finish/` has what is left to do, with two scripts for it.
-- **What isn't here yet:** the build times and the receipt. They're taken once, after the review.
+- **Handoff on December 31.** [The two scripts](finish/) reproduce the move and the local reports. The earlier trial on `121f20e2c` is separate from the receipt above.
 
 ## The code
 

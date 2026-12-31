@@ -22,7 +22,9 @@ code) run code $X/same-code --strict revisions $X/strict $B HEAD;;
 hot) run hot $X/same-code revisions $X/built $B HEAD;;
 linked) clang -O2 src/buster/tools/dev/bench.c -o $X/wf_bench -lm && run linked $X/wf_bench --linker outputs $X/built $X/linker;;
 cxx) clang $F -Isrc src/tests/compiler/cxx/check.c -o $X/wf_cxx_check && run cxx $X/wf_cxx_check --same $X/built src/samples/compiler/cxx;;
-objects) clang $F src/tests/compiler/gates.c -o $X/wf_gates -lm && mkdir -p $X/gates && run objects $X/wf_gates --only build,objcheck --parent-cc $X/built/base.out/buster-cc --parent-opt $X/built/base.out/buster-opt --inputs $I --tmp $X/gates;;
+objects) clang $F src/tests/compiler/gates.c -o $X/wf_gates -lm && mkdir -p $X/gates && run objects $X/wf_gates --only build,objcheck \
+    --parent-cc "$X/built/base.out/buster-cc" --parent-opt "$X/built/base.out/buster-opt" \
+    --candidate-cc "$X/built/head.out/buster-cc" --candidate-opt "$X/built/head.out/buster-opt" --inputs "$I" --tmp "$X/gates";;
 make) $X/receipt make $R $B HEAD;;
 check) $X/receipt check $R --base-commit $B --base-tree $(git rev-parse "$B^{tree}") --tree $(git rev-parse "HEAD^{tree}") 2>&1 | grep -v "the queue doesn't start\|9700X's jobs\|own run audits\|files that it watches\|started by hand";;
 esac; done
