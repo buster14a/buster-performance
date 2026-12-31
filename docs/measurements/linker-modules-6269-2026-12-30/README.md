@@ -9,6 +9,7 @@ into modules that each compile alone, and builds `buster-ld` from one file that 
 - **Once more on `main` at `2b3f55126`,** which has #7003 and #6990, a change of the linker. The list that buster#7011 had brought covers it, and the
   move made with it is `4a3ee5c3d`, the head `1872dea53`. Checked again for this pair, in the container: the code of all five programs (the same), the
   account (7,363 definitions, 0 differences), each of the 221 files alone, all tests in Develop and Release, the 30 linked files, and the open branches (seven of nine, and the same two).
+- **Handed over on December 31:** `finish/` has what is left to do, with two scripts for it.
 - **What isn't here yet:** the build times and the receipt. They're taken once, after the review.
 
 ## The code
