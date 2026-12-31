@@ -1,5 +1,7 @@
 # Buster C compatibility matrix
 
+[31 December handoff and source tips](handoff/README.md) · [2,140 current control results](recheck-121f20e2c/README.md)
+
 [Coordination and live scoreboard](https://github.com/buster14a/buster/issues/6739)
 · [Pinned references and builds](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29)
 · [Original declarations and queries](https://github.com/buster14a/buster-performance/tree/df5c8fbe9f/docs/measurements/c-compat-6739-2026-12-29/inventory)
@@ -47,3 +49,6 @@ being reconciled across editions, languages, target features and headers.
 * [Selector, header replay and module checks after #6826](selector-1b5372a66/README.md)
 * [C90 function scope, argument sequencing and four standard headers](function-scope/README.md)
 * [Prototype lookup ownership after #6866](modules/6923/README.md)
+* [Earlier keyword and return diagnostics](keywords-94cdd1281/README.md)
+* [Six earlier local gate logs and variable bounds](earlier-gates/README.md)
+* [Additional candidate C fixtures](candidate-fixtures/README.md)
