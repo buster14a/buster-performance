@@ -1,5 +1,9 @@
 # Direct calls' arguments and `_Generic`'s other associations: the time of buster#7173 (2026-12-31)
 
+**`ddaa91ace`, which landed, over `main`'s `3c12730f1`:** `sweep-cc/` 0.9990 to 1.0059 on average, slowest 1.0078; `sweep-opt/` 0.9988 to 1.0044, slowest 1.0078; `sweep-cxx/` 1.0009, slowest 1.0049. `identity/` is of this pair.
+
+**The head before**, whose tables follow (`efef69750-cc/`, `-opt/`, `-cxx/`):
+
 `wf_bench --sweep` on the 9700X, `efef69750` over `main`'s `5b305c1e2`, eight placements. All within the 1% gate. `main` has had buster#6789 since, three lines of the preprocessor.
 
 ## `buster-cc`, all eight corpora, slowest placement 1.0085
@@ -34,7 +38,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | headers | 1.0006 | 1.0040 | 0.9967 | 0.9976 | 0.9976 | 0.9962 | 0.9988 | 0.9948 | **0.9983** | 1.0040 | 1.0030 | 2.08% |
 
-Samples, manifests and logs are in `sweep-cc/`, `sweep-opt/` and `sweep-cxx/`. `identity/` has the SHA-256 of the drivers, of the corpora's inputs and of each object from both revisions: `runtime-objects.tsv` for the 36 files of
+Samples, manifests and logs are in the directories. `identity/` has the SHA-256 of the drivers, of the corpora's inputs and of each object from both revisions: `runtime-objects.tsv` for the 36 files of
 the runtime programs (`sqlite3.c`, `speedtest1.c`, `radbin`, Lua's 33), `all-objects.sha256` for all 3,188 of the corpora from both drivers. They are the same.
 
 **Generators**, against clang 23, with the drivers' directory below `$S`:

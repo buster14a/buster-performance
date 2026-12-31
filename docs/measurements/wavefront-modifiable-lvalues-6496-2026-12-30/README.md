@@ -51,3 +51,6 @@ Each compares what the drivers accept and refuse with clang (`SCRATCH` stands fo
   `!*++p = 1` and `(**p + i) = 1` were accepted, of which random stores had shown one in 25,000 functions.
 - `register.py DRIVERS` with `register-rows.json`: 116 functions that declare the name of a `register` variable again. `many.py DRIVERS`: 1 to 3,000 functions with such a parameter, of
   five kinds, and 122 batches. `deep.py DRIVERS`: a `const` member up to 3,000 levels down.
+
+**`0d51ccc46`, the last head that was timed, over `main`'s `5b305c1e2`** (`sweep-cc-0d51ccc46/`, `sweep-opt-0d51ccc46/`): `buster-cc` 1.0049 to 1.0194 on average, slowest 1.0248; `buster-opt` 1.0062 to 1.0158, slowest 1.0216. The maintainer accepted
+that for buster#6998 alone on 2026-12-31 and wanted no more timings; it landed as `79412b83a`, on top of buster#7173. `regamp.py` crosses `&` as both operators with `register` names: 10,000 functions with the last form of the check, none differs but for one kind that clang itself takes in one spelling and refuses in another.
