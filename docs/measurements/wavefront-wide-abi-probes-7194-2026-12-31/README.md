@@ -56,3 +56,43 @@ Pre-review correctness and ABI-probe verification record for `buster14a/buster#7
 - `non_avx512_emulation.log` — QEMU Haswell direct and `strace`-counted non-AVX-512 evidence
 - `policy_and_dco.log` — policy, style, single-return, inventory, DCO, and queue-conflicts logs
 - `SHA256SUMS.txt` — hashes of the built Release binaries (not committed) and archived text logs
+
+---
+
+## Review Round 1 Fault Injections and Hardening (`66603ae13e9c` -> `68020001c1fe`)
+
+- **Reviewed head before fixes**: `66603ae13e9c02b2dac49b0550269f3805d59042`
+- **Final head after fixes**: `68020001c1feeb29eed8f27bd36d8811e0b4a690` (`8a6b05a7c7d2` probe/gate/ABI hardening + `68020001c1fe` guide update; 4 signed commits total, 0 branch faults)
+
+### Fault Injections (throwaway copies, isolated production `wf_opt_wide_abi`)
+
+1. **Fault A** (`wf_probe_caller_arg_stub_v4` drops `zmm7` from `.irp`):
+   - **Before fix (`66603ae13e9c`)**: ESCAPED (`compile_rc=0`, `run_rc=0`, PASS — preserved in `round1_fault_injections.log`).
+   - **Fix**: Added independent 8-register snapshot controls `ctrl_snap8_v3` (`ymm0..7`, 256 bytes) and `ctrl_snap8_v4` (`zmm0..7`, 512 bytes) checking every byte of all 8 saved lanes (for those controls only; real compilers are never required to initialize unused registers).
+   - **After fix (`68020001c1fe`)**: CAUGHT (`compile_rc=0`, `run_rc=1`, `FAIL ... type=ctrl_snap8_v4 ... expected=register(zmm0) observed=invalid`, `detail: snapshot mismatch in zmm7 byte 0: got 0x00, expected 0xc5`).
+2. **Fault B** (`wf_probe_run_callee_ret` checks register 0 before memory result):
+   - **Before fix (`66603ae13e9c`)**: CAUGHT (`compile_rc=0`, `run_rc=1`, `FAIL` on `ctrl_mem32` and `ctrl_badrax32` observing `register(ymm0)`).
+   - **After fix (`68020001c1fe`)**: CAUGHT (`compile_rc=0`, `run_rc=1`, `FAIL` on `ctrl_mem32` and `ctrl_badrax32`).
+3. **Fault C** (omit `caller-ret` observation and report for `One64` row in both normal and `--flip-row` paths):
+   - **Before fix (`66603ae13e9c`)**: ESCAPED (`compile_rc=0`, `run_rc=0`, PASS — preserved in `round1_fault_injections.log`).
+   - **Fix**: Hardened `wf_opt_wide_abi_probes` with `wf_opt_wide_check_compiler_log` and `wf_opt_wide_check_controls_log` requiring exact `PASS`/`FAIL` counts and per-row/side/direction entries on the same line (including the four named clang differences), plus rejecting ignored/impossible flip selectors with exit status `2`.
+   - **After fix (`68020001c1fe`)**: CAUGHT (`compile_rc=0`, `run_rc=1` on first positive run missing observation `34/34`); supplementary flip-only and `One64` ret-flip-only mutations ALSO caught (`run_rc=1`, `expected 1 with exact flipped directions`).
+
+### Round 1 Review Items and Final Checks (`68020001c1fe`)
+
+- **Review item 1 (`-DWIDE_PROBE` gating & comments)**: `abi_main.o` built without `-DWIDE_PROBE` carries zero probe globals, code, or assembly (`text=515, data=0, bss=32`, only `abi_*`/`observeMemory*`/`upper_halves`/`main`). Ordinary `wide_abi.c` builds with only `-DWIDE=32` or `-DWIDE=64` (no `-DWIDE_PROBE`) link and pass (`rc=0`). Pattern overlap/cycle comments corrected.
+- **Review item 2 (ABI/UB hygiene)**: `wide_abi.c` copies caller-arg payloads into local `T` via `memcpy` from `const void*` (including `NamedVarV32`); `abi_main.c` resolves probe/stub/control symbol addresses through `.data.rel.ro` assembly `.quad` tables with zero conflicting C prototypes; `NamedVarV32` callee-arg trampoline sets SysV `%al = 1`; caller-ret stubs skip writing through misaligned hidden return pointers (verified by `ctrl_misaligned32`).
+- **Review item 3 (docs, full gate, focused Haswell)**:
+  - **Full native `wf_gates`** (`round1_wf_gates_summary.log`): **16/16 gates PASS** (exit `0`, `414.05s`; `wf_opt_wide_abi`: `40 pairings (40 run)`, `8` `-DPSABI` GCC pairings, `18` positive runs [`22` v3 + `25` v4 = `47` controls, `544` compiler observations], `30` flipped-expectation and `10` invalid-selector refusals PASS; `wf_opt_abi`: `12 pairings` PASS; `wf_calls`: 0 unexpected on base/v3/v4).
+  - **Manual `buster-cc` vs `buster-opt` v4 links** (`round1_plain_and_manual_buster_cc_v4.log`): both directions link cleanly (`rc=0`) both without `-DWIDE_PROBE` (2 pairs) and with `-DWIDE_PROBE` (4 pairs), zero forced feature macros; `buster-cc` observes `34/34 memory` on both sides (`68` `OBS` lines, `--mode psabi` `rc=1`) vs `buster-opt -O0`/`-O2` (`136/136` `PASS`, `rc=0`).
+  - **Focused `qemu-x86_64 -cpu Haswell` production `wf_opt_wide_abi`** (`round1_haswell_focused_wf_opt_wide_abi.log`): `FOCUSED_HASWELL_RC=0`, `x86-64-v3=1 x86-64-v4=0 avx512f=0`; `14` v3 `.o` + `14` v4 `.o`, `20` v3 + `20` v4 `buster-ld` links, `20` v3 pairing `execve`s + `29` v3 probe `execve`s, **`0` v4 pairing `execve`s + `0` v4 probe `execve`s**. Direct Haswell execution of baseline-linked v3 probe binaries passes `22/22` controls (including `ctrl_snap8_v3` and `ctrl_misaligned32`), `4/4` compilers (`34/34` each), flips, invalid selector (`rc=2`), and v4 `--probe --width 64` guard (`rc=2`); zero raw v4 executables run. (Original Round 0 unmodified `wf_gates --only self` `PR_SET_THP_DISABLE` failure preserved in `non_avx512_emulation.log`.)
+  - **Policy & DCO** (`round1_policy_and_dco.log`): `style check` 0 failures, `single_return check` 0 failures, `source-checks` 51 passed, `inventory check` 192/0, `guide-size` PASS (`wavefront-wide.md` 30,298 B), `changes --self-test` 1,104/0, `test-sign-off` PASS, `queue-conflicts --local` clean merge, `dco audit` 4 signed / 0 missing.
+
+### Additional Round 1 Files
+
+- `round1_fault_injections.log` — raw diffs, commands, exit codes, and diagnostics for Faults A, B, C before (`66603ae13e9c`) and after (`68020001c1fe`) fixes
+- `round1_wf_gates_summary.log` — full native `wf_gates` log on `68020001c1fe`
+- `round1_probes_and_flips.log` — all 58 final probe, control, flip, and invalid-selector logs from `wf_gates`
+- `round1_plain_and_manual_buster_cc_v4.log` — plain `abi_main.o` (`nm`/`size`), ordinary `wide_abi.c` without `-DWIDE_PROBE`, and manual `buster-cc` vs `buster-opt` v4 links/probes
+- `round1_haswell_focused_wf_opt_wide_abi.log` — focused QEMU Haswell run of actual `wf_opt_wide_abi` with raw file/execve counts and direct v3 Haswell probe checks
+- `round1_policy_and_dco.log` — final policy, `queue-conflicts --local`, and `dco audit` output on `68020001c1fe`
