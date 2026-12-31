@@ -14,3 +14,13 @@ BUSTER_SWEEP_DRIVER=buster-opt build/wf_bench --sweep build build/join-6569-opt 
 s=build/join-6569-opt
 bash samerun.sh "$s/base/p0/buster-cc" "$s/head/p0/buster-cc" "$INPUTS" "$SPEEDTEST1"
 ```
+
+## C and C++ drivers
+
+All 16 cells in the [C default profile](cc-c910d9f0681f7ed1/report.md) passed, with a slowest ratio of 1.0050. All eight [C++ header measurements](cxx-04b6c9d3a961f87c/report.md) passed, with a slowest ratio of 1.0020. The comparison uses Clang 23.1.4 throughout. For this base, the C++ placements passed the original layout checks with the same compiler as the other two programs. The earlier Clang 22 build applies only to the prior record.
+
+```sh
+export BUSTER_SWEEP_BASE=2b43a623bb14fc6b0488c6b25960444bfe9bf47a
+BUSTER_SWEEP_DRIVER=buster-cc build/wf_bench --sweep build build/join-6569-cc "$INPUTS" ac86a5d09
+BUSTER_SWEEP_DRIVER=buster-cxx build/wf_bench --sweep build build/join-6569-cxx "$INPUTS" ac86a5d09
+```
