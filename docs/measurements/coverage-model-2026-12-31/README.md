@@ -14,7 +14,7 @@ what is measured on them tests the procedure and gives first numbers, but no evi
 | --- | --- | --- | --- |
 | B1 | At most 10 of 100 classes are wrong | 19 of 100 (13 to 28) | Wrong |
 | B2 | At least 110 of the 129 reports get a program that is wrong on R1 to R3, and right on H if fixed | 123 of 129 | Right |
-| B3 | No seed finds more than 15% of the compiler's defects that its revision has | running | |
+| B3 | No seed finds more than 15% of the compiler's defects that its revision has | At most 4.2% on R1, 2.7% on R2, 9.5% on R3 (2 of 21) | Right |
 | B4 | At least 20 of 30 pairs have a rate whose lower bound is 1% or more | 28 of 30, the three with a third value among them | Right |
 | B5 | The reference compilers take more than half of the CPU time in every mode | 62% to 76% for `init` and `expr`, 40% to 45% for `wide` | Wrong for `wide` |
 | B6 | 10% to 30% of the compiler's regions aren't run by anything | 8.1% | Wrong |
@@ -66,7 +66,33 @@ not a proof. The pairs below test it for 30 of them.
 
 ## 3. Version 0: what today's tools find on three old revisions (B3)
 
-*Running. The five seeds take 7.5 CPU hours, and `pilot/` gets the results.*
+`wf_gen`, `wf_calls`, `wf_tokfuzz` and Csmith through `wf_opt_diff`, all as on H, and libFuzzer searched R1, R2 and R3 with new seeds (`scripts/version0.py`). Each of the five seeds had 31 CPU minutes a revision, in the same twelve shares. In all that is 7.7 CPU hours and 3.8 million programs.
+`scripts/attribute.py` ran every find on H and looked for the merge that ended it. `scripts/version0-table.py` makes the tables (`pilot/version0.txt`) from its results and from `pilot/version0-matches.tsv`, which says for each merge which finds are the set's defect.
+
+| Revision | Compiler defects of the set | Found by seeds 1 to 5 | By any of them | Mean of the shares |
+| --- | ---: | --- | ---: | ---: |
+| R1, 23 December | 96 | 3, 4, 3, 3, 4 | 5 | 3.5% |
+| R2, 27 December | 73 | 2, 1, 2, 2, 2 | 3 | 2.5% |
+| R3, 29 December | 21 | 2, 1, 1, 1, 1 | 2 | 5.7% |
+
+- **More time with these tools would add little.** Seven of the defects were found at all. `D-0011` and `D-0030` came within 20 CPU seconds with every seed, `D-0101` within 81. The others need luck: `D-0016` and `D-0115` came once each.
+- **Why the rest wasn't found,** by two readings that were made apart (`pilot/version0-reach.tsv`; the second by a DeepSeek worker that saw neither mine nor the results): for 83 of 99 defects no tool can show them, whatever the time. Nothing draws the combination, or nothing would notice. All seven that were found are among the nine
+  that both readings call drawn and seen. The two others are `D-0102` and `D-0112`. This is a reading and not a measurement.
+- **What the 25,050 finds are:**
+
+| | R1 | R2 | R3 | All |
+| --- | ---: | ---: | ---: | ---: |
+| No find by the protocol: other words, or clang and gcc differ | 2,848 | 2,676 | 1,031 | 6,555 |
+| Refused by name: a gap that is known | 7,089 | 5,869 | 1,321 | 14,279 |
+| A defect of the set | 279 | 55 | 6 | 340 |
+| Another fault, fixed since (by 37 merges) | 3,648 | 45 | 7 | 3,700 |
+| Still wrong on H, or right when the case is alone | 72 | 43 | 61 | 176 |
+
+- **77% of the 18,495 finds are known gaps.** So a search with new seeds has to know them by message and cause, since a case's number says nothing any more. It has to do so for each thing that is wrong in a case: one of the finds of #7200 has a known refusal beside it, and this table counts it as known.
+- **The 176 that still fail:** 82 are gcc 13's own crashes, 56 pass when the case is alone, 25 are programs that C17 forbids and that clang and gcc take only because of `-w`. Five are invalid programs that `buster-cc` still accepts: three by #6172, one by #6501, and one has a number behind `aligned()`, which nobody had reported
+  ([in #5564](https://github.com/buster14a/buster/issues/5564) now). Three calls stand on rules where clang and gcc differ, and two crash clang 23.1.8 itself. The last three finds lead to **two more defects on today's `main` that nobody had reported: [#7199](https://github.com/buster14a/buster/issues/7199),** a shift by a variable that is silently wrong in `buster-cc` where six operands wait (2 finds in 380,000 programs), **and [#7200](https://github.com/buster14a/buster/issues/7200),** a misaligned parameter that crashes a program.
+- **By tool:** each of the five had a fifth of the time. Csmith's 5,000 programs showed nothing. libFuzzer's 1.15 million inputs showed one, a hang on R3 that H refuses in time.
+- *This is the second run.* A restart of the container took the first one's results after a seed and a half. Seed 1 found the same defects in both.
 
 ## 4. Is a pair of rows enough? (B4)
 
@@ -180,21 +206,24 @@ generators. Not run by any of them:
 - [#7184](https://github.com/buster14a/buster/issues/7184), a silent wrong result in `buster-cc` that nobody had reported. The first trial of the template of `D-0089` failed on H itself. A table of 27,540 atomic calls then showed how far it goes, in seconds.
 - [#7185](https://github.com/buster14a/buster/issues/7185): some builtins' names compile without a call. The token fuzzer's pilot drew one, and one unit for each of clang's 939 builtins showed all 14.
 - [#7186](https://github.com/buster14a/buster/issues/7186): `wf_gen replay` refuses every token that its `wide` mode prints. The attribution of the pilot's finds needed it.
+- [#7199](https://github.com/buster14a/buster/issues/7199) and [#7200](https://github.com/buster14a/buster/issues/7200), from version 0's new seeds (section 3). Both are on R1 already.
 - **A slow refusal, not reported:** an invalid program of `wf_tokfuzz` with 13 errors in a unit of some 200,000 tokens took both drivers 6.8 s on the busy container, and 0.1 s without the errors. Each further message seems to read the unit again.
 - The first program of #6416 compiled at the revision that the report names. It broke on 28 December (#6669) and worked again on 30 December (#6997), while the report was open. No test noticed either.
 
 ## Running it again
 
 ```sh
-export COV=/dev/shm/cov BUSTER=~/buster                       # a checkout with full history, and room for 2 GB
+export COV=~/cov BUSTER=~/buster                              # a disk with 10 GB, not /dev/shm, and a checkout with full history
+scripts/build-tools.sh                                        # H's wf_gen, wf_calls, wf_tokfuzz, wf_opt_diff, wf_gates, and wf_gen_replay (#7186)
 for r in 07992c42 703deb72 a59d6f22 00bf3038; do scripts/build-rev.sh $r; done
 python3 scripts/run-programs.py results.tsv 07992c42 703deb72 a59d6f22 00bf3038   # 2: 4 minutes
+scripts/build-fuzz.sh && python3 scripts/version0.py run v0 4                     # 3: 7.7 CPU hours. It skips shares that are done
+python3 scripts/attribute.py v0 attributed && python3 scripts/version0-table.py v0 attributed/*.tsv   # 1 hour
 python3 pairs/run.py pairs-out $(tail -n +2 pairs/pairs.tsv | cut -f1)            # 4: 40 minutes with three jobs
 python3 pairs/summary.py pairs-out
-scripts/build-coverage.sh 00bf3038 && scripts/coverage.sh suites levels corpora generated report   # 6
-scripts/build-fuzz.sh && python3 scripts/version0.py run v0 4                     # 3: 7.5 CPU hours
-python3 scripts/attribute.py v0 attributed && python3 scripts/version0-table.py v0 attributed/*.tsv
-scripts/costs.sh costs.tsv                                                        # 5
+scripts/costs.sh costs.tsv                                                        # 5: on a quiet machine
+scripts/build-coverage.sh 00bf3038 && scripts/coverage.sh suites levels corpora generated report      # 6
+scripts/coverage-old.sh build && scripts/coverage-old.sh base && scripts/coverage-old.sh control && scripts/coverage-old.sh programs && scripts/coverage-old.sh report
 ```
 
-`$COV/tools` needs H's `wf_gen`, `wf_calls`, `wf_tokfuzz`, `wf_opt_diff` and `wf_gates`, and `$COV/inputs` the corpora of `fetch-pinned wavefront`.
+`$COV/inputs` needs the corpora of `fetch-pinned wavefront`.
