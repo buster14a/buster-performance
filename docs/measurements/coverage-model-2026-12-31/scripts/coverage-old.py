@@ -1,4 +1,5 @@
-"""coverage-old.py DIR OUT.tsv: the counters that a defect's program runs and the base never ran, from llvm-profdata's text form."""
+"""coverage-old.py DIR OUT.tsv [one|later]: the counters that a defect's program (or a later fixture) runs and the base never ran, from
+llvm-profdata's text form."""
 import collections
 import pathlib
 import subprocess
@@ -21,8 +22,9 @@ base = counters(where / "base.profdata")
 total = sum(len(v) for v in base.values())
 rows = ["program\ton\tcounters run\tnew counters\tnew functions\twhere"]
 tally = collections.Counter()
-for path in sorted(where.glob("one-*.profdata")):
-    _, name, on = path.stem.split("-")
+kind = sys.argv[3] if len(sys.argv) > 3 else "one"
+for path in sorted(where.glob(kind + "-*.profdata")):
+    name, on = path.stem[len(kind) + 1 :].rsplit("-", 1)
     ran = new = 0
     functions, places = [], collections.Counter()
     for key, values in counters(path).items():
@@ -39,4 +41,4 @@ for path in sorted(where.glob("one-*.profdata")):
     tally["with new functions"] += bool(functions)
     rows.append("\t".join((name, on, str(ran), str(new), " ".join(functions[:6]), " ".join("%s:%d" % x for x in places.most_common(4)))))
 pathlib.Path(sys.argv[2]).write_text("\n".join(rows) + "\n")
-print(total, "counters in the functions that the base entered;", dict(tally))
+print(total, "counters in the functions that the base entered,", sum(1 for v in base.values() for a in v if a), "of them run;", dict(tally))

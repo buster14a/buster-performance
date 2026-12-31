@@ -191,6 +191,9 @@ def share(directory, out):
 def main():
     out = pathlib.Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
+    # Merges that an earlier run had led to: tried first, and checked like any other.
+    for merge in (HERE.parent / "pilot/version0-known-merges.txt").read_text().split():
+        leaders[merge] = sh(["git", "-C", BUSTER, "rev-parse", "--short=8", merge + "^1"])[1].strip()
     while True:
         done = sorted(p.parent for p in pathlib.Path(sys.argv[1]).glob("*/*/*/done.json"))
         todo = [d for d in done if not (out / ("-".join(d.parts[-3:]) + ".tsv")).exists()]

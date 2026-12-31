@@ -142,8 +142,12 @@ generators. Not run by any of them:
   belong to an option that only those tests turn on.
 - Also left out: the sanitizer builds, `wf_equiv`, `wf_fuzz`, the linker, and one unit of the corpora (`raddbg_main.c`) that didn't compile in this set-up. The `options`, `driver` and `target` suites report failures with these drivers, since an instrumented
   driver writes a file of its own. Their code ran all the same.
-- **Would code coverage have pointed at the defects?** *Withdrawn at 10:20 UTC, and being measured again.* The first answer ran R1's drivers with today's `wf_gates`, whose units include today's value fixtures, among them the regression tests of
-  these very defects, and with three generators that came after R1. So its base had code that no test ran on 23 December.
+- **Would code coverage have pointed at the defects?** For a third of them at most (`coverage/defects-new-code.tsv`, `scripts/coverage-old.sh`). R1 has 96 of the compiler's defects, and nobody had reported them yet. Its drivers were built with coverage and ran what 23 December had: R1's fixtures at five levels,
+  R1's `wf_gen` with its gate's cases, Csmith's 160 seeds and the pinned corpora. Then each defect's program ran. **62 of 95 ran no counter that those tests hadn't run** (65%, 55% to 74%). 33 did (35%, 26% to 45%), three of them a whole function.
+  - The fixture suites' own command lines are missing from the base, so 33 is an upper bound. The 96th program crashes before a profile is written.
+  - *Control:* 215 of the 282 value fixtures that came after R1 run something that the base never ran, so the base doesn't know them.
+  - *An earlier answer was wrong* (67 of 95): today's fixtures had been in the base. PROTOCOL.md's Changes say how.
+  - By the rule that was fixed before this result, the ledger of untested regions doesn't steer the generators, since the lower end (26%) is below 50%. It lists untested code and helps to choose tests.
 
 ## 7. Generators that sessions wrote (`inventory/generators.tsv`)
 
