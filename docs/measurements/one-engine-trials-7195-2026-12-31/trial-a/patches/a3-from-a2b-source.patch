@@ -1,0 +1,190 @@
+diff --git a/src/buster/app/opt.c b/src/buster/app/opt.c
+index 99d86aa1c3..2c1c0d6ceb 100644
+--- a/src/buster/app/opt.c
++++ b/src/buster/app/opt.c
+@@ -72,6 +72,19 @@ static uint32_t wf_opt_scan_unit_hint(const uint8_t* text, uint64_t size)
+     return result;
+ }
+ 
++// True iff this invocation asks for anything beyond plain -O0 (or -mcx16/-mno-cx16, which wf_cli_apply handles).
++static bool wf_opt_cfg_needs_setup(const WfOptCfg* cfg)
++{
++    return cfg->opt_level != WF_OPT_O0 || cfg->arch != WF_OPT_ARCH_X86_64 ||
++           cfg->fp_contract != WF_OPT_FP_CONTRACT_ON || cfg->fast_math || cfg->no_math_errno ||
++           cfg->strict_aliasing_explicit || cfg->wrapv || cfg->no_inline || cfg->inline_hinted ||
++           cfg->pic || cfg->pie || cfg->debug_info || cfg->opt_strict || cfg->opt_report ||
++           cfg->spmd_report || cfg->spmd_lanes != 0u || cfg->opt_list || cfg->opt_verify ||
++           cfg->periodic_loops || cfg->bisect_active || cfg->capture_stats || cfg->force_capture ||
++           cfg->capture_only || (cfg->isa_on & ~BUSTER_WF_ISA_CX16) != 0u ||
++           (cfg->isa_off & ~BUSTER_WF_ISA_CX16) != 0u || cfg->record_path != NULL;
++}
++
+ static int wf_cc_main(int argc, char** argv)
+ {
+     int result = 0;
+@@ -110,7 +123,18 @@ static int wf_cc_main(int argc, char** argv)
+         {
+             i += 1;
+         }
+-        else if (!wf_opt_cli_take(cli, &cfg, argc, argv, &i))
++        else if (wf_opt_cli_take(cli, &cfg, argc, argv, &i))
++        {
++            if (strcmp(a, "-mcx16") == 0)
++            {
++                cli->cx16_override = 1;
++            }
++            else if (strcmp(a, "-mno-cx16") == 0)
++            {
++                cli->cx16_override = -1;
++            }
++        }
++        else
+         {
+             wf_cli_take(cli, argc, argv, &i);
+         }
+@@ -273,9 +297,13 @@ static int wf_cc_main(int argc, char** argv)
+             {
+                 init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
+             }
++            const bool needs_opt = wf_opt_cfg_needs_setup(&cfg);
+             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
+             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
+-            ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
++            if (ready && needs_opt)
++            {
++                ready = wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
++            }
+             if (!ready)
+             {
+                 if (single_fd >= 0)
+@@ -283,14 +311,17 @@ static int wf_cc_main(int argc, char** argv)
+                     (void)close(single_fd);
+                 }
+                 wf_cli_remove_failed_input(cli, in_count == 1u ? in_files[0] : NULL, out_path);
+-                fprintf(stderr, "fatal error: wavefront opt engine init failed\n");
++                fprintf(stderr, needs_opt ? "fatal error: wavefront opt engine init failed\n" : "fatal error: wavefront engine init failed\n");
+                 result = 1;
+             }
+             else
+             {
+                 eng.envp = wf_cc_envp;
+                 eng.elf_direct_data = true;
+-                wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
++                if (needs_opt)
++                {
++                    wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
++                }
+                 wf_cli_apply(cli, &eng);
+                 eng.tile_target = tile_target;
+                 eng.demand_off = !demand;
+@@ -341,18 +372,21 @@ static int wf_cc_main(int argc, char** argv)
+                         break;
+                     }
+                     wf_cli_publish_warnings(&eng, in_files[fi], NULL);
+-                    if (eng.opt->stats.no_memory_fns != 0u)
+-                    {
+-                        // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.
+-                        fprintf(stderr, "warning: the optimizer had no memory for %u functions, which have -O0's code (%s)\n", eng.opt->stats.no_memory_fns, in_files[fi]);
+-                    }
+-                    if (cfg.capture_stats)
++                    if (eng.opt != NULL)
+                     {
+-                        wf_opt_report_stats_cold(&eng, stderr);
+-                    }
+-                    if (cfg.opt_list && eng.opt->capture_active)
+-                    {
+-                        wf_opt_list_functions_cold(&eng, stderr);
++                        if (eng.opt->stats.no_memory_fns != 0u)
++                        {
++                            // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.
++                            fprintf(stderr, "warning: the optimizer had no memory for %u functions, which have -O0's code (%s)\n", eng.opt->stats.no_memory_fns, in_files[fi]);
++                        }
++                        if (cfg.capture_stats)
++                        {
++                            wf_opt_report_stats_cold(&eng, stderr);
++                        }
++                        if (cfg.opt_list && eng.opt->capture_active)
++                        {
++                            wf_opt_list_functions_cold(&eng, stderr);
++                        }
+                     }
+                 }
+                 if (!done)
+diff --git a/src/buster/compiler/cli_diagnostic.c b/src/buster/compiler/cli_diagnostic.c
+index 7429d45260..612b52523e 100644
+--- a/src/buster/compiler/cli_diagnostic.c
++++ b/src/buster/compiler/cli_diagnostic.c
+@@ -507,7 +507,7 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
+         // Some errors are found only by the ordinary reader when a function falls back to it.
+         // If optimization of the prefixes skipped the check, let that reader try once on its
+         // own. Keep the optimizer's predefines and storage, but leave capture off.
+-        if (ok && lo == count && eng->opt->initialized && eng->opt->capture_active)
++        if (ok && lo == count && eng->opt != NULL && eng->opt->initialized && eng->opt->capture_active)
+         {
+             wf_engine_reset_warm(eng);
+             eng->opt->initialized = false;
+@@ -1047,7 +1047,7 @@ BUSTER_WF_DIAG_COLD
+ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const char* request, WfDiagSource* unit)
+ {
+ #if BUSTER_WF_OPT
+-    const bool initialized = eng->opt->initialized;
++    const bool initialized = eng->opt != NULL && eng->opt->initialized;
+ #endif
+     WfDiagError errors[BUSTER_WF_DIAG_LIMIT];
+     uint32_t count = 0u;
+@@ -1092,7 +1092,10 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
+ #if BUSTER_WF_OPT
+         // Use the reader that matched the prefix for statement probes, then replay
+         // the complete unit with the original optimization settings.
+-        eng->opt->initialized = initialized;
++        if (eng->opt != NULL)
++        {
++            eng->opt->initialized = initialized;
++        }
+ #endif
+         if (!changed || !wf_diag_compile(eng, path, unit->src, unit->len, NULL, 0u, &failed) || !failed ||
+             !eng->failed || !wf_diag_source_error(eng->fail_reason))
+@@ -1101,7 +1104,10 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
+         }
+     }
+ #if BUSTER_WF_OPT
+-    eng->opt->initialized = initialized;
++    if (eng->opt != NULL)
++    {
++        eng->opt->initialized = initialized;
++    }
+ #endif
+ }
+ 
+@@ -1348,10 +1354,13 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
+             }
+         }
+ #if BUSTER_WF_OPT
+-        const bool report = eng->opt->cfg.opt_report;
+-        void (*const fallback)(const char*, uint32_t, const char*) = eng->opt->fell_back;
+-        eng->opt->cfg.opt_report = false;
+-        eng->opt->fell_back = NULL;
++        const bool report = eng->opt != NULL && eng->opt->cfg.opt_report;
++        void (*const fallback)(const char*, uint32_t, const char*) = eng->opt != NULL ? eng->opt->fell_back : NULL;
++        if (eng->opt != NULL)
++        {
++            eng->opt->cfg.opt_report = false;
++            eng->opt->fell_back = NULL;
++        }
+ #endif
+         // The manifest stores one pointer to the original diagnostic, even for a token pair.
+         char original[sizeof(eng->fail_text)];
+@@ -1362,8 +1371,11 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
+         }
+         wf_diag_report(out, eng, path, request, &unit);
+ #if BUSTER_WF_OPT
+-        eng->opt->cfg.opt_report = report;
+-        eng->opt->fell_back = fallback;
++        if (eng->opt != NULL)
++        {
++            eng->opt->cfg.opt_report = report;
++            eng->opt->fell_back = fallback;
++        }
+ #endif
+         eng->failed = true;
+         eng->fail_reason = reason;

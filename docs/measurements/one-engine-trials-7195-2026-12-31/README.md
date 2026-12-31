@@ -1,129 +1,147 @@
-# `buster#7195` — One-Engine Trials Baseline Record (Stage 0 Only)
+# `buster#7195` — One-Engine Trials Preparation Record (Baseline + Trials A, B, C)
 
-> **STATUS: INCOMPLETE — STAGE 0 FUNCTIONAL BASELINE ONLY.**
-> **NO TIMING, NO `perf` COUNTS, NO 9700X (`benchpress`) RUNS, NO SPEED QUALIFICATION, NO TRIAL VARIANTS BUILT.**
+> **STATUS: INCOMPLETE — PREPARATION & FUNCTIONAL VERIFICATION ONLY (BASELINE + TRIALS A, B, C).**
+> **NO TIMING, NO EXPERIMENTAL `perf` COUNTS, NO 9700X (`benchpress`) WORKLOAD RUNS, NO SPEED QUALIFICATION, NO TRIAL D PREPARATION YET.**
 > Nothing in this record qualifies compile speed, code placement, or any trial arm (A–D) of [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) / [#7187](https://github.com/buster14a/buster/issues/7187).
-> **There is no waiver for the 43 plain `-O0` object mismatches documented below.**
+> **Owner rulings (2026-12-31 21:52 UTC, `#7195` only):** disposable trial builds allowed with over-limit diagnostics recorded for all four trials; keep the real `A1` baseline, add a separate disposable capture-off control (`A1b`/`A2b`) strictly on non-SPMD inputs, and **qualify only byte-equal comparisons**. No changes to shipping code, no code PRs, original `1.01`/early-stop/retest rules unchanged, and **no waiver** for unmodified `A1`'s 43 plain `-O0` object mismatches.
 
-## Frozen Identity & Environment
+## Frozen Identity, Toolchain & Path Placeholders
 
 - **Issue:** [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) (Step 1 of [#7187](https://github.com/buster14a/buster/issues/7187))
-- **Frozen `buster` commit:** `f52284f6477a5f5e152c898d10e7bf29f80410f1` (`Merge PR #7014`, matches `origin/main` at freeze)
+- **Frozen `buster` commit:** `f52284f6477a5f5e152c898d10e7bf29f80410f1` (`Merge PR #7014`, never rebased forward)
 - **Frozen `buster` tree:** `ee0e46f44f4734fb1315e51768bea11fe3b11a1f`
 - **Pinned compiler toolchain (`src/buster/tools/ci/hosted-tools.lock`):**
   - `clang version 23.1.4` (`https://github.com/llvm/llvm-project 7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`, target `x86_64-unknown-linux-gnu`)
-  - `LLD 23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`)
-  - `llvm-nm` (from the same LLVM 23.1.4 bundle)
-- **Inspection & harness tools (non-timing functional build host, Linux `7.4.0-6-cachyos x86_64`, AMD Ryzen 9 7940HS Zen 4 AVX-512):**
-  - `GNU readelf (GNU Binutils) 2.47`
-  - `GNU objdump (GNU Binutils) 2.47`
-  - `cmp (GNU diffutils) 3.12`
-  - `Python 3.14.10`
-- **Path placeholders used in sanitized public logs/tables** (original unredacted files remain preserved locally outside Git):
+  - `LLD 23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`), `llvm-nm`, `llvm-profdata` (same LLVM 23.1.4 bundle)
+  - Zen 5 host flags (`BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags`), exact `src/buster/app/drivers.flags`
+- **Non-timing functional build & verification host:** Linux `7.4.0-6-cachyos x86_64` (AMD Ryzen 9 7940HS Zen 4 AVX-512), `GNU readelf/objdump 2.47`, `cmp (GNU diffutils) 3.12`, `Python 3.14.10`, `gdb`, `strace`.
+- **Single read-only 9700X config capture (`trial-a/benchpress-config-and-perf-list.txt`):** `lscpu`, kernel knobs, and `perf list --details` (`perf 7.2.9-1`, Linux `6.18.50-2-lts`, Ryzen 7 9700X) collected under one short `exclusive.sh` hold; **zero timed or counted compiler workloads run**.
+- **Path placeholders used across sanitized public logs, tables, and scripts** (reproducible; pass real paths on the CLI or set variables when replaying):
   - `<BUSTER_ROOT>`: clean checkout of `buster` at `f52284f6477a5f5e152c898d10e7bf29f80410f1`
   - `<TOOLCHAIN>`: staged pinned upstream LLVM 23.1.4 `bin` parent directory
   - `<INPUTS>`: verified wavefront inputs root (`fetch-pinned corpus --verify` + pinned Git checkouts + Lua 5.4.8)
-  - `<WORK>`: local scratch/evidence directory
+  - `<WORK>`: local scratch/evidence root outside `buster` Git tracking
 
-## Stage 0 Summary — Frozen Unmodified `buster-cc` vs `buster-opt` at Plain `-O0`
+---
 
-Built strictly unmodified `src/buster/app/cc.c` and `src/buster/app/opt.c` with Zen 5 host flags (`BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags`) and exact production lines from `src/buster/app/drivers.flags` (see `baseline/build-and-inputs.md`):
+## Stage 0 — Baseline (`baseline/`, Preserved)
 
-- `buster-cc` (`3,414,112 B`): `ca27ba35f9dd40c396203e99af89af0f25d84b2d169336d369b39eaae55812a2`
-- `buster-opt` (`4,747,040 B`): `ca9317d3a937aa6d95ce2ee1facc541dd98268a790bbd89a9279334c71c6b8c5`
-- Mode probe on those exact binaries (`baseline/mode-probe.log`): `buster-cc -O0 == buster-cc -O2 == buster-opt -O0` (`wf_opt_no`, `277837d10e0a9f88...`, `1392 B`), while `buster-opt -O2` and `buster-opt -O2 --opt-list` emit identical optimized objects (`wf_opt_yes`, `44d349ea363cda1e...`, `1384 B`) with stderr `wf_opt_fn: 0 wf_opt_yes optimized`.
+Unmodified frozen `buster-cc` (`ca27ba35...`, `3,414,112 B`) vs unmodified `buster-opt` (`ca9317d3...`, `4,747,040 B`) at plain `-O0` across `424` unit invocations (`no_w` and `with_w`, zero normalization): `358` byte-equal accepted, **`43` accepted object mismatches**, `23` byte-identical diagnostic rejections, `0` rc/stdout/stderr diffs (`baseline/results_{no_w,with_w}.tsv`).
+- Direct ELF64 full-descriptor verification across all `43` mismatches (`baseline/elf-43-summary.txt`, `35,602` `.rela.text` entries, `7/7` synthetic validator self-tests PASS): `43/43` `.text` byte-identical; `40/43` `.rela.text` raw diffs (`23/43` section-relative addend shifts = `7,853` entries; `14/43` moved defined data/rodata/bss objects = `2,221` entries; `0` invalid descriptors); `23/43` `.rodata` (`shell.c` `+20 B` proven in `baseline/shell-rodata-plus20-proof.txt`), `14/43` `.data`, `3/43` `.bss`, `27/43` `.rela.data`, `20/43` `.eh_frame` FDE-order, `43/43` `.symtab`/`.strtab`. Machine-code equality does **not** establish relocation-target or runtime equivalence.
+- Population note: `424` (`401` accepted / `23` rejected) vs historical `353` (`310` / `43`) on `00bf30388`; exact historical 353-unit selection is not archived and the reason for differing totals is unknown.
+- Comparator history preserved: initial `10/11` `I1b` control failure (`baseline/compare-o0-run1.log`), corrected `11/11` (`00003.c`), and post-review hardened `17/17` (`baseline/scripts/compare_o0.py`, `baseline/hardening-pre-post.log`, `baseline/reaggregate-saved.log`). `baseline/build-and-inputs.md` corrected from `V1..V5` to `V1..V3` (positive controls `V1`–`V3`, negative/invalid controls `I1a`–`I12`).
 
-### Plain `-O0` Corpus Comparison (`424` unit invocations, `no_w` and `with_w`)
+---
 
-Compared at identical `-O0` flags (no `-march`, `-m*`, `-fPIC`, `-fPIE`, `-g`, or unrelated option changes), equal `cwd`, equal `-o out.o`, fresh output directory per invocation, zero diagnostic normalization/stripping, both **without `-w`** (`baseline/results_no_w.tsv`) and **with `-w`** (`baseline/results_with_w.tsv`). Results were identical between `no_w` and `with_w` across all 424 rows:
+## Trial A Preparation (`trial-a/`, Verified — No Timing Run Yet)
 
-| Corpus | Tier | Total | Accepted & Byte-Equal | Accepted & **Obj-Diff** | Rejected & Diag-Equal | RC / Stdout / Stderr Diff |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `c-testsuite` | gate | 220 | 217 | **3** | 0 | 0 |
-| `sqlite` (`sqlite3.c`, `shell.c` × `sys0`, `cli14`) | gate | 4 | 0 | **4** | 0 | 0 |
-| `lua` | gate | 33 | 21 | **12** | 0 | 0 |
-| `lua` | repo-extra | 1 | 1 | 0 | 0 | 0 |
-| `zlib` | gate | 17 | 16 | **1** | 0 | 0 |
-| `zlib` | repo-extra | 25 | 20 | **3** | 2 | 0 |
-| `libpng` | gate | 17 | 12 | **5** | 0 | 0 |
-| `libpng` | repo-extra | 61 | 31 | **9** | 21 | 0 |
-| `pcre2` | gate | 33 | 30 | **3** | 0 | 0 |
-| `pcre2` | repo-extra | 13 | 10 | **3** | 0 | 0 |
-| **Gate total** | | **324** | **296** | **28** | **0** | **0** |
-| **All total** | | **424** | **358** | **43** | **23** | **0** |
+Six attribution arms plus disposable non-SPMD capture-off controls (`A1b`, `A2b`), reverse construction (`A4R`), and untouched committed baseline (`A6_committed`), all built with pad-0 (`wf_text_pad.o` linked first) and fresh same-day `wf_layout_trial` profiles for `A2`, `A2b`, `A3`, `A4`, `A4R`, `A5`, `A6` (`trial-a/branch-manifest.tsv`, `trial-a/bins-sha256sums.txt`, `trial-a/layouts-sha256sums.txt`, `trial-a/probes/dco-and-hygiene.txt`):
+- **Unmodified `A1` pair kept visibly distinct:** `A1` (`buster-opt -O0` with `cfg.force_capture=true`) vs `A6_committed` retains all `43` object mismatches (`trial-a/matrices/a6_committed_vs_a1/`, exit `1`, `0/8` corpora byte-equal); `A1` vs `A2` matches `848/848` (`8/8` corpora byte-equal). Exact 14-flag `cli14` capture stats (`trial-a/probes/cli14-exact-matrix-capture-stats.log`) match `baseline/capture-stats.log` (`A1`: `3,759` fns / `5acb0afb...` on `sqlite3`, `666` fns / `19879d6c...` on `shell`; `A1b`: `0` fns, byte-equal to `A6_committed`), while preserving the earlier `sys0`/reduced-flag `probes/a1-a1b-capture-mode-spmd.log` with discrepancy explanation. `trial-a/spmd-input-audit.txt` confirms `0/424` plain-corpus and `0/10,827` benchmark-tree SPMD token hits; SPMD inputs are excluded from capture-off runs.
+- **Byte-equality across all qualifying arms (`A1b`, `A2b`, `A3`, `A4`, `A4R`, `A5`, `A6`):** `848/848` exact match (`401` accepted / `23` rejected, `0` diffs vs Stage 0) on the 424×2 plain `-O0` corpus AND `8/8` benchmark corpora (`1,594` units) byte-equal under `SOURCE_DATE_EPOCH=1700000000`.
+- **Clock sensitivity proof & fixed-epoch policy (`trial-a/probes/clock-epoch-proof-all8.txt`, preserving `trial-a/matrices/lnk-same-time-check.txt`):** Same-driver tests at `1700000000`, `1700000061`, and `1700086461` prove `raddbg`, `radbin`, and `lnk` embed `__DATE__` and `lnk` embeds `__TIME__` (exact 2-byte `.rodata` delta at `0x14216d`/`0x142170`: `22:13:20` vs `22:14:21`). Every affected corpus uses `SOURCE_DATE_EPOCH=1700000000` on both sides.
+- **Data-layout & reachability proofs:** `A5` (`BUSTER_WF_OPT_FIELDS_ONLY=1`) matches `A4`/`A4R` `sizeof`/`offsetof` exactly (`probes/struct-layout-verification.txt`) and emits the exact same instruction count as `A6` (`580/580` in `wf_eval_expr`, `829/829` in `wf_lower_function_body_fast`, `probes/a5-vs-a6-disasm-diff.txt`). `A4` & `A4R` pass `4095/4096/4097` & `65535/65536/65537` byte boundary and multi-file error-batch tests (`probes/a4-a4r-boundary-and-batch-tests.txt`).
+- **Independent fault-sensitivity proofs (`trial-a/probes/fault-sensitivity-proofs.txt`):**
+  1. Fault 1 (`faults/a3-fault-setup.patch`, forcing `needs_opt=true` at `-O0`): byte check passes; `probe_sym_hits` + GDB reject (`wf_opt_init_cold=1`); restored `A3`/`A4`/`A4R` pass (`0` at `-O0`, `1` at `-O2`/`--wf-opt -O2`).
+  2. Fault 2 (`faults/a4r-fault-execve.patch`, delegating `--wf-opt` via `execve`): emits identical `44d349ea...` object when sibling present; caught by `strace` (`execve_count=2`), `probe_sym_hits` (`execs=2, hits=0`), and isolated run; restored honest `A4R` passes isolated (`execve_count=1, hits=1`), and bare `-o --wf-opt` stays plain (`hits=0`).
+- **Approved disposable `--sweep` glue (zero timing/threshold edits):** `trial-a/patches/wf_bench_trial_a_glue.patch` (combining `wf_bench_epoch_upload.patch` and `wf_bench_a4r_hotset.patch`), verified via `wf_bench --self-test` and `--check-placements` (`trial-a/probes/wf-bench-glue-selftest.txt`).
+- **Comparator `--skip-controls` verdict fix:** Original `trial-a/logs/compare-*.log` outputs from Stage 0 `compare_o0.py --skip-controls` are preserved raw (including their pre-fix `controls_ok=True` label); `trial-a/scripts/compare_o0_v2.py` (`trial-a/matrices/all-424-v2-reaggregate.txt`) and `trial-b/scripts/compare_o0_v3.py` (`trial-b/matrices/all-16-matrices-stage0-crosscheck.txt`) supersede that verdict with explicit `controls=SKIPPED(...)` and Stage 0 cross-checks (zero `.tsv` files contain `controls_ok`).
+- **Zen 5 counter plan (`trial-a/counter-plan-zen5.md`):** Non-multiplexed `<= 5` HW-event groups `G1`–`G4` (zero generic `L1-icache-load-misses` / `0x81`, confirmed L2 IC & DC request/hit events) and genuine duplicate control `A6_dup` (`A6` vs `A6_committed` explicitly marked profile-staleness, not identical-arm).
 
-All 23 rejected corpus units failed with `cc_rc=1`, `opt_rc=1`, empty stdout, non-empty byte-identical stderr (`baseline/rejected-diagnostics.log`), and no output file created.
+---
 
-### Population Note (`424` vs Historical `353` = `310 + 43`)
+## Trial B Preparation (`trial-b/`, Verified — No Timing Run Yet)
 
-We have **not** reproduced the precise historical `353`-input (`310` accepted / `43` refused) selection reported in `#7195` on `00bf30388`: no script or file list for that `353`-unit run is archived in `buster-performance` (`one-executable-review-2026-12-31@f3f56df70b`). Our `424`-invocation sweep includes all 324 gate invocations (including `sqlite` in both `sys0` and `cli14`, `+pcre2_chartables.c`, `@zlib_round_trip.c`, `@png_pixels.c`) plus all 100 remaining `.c` files across `lua`, `zlib`, `libpng`, and `pcre2` (`baseline/build-and-inputs.md`). **The exact reason for the different accepted/refused totals (`401`/`23` vs `310`/`43`) is unknown** and is not attributed to compiler fixes or any single factor.
+Unchanged `buster-cc` Release flags and untouched frozen `cc.layout` / `cc.order` on both sides (`B0 == A6_committed` bit-for-bit: `7693163a...`, `WfEngine` `+0 B`), opaque always-false runtime flags (`cli->in_count == 77777u` / `77778u`), `7/7` `p0`/`p528` placements PASS (`trial-b/branch-manifest.tsv`, `trial-b/bins-sha256sums.txt`, `trial-b/probes/dco-and-hygiene.txt`):
+- **Faithful historical replays vs extended controls (no misleading per-lane coverage claim):**
+  - `B1` (`'w'`, faithful): 4 walk switches (`wf_eval_expr` atom/postfix/applied-op + `wf_lower_function_body_fast` direct stmt, `#6998` 64-bit `p`).
+  - **`B2p` (`'p'`) & `B3p` (`'wp'`) — PRIMARY FAITHFUL `scripts/proto.py` REPLAYS:** ONLY the original 4 scalar helper insertions in `encode.c` (`1,518` live call sites across `207` fns; plus `B1`'s 4 walk switches for `B3p`).
+  - **`B2` (`'p+'`) & `B3` (`'wp+'`) — EXTENDED CONTROLS:** add scalar `lower.c` `wf_em_raw` plus 5 grouped/vector batch store sites (`1,723` live call sites across `263` fns). Each grouped site inserts **one branch per batch/table/prologue store, NOT one branch per individual vector lane or logical micro-op**.
+  - `B4` (`'lp'`): 3 live 64-byte SIMD block guards ONLY in `wf_lex_tile_core`, `wf_pp_read_body`, and the inner `wf_pp_expand_raw_to_tile` loop (`src_k + win_base`, 64 token-kind bytes).
+- **Observed non-timed active guard encounters on exact timed `sqlite3.c` / `shell.c` (`trial-b/probes/sqlite-shell-guard-encounters.txt`):**
+  - Walk (`B1`/`B3p`/`B3`): `265,559` / `76,843`; Faithful 4 scalar `encode.c` (`B2p`/`B3p`/`B2`/`B3`): `236,102` / `70,914`; Scalar `wf_em_raw` (`B2`/`B3`): `74,697` / `24,840`; Grouped batch 1/group (`B2`/`B3`): `16,406` / `3,949`; 64B SIMD blocks (`B4`): `84,061` / `22,208`.
+  - *Explicitly unmeasured:* `wf_emit_mop` (site 8) has `0` static callers in `buster-cc`; individual lanes inside grouped stores are not separately instrumented; SPMD excluded.
+- **Sensitivity faults BEFORE/AFTER (`trial-b/probes/fault-sensitivity-proofs.txt`):**
+  - Fault B-(i) (`faults/b1-fault-nostmt.patch`, dropping direct stmt guard only): naive `bp2` check missed it; disassembly count (`3` vs `4`), per-site probe, caller-checked GDB (`#1 wf_lower_function_body_fast`), and `stmt_only.c` catch it and pass on restored `B1`.
+  - Fault B-(ii) (`faults/b4-fault-outer.patch`, moving `wf_pp_expand_raw_to_tile` guard to outer tile loop): naive `hits > 0` AND naive `enclosing_loops >= 1` both missed it; tight inner `vmovdqu64` loop containment AND multi-window single-tile encounter counts (`1` vs `20`/`32`/`32`/`41`) catch it and match `20/20`, `32/32`, `32/32`, `41/41` on restored `B4`.
+- **Harness miss on initial `B2p`/`B3p` 424×2 runs preserved & corrected (`trial-b/matrices/all-16-matrices-stage0-crosscheck.txt`, `trial-b/matrices/b2p-b3p-corrected-424-summary.txt`):**
+  - Preserved invalid `matrices/cmp-b0-vs-{b2p,b3p}` (`399 acc / 25 rej`): relative `--repo .` broke `libpng__@png_pixels_c` and `zlib__@zlib_round_trip_c` (`cannot open source file`) after `chdir` while reporting `exact_match=True`.
+  - Hardened `trial-b/scripts/compare_o0_v3.py` (`19/19` controls PASS incl. `I13`/`I14`, `os.path.abspath`, missing/relative/cannot-open source -> `harness_error` `exit=2`, `--stage0-ref`): rejects preserved broken `cmp-b0-vs-{b2p,b3p}` (`exit=2`), independently confirms all `14` other Trial A & B matrices are unaffected (`401/23`, `848/848` Stage 0 match), and verifies both targeted 2-ID fixes (`422+2` merged) and fresh full `424×2` runs (`cmp-b0-vs-{b2p,b3p}-v3`, `19/19` inline controls on `b2p-v3`) achieve **`401 acc / 23 rej`, `848/848 EXACT MATCH`, `0` diffs vs Stage 0**.
+- **Earlier probe/trigger issues preserved (`trial-b/INDEX.md`):** `_exit(0)` anchor, pre-glibc `envp`/`wf_sys_write`, switch table threshold (`>= 48` cases -> 52 cases), `wf_emit_switch_table_cold` symbol name, `-mllvm -enable-ipra` RIP-relative `wf_cc_front` addressing, and `wf_apply_binary_hot` caller check.
 
-### Direct ELF64 Verification of All 43 Mismatched Objects (`baseline/elf-43-*`)
+---
 
-Direct full-buffer ELF64 verification across all 43 mismatched pairs (`baseline/scripts/analyze_43_elfs.py`, synthetic validator self-tests in `baseline/elf-analyzer-selftest.log` — `7/7` PASS, `baseline/elf-43-summary.txt`, `baseline/elf-43-per-unit.tsv`, `baseline/elf-43-sections.tsv`, plus GNU `readelf`/`objdump` diffs in `baseline/elf-representative-diffs.txt`):
+## Trial C Preparation (`trial-c/`, Verified v2 Zero-Copy — No Timing Run Yet)
 
-- **`.text` bytes:** **43/43 byte-identical** (direct SHA-256 and full-buffer byte compare; 0 diffs) and **43/43** have identical defined `.text` `FUNC` symbol sets `(name, value, size, bind)`.
-- **Non-`.text` differences quantified across the 43 units:**
-  - Total ELF file size differs: **5/43** (`libpng/contrib/libtests/pnggetset.c` `+16 B`, `sqlite/shell.c [sys0]` `+32 B`, `sqlite/shell.c [cli14]` `+48 B`, `sqlite/sqlite3.c [sys0]` `+32 B`, `sqlite/sqlite3.c [cli14]` `+16 B`).
-  - `.rodata` bytes differ: **23/43**; size differs: **2/43** (`shell.c [sys0]` `68,909 -> 68,929` `+20 B`; `shell.c [cli14]` `77,295 -> 77,315` `+20 B`). Exact raw byte, offset, and NUL-terminated string multiset proof (`baseline/shell-rodata-plus20-proof.txt`): in both `sys0` and `cli14`, `buster-opt` emits one extra `b'   Options:\x00'` (`12 B`, count `1 -> 2`) and two extra `b'off\x00'` (`4 B` each, count `23 -> 25`), summing to `+12 + 8 = +20 B`.
-  - `.data` bytes differ: **14/43**; size differs: **10/43** (`libpng/pngerror.c` `-5 B`, `pnggetset.c` `+4 B`, `lua/{lbaselib,ldblib,loslib,lutf8lib}.c` `-8 B` each, `shell.c [sys0]` `+6 B`, `shell.c [cli14]` `+22 B`, `sqlite3.c [sys0]` `+32 B`, `sqlite3.c [cli14]` `+8 B`).
-  - `.bss` (`NOBITS`) size differs: **3/43** (`libpng/pngvalid.c` `-4 B`, `sqlite3.c [sys0]` `-32 B`, `sqlite3.c [cli14]` `-32 B`).
-  - `.rela.text` raw bytes differ: **40/43** (identical entry count on `43/43`: **35,602** entries on `buster-cc`, **35,602** on `buster-opt`; `17,568` raw-equal + `18,034` raw-differing). Validating **both** sides' resolved symbol descriptors `(name, type, bind, other, section, st_value, st_size)` on every entry (never trusting equal literal `sym_idx` alone, since `.symtab` differs on `43/43`):
-    - `14,190`: named symbol exact match (same literal `sym_idx` and identical resolved descriptor & `r_addend`).
-    - `7,985`: named symbol literal `sym_idx` shift only (different `sym_idx`, identical resolved descriptor & `r_addend`).
-    - `2,221` across **14/43** units: named defined `.rodata`/`.data`/`.bss` `OBJECT` whose section offset (`st_value`) moved while `(name, type, bind, other, sec, st_size, r_addend)` matched (**`25`** at the **same** literal `sym_idx` across the 4 `sqlite3.c`/`shell.c` units + **`2,196`** at a different literal `sym_idx`).
-    - `3,353`: section-relative (`STT_SECTION`, same section, same `sym_idx`, same `r_addend`; `0` at different `sym_idx`).
-    - `7,853` across **23/43** units: section-relative (`STT_SECTION`, same section, same `sym_idx`, **different `r_addend`**; `0` at different `sym_idx`).
-    - **`0` errors** across all `35,602` entries (`0` invalid/out-of-bounds/`STN_UNDEF` symbol indices, `0` `r_offset`/`r_type` diffs, `0` same-index different resolved symbol, `0` diff-index different resolved symbol, `0` named `r_addend` diffs, `0` size or non-data/section `st_value` diffs).
-  - `.rela.data` differs: **27/43**.
-  - `.eh_frame` raw bytes differ: **20/43** (`0/43` size diffs; **43/43** have identical FDE multisets `(pc_begin, pc_len, CFI bytes)`, **20/43** differ in FDE emission order).
-  - `.symtab` and `.strtab` raw bytes differ: **43/43**.
-- **Machine-code equality vs relocation semantics and runtime equivalence (what is NOT established):** Identical `.text` machine-code bytes and zero `.rela.text` descriptor errors do **not** establish byte-for-byte target-content equivalence at the `7,853` shifted section-relative addends (`23/43` units), do **not** compare per-object initialized payload bytes for the `2,221` moved defined data/rodata/bss objects (`14/43` units), do **not** verify `.rela.data` target semantics (`27/43` diffs) or section-size differences (`2/43` `.rodata`, `10/43` `.data`, `3/43` `.bss`), and do **not** establish link or runtime equivalence. No link+execute differential test was run in Stage 0; runtime equivalence is **not** claimed, and the 43 actual plain `-O0` object mismatches remain unresolved with no waiver.
-- **Plausible mechanism (not proven for all 43 by the unmodified pair alone):** Frozen `src/buster/app/opt.c:87` sets `cfg.force_capture = true` (introduced in PR `#6586`), and `wf_opt_captures()` (`src/buster/compiler/opt/capture.c:1154`) enables function-body capture whenever `opt_level != WF_OPT_O0 || force_capture`. Raw `-O0 --opt-capture-stats` readbacks (`baseline/capture-stats.log`, verified byte-identical `.o` to plain `-O0`) confirm `buster-opt -O0` captures `2,550` functions (`3,329,249 B`) on `sqlite3.c [sys0]`, `552` functions (`882,290 B`) on `shell.c [sys0]`, `3,759` functions (`4,719,129 B`) on `sqlite3.c [cli14]`, and `666` functions (`999,422 B`) on `shell.c [cli14]`. Deferred end-of-unit lowering is a plausible explanation for the symbol/data/rodata/FDE ordering and size diffs, **not** proven by the unmodified pair alone to account for all 43 units; no compiler edits were made to test disabling it in Stage 0.
+Starts from verified `C0 = A4R` (`91486dbd556d`, `feffd3bf035d...`), keeping `A4R`'s fixed `drivers.flags`, `cc.ld`, and same-day `cc.layout`/`cc.order` (`trial-c/branch-manifest.tsv`, `trial-c/bins-sha256sums.txt`, `trial-c/probes/dco-and-hygiene.txt`):
+- **v2 zero-copy dispatch (`C1` `3c844923130e` `7f70cc38...`, `C2` `9dbee9e10ce5` `21808bc7...`):** Removed v1's 2,048-byte `stack_argv[256]` copy in `wf_cc_main` by forwarding `(argc - 1, argv + 1)` directly (`cc.c`/`cli.c`/`opt/cli.c` never read `argv[0]`; `buster-ld` receives `"ld"` in `argv[0]`). Disassembly proves `wf_cc_main` allocates `sub $0xd8,%rsp` (`216 B` in `C0`, `C1` v2, and `C2` v2, vs `sub $0x8e8,%rsp` `2,280 B` in preserved `trial-c/legacy-v1-stack-copy/`). `C1` `.text` delta is `+64 B` (`3,398,262 B`, `1,076` file 4K pages); `C2` links unchanged `#7014` `src/buster/unity/buster-ld.c` (`5,049,846 B` `.text`, `1,528` file 4K pages, `PT_LOAD=3`).
+- **Functional, isolation & placement proofs (`trial-c/probes/trial-c-functional-and-elf-probes.txt`, `trial-c/probes/check-placements-8pads.txt`):**
+  - Isolated `C2 ld` static freestanding (`rc=42`) and glibc dynamic (`rc=0`) smoke links pass with `execve_count=1` and zero sibling binaries; `C1`/`C2 cc --wf-opt -O2 --opt-list` matches `A4R` (`44d349ea...`, `execve=1`); `-o --wf-opt` stays plain.
+  - `probe_sym_hits` proves **ALL ZERO** optimizer, linker, and glibc init hits on plain `tiny_int_x.c` and `mode_probe.c` (`execve=1`), while positive controls fire on `--wf-opt -O2` and `ld`.
+  - ISA host-tier guard (`--host-tier=v3`) exits `1` cleanly with `#5672` diagnostic (zero `SIGILL`).
+  - All 8 pads (`0..3696`) pass placement checks: `C1` `10/10` opt; `C2` `10/10` opt + `8/8` linker (`min line=4`).
+- **Independent fault-sensitivity proofs BEFORE/AFTER (`trial-c/probes/trial-c-fault-sensitivity-proofs.txt`):**
+  - C-(i) eager glibc init on plain `"cc"` (`faults/c2-fault-eager-glibc.patch`): emits identical `tiny_int_x.o` (`1321aaf3...`), caught by `probe_sym_hits` (`1/1/1` vs honest `0/0/0`).
+  - C-(ii) duplicate unit in 220-line list (`00220.c -> 00001.c`): BEFORE launcher v1 exited `0` (MISSED); AFTER hardened launcher v2 (`trial-c/scripts/trial_c_perproc_ctest220.c`: pairwise uniqueness + FIPS 180-4 SHA-256 `--expect-inputs-sha256 c3d04e616b1d58df0405747eadf43afbac9982c21dbe06a11bbaa72961e8e948`) and hardened comparator (`trial-c/scripts/compare_ctest220_and_tiny.py`) reject duplicates AND swapped orders.
+  - C-(iii) fake-success exit `0` no-object / 0-byte object / identical exit `1`: BEFORE launcher v1 exited `0` (MISSED); AFTER launcher v2 (`lstat ENOENT` pre-spawn + regular `>= 64 B` `\x7fELF` post-spawn) and comparator reject all three.
+  - C-(iv) no-op `C2 ld` exiting `0` (`faults/c2-fault-noop-ld.patch`): caught (`out_exists=False, buster_ld_inproc_main_hits=0`; honest `C2`: `True, rc=42, hits=1`).
+- **Hardened per-process correctness (`trial-c/matrices/ctest220-and-tiny-summary.txt`):** `3,310` separate compiler processes across 5 drivers (`frozen_cc`, `fresh_cc`, `C0=A4R`, `C1` v2, `C2` v2) enforcing `all5_valid_accept_elf` AND `all5_exact`: `220/220 × 3` modes + `1/1 × 2` (`tiny_int_x.o` `1,024 B`, `1321aaf3...`), `0` mismatches/rejects.
+- **Hardened launcher & fixed 9700X plan (`trial-c/probes/launcher-functional-check.txt`, `trial-c/measurement-plan-c.md`):** Verified all 16 `wf_bench-<pid>-00..15` -> `u00..u15` copy mappings with exact child stack parity (`stack_ptrs=73, stack_bytes=11686`), `strace` `220` compiler `execve`s, `A1/B1/B2/A2` uppercase symmetric commands, `-o '{out}'` + `--out-state new`, `--equalize-stack`, equal-length `--prefix no`/`cc`, raw launcher overhead (no `/bin/true` subtraction), and confirmed Trial A Zen 5 `G1..G3` events only (zero `0x81`).
 
-### Separate Extra CLI / Usage / Fatal / Manifest Probes (`baseline/cli-extra-probes.log`)
+---
 
-Kept strictly outside the 424-unit plain corpus:
-- Exact match (3 cases): `missing_input_file`, `syntax_error_located`, `pp_error_located`.
-- Driver name + usage line diff (3 cases): `no_args`, `unknown_flag`, `missing_output_arg` (`buster-cc:` vs `buster-opt:` and different `usage:` lines).
-- Substantive diff (2 cases):
-  - `unwritable_output_dir` (line-0 fatal, `cli_diagnostic.c:1030`): `fatal error: wavefront compile failed (...): memory/io` vs `fatal error: wavefront opt compile failed (...): memory/io`.
-  - `manifest_flag` (`@<WORK>/diag_probe_tmp/no_manifest`, `cli.c:1646`): `buster-cc` attempts to open the manifest; `buster-opt` refuses with `batch manifest mode is not supported yet`.
+## Reproducing & Verifying Patches in a Disposable Git Archive
 
-### Comparator Controls & Hardening (`baseline/compare-o0-run1.log`, `controls-*`, `hardening-pre-post.log`)
+Every Trial A, B, and C source patch (plus Trial A's `--text` layout/order patches) can be restored and verified from frozen `buster@f52284f6477a5f5e152c898d10e7bf29f80410f1` in an isolated throwaway tree without touching any live checkout:
 
-1. **First run (`baseline/compare-o0-run1.log`):** `10/11` controls passed; `I1b_stale_wrong_valid_elf_despite_exit0` **failed** because `c-testsuite/00001.c` (`return 0;`) and `00002.c` (`return 3-3;`) compile to byte-identical `.o` files under `buster-cc -O0`. Preserved verbatim (path-sanitized).
-2. **Second run (`baseline/controls-run2-11of11.log`):** `11/11` PASS after changing `I1b`'s substitute unit in place from `00002.c` to `00003.c`. The archived `baseline/scripts/compare_o0_pre_hardening.py` corresponds to this later `11/11` (`00003.c`) state prior to post-review hardening.
-3. **Post-review hardening (`baseline/scripts/compare_o0.py` vs preserved `11/11` `compare_o0_pre_hardening.py`):**
-   - Demonstrated pre-hardening bugs (`baseline/hardening-pre-post.log`): two wrappers dying via `SIGSEGV` (`rc=-11`) or exiting `139` / silent `1` passed as `exact_match=True`, and `main()` exited `0` on valid-ELF or diagnostic mismatches whenever controls passed.
-   - Hardened `compare_o0.py` classifies signal exits (`rc < 0`), shell/exec/signal-encoded exits (`rc >= 126`), abnormal exits (`rc not in {0, 1}`), and silent non-zero exits (empty stdout & stderr) as `harness_error`, fixes the stale `V2` docstring (`bad_missing_hdr.c`, not `libpng/example.c`), separates overall exit codes (`0` exact match, `1` unit mismatch with passing controls and 0 harness faults, `2` harness/signal/control fault), and adds read-only `--reaggregate`.
-   - Verified post-hardening: `17/17` controls PASS (`baseline/controls-hardened-17of17.log`), PRE/POST matrix passes (`baseline/hardening-pre-post.log`), and read-only `--reaggregate` on the untouched saved 424×2 baseline tables exits **`1` (`UNIT_MISMATCH`, `controls_ok=True`, `harness_errors=0`, `86` unit-mode mismatches = `43` `no_w` + `43` `with_w`)** (`baseline/reaggregate-saved.log`).
+```sh
+# 1. Export frozen base into a disposable git archive + init throwaway git repo
+mkdir -p /tmp/buster-7195-replay && \
+git -C <BUSTER_ROOT> archive f52284f6477a5f5e152c898d10e7bf29f80410f1 | tar -x -C /tmp/buster-7195-replay && \
+git -C /tmp/buster-7195-replay init -q && \
+git -C /tmp/buster-7195-replay add -A && \
+git -C /tmp/buster-7195-replay commit -q -m "Frozen base f52284f6477a"
 
-## Files in This Record
+# 2. Verify and apply any arm's patches (examples):
+#   Trial A (e.g. A4R source + fresh layout):
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-source.patch && \
+git -C /tmp/buster-7195-replay apply <RECORD>/trial-a/patches/a4r-source.patch && \
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-layout.patch && \
+git -C /tmp/buster-7195-replay apply <RECORD>/trial-a/patches/a4r-layout.patch && \
+git -C /tmp/buster-7195-replay diff --check
+
+#   Trial B (e.g. faithful B3p on clean frozen base):
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-b/patches/b3p-source.patch
+
+#   Trial C (e.g. v2 zero-copy C2 on clean frozen base + A4R layout):
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-c/patches/c2-source-from-frozen.patch && \
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-layout.patch
+```
+
+Verify archive integrity per directory:
+```sh
+(cd <RECORD>/trial-a && sha256sum -c sha256sums.txt)
+(cd <RECORD>/trial-b && sha256sum -c sha256sums.txt)
+(cd <RECORD>/trial-c && sha256sum -c sha256sums.txt)
+(cd <RECORD> && sed -n '/^## Archived files/,/^$/p' baseline/sha256sums.txt | grep -E '^[0-9a-f]{64}  ' | sha256sum -c -)
+```
+
+---
+
+## Honest Limitations & What Is Not Yet Done
+
+- **No performance data yet:** Zero 9700X timings, zero `perf` counter measurements, zero speed qualification for any arm.
+- **No Trial D preparation yet:** Awaits Astra's next instruction.
+- **SPMD excluded from capture-off controls:** `A1b`/`A2b`/`A3`/`A4` capture-off controls apply strictly to ordinary non-SPMD inputs; unmodified `A1` remains the real baseline with `43` plain `-O0` mismatches.
+- **Trial B coverage limits:** `encode.c` `wf_emit_mop` has `0` static callers in `buster-cc` (unexercisable); extended `B2`/`B3` bulk sites insert 1 branch per batch store, not per individual vector lane.
+- **Fatal/usage prefix differences outside measured plain units:** `A1..A4` retain `buster-opt:` usage/fatal prefixes and `@manifest` refusal, and `C1`/`C2` require literal `argv[1]="cc"` (missing/unknown subcommand exits `1` with usage).
+- **No shipping changes:** All variants exist strictly as disposable signed scratch revisions and patches in this measurement record.
+
+## Directory Map
 
 | Path | Contents |
 | --- | --- |
-| `README.md` | This incomplete Stage 0 summary |
-| `baseline/build-and-inputs.md` | Verbatim build commands (sanitized placeholders), `drivers.flags`, Zen 5 host flags, tool versions, binary/input SHA-256s, unpadded vs pad-0 hash notes |
-| `baseline/mode-probe.log` | Mode probe readback on exact frozen `buster-cc` and `buster-opt` |
-| `baseline/capture-stats.log` | Raw `-O0 --opt-capture-stats` on `sqlite3.c` and `shell.c` (`sys0` & `cli14`) + `.o` readback equality |
-| `baseline/compare-o0-run1.log` | First 424×2 run log preserving original `10/11` `I1b` control failure |
-| `baseline/controls-run2-11of11.log` | Corrected `11/11` control run (`00003.c`) |
-| `baseline/controls-hardened-17of17.log` | Hardened `17/17` control run |
-| `baseline/hardening-pre-post.log` | PRE vs POST fault demonstrations (same-signal crash, abnormal exit, valid-ELF/diag mismatch overall exits, `--reaggregate`) |
-| `baseline/reaggregate-saved.log` | Read-only `--reaggregate` of untouched saved 424×2 tables (exit `1`) |
-| `baseline/results_no_w.tsv` | Complete 424-row plain `-O0` comparison table without `-w` |
-| `baseline/results_with_w.tsv` | Complete 424-row plain `-O0` comparison table with `-w` |
-| `baseline/rejected-diagnostics.log` | Raw un-normalized stderr/stdout for all 23 rejected plain-corpus units |
-| `baseline/cli-extra-probes.log` | Separate 8-case plain `-O0` CLI/usage/fatal/`@manifest` probes |
-| `baseline/elf-43-summary.txt` | Quantified ELF64 summary and exact `35,602`-entry full-descriptor `.rela.text` totals across all 43 mismatched units |
-| `baseline/elf-43-per-unit.tsv` | 43-row per-unit ELF64 section & full-descriptor relocation breakdown |
-| `baseline/elf-43-sections.tsv` | Section-by-section ELF64 table across all 43 mismatched pairs |
-| `baseline/elf-analyzer-selftest.log` | Raw synthetic ELF64 relocation-validator self-test output (`7/7` PASS) |
-| `baseline/shell-rodata-plus20-proof.txt` | Exact raw bytes, offsets, and count math for `shell.c` `.rodata` `+20 B` |
-| `baseline/elf-representative-diffs.txt` | Raw GNU `readelf` 2.47 / `objdump` 2.47 excerpts for 6 representative units |
-| `baseline/pmu-event-sources.txt` | Zen 5 PMU event provenance from existing repo docs/notes (no remote work, no counts taken) |
-| `baseline/scripts/compare_o0_pre_hardening.py` | Preserved pre-hardening `11/11` (`00003.c`) comparator script |
-| `baseline/scripts/compare_o0.py` | Hardened one-off comparator script (external record only) |
-| `baseline/scripts/analyze_43_elfs.py` | Hardened one-off ELF64 43-unit full-descriptor verification script with synthetic `--self-test` |
-| `baseline/sha256sums.txt` | SHA-256 sums of archived files plus frozen binaries, inputs, and unredacted originals |
+| `README.md` | This incomplete preparation summary, patch-restore procedure, and limitations |
+| `baseline/` | Stage 0 frozen baseline (`README` summary above, `build-and-inputs.md` `V1..V3`, 424×2 TSVs, 43-unit ELF64 analysis, hardened `17/17` comparator, `sha256sums.txt`) |
+| `trial-a/` | Trial A (`INDEX.md`, `branch-manifest.tsv`, source + `--text` layout + approved `--sweep` glue patches, `bins-sha256sums.txt`, `layouts-sha256sums.txt`, fault proofs, 424×2 & 8-corpora tables, `SOURCE_DATE_EPOCH` clock proof, Zen 5 counter plan, C/Python tools, `sha256sums.txt`) |
+| `trial-b/` | Trial B (`INDEX.md`, `branch-manifest.tsv`, `B1`/`B2p`/`B3p`/`B2`/`B3`/`B4` patches, fault patches & BEFORE/AFTER proofs, disassembly/loop/encounter proofs, preserved invalid `399/25` & corrected `v3` `401/23` `848/848` Stage 0 cross-check, `bins-sha256sums.txt`, tools, `sha256sums.txt`) |
+| `trial-c/` | Trial C (`INDEX.md`, `branch-manifest.tsv`, v2 zero-copy `C1`/`C2` patches, preserved `legacy-v1-stack-copy/`, BEFORE/AFTER fault proofs C-(i)..C-(iv), isolated `ld` / `--wf-opt` / zero-touch / stack-frame / ISA / 8-pad placement proofs, `3,310`-proc `ctest220` + `int x;` matrices, hardened launcher + fixed `measurement-plan-c.md`, `bins-sha256sums.txt`, `sha256sums.txt`) |

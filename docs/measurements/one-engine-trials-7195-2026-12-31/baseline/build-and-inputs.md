@@ -170,7 +170,7 @@ python3 baseline/scripts/compare_o0.py \
 
 Notes:
 - `--reaggregate <DIR>` reads `<DIR>/results_no_w.tsv` and `<DIR>/results_with_w.tsv` without re-compiling any of the 424 corpus units.
-- The 17 self-controls (`V1`–`V5`, `I1a`–`I12`) **still require** the frozen `--cc` and `--opt` driver binaries and `--inputs` (`c-testsuite/00001.c`, `00003.c`).
+- The 17 self-controls (`V1`–`V3`, `I1a`–`I12`) **still require** the frozen `--cc` and `--opt` driver binaries and `--inputs` (`c-testsuite/00001.c`, `00003.c`).
 - Passing `--skip-controls` performs a strictly table-only aggregation check without invoking either driver binary (the script's `argparse` interface still requires `--inputs`, `--cc`, `--opt`, and `--out` to be supplied on the command line, though none are executed when `--skip-controls` is set).
 
 ### 2. Re-verify All 43 Mismatched ELF64 Objects & Relocation Descriptors

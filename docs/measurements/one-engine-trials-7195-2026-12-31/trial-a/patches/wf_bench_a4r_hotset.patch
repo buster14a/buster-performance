@@ -1,0 +1,116 @@
+--- a/src/buster/tools/dev/bench_sweep.c
++++ b/src/buster/tools/dev/bench_sweep.c
+@@ -469,7 +469,7 @@
+     WfsMode mode = WFS_MODE_CC;
+     if (side->driver == WFS_DRIVER_OPT)
+     {
+-        mode = strcmp(side->flag, "-O0") == 0 ? WFS_MODE_OPT_O0 : WFS_MODE_OPT_OPT;
++        mode = (strcmp(side->flag, "-O0") == 0 || strcmp(side->flag, "--wf-opt") == 0) ? WFS_MODE_OPT_O0 : WFS_MODE_OPT_OPT;
+     }
+     else if (side->driver == WFS_DRIVER_CXX)
+     {
+@@ -1379,11 +1379,51 @@
+ 
+ // Checks each side's placements independently with its own hot list. When both sides are the same program, also
+ // compares base and head at each pad; a function that the change moved is only named.
++static void wfs_report_common_shifts(const char* directory, WfsPlaces base_places, WfsPlaces head_places)
++{
++    const uint32_t bc = wfb_hot_count(base_places.set);
++    const uint32_t hc = wfb_hot_count(head_places.set);
++    uint64_t b_addrs[BUSTER_WFS_PADS][BUSTER_WFB_HOT_SYM_COUNT];
++    uint64_t h_addrs[BUSTER_WFS_PADS][BUSTER_WFB_HOT_SYM_COUNT];
++    bool ok = base_places.count == head_places.count;
++    for (uint32_t i = 0u; ok && i < base_places.count; i += 1u)
++    {
++        char err[256];
++        const char* const bp = wfb_text("%s/base/p%s/%s", directory, base_places.names[i], base_places.program);
++        const char* const hp = wfb_text("%s/head/p%s/%s", directory, head_places.names[i], head_places.program);
++        ok = wfb_read_elf_hot_addrs(bp, base_places.set, b_addrs[i], err, sizeof(err)) &&
++             wfb_read_elf_hot_addrs(hp, head_places.set, h_addrs[i], err, sizeof(err));
++    }
++    if (ok)
++    {
++        printf("check-placements: common-function offset shifts across %u pads (base %u-sym vs head %u-sym):\n",
++               base_places.count, bc, hc);
++        for (uint32_t b = 0u; b < bc; b += 1u)
++        {
++            for (uint32_t h = 0u; h < hc; h += 1u)
++            {
++                if (strcmp(base_places.set->names[b], head_places.set->names[h]) == 0)
++                {
++                    printf("  %-26s:", base_places.set->names[b]);
++                    for (uint32_t i = 0u; i < base_places.count; i += 1u)
++                    {
++                        const uint32_t bo = (uint32_t)(b_addrs[i][b] & 0xfffu);
++                        const uint32_t ho = (uint32_t)(h_addrs[i][h] & 0xfffu);
++                        const int32_t delta = (int32_t)ho - (int32_t)bo;
++                        printf(" p%s=0x%03x->0x%03x(%+d)", base_places.names[i], bo, ho, delta);
++                    }
++                    printf("\n");
++                }
++            }
++        }
++    }
++}
++
+ static void wfs_places_sides(const char* directory, WfsPlaces base_places, WfsPlaces head_places, bool same_program)
+ {
+     wfs_side_places(directory, wfs_sides[0], base_places);
+     wfs_side_places(directory, wfs_sides[1], head_places);
+-    if (same_program)
++    if (same_program && base_places.set == head_places.set)
+     {
+         const char* paths[2u * BUSTER_WFS_PADS + 1u];
+         for (uint32_t i = 0u; i < base_places.count; i += 1u)
+@@ -1397,6 +1437,10 @@
+             printf("the change moved the functions above, so the sides differ in layout too: read all places together, not one\n");
+         }
+     }
++    else if (base_places.set != head_places.set)
++    {
++        wfs_report_common_shifts(directory, base_places, head_places);
++    }
+ }
+ 
+ // Same-program wrapper shared with --linker.
+@@ -1496,19 +1540,37 @@
+     {
+         wfs_expect(wfs_shows_modes(directory, sides, "buster-cc") ? 0 : 1, "asking the drivers what they are");
+     }
++    const char* side_bins[2][BUSTER_WFS_PADS];
++    for (uint32_t s_i = 0u; s_i < 2u; s_i += 1u)
++    {
++        for (uint32_t p_i = 0u; p_i < BUSTER_WFS_PADS; p_i += 1u)
++        {
++            side_bins[s_i][p_i] = wfb_text("%s/%s/p%s/buster-cc", directory, wfs_sides[s_i], wfs_pads[p_i]);
++        }
++    }
++    const WfbHotSet* const base_hot = sides[0].driver == WFS_DRIVER_CC ? wfb_hot_set_of(side_bins[0], BUSTER_WFS_PADS) : wfs_side_hot(&sides[0]);
++    const WfbHotSet* const head_hot = sides[1].driver == WFS_DRIVER_CC ? wfb_hot_set_of(side_bins[1], BUSTER_WFS_PADS) : wfs_side_hot(&sides[1]);
++    // For cc-first binaries with in-process optimizer linked in (e.g. Trial A4R), verify isolated --wf-opt -O2/--opt-list
++    // reachability separately while keeping honest WFS_MODE_CC above (never forcing plain -O2 to optimize).
++    if (__builtin_cpu_supports("avx512vbmi2") && sides[1].driver == WFS_DRIVER_CC && head_hot == &wfb_hot_optimizer)
++    {
++        const WfsSide wf_opt_probe = { .driver = WFS_DRIVER_OPT, .flag = (char*)"--wf-opt" };
++        wfs_expect(wfs_side_shows_mode(directory, wfs_sides[1], &wf_opt_probe, "buster-cc") ? 0 : 1,
++                   "verifying isolated in-process --wf-opt -O2/--opt-list on cc-with-opt head");
++    }
+     const WfsPlaces base_places = {
+         .program = "buster-cc",
+         .names = wfs_pads,
+         .count = BUSTER_WFS_PADS,
+-        .set = wfs_side_hot(&sides[0]),
++        .set = base_hot,
+     };
+     const WfsPlaces head_places = {
+         .program = "buster-cc",
+         .names = wfs_pads,
+         .count = BUSTER_WFS_PADS,
+-        .set = wfs_side_hot(&sides[1]),
++        .set = head_hot,
+     };
+-    wfs_places_sides(directory, base_places, head_places, sides[0].driver == sides[1].driver);
++    wfs_places_sides(directory, base_places, head_places, sides[0].driver == sides[1].driver && base_hot == head_hot);
+     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
+     const char* const header = wfs_is_legacy_sides(sides, base, head)
+                                    ? wfb_text("%s %s %s %s", corpora, sides[1].flag[0] != '\0' ? sides[1].flag : "-", base, head)
