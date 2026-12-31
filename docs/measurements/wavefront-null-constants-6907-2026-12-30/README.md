@@ -4,11 +4,16 @@
 
 | head | base | driver | sqlite3 | shell | lua33 | musl1336 | ctest220 | slowest |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`95256f8d5`**, the last, `last-cc/` | `2f64f4989` | `buster-cc` | 0.9987 | 0.9975 | 0.9973 | 0.9911 | 0.9907 | 1.0022 |
-| **`95256f8d5`**, `last-cc/`, the RAD programs | `2f64f4989` | `buster-cc` | raddbg: 1.0021 | radbin: 1.0004 | lnk: 1.0020 | | | 1.0042 |
-| **`95256f8d5`**, the last, `last-opt/` | `2f64f4989` | `buster-opt` | 1.0004 | 1.0011 | 1.0002 | 1.0015 | 1.0027 | 1.0078 |
-| **`95256f8d5`**, `last-opt/`, the RAD programs | `2f64f4989` | `buster-opt` | raddbg: 1.0034 | radbin: 1.0008 | lnk: 1.0002 | | | 1.0088 |
-| **`95256f8d5`**, `last-cxx/` | `2f64f4989` | `buster-cxx` | headers: 1.0001 | | | | | 1.0032 |
+| **`7d0801c04`**, the last, `last-cc/` | `df5f9084b` | `buster-cc` | 0.9984 | 0.9964 | 0.9968 | 0.9933 | 0.9911 | 1.0019 |
+| **`7d0801c04`**, `last-cc/`, the RAD programs | `df5f9084b` | `buster-cc` | raddbg: 1.0031 | radbin: 1.0020 | lnk: 1.0042 | | | 1.0085 |
+| **`7d0801c04`**, the last, `last-opt/` | `df5f9084b` | `buster-opt` | 1.0031 | 1.0010 | 1.0022 | 1.0015 | 1.0005 | 1.0093 |
+| **`7d0801c04`**, `last-opt/`, the RAD programs | `df5f9084b` | `buster-opt` | raddbg: 1.0035 | radbin: 1.0021 | lnk: 1.0023 | | | 1.0062 |
+| **`7d0801c04`**, `last-cxx/` | `df5f9084b` | `buster-cxx` | headers: 0.9995 | | | | | 1.0045 |
+| `95256f8d5`, `95256f8d5-cc/` | `2f64f4989` | `buster-cc` | 0.9987 | 0.9975 | 0.9973 | 0.9911 | 0.9907 | 1.0022 |
+| `95256f8d5`, `95256f8d5-cc/`, the RAD programs | `2f64f4989` | `buster-cc` | raddbg: 1.0021 | radbin: 1.0004 | lnk: 1.0020 | | | 1.0042 |
+| `95256f8d5`, `95256f8d5-opt/` | `2f64f4989` | `buster-opt` | 1.0004 | 1.0011 | 1.0002 | 1.0015 | 1.0027 | 1.0078 |
+| `95256f8d5`, `95256f8d5-opt/`, the RAD programs | `2f64f4989` | `buster-opt` | raddbg: 1.0034 | radbin: 1.0008 | lnk: 1.0002 | | | 1.0088 |
+| `95256f8d5`, `95256f8d5-cxx/` | `2f64f4989` | `buster-cxx` | headers: 1.0001 | | | | | 1.0032 |
 | `e841bd100`, `e841bd100-opt-eight/`, the RAD programs | `5314f69e8` | `buster-opt` | raddbg: 1.0789 | radbin: 1.0588 | lnk: 1.0414 | | | **1.0823** |
 | `e841bd100`, `e841bd100-cc/` | `5314f69e8` | `buster-cc` | 0.9974 | 0.9972 | 0.9965 | 0.9913 | 0.9918 | 1.0016 |
 | `e841bd100`, `e841bd100-cc/`, the RAD programs | `5314f69e8` | `buster-cc` | raddbg: 1.0023 | radbin: 1.0016 | lnk: 1.0056 | | | 1.0092 |
@@ -40,8 +45,9 @@ head's is new: that explains why the head reads faster than its base there. The 
 | `a38afcb67` | `0c50033cd` | `buster-opt` | 0.9994 to 1.0017 | **1.0107**, musl at p1584 | 0.01% more instructions; one store per statement had moved B1's hot code, and is gone |
 | `57dd5a837`, `a38afcb67` | `0c50033cd` | `buster-cxx` | 1.0013, 1.0000 | 1.0038, 1.0072 | |
 
-**`last-cc/`, `last-opt/` and `last-cxx/`** are the sweeps of the head `95256f8d5` over `main`'s `2f64f4989`: eight corpora for `buster-cc` (slowest 1.0042) and for `buster-opt` (1.0088), and
-`buster-cxx` (1.0032). `identity/` has the SHA-256 of the drivers, of the corpora's inputs and of each object from both revisions: `runtime-objects.tsv` for the 36 files of the runtime programs, `all-objects.sha256` for all 3,188.
+**`last-cc/`, `last-opt/` and `last-cxx/`** are the sweeps of the head `7d0801c04` over `main`'s `df5f9084b`: eight corpora for `buster-cc` (slowest 1.0085) and for `buster-opt` (1.0093), and
+`buster-cxx` (1.0045). `identity/` has the SHA-256 of the drivers, of the corpora's inputs and of each object from both revisions: `runtime-objects.tsv` for the 36 files of the runtime programs, `all-objects.sha256` for all 3,188.
+`95256f8d5` was timed over `2f64f4989`, just before buster#7172 landed, which reads the same surplus values of initializers; one of the two readers went.
 
 **`e841bd100` was over the gate** with `buster-opt`, and its five-corpus sweep (`e841bd100-opt/`) couldn't show it. `e841bd100-opt-eight/` ran the same sixteen programs on all eight: raddbg 1.0789, radbin 1.0588, lnk
 1.0414, slowest 1.0823. A function that converts a doubtful 0 to a pointer is read by `-O0`'s reader as well, and RAD's macros made that doubt in 204 of raddbg's functions: the step of a `for`, which is read behind the body,
