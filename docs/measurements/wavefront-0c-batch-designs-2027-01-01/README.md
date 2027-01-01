@@ -1,0 +1,35 @@
+# Designs for strict 0C throughput from the Batch API, for buster#4961
+
+A way to spend a fixed budget of API credits on ideas for [buster#4961](https://github.com/buster14a/buster/issues/4961): many
+independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
+yet, so there are no results here.** The scripts were run against a local imitation of the API, not the real one.
+
+| File | What it is |
+| --- | --- |
+| `pack.sh` | builds the pack that every request starts with: records, notes and hot source from fixed commits, 380 KB. The pack itself isn't committed, since it holds notes of a private repository. SHA-256: `5b332713b644dae3e014100e29b77559aa222294d758aca2955778ddea619a67` |
+| `batch.sh` | builds the requests, sends them, fetches answers and adds up their cost |
+| `prompts/angles.tsv` | 40 starting points, one a design |
+| `prompts/design.md`, `refute.md`, `lenses.tsv` | the two batch rounds |
+| `prompts/pick.md`, `experiment.md`, `build.md` | for the agent sessions after them |
+
+## Running it
+
+Needs `jq`, `curl`, clones of `buster` and `llm-memory` beside this repository, and a key of the Console organization that has the
+credits (`ANTHROPIC_API_KEY`), or `ant auth login`.
+
+```sh
+./batch.sh count              # free: checks the key and counts the pack's tokens
+./batch.sh designs 1-4 send   # a first look at length and cost
+./batch.sh fetch              # when it has ended; mostly within an hour
+./batch.sh designs 5-16 send  # then 17-28 and 29-40, each after a fetch
+./batch.sh table              # one line a design; prompts/pick.md chooses eight
+./batch.sh refute 3,17 send   # three reviews of each
+```
+
+Answers are in `~/wf-batch/out`. Without `send` a round is only written and priced. `send` is refused when the worst case, every
+request at its full output and nothing read from the cache, would pass `LIMIT_USD` (35) together with what was sent before. A batch counts
+at its worst until it is fetched, so smaller rounds with a fetch between them fit under the limit. The API may go slightly over a
+limit that is set in the Console.
+
+An answer that was cut off or failed isn't counted as one: `fetch` names it, keeps what there is as `.partial`, and the same command asks
+for it again. `RUN`, `LIMIT_USD`, `MAX_TOKENS` and `EFFORT` are read from the environment.
