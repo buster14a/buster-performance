@@ -3,6 +3,7 @@
 #   ./batch.sh count               tokens of one request (free)
 #   ./batch.sh designs 1-4 [send]  writes the requests and prints their worst cost; "send" also submits them
 #   ./batch.sh refute 3,17 [send]  the same for three reviews of each of these designs
+#   ./batch.sh brief 3 arithmetic  writes one of these reviews as a prompt for another model instead
 #   ./batch.sh status | fetch | table | spent
 # Settings, from the environment: RUN (~/wf-batch), LIMIT_USD (35), MAX_TOKENS (128000), EFFORT (max for designs, xhigh for
 # reviews), and the key: ANTHROPIC_API_KEY, or the sign-in of "ant auth login".
@@ -118,14 +119,24 @@ refute)
     for i in $which; do
         [ -s "$RUN/out/design-$i.md" ] || die "no design $i. Fetch it first"
         while IFS=$'\t' read -r lens text; do
-            ! [ -e "$RUN/out/refute-$i-$lens.md" ] || die "refute-$i-$lens is there already. Move it away to ask again"
+            if [ -e "$RUN/out/refute-$i-$lens.md" ]; then echo "refute-$i-$lens is there already: left out"; continue; fi
             printf '%s' "$text" > "$RUN/lens"
             fill "$here/prompts/refute.md" DESIGN "$RUN/out/design-$i.md" LENS "$RUN/lens" > "$RUN/prompt"; cat "$RUN/prompt" >> "$RUN/prompts.txt"
             request "refute-$i-$lens" "${EFFORT:-xhigh}" "$RUN/prompt" > "$RUN/requests/new/refute-$i-$lens.json"; n=$((n + 1))
         done < "$here/prompts/lenses.tsv"
     done
+    [ "$n" -gt 0 ] || die "nothing left to ask"
     wc -c < "$RUN/prompts.txt" > "$RUN/prompt.bytes"
     collect "$RUN/requests/refute-$1.json"; submit "refute-$1" "$n" "$RUN/requests/refute-$1.json" "${2:-}"
+    ;;
+brief) # The same review as a file for another model, which reads pack.md beside it
+    i=$(numbers "${1:-}"); lens=${2:-arithmetic}
+    [[ $i =~ ^[0-9]+$ ]] && [ -s "$RUN/out/design-$i.md" ] || die "one fetched design, such as: brief 07 arithmetic"
+    awk -F '\t' -v l="$lens" '$1 == l { printf "%s", $2 }' "$here/prompts/lenses.tsv" > "$RUN/lens"; [ -s "$RUN/lens" ] || die "no lens $lens"
+    pack
+    { echo "The pack is the file $RUN/pack.md. Read it first."; echo
+      fill "$here/prompts/refute.md" DESIGN "$RUN/out/design-$i.md" LENS "$RUN/lens"; } > "$RUN/brief-$i-$lens.md"
+    echo "$RUN/brief-$i-$lens.md: save the answer as $RUN/out/refute-$i-$lens.md"
     ;;
 status | fetch)
     shopt -s nullglob
@@ -166,5 +177,5 @@ table)
     done | sort -t $'\t' -k1,1
     ;;
 spent) spent ;;
-*) sed -n '2,9p' "$0"; exit 2 ;;
+*) sed -n '2,10p' "$0"; exit 2 ;;
 esac

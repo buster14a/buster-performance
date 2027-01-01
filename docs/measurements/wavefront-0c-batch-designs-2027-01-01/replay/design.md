@@ -2,8 +2,7 @@
 
 This is a measurement, not a change to the compiler. It is the second experiment of
 [buster#4961](https://github.com/buster14a/buster/issues/4961): is the part of function bodies that was never replayed slow because of
-mispredictions, or because it is work? There are no `refute-*.md` for it. In `experiment.md`, steps 1, 3 and 5 hold as they stand; the
-steps here replace 2, 4 and 6.
+mispredictions, or because it is work? [`../prompts/replay.md`](../prompts/replay.md) is the prompt for the session that runs it.
 
 ## The question
 
@@ -50,7 +49,33 @@ and not a result:
 | third, fourth, fifth | 6.2, 6.0, 5.9 | 0.61, 0.60, 0.58 |
 | sixth | 5.6 | 0.55 |
 
+## A first look on the 9700X
+
+One hold of 50 s on 1 January, while the scripts were tried: `sqlite3.c`, 9 to 10 runs an input, one code placement, `buster-wf` at `0552739f60`
+built with clang 23.1.4. The samples are in [`first-look/`](first-look). It is a look, not the result: no second unit, no second hold.
+
+| `FUNC_BODY`, all functions once | M cycles | over the first run | M instructions | K mispredictions |
+| --- | ---: | ---: | ---: | ---: |
+| the original, in a file without copies | 21.6 | | 52.4 | 294 |
+| first run (copy behind all originals) | 20.8 | 1 | 51.9 | 280 |
+| copy 64 functions behind | 17.1 | 0.82 | 51.6 | 173 |
+| copy 8 functions behind | 13.7 | 0.66 | 51.6 | 83 |
+| second run | 12.9 | 0.62 | 51.6 | 66 |
+| third, fourth, fifth | 11.3, 11.0, 10.6 | 0.54, 0.53, 0.51 | 51.6 | 27, 15, 7 |
+| sixth | 10.7 | 0.52 | 51.5 | 9 |
+
+- The control holds: 0.965 of the original. The instructions are the same in every run, so the runs do the same work.
+- **Perfect prediction of bodies is worth at most 10.1 M cycles here,** about a fifth of a cold compile of 47.3 M. It would bring `sqlite3.c` from
+  1.10 to about 1.4 GB/s, and no known mechanism reaches it.
+- A misprediction costs 37 cycles with what comes with it. That is above the 26 to 35 of a bare one.
+- What is left, 10.7 M cycles, is work at 4.8 instructions a cycle. Only fewer instructions take it away.
+- `b6 / b1` is 0.61, 90% interval 0.43 to 0.67: **not decided.** A simple token goes from 32 to 13 cycles, another one from 65 to 40.
+
 ## Steps on the 9700X
+
+`prepare.sh` makes the inputs of one unit and checks them, `measure.sh` is one hold, and `fit.py` prints the tables. `groups.py` cuts the functions into
+groups. They do steps 1 to 6.
+
 
 Build `buster-wf` from today's `main` with the flags of `docs/commands/wavefront.md`. Inputs: `sqlite3.c`, `raddbg_main.c` and `lnk.c`,
 preprocessed with `clang -E -P` and the flags of `src/buster/tools/dev/corpora.h`; files in `/dev/shm`. NAMES is always the list of
@@ -63,7 +88,8 @@ has no stage switches, and its stage rows part `FUNC_BODY` from `ENCODE`. Hold t
 3. **Whole functions.** K = 5, J = 0 to 5: cycles, instructions and mispredictions of runs 2 to 6. Instructions have to be the same in
    each run within 1%; if not, the runs don't do the same work. Repeat J = 4 and 5 with K = 9 to see whether the cost still falls.
 4. **Which part.** Put each function's tokens into *simple* (statements that begin with a name, a unary operator, `(`, `if`, `while` or
-   `return`: what December replayed) and *other* (all else in the body). Sort the functions by their share of *other* and cut them into
+   `return`: the kinds that December replayed) and *other* (all else in the body). By `groups.py` *other* is 23% of `sqlite3.c`'s body tokens;
+   December left out 40%, since it also skipped simple statements that changed more than micro-ops and labels. Sort the functions by their share of *other* and cut them into
    12 groups of equal tokens. For each group measure the first run (GROUP over all, J = 1) and the sixth (K = 5, J = 5 less J = 4).
 5. **Function entry.** The same with every body replaced by `{}`: the cost of a function that holds nothing, first and sixth.
 6. **The fit.** For each of the two runs: cycles = a * simple tokens + b * other tokens + entry * functions, with entry from step 5.
@@ -81,7 +107,7 @@ Also report the bound for any design that only improves prediction: (first run l
 share of a cold compile. On `sqlite3.c` bodies take 3.07 of 8.66 ms, so a ratio of 0.5 would bound it at about 18%. It is a bound, not
 a forecast: no known mechanism reaches it.
 
-**Written down before the run** (a guess from the two tables above): whole functions 0.50 on `sqlite3.c` and 0.55 on `raddbg_main.c` in
+**Written down before the first look** (a guess from December's record and the Xeon's table): whole functions 0.50 on `sqlite3.c` and 0.55 on `raddbg_main.c` in
 `FUNC_BODY`, and `b6 / b1` near 0.6, which would leave the question open.
 
 ## What it can't tell

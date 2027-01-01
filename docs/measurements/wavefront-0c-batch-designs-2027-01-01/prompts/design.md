@@ -6,6 +6,10 @@ mispredictions. Milliseconds by kind of work: kernel 0.61, lexer and names 1.45,
 function bodies 3.07, code and object 0.37, rest 0.47. Cycles a token, kernel included: 70 today, 47 if no branch were ever
 mispredicted, 39 at 2 GB/s, 26 at 3 GB/s.
 
+Measured after the pack was made, in one short hold: lowering all functions of sqlite3.c takes 20.8 M cycles with 280 K mispredictions the first time and
+10.7 M with 9 K the sixth time in a row, both with 51.6 M instructions. So perfect prediction of bodies is worth at most about 10 M cycles, 37 a
+misprediction, and the rest is work at 4.8 instructions a cycle.
+
 The pack lists designs that were built and lost. Propose one of them again only if you name the new mechanism and say why the
 recorded cause of the loss doesn't apply to it. Turning a branch into data has lost here whenever it lengthened the chain
 that the next branch waits for, or added more than about 150 instructions for each misprediction it saved.

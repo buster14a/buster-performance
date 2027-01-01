@@ -2,15 +2,18 @@
 
 A way to spend a fixed budget of API credits on ideas for [buster#4961](https://github.com/buster14a/buster/issues/4961): many
 independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
-yet, so there are no results here**, but for the first look on a cloud Xeon in `replay/design.md`. The scripts were run against a local imitation of the API, not the real one.
+yet, so there are no results here**, but for the first look at the replay in `replay/design.md`. The scripts were run against a local imitation of the API, not the real one.
 
 | File | What it is |
 | --- | --- |
+| [`RUNBOOK.md`](RUNBOOK.md) | the whole round, step by step |
+| `agent.sh` | starts the agent sessions: the replay, the experiments and the build |
 | `pack.sh` | builds the pack that every request starts with: records, notes and hot source from fixed commits, 380 KB. The pack itself isn't committed, since it holds notes of a private repository. SHA-256: `5b332713b644dae3e014100e29b77559aa222294d758aca2955778ddea619a67` |
 | `batch.sh` | builds the requests, sends them, fetches answers and adds up their cost |
 | `prompts/angles.tsv` | 40 starting points, one a design |
 | `prompts/design.md`, `refute.md`, `lenses.tsv` | the two batch rounds |
-| `prompts/pick.md`, `experiment.md`, `build.md` | for the agent sessions after them |
+| `prompts/pick.md`, `replay.md`, `experiment.md`, `decide.md`, `build.md` | for the agent sessions |
+| `prompts/helper*.md` | what a session may hand to DeepSeek, Neon or Astra, when `HELPERS` names them |
 | `replay/` | the design of one of the three experiments, which needs no batch: what whole functions cost once they are predicted, with the script that repeats functions in the source |
 
 ## Running it
