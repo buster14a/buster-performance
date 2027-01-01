@@ -86,10 +86,12 @@ struct Screen
 {
     int votes[BUSTER_RULES][BUSTER_CASES][3];
     int veto[BUSTER_RULES];
+    int invalid;
     int strict;
     int ceiling;
 };
 
+static FILE* exceptions;
 static Screen screens[BUSTER_TEST];
 
 static void read_case(int id, int index, const Group* g, Screen* s)
@@ -105,6 +107,12 @@ static void read_case(int id, int index, const Group* g, Screen* s)
         for (int pos = 0; pos < r.arms; pos += 1)
         {
             launch(&r, g->level, g, sample, pos);
+            if (r.self_major)
+            {
+                check(exceptions != NULL, "archive launcher major");
+                fprintf(exceptions, "A%03d\t%d\t%d\t%d\t%d\t%d\n", id, g->level, g->pad, sample, pos, r.self_major);
+                s->invalid = 1;
+            }
         }
     }
     close_record(&r, r.arms * BUSTER_REPEATS);
@@ -146,7 +154,7 @@ static void risk(const char* sample, const char* event, const char* method, int 
     interval(rates, x, n);
 }
 
-static void summarize_screens(const char* label, int start, int end)
+static void summarize_screens(const char* label, int start, int end, bool clean)
 {
     int joint[2][2] = { 0 };
     int full[2] = { 0 };
@@ -156,6 +164,11 @@ static void summarize_screens(const char* label, int start, int end)
     for (int i = start; i < end; i += 1)
     {
         const Screen* s = &screens[i];
+        if (clean && s->invalid)
+        {
+            n -= 1;
+            continue;
+        }
         joint[s->veto[0]][s->veto[1]] += 1;
         strict += s->strict;
         ceiling += s->ceiling;
@@ -174,12 +187,23 @@ static void summarize_screens(const char* label, int start, int end)
         risk(label, "above_138", "guard", n, ceiling);
         risk(label, "combined_stop", "median", n, full[0]);
         risk(label, "combined_stop", "mean", n, full[1]);
+        if (clean)
+        {
+            int m = end - start;
+            int missing = m - n;
+            for (int j = 0; j < BUSTER_RULES; j += 1)
+            {
+                int x = joint[1][1] + (j ? joint[0][1] : joint[1][0]);
+                risk("exceptions_never_veto", "false_veto", methods[j], m, x);
+                risk("exceptions_always_veto", "false_veto", methods[j], m, x + missing);
+            }
+        }
     }
 }
 
-static void sensitivity(const Group* batch, int count)
+static void sensitivity(const Group* batch, int count, int excluded)
 {
-    FILE* f = output("case-risk.tsv", "level\tpad\tshift\tmethod\tevent\tx\tn\trate\tlow\thigh\n");
+    FILE* f = output(excluded ? "clean-case-risk.tsv" : "case-risk.tsv", "level\tpad\tshift\tmethod\tevent\tx\tn\trate\tlow\thigh\n");
     for (int i = 0; i < BUSTER_CASES; i += 1)
     {
         const Group* g = &batch[i];
@@ -191,16 +215,20 @@ static void sensitivity(const Group* batch, int count)
                 int partial = 0;
                 for (int b = 0; b < count; b += 1)
                 {
+                    if (excluded && screens[b].invalid)
+                    {
+                        continue;
+                    }
                     int votes = screens[b].votes[j][i][shift];
                     none += votes == 0;
                     partial += votes < BUSTER_CANDIDATE;
                 }
                 fprintf(f, "%d\t%d\t%d\t%s\t%s", g->level, g->pad, shift, methods[j], shift ? "case_miss" : "false_veto");
-                interval(f, shift ? none : count - none, count);
+                interval(f, shift ? none : count - excluded - none, count - excluded);
                 if (shift)
                 {
                     fprintf(f, "%d\t%d\t%d\t%s\tany_pair_miss", g->level, g->pad, shift, methods[j]);
-                    interval(f, partial, count);
+                    interval(f, partial, count - excluded);
                 }
             }
         }
@@ -210,6 +238,11 @@ static void sensitivity(const Group* batch, int count)
 
 static void evaluate_screens(const Group* batch, int count)
 {
+    int excluded = 0;
+    if (count == BUSTER_TEST)
+    {
+        exceptions = output("exceptions.tsv", "block\tlevel\tpad\tround0\tslot0\tself_major\n");
+    }
     rates = output("rates.tsv", "sample\tevent\tmethod\tx\tn\trate\tlow\thigh\n");
     cells = output("contrasts.tsv", "block\tlevel\tpad\tcontrol\td_median\td_sum\td_mean\told\tproposed\n");
     blocks = output("blocks.tsv", "block\tmedian\tmean\tstrict_loss\tabove_138\told_stop\tcombined_stop\n");
@@ -221,6 +254,7 @@ static void evaluate_screens(const Group* batch, int count)
         {
             read_case(id, i, &batch[i], s);
         }
+        excluded += s->invalid;
         bool guard = s->strict || s->ceiling;
         fprintf(blocks, "A%03d\t%d\t%d\t%d\t%d\t%d\t%d\n", id, s->veto[0], s->veto[1],
                 s->strict, s->ceiling, s->veto[0] || guard, s->veto[1] || guard);
@@ -228,15 +262,22 @@ static void evaluate_screens(const Group* batch, int count)
     const char* label = count == BUSTER_TEST ? "holdout" : "archive";
     for (int i = 0; i < count; i += 10)
     {
-        summarize_screens(label, i, i + 10);
+        summarize_screens(label, i, i + 10, false);
     }
     if (count < BUSTER_TEST)
     {
-        summarize_screens("early", 0, 50);
-        summarize_screens("late", 50, 100);
+        summarize_screens("early", 0, 50, false);
+        summarize_screens("late", 50, 100, false);
     }
-    summarize_screens(label, 0, count);
-    sensitivity(batch, count);
+    summarize_screens(label, 0, count, false);
+    sensitivity(batch, count, 0);
+    if (count == BUSTER_TEST)
+    {
+        finish_file(exceptions);
+        check(excluded == 2, "recorded launcher exceptions");
+        summarize_screens("clean", 0, count, true);
+        sensitivity(batch, count, excluded);
+    }
     finish_file(sequence);
     finish_file(blocks);
     finish_file(cells);
