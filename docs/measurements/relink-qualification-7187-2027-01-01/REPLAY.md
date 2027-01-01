@@ -1,6 +1,16 @@
 # Reproduce the qualification
 
-Use a checkout containing this record and its four sibling #7187 records at [the original pin](https://github.com/buster14a/buster-performance/commit/101f94fc649681d204db89cf10d1df139bed905b). [The plan](PLAN.md) fixes the program identities, comparisons and gate order. Only the performance repository contains disposable changes.
+Use a Git checkout of this report with its four sibling #7187 records. Their required files match [the original pin](https://github.com/buster14a/buster-performance/commit/101f94fc649681d204db89cf10d1df139bed905b). [The plan](PLAN.md) fixes the program identities, comparisons and gate order. Only the performance repository contains disposable changes.
+
+## Reproduce the stop offline
+
+From this directory run
+
+```sh
+make -s replay
+```
+
+A successful replay means the archived **STOP block-00** reproduced. Use `make -s replay REQUIRE_PASS=1` to require qualification instead. That must fail on this record. Neither command runs Buster. The replay verifies the file inventory, the [host checksum receipt](checks/hardware.sha256), [block seal](checks/block-00.sha256), all 16 raw logs and their placements, all 58,800 child counts, the 350 ordered decisions and the absence of a subsequent block. [An independent numeric sort](copies.mk) checks the results including copy medians, both middle observations and all five paired sign counts. [Negative tests](negative.mk) then change private copies of the observations, after checksum verification. All [36 mutations](checks/negative.log) must be rejected as invalid, distinct from a measured regression. Run the tests without writing files into this record.
 
 ## Check the freeze offline
 

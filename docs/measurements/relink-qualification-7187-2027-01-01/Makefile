@@ -5,7 +5,7 @@ SHELL := /bin/bash
 .ONESHELL:
 .NOTPARALLEL:
 export LC_ALL := C
-.DEFAULT_GOAL := freeze
+.DEFAULT_GOAL := replay
 root := $(CURDIR)
 prior := ../startup-00129-7187-2027-01-01
 t5 := ../directive-helpers-7187-2027-01-01
@@ -93,3 +93,5 @@ fixtures:
 	    END{if(NR!=3892)exit 1}
 	' "$$tmp/fixtures"
 	echo 'Passed 350 focus and 3,536 full synthetic mappings, five independent half-fault vetoes and a half-fault saving.'
+
+include verify.mk
