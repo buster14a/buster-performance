@@ -11,7 +11,7 @@ The measured direct SQLite compile retired about **151.67 user instructions per 
 
 Zen 5 has a 32 KiB L1 instruction cache. Grouping functions to avoid touching additional 64 KiB file regions cannot guarantee instruction-cache residency. For direct SQLite the matched and shared medians for instruction-cache misses are 4.200 M and 4.147 M. Op-cache misses are 6.534 M and 6.536 M. Data requests to L2 are 1.371 M and 1.374 M. Direct shell instruction counts agree within 0.001 instruction/token. On optimized shell the median misprediction rate changed from 3.069 to 3.040 per token and op-cache misses from 8.950 M to 8.778 M. These are whole-program measurements at pad zero. The primary evidence for the 1% decision remains the [sweep](tables/cells.tsv).
 
-[All arms, raw-event medians and quartiles](tables/counts.tsv) · [Per-token arithmetic, including L2 hit counts](tables/cost.tsv) · [Counter manifests](counters)
+[All arms, raw-event medians and quartiles](tables/counts.tsv) · [Per-token arithmetic, including L2 hit counts](tables/cost.tsv) · [Counter manifests](counters) · [Raw event streams](https://github.com/buster14a/buster-performance/tree/ac3fffd36e/docs/measurements/shared-lexer-readiness-7187-2027-01-01/counters)
 
 ## The cold cost of `int x;`
 

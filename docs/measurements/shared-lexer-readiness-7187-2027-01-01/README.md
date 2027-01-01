@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**Trial 4 passed all [176 startup comparisons](STARTUP.md) on the 9700X.** The worst wall-time ratio was 1.003581. Both workloads had fewer faults per launch at every placement. The [individual-file study](FAULTS.md) found exceptions for specific files within ctest220. The direct matched sweep passed all 64 cells, peaking at 1.005725 on shell at pad 2640. The remaining comparisons are in progress.
+**Both modes passed the [matched experiment](MATCHED.md) on the 9700X.** The 128 corpus and placement comparisons peaked at 1.005725 direct and 1.005531 optimized. [All 176 startup decisions](STARTUP.md) passed, with fewer faults per launch at every position. Some [individual inputs](FAULTS.md) and optimized batches still incurred extra faults. The remaining reference sweeps are in progress.
 
 [Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Deciding cells](tables/cells.tsv)
 

@@ -19,7 +19,7 @@ This separate check uses `wait4` on every child, so the launcher's own faults ar
 | Optimized | Matched Trial 4 | 1348 | 289 | 123 | 2 | −1.778 |
 | Optimized | Isolated data | 1348 | 295 | 117 | 2 | −1.771 |
 
-[All direct files](tables/release-files-O0.tsv) · [All optimized files](tables/release-files-O2.tsv) · [Per-placement groups](tables/release-groups.tsv) · [Raw records](units)
+[All direct files](tables/release-files-O0.tsv) · [All optimized files](tables/release-files-O2.tsv) · [Per-placement groups](tables/release-groups.tsv) · [Raw records](https://github.com/buster14a/buster-performance/tree/55ec31c202/docs/measurements/shared-lexer-readiness-7187-2027-01-01/units)
 
 No single direct input was higher than the matched private scanner at all eight positions. Nine optimized inputs were higher at every position. They are 00056, 00125, 00129, 00131, 00165, 00167, 00188, 00194 and 00199. Eight contain a literal include. At this level, 111 of the 123 positive rows came from the 63 files with an include. Their average change was −0.046, and the other 157 files averaged −2.473. Under a requirement of no increase **on each individual unit** the candidate fails. Neither the distribution of medians nor a fixed-address diagnostic replaces the declared paired statistic.
 
