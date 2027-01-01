@@ -16,6 +16,12 @@ The order: measure whether function bodies are worth a design, collect and refut
 That leaves about $40 of $200 for answers that were cut off and sessions that go on. The credits don't roll over. They pay for the API and for `claude -p`
 with a key of the linked Console organization, not for Claude Code's own sessions.
 
+## Where the round stands, 2 January 2027
+
+**No build.** The max session designed the whole compiler with a new lowering of function bodies. It passed its [first kill experiment](design/RESULT-1.md) and failed its
+[second](design/RESULT-2.md): operators that its kernels hand back cost 303 cycles each on `sqlite3.c` and 246 on `raddbg_main.c`, where 220 and 115 would end it. With that in the budget
+`sqlite3.c` would gain 4% and `raddbg_main.c` lose 3%. By step 5's first row: build nothing, and go on with #7187. The batch of step 2 was never sent.
+
 ## The short way
 
 `./go.sh` asks for the API key, tries it for a few cents and, after a yes, starts one session that designs the whole compiler at max effort with the source at
