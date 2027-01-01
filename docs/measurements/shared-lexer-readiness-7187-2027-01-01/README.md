@@ -40,7 +40,7 @@ The time and fault columns are independent maxima over eight placements. Negativ
 | Optimized, `int x;` | 0.989756 | 3168 | -0.875000 |
 | Optimized, ctest220 | 0.992636 | 1056 | -1.747159 |
 
-All 22 extra [fresh-copy measurements](tables/supplement.tsv) kept both wall-time upper bounds below 1.01. No supplementary run replaces the first measurement. The [trial history](LAYOUTS.md) preserves rejected layouts and the [later S8a check](successor/README.md#formal-comparison-of-s8a-with-its-private-scanner) records another miss on the direct route.
+All 22 extra [fresh-copy measurements](tables/supplement.tsv) kept both wall-time upper bounds below 1.01. No supplementary run replaces the first measurement. The [trial history](LAYOUTS.md) preserves rejected layouts and the [later S8a check](successor/README.md#formal-comparison-of-s8a-with-its-private-scanner) passed all optimized launch tests but missed four direct fault decisions. We did not advance it to the full sweeps.
 
 ## Correctness decision
 

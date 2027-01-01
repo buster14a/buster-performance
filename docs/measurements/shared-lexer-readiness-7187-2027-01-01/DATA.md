@@ -12,11 +12,11 @@ Open `results/raw/` inside a linked directory. The first file for a cell is `pPA
 |---|---:|---|
 | embed0 | 64 | [ea73f7cc96](https://github.com/buster14a/buster-performance/tree/ea73f7cc96/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/embed0) |
 | embed2 | 64 | [879a52c665](https://github.com/buster14a/buster-performance/tree/879a52c665/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/embed2) |
-| fresh0 | 64 | [Current tree](sweeps/fresh0) |
+| fresh0 | 64 | [f63f1e2912](https://github.com/buster14a/buster-performance/tree/f63f1e2912/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/fresh0) |
 | original0 | 64 | [95fa6df79d](https://github.com/buster14a/buster-performance/tree/95fa6df79d/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original0) |
 | original2 | 64 | [971edf97dd](https://github.com/buster14a/buster-performance/tree/971edf97dd/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original2) |
 | packed0 | 64 | [2c529e3680](https://github.com/buster14a/buster-performance/tree/2c529e3680/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/packed0) |
-| packed2 | 64 | [Current tree](sweeps/packed2) |
+| packed2 | 64 | [f63f1e2912](https://github.com/buster14a/buster-performance/tree/f63f1e2912/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/packed2) |
 | paired0 | 64 | [119e1adf30](https://github.com/buster14a/buster-performance/tree/119e1adf30/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/paired0) |
 | paired2 | 64 | [95c72fe43a](https://github.com/buster14a/buster-performance/tree/95c72fe43a/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/paired2) |
 | tuned0 | 64 | [ac3fffd36e](https://github.com/buster14a/buster-performance/tree/ac3fffd36e/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/tuned0) |
@@ -44,7 +44,8 @@ Under the workload and placement, each attempt has a `raw.txt`. The first run us
 | paired2 | 16 | [0fcd567a77](https://github.com/buster14a/buster-performance/tree/0fcd567a77/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/paired2) |
 | replay0 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/replay0) |
 | replay2 | 25 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/replay2) |
-| s8a0 | 16 | [Current tree](small/runs/s8a0) |
+| s8a0 | 16 | [f63f1e2912](https://github.com/buster14a/buster-performance/tree/f63f1e2912/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/s8a0) |
+| s8a2 | 16 | [Current tree](small/runs/s8a2) |
 | t1match0 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/t1match0) |
 | t1match2 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/t1match2) |
 | tuned0 | 16 | [1876eff39a](https://github.com/buster14a/buster-performance/tree/1876eff39a/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/tuned0) |

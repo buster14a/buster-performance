@@ -52,8 +52,10 @@ The raw files are split only at line boundaries. Concatenating each numbered set
 |---|---:|---:|---:|---:|
 | Direct, `int x;` | 1.009154 | 1584 | +0.125000 | 1 |
 | Direct, ctest220 | 1.000306 | 3168 | +0.002273 | 3 |
+| Optimized, `int x;` | 0.987548 | 0 | −0.750000 | 0 |
+| Optimized, ctest220 | 0.992687 | 1056 | −2.514773 | 0 |
 
-The exact excess on `int x;` was 1/8 at pad 2640. Unbatched ctest220 had increases of 4/1,760 at 2640 and 3696, and 1/1,760 at 3168. The sum over placements is favorable for ctest220. The [per-placement condition](../tables/startup.tsv) rejects every positive difference. The optimized launch check is separate. There is no full S8a sweep.
+The exact excess on `int x;` was 1/8 at pad 2640. Unbatched ctest220 had increases of 4/1,760 at 2640 and 3696, and 1/1,760 at 3168. The sum over placements is favorable for ctest220. The [per-placement condition](../tables/startup.tsv) rejects every positive difference. The optimized route passed all 16 positions. All 32 startup timing decisions were within 1%, with no retests. There is no full S8a sweep because the direct fault check failed.
 
 To repeat after `relink`, copy the 16 `s8as` and `s8ap` programs under `bins` in the same kind of fresh 9700X stage as the main study. Put the two SHA-256 files at the stage root and use the [original controller setup](../REPLAY.md). These commands perform their own individual holds.
 

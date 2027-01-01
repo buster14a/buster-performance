@@ -277,7 +277,7 @@ bash tools/profile final0 0 cc paired t4p t4s
 bash tools/profile final2 2 opt paired t4p t4s
 ```
 
-Run the standard controller from the pinned build. It checks the objects and placements, makes fresh files, acquires CPU 2 for bounded holds, and requeues between holds. A first ratio over 1.01 requires the four-copy retest. Retain the report even if the deciding ratio is over.
+Run the standard controller from the pinned build. It checks the objects and placements, makes fresh files, acquires CPU 2 for bounded holds, and requeues between holds. A first ratio over 1.01 requires the four-set retest with eight copies per build. Retain the report even if the deciding ratio is over.
 
 ```sh
 bash tools/run-sweep tuned0 t4p t4s 0

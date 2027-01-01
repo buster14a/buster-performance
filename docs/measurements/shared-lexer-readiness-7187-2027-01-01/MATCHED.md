@@ -38,7 +38,7 @@ Linux on a Ryzen 7 9700X, CPU 2, its sibling offline. Each row gives the worst w
 
 [Direct report](sweeps/tuned0/report-final.txt) · [Optimized report](sweeps/tuned2/report-final.txt) · [All cells](tables/cells.tsv) · [Unrounded maxima](tables/sweeps.tsv) · [Calibration and coverage](verified.txt)
 
-Every matched cell met the controller's bound before round 25 and none needed a four-copy retest. The largest upper bounds for completing all rounds were 1.006926 and 1.007371, respectively. These are deterministic early-stop bounds for the observed series. They do not predict variation across future files or hosts. The maximum absolute deviations for the base against itself were 0.996% direct and 0.930% optimized. The largest spreads among base copies were 2.006% and 1.531%. This is sufficient to pass the specified rule on these data. It gives little basis for inferring tiny throughput improvements from these small differences.
+Every matched cell met the controller's bound before round 25 and none needed a four-set retest with eight copies per build. The largest upper bounds for completing all rounds were 1.006926 and 1.007371, respectively. These are deterministic early-stop bounds for the observed series. They do not predict variation across future files or hosts. The maximum absolute deviations for the base against itself were 0.996% direct and 0.930% optimized. The largest spreads among base copies were 2.006% and 1.531%. This is sufficient to pass the specified rule on these data. It gives little basis for inferring tiny throughput improvements from these small differences.
 
 ## Faults after startup
 

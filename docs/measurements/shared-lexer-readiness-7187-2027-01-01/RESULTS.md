@@ -46,7 +46,7 @@ Each cell is the maximum of eight deciding ratios. The suffix of the pair key gi
 
 The pinned `wf_bench --sweep --clocks` runs each corpus in a fresh process. For multi-source corpora this is one batch. At each position it makes two sets of fresh program files, with two copies of each build per set. It computes the ratio of the two arms' averages of the per-copy wall medians after the same file ran immediately before. The first run uses up to 25 rounds. Only a first unrounded ratio above 1.01 requires the four-set retest. That fresh result decides. Both the [original reader](../shared-lexer-7187-2027-01-01/tools/reference/build_sweeps_index.py) and the [additional C reader](tools/decide.c) check the raw samples. A favourable average across pads cannot offset a miss.
 
-No completed cell required a retest.
+All 704 cells met the early-stop rule after 13 to 23 measured rounds. No cell required a retest. Even the largest upper bound for completing the remaining rounds, 1.007491 on direct ctest220 against Embed at pad 2640, stayed below the 1% limit.
 
 ### Early stopping and controls
 
@@ -65,6 +65,8 @@ For a short run, the controller bounds the ratio of the final medians even if th
 | packed0 | 64 | 1.007360 | 1.002% · ctest220 at 1584 | 1.545% · ctest220 at 1584 |
 | packed2 | 64 | 1.006995 | 1.014% · musl 1336 at 0 | 1.286% · musl 1336 at 0 |
 | fresh0 | 64 | 1.007297 | 0.995% · ctest220 at 3168 | 1.738% · Shell at 3168 |
+
+Five of 704 base self-comparisons differed from one by more than 1% in absolute value. The largest was 1.015653 for direct ctest220 against the original driver at pad 528. The candidate ratio there was 0.996019, with an early-stop upper bound of 0.997899. These controls describe copy variation. They limit confidence in small speed differences across future runs. The stated gate checks the candidate's ratio on the measured files at every pad.
 
 ## Faults over the whole compilation
 
