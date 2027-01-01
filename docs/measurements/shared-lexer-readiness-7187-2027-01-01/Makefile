@@ -39,6 +39,8 @@ read:
 	"$(OUT)/screen" > "$(OUT)/tables/screen.tsv"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/tails.c -o "$(OUT)/tails"
 	"$(OUT)/tails" > "$(OUT)/tables/tails.tsv"
+	mkdir "$(OUT)/worksets"
+	$(MAKE) --no-print-directory -f successor/Makefile read OUT="$(OUT)/worksets"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/decide.c -o "$(OUT)/decide"
 	"$(OUT)/decide" comparisons.tsv "$(OUT)/tables" > "$(OUT)/tables/qualification.tsv"
 	cmp verified.txt "$(OUT)/verified.txt"

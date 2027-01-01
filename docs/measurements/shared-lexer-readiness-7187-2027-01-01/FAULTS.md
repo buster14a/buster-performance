@@ -52,3 +52,5 @@ The [reader](tools/reader.patch) checks the position of each arm in four rotatio
 ## Persistent increases
 
 [The follow-up](outliers/README.md) examines directive helpers on these inputs. The most conservative of the three diagnostic reorders reduced positive optimized medians from 145 to 52 of 1,760 in a separate five-repeat measurement. Its absolute direct fault count rose slightly. No diagnostic outcome replaces Trial 4's measurements.
+
+In [three further screens](successor/README.md), only the third series improved absolute counts for both routes on ctest220. S7c had ten positive optimized file-placement medians against its own control. The direct mode still lacked a consistent margin at every placement.
