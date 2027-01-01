@@ -1,0 +1,2 @@
+cd /tmp/claude-0/s/926963008769/scratchpad/k; TIMEFORMAT=%U
+for k in 0 1 2 3 4 5 6 7 8 9 10; do printf "%s" $k; for b in nax b0 bo bo3 clns cl gcc; do best=99; for r in 1 2 3; do t=$( { time K=$k taskset -c 2 timeout 20 ./k_$b > o.$b; } 2>&1 ); best=$(echo "$t $best" | awk '{print ($1<$2)?$1:$2}'); done; printf " %s=%s" $b $best; done; for b in b0 bo bo3 clns gcc; do cmp -s o.cl o.$b || printf " %s-DIFF" $b; done; echo " $(cat o.cl) $(cat o.nax)"; done

@@ -1,0 +1,6 @@
+S=/tmp/claude-0/s/926963008769/scratchpad; drv=$1; W=$S/self/w_$drv; rm -rf $W; mkdir -p $W/rt; cp -r $S/naxdump/src $W/src; cp -r /home/user/naxlang/build $W/build
+for f in src/ld/ld.c src/ssa_opt.c src/build/build.c src/native/amd64.c; do cp /home/user/naxlang/nax/$f $W/src/$f; done
+cd $W/build; n=0; for o in $S/self/$drv/nax/*; do [ -f "$o" ] || continue; t=$(basename "$o" | tr @ /); [ -f "$t" ] && { cp "$o" "$t"; n=$((n+1)); } || echo "no place: $t"; done
+echo "$drv: $n of $(find . -name '*.o' | grep -v '^./runtime/' | wc -l) objects"
+cp -r /home/user/naxlang/build-runtime/CMakeFiles $W/rt/; cd $W/rt; r=0; for o in $S/self/$drv/rt/*; do t=$(basename "$o" | tr @ /); [ -f "$t" ] && { cp "$o" "$t"; r=$((r+1)); } || echo "no place: $t"; done; rm -f $W/src/lib/linux_amd64/libruntime.a; find CMakeFiles/runtime.dir -name '*.o' | sort | xargs ar rcs $W/src/lib/linux_amd64/libruntime.a; echo "$drv runtime: $r of $(find CMakeFiles/runtime.dir -name '*.o' | wc -l)"
+cd $W/build; ninja -t commands all | grep -v -- " -c " | grep " -o " | grep -v "^: && ar\|libruntime" > links.txt; xargs -P2 -d '\n' -n1 sh -c < links.txt > link.log 2>&1; grep -i "undefined\|error" link.log | sort | uniq -c | head -5; find . -name CTestTestfile.cmake | xargs sed -i "s#/home/user/naxlang/build/#$W/build/#g; s#/home/user/naxlang/nax#$W/src#g"
