@@ -1,0 +1,105 @@
+diff --git a/src/buster/compiler/encode.c b/src/buster/compiler/encode.c
+--- a/src/buster/compiler/encode.c	2027-01-01 17:45:27.656513139 +0100
++++ b/src/buster/compiler/encode.c	2027-01-01 18:53:24.678454682 +0100
+@@ -879,6 +879,7 @@
+     return ok;
+ }
+ 
++#include <buster/compiler/wfx_mops.h>
+ BUSTER_WF_HOT_ENC
+ static void wf_encode_flush(WfEngine* eng)
+ {
+@@ -894,6 +895,7 @@
+     const uint32_t total = eng->mop_count;
+     if (total != 0u)
+     {
++        wfx_flush(eng->mops, total);
+ #if BUSTER_WF_ENABLE_TRACE
+         if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
+         {
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+--- a/src/buster/compiler/lower.c	2027-01-01 17:45:27.664513517 +0100
++++ b/src/buster/compiler/lower.c	2027-01-01 18:51:46.402364113 +0100
+@@ -2598,6 +2598,8 @@
+     eng->place_mark = eng->place_start;
+ }
+ 
++#include <buster/compiler/wfx.h>
++
+ // wf_member_lookup for the walk, which marks a member whose type mentions a `const`.
+ static inline __attribute__((always_inline)) WfVal wf_member_lookup_marked(WfEngine* eng, uint32_t struct_id, uint32_t field_id)
+ {
+@@ -2622,6 +2624,7 @@
+         result = wf_member_lookup_l2(eng, fkey);
+         eng->place_mark |= BUSTER_WF_TYPE_ROW;
+     }
++    wfx_member(fkey, result);
+     return result;
+ }
+ 
+@@ -34037,7 +34040,9 @@
+     else
+ #endif
+     {
++        wfx_begin(eng, fn_id, body_start + 1u, body_end);
+         wf_lower_function_body_fast(eng, tile, body_start + 1u, body_end);
++        wfx_end(eng);
+     }
+ #if BUSTER_WF_OPT
+     wf_calls_end(eng, 0u); // whether an error counts is the function's own (wf_checks_on)
+diff --git a/src/buster/compiler/lower_walk_body.c b/src/buster/compiler/lower_walk_body.c
+--- a/src/buster/compiler/lower_walk_body.c	2027-01-01 17:45:27.667513659 +0100
++++ b/src/buster/compiler/lower_walk_body.c	2027-01-01 18:17:04.722913779 +0100
+@@ -173,6 +173,9 @@
+ #endif
+         // One jump by the first token. Which kind of statement comes next is hard to predict, and a chain of tests got it wrong two or three times.
+         const uint8_t k = kinds[p];
++#if defined(WFX) && !BUSTER_WF_WALK_IR
++        wfx_stmt(eng, p);
++#endif
+         switch (k)
+         {
+         case WF_TOK_IDENT: // a label, a declaration by a typedef's name, or an expression
+diff --git a/src/buster/compiler/wfx.h b/src/buster/compiler/wfx.h
+--- a/src/buster/compiler/wfx.h	1970-01-01 01:00:00.000000000 +0100
++++ b/src/buster/compiler/wfx.h	2027-01-01 19:08:11.919598316 +0100
+@@ -0,0 +1,29 @@
++// Scratch only: writes each body token's value word and each member lookup of a compile.
++#include <stdio.h>
++#include <stdlib.h>
++static FILE *wfx_v, *wfx_m; static uint64_t wfx_vals[8][1u << 20]; static uint32_t wfx_s[8][4]; static uint32_t wfx_d;
++#define wfx_val wfx_vals[wfx_d]
++#define wfx_lo wfx_s[wfx_d][0]
++#define wfx_hi wfx_s[wfx_d][1]
++#define wfx_p wfx_s[wfx_d][2]
++#define wfx_id wfx_s[wfx_d][3]
++static void wfx_open(void) { if (wfx_v == NULL) { char n[512]; const char* b = getenv("WFX_OUT"); snprintf(n, sizeof n, "%s.val", b); wfx_v = fopen(n, "w"); snprintf(n, sizeof n, "%s.mem", b); wfx_m = fopen(n, "w"); } }
++static void wfx_take(WfEngine* eng, uint32_t p)
++{
++    if (wfx_hi != 0u && p > wfx_p && p <= wfx_hi && wfx_p >= wfx_lo)
++    {
++        for (uint32_t i = wfx_p; i < p; i += 1u)
++        {
++            const uint8_t k = eng->tok_kind[i];
++            const bool member = i > wfx_lo && (eng->tok_kind[i - 1u] == WF_TOK_DOT || eng->tok_kind[i - 1u] == WF_TOK_ARROW);
++            wfx_val[i - wfx_lo] = k == WF_TOK_IDENT && !member ? eng->binds[eng->tok_data[i]] : k == WF_TOK_INT ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)eng->tok_data[i]) : 0u;
++        }
++        wfx_p = p;
++    }
++}
++static uint32_t wfx_st[1u << 20][2], wfx_sn; static uint64_t wfx_base; static uint32_t wfx_nested; static FILE* wfx_o;
++static void wfx_stmt(WfEngine* eng, uint32_t p) { if (wfx_d == 1u && p >= wfx_lo && p <= wfx_hi) { wfx_st[wfx_sn][0] = p - wfx_lo; wfx_st[wfx_sn][1] = (uint32_t)(wfx_cap_n + eng->mop_count - wfx_base); wfx_sn += 1u; } if (wfx_hi != 0u && p >= wfx_lo && p <= wfx_hi) wfx_take(eng, p); }
++static void wfx_begin(WfEngine* eng, uint32_t id, uint32_t lo, uint32_t hi) { wfx_open(); wfx_d += 1u; if (wfx_d == 1u) { wfx_sn = 0u; wfx_nested = 0u; wfx_base = wfx_cap_n + eng->mop_count; if (wfx_o == NULL) { char n[512]; snprintf(n, sizeof n, "%s.mops", getenv("WFX_OUT")); wfx_o = fopen(n, "w"); } } else { wfx_nested = 1u; } wfx_id = id; wfx_lo = wfx_p = lo; wfx_hi = hi; }
++static FILE* wfx_arr; static uint32_t wfx_arr_n = 1u;
++static void wfx_end(WfEngine* eng) { if (wfx_arr == NULL) { char n[512]; snprintf(n, sizeof n, "%s.arr", getenv("WFX_OUT")); wfx_arr = fopen(n, "w"); } for (; wfx_arr_n <= eng->arr_count; wfx_arr_n += 1u) { const uint32_t r[4] = { wfx_arr_n, (uint32_t)eng->arr_info[wfx_arr_n].elem_stride, (uint32_t)eng->arr_info[wfx_arr_n].total_bytes, eng->arr_info[wfx_arr_n].elem_type }; fwrite(r, 4, 4, wfx_arr); } fflush(wfx_arr); if (wfx_d == 1u) { const uint32_t nm = (uint32_t)(wfx_cap_n + eng->mop_count - wfx_base), fl = (uint32_t)(wfx_cap_n > wfx_base ? wfx_cap_n - wfx_base : 0u), hd[4] = { wfx_id, wfx_hi - wfx_lo, wfx_nested != 0u ? 0u : wfx_sn, nm }; const uint32_t skip = wfx_cap_n > wfx_base ? 0u : (uint32_t)(wfx_base - wfx_cap_n); fwrite(hd, 4, 4, wfx_o); fwrite(wfx_st, 8, hd[2], wfx_o); fwrite(wfx_cap + wfx_base, 8, fl, wfx_o); fwrite(eng->mops + skip, 8, nm - fl, wfx_o); fflush(wfx_o); } wfx_take(eng, wfx_hi); const uint64_t n = wfx_hi - wfx_lo, h = n | ((uint64_t)wfx_id << 32); fwrite(&h, 8, 1, wfx_v); fwrite(wfx_val, 8, n, wfx_v); fflush(wfx_v); fflush(wfx_m); wfx_hi = 0u; wfx_d -= 1u; }
++static void wfx_member(uint32_t key, uint64_t v) { if (wfx_hi != 0u) { const uint64_t r[2] = { key, v }; fwrite(r, 8, 2, wfx_m); } }
+diff --git a/src/buster/compiler/wfx_mops.h b/src/buster/compiler/wfx_mops.h
+--- a/src/buster/compiler/wfx_mops.h	1970-01-01 01:00:00.000000000 +0100
++++ b/src/buster/compiler/wfx_mops.h	2027-01-01 18:51:46.387363324 +0100
+@@ -0,0 +1,6 @@
++// Scratch only: keeps every micro-op that is encoded, so that a function's can be written out.
++#pragma once
++#include <stdlib.h>
++#include <string.h>
++static uint64_t* wfx_cap; static uint64_t wfx_cap_n, wfx_cap_m;
++static void wfx_flush(const uint64_t* m, uint32_t n) { if (wfx_cap_n + n > wfx_cap_m) { wfx_cap_m = (wfx_cap_n + n) * 2 + 65536; wfx_cap = realloc(wfx_cap, wfx_cap_m * 8); } memcpy(wfx_cap + wfx_cap_n, m, 8ull * n); wfx_cap_n += n; }
