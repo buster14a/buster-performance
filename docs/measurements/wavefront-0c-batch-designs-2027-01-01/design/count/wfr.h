@@ -97,7 +97,18 @@ static inline __attribute__((always_inline)) uint64_t pc_read(int i)
 }
 typedef struct { uint64_t ins, mis, cyc; } Pc;
 static Pc pc_over;
+// With STEP, limits/step.c steps through the chain between the markers. Then nothing reads the counters: each step is a context switch, and the read repeats until none falls into it.
+#ifdef STEP
+#define STEP_CHUNK __asm__ volatile("int3; .byte 0x66, 0x66, 0x90")
+#define STEP_ON __asm__ volatile("int3; .byte 0x66, 0x90")
+#define STEP_OFF __asm__ volatile("int3; .byte 0x0f, 0x1f, 0x00")
+#define pc_now() ((Pc){ 0 })
+#else
+#define STEP_CHUNK (void)0
+#define STEP_ON (void)0
+#define STEP_OFF (void)0
 static inline __attribute__((always_inline)) Pc pc_now(void) { _mm_lfence(); Pc r; r.mis = pc_read(1); r.ins = pc_read(0); r.cyc = pc_read(2); _mm_lfence(); return r; }
+#endif
 static inline void pc_add(Pc* acc, Pc a, Pc b) { acc->ins += b.ins - a.ins - pc_over.ins; acc->mis += b.mis - a.mis; acc->cyc += b.cyc - a.cyc - pc_over.cyc; }
 static void pc_calibrate(void)
 {

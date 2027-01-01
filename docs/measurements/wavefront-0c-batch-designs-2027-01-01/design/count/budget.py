@@ -1,7 +1,7 @@
 # The budget of whole.md: counts of this session, prices, and the rows that they give. Cycles in millions on the 9700X.
-V,S,ME=.30,.19,.037        # cycles an instruction of vector code (today's vector functions: 0.310 there, 0.567 here), of scalar code; thousand cycles a misprediction in bodies
+V,S,ME=.30,.19,.037        # cycles an instruction of vector code (today's vector functions: 0.307 there), of scalar code; thousand cycles a misprediction in bodies
 B=.21                      # the jump pass: 1.7 of its instructions a token are vector code, the rest scalar
-Z,MH=.55,.014              # the new passes by their cycles here: what one is there (0.310 / 0.567), and a misprediction here
+Z,MH=.58,.014              # the new passes by their cycles here: what one is there (today's seven vector functions that wait for no large table: 0.307 there, 0.532 here; limits/ gives the same), and a misprediction here
 I9,M9=.989,.94             # the 9700X's instructions and mispredictions for one counted here
 P={
  'sqlite3.c':dict(tok=671.739,body=542.731,rows={'lexer':(8.44,39.3,3.7),'names':(9.09,16.6,3.6),'directives':(13.67,70.1,5.2),'macro expansion':(8.98,45.3,3.6),'declarations':(13.21,47.9,3.6),'encoder and object':(5.98,6.4,1.7),'rest':(1.98,12.0,.9)},

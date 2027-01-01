@@ -404,8 +404,8 @@ int main(int argc, char** argv)
             memset(K + n, 22, 64); memset(TD + n, 0, 64); memset(PD + n, 0, 64);
             p0_marks(K, TD, n);
             Pc t[PH + 1];
-            t[0] = pc_now(); const uint32_t s = p1_stream(K, TD, PD, n, bufC[0] + PAD, bufI[0] + PAD);
-            t[1] = pc_now();
+            STEP_CHUNK; t[0] = pc_now(); const uint32_t s = p1_stream(K, TD, PD, n, bufC[0] + PAD, bufI[0] + PAD);
+            t[1] = pc_now(); STEP_OFF;
 #ifdef DECLS
             if (rep == cr) { sdn += dndS; sda += dnaS; }
 #endif
@@ -446,7 +446,7 @@ int main(int argc, char** argv)
             const bool check = rep == 0 && !first;
             static Lists P; static uint8_t plast[MAXN + 2 * PAD]; static uint64_t sbin[MAXN / 64 + 4]; static uint32_t pn15;
             if (check) { p15_leaves(K, n); pn15 = nleaf; P = LS; memcpy(plast, lastr, n + 1); }
-            Pc l0 = pc_now(); v15_leaves(K, PD, n); Pc l1 = pc_now(); if (rep == cr) pc_add(&cl_, l0, l1);
+            STEP_ON; Pc l0 = pc_now(); v15_leaves(K, PD, n); Pc l1 = pc_now(); if (rep == cr) pc_add(&cl_, l0, l1);
             if (check) { bad15 += pn15 != nleaf || memcmp(P.L, LS.L, 2 * nleaf) || memcmp(P.O, LS.O, 2 * nleaf) || memcmp(P.F, LS.F, 2 * nleaf); for (uint32_t i = 0; i < n; i += 1) if (plast[i] != lastr[i]) { if (badl < 12) fprintf(stderr, "last at %u kind %u: plain %x vector %x (next %u %x)\n", i, K[i], plast[i], lastr[i], K[i + 1], lastr[i + 1]); badl += 1; } }
             if (repairing) memset(rows, 0, sizeof rows);
             Pc t1 = pc_now(); p2_rounds(s, n); Pc t15 = pc_now(); { const uint8_t* C_ = bufC[(rounds_n - 1) & 1] + PAD; const uint16_t* I_ = bufI[(rounds_n - 1) & 1] + PAD; for (uint32_t i = 1; i < lastn; i += 1) if (C_[i] >= C_BIN && C_[i] < C_TERN) binb[I_[i] >> 6] &= ~(1ull << (I_[i] & 63)); } if (check) { P = LS; static uint8_t vlast[MAXN + 2 * PAD]; memcpy(vlast, lastr, n + 64); const uint32_t r0 = rounds_n; p25_calls(); static Lists Q; Q = LS; memcpy(plast, lastr, n + 1); rounds_n = r0; LS = P; memcpy(lastr, vlast, n + 64); v25_calls(n);
@@ -457,7 +457,7 @@ int main(int argc, char** argv)
             t[3] = pc_now(); p4_split();
             t[4] = pc_now(); if (repairing) p4_columns(); p5_kernels();
             t[5] = pc_now(); p6_press();
-            t[6] = pc_now(); for (uint32_t k = 0; k < G_N; k += 1) KL[k].n = rounds_n != 0 ? kev[rounds_n - 1][k] : 0; 
+            t[6] = pc_now(); STEP_OFF; for (uint32_t k = 0; k < G_N; k += 1) KL[k].n = rounds_n != 0 ? kev[rounds_n - 1][k] : 0; 
             if (rep == 2) cmp_chunk(n);
             if (rep != cr) continue;
             pc_add(&acc[0], t[0], t[1]); pc_add(&acc[1], t1, t[2]); t[2] = t2;

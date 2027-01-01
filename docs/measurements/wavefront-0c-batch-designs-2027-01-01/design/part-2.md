@@ -148,17 +148,17 @@ What differs in `raddbg_main.c` is `if` inside statement expressions (its assert
 
 ## 4. Predicted cycles
 
-Prices as in [part 1](part-1.md). 1.7 of the jump pass's instructions are vector code at 0.30, the rest scalar at 0.19, 0.21 together. The declarations look things up in memory, so they are priced by their cycles here, 2.23 and 2.50 a body token with the scan ahead, times 0.55.
+Prices as in [part 1](part-1.md). 1.7 of the jump pass's instructions are vector code at 0.30, the rest scalar at 0.19, 0.21 together. The declarations look things up in memory, so they are priced by their cycles here, 2.23 and 2.50 a body token with the scan ahead, times 0.58.
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
 | jumps: mispredictions −26 K and −26 K, at 37 | −0.98 | −0.95 |
 | jumps: 4.8 and 2.6 more instructions a token | +0.52 | +0.68 |
 | local declarations: mispredictions 14.3 to 1.7 K and 23.6 to 5.9 K | −0.47 | −0.66 |
-| local declarations: the work, 0.69 to 0.67 and 1.95 to 2.20 | −0.02 | +0.25 |
-| **sum** | **−1.0** | **−0.7** |
+| local declarations: the work, 0.69 to 0.70 and 1.95 to 2.30 | +0.01 | +0.35 |
+| **sum** | **−0.9** | **−0.6** |
 
-**If this part fails,** the whole still reaches 39.9 M on `sqlite3.c` and 171.0 M on `raddbg_main.c`: the jumps then come from the small stack machine, which is counted too, and the declarations from today's function.
+**If this part fails,** the whole still reaches 40.3 M on `sqlite3.c` and 171.9 M on `raddbg_main.c`: the jumps then come from the small stack machine, which is counted too, and the declarations from today's function.
 
 ## 5. C17 cases that break it
 
@@ -184,9 +184,9 @@ taskset -c 5 ./pipe4 sqlite3 6144    # the line "control in bulk": jumps and lab
 taskset -c 5 ./decl sqlite3 6144     # the line "sum": local declarations without the stream's share
 ```
 
-**Kill: more than 5 cycles a body token for both together on `sqlite3.c`**, where 3.4 are budgeted and today's code needs 5.2. Each half can also be kept alone: the jumps pay up to 2.9 cycles a token, the declarations up to 2.2.
+**Kill: more than 5 cycles a body token for both together on `sqlite3.c`**, where 3.5 are budgeted and today's code needs 5.2. Each half can also be kept alone: the jumps pay up to 2.9 cycles a token, the declarations up to 2.2.
 
 The version before this one had another kill number for the declarations: 200 instructions or 0.6 mispredictions a local. The count missed the first (279) and beat the second (0.18). I kept the pass because its cycles are below today's in spite of that, by 0.5 and
 0.4 M; on `raddbg_main.c` that is a seventh of what these functions cost, and only mispredictions pay for it.
 
-RESULT: {"title": "Jumps and local declarations by lists", "sqlite3_mcycles": -1.0, "raddbg_mcycles": -0.7, "confidence": 0.4, "kill": "count/pipe4 and count/decl on the 9700X: more than 5 cycles a body token for jumps and local declarations together on sqlite3.c"}
+RESULT: {"title": "Jumps and local declarations by lists", "sqlite3_mcycles": -0.9, "raddbg_mcycles": -0.6, "confidence": 0.4, "kill": "count/pipe4 and count/decl on the 9700X: more than 5 cycles a body token for jumps and local declarations together on sqlite3.c"}

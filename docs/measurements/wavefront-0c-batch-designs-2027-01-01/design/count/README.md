@@ -17,6 +17,7 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | `hooks.patch`, `record.sh` | make the recordings from a scratch copy of buster's `main` at `9d4cb47a9` |
 | `causes.py` | sorts the operators that leave the kernels by cause, from `pipe4`'s output in `NAME.out` |
 | `budget.py` | the arithmetic of [`whole.md`](../whole.md)'s budget |
+| `limits/` | what the chain needs at least on Zen 4 and Zen 5, instruction by instruction with the costs from uops.info, and the same for today's vector functions: `run.sh`, its output `result.txt` |
 
 ```sh
 ./record.sh SCRATCH_TREE sqlite3 -O0 -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION sqlite3.c -o /dev/shm/x.o

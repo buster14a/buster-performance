@@ -1,6 +1,6 @@
 # Part 1: function bodies by reduction rounds and column kernels
 
-Saves **7.1 M cycles on `sqlite3.c`** (15%) and **12.0 M on `raddbg_main.c`** (6%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
+Saves **6.8 M cycles on `sqlite3.c`** (14%) and **11.1 M on `raddbg_main.c`** (6%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
 ([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
 
 ## 1. The mechanism
@@ -99,24 +99,24 @@ Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 toke
 ## 4. Predicted cycles
 
 On the 9700X a program needs 0.989 of the instructions and 0.94 of the mispredictions counted here. Prices: scalar code 0.19 cycles an instruction (fitted in the record), a misprediction in a body 37 **(M)** `replay/RESULTS.md`,
-and for the new passes 0.55 of their cycles here without mispredictions, 14 each here. That ratio is the one of today's own AVX-512 functions: 0.310 cycles an instruction on the 9700X **(M)**, 0.567 here **(C)**. The chain needs 20.1 and 20.6 cycles
-a body token here, medians of five runs, so 11.7 and 12.0 there.
+and for the new passes 0.58 of their cycles here without mispredictions, 14 each here. Two estimates agree on that ratio: today's own AVX-512 functions, and the limits of each loop on both CPUs with the waits of those functions ([whole, section 4](whole.md#4-the-budget)). The chain needs 20.1 and
+20.6 cycles a body token here, medians of five runs, so 12.4 and 12.6 there. At the very least, if nothing ever waited, Zen 5 would need 6.4 **(C)** [`count/limits/`](count/limits).
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
 | mispredictions: 293 to 90 K, 542 to 259 K, at 37 | −7.5 | −10.5 |
-| work: 43.3 M scalar instructions to 22.9 M in the chain, by its cycles, and 12.4 M scalar; 148.5 M to 60.6 M and 64.5 M | +0.5 | +1.7 |
+| work: 43.3 M scalar instructions to 22.9 M in the chain, by its cycles, and 12.4 M scalar; 148.5 M to 60.6 M and 64.5 M | +0.8 | +2.6 |
 | waits: what stays scalar keeps its share | −0.7 | −4.9 |
 | the passes' 54 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.7 |
-| **sum** | **−7.1** | **−12.0** |
+| **sum** | **−6.8** | **−11.1** |
 
-With a ratio of 0.50 the saving on `sqlite3.c` is 7.7 M, with 0.62 it is 6.3 M, and at Zen 4's own price 2.2 M is left. That one number decides, and it can be measured without touching the compiler.
+With a ratio of 0.50 the savings are 7.6 and 13.6 M, with 0.64 they are 6.1 and 9.3 M. At Zen 4's own price 2.2 M is left on `sqlite3.c`, and `raddbg_main.c` loses 1.7 M. That one number decides, and it can be measured without touching the compiler.
 
 **What changed the chain's price (C).** Two passes used many more cycles than their instructions suggested, because a compress is one instruction and several operations. Splitting by kind compressed up to eight columns for each of 12 kinds: 4.1 cycles a body token here. Moving whole
 records takes 1.7. The rounds compressed four columns for ten handles a window; compressing the places once and looking the columns up saves another 0.7 to 1.0. Together that is 12% of the chain's cycles on all three programs, with every micro-op unchanged.
 Three things didn't help: letting operators that nobody reads wait for the chunk's end (the lists that remain are then as thin as before), chunks of 4,096 and of 8,000 tokens.
 
-**If this part fails,** the whole still reaches 46.1 M on `sqlite3.c` and 185.6 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
+**If this part fails,** the whole still reaches 46.2 M on `sqlite3.c` and 185.7 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
 
 ## 5. C17 cases that break it
 
@@ -140,10 +140,10 @@ It needs no new code. Build [`count/`](count) on the 9700X, bring the recordings
 taskset -c 5 ./pipe4 sqlite3 6144 first
 ```
 
-The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 40.4 instructions, 0.03 mispredictions, 12.8 cycles with the code's way from L2. Here the first pass needs 20.4 to 21.0, a repeated one 20.1.
+The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 40.4 instructions, 0.03 mispredictions, 13.5 cycles with the code's way from L2. Here the first pass needs 20.4 to 21.0, a repeated one 20.1.
 
-**Kill: more than 19 cycles a body token on `sqlite3.c`.** That would take half of the saving. Between 16 and 19, look first at the pass that misses its price (the program prints each) before building more.
+**Kill: more than 19 cycles a body token on `sqlite3.c`.** That would take nearly half of the saving. Between 16 and 19, look first at the pass that misses its price (the program prints each) before building more.
 
 The second experiment, before the compiler changes: let today's functions lower the operators that leave, from the same program, and compare whole functions. It tests the assumption of 200 instructions an operator.
 
-RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -7.1, "raddbg_mcycles": -12.0, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 19 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
+RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -6.8, "raddbg_mcycles": -11.1, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 19 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
