@@ -118,6 +118,21 @@ The launcher's own safety checks compare the tiny source and 220 unbatched objec
 
 The benchmark writes fresh output. For each order a set has four files in the original two-order schedule. Use two sets, 25 measured rounds, and the second of two successive runs. A first between-files estimate strictly above 1.01 requires a fresh four-set run, which decides. There is no discretionary retry for faults. For each workload and pad, sum the differences between the per-copy, per-order fault medians and divide by four times the deciding number of sets and the number of launches (one or 220). Any positive numerator fails. The files and rounds intervals are descriptive. A new measurement on different physical pages can differ.
 
+## Fresh-set sensitivity
+
+After the matched comparisons, use the same staged tools for the previous record's extra-copy checks. Only the two pair identifiers change. Run the controllers outside a hold because they acquire one per comparison.
+
+```sh
+for script in worst-copy wide-interval
+do
+    sed -e 's/packed0/tuned0/g' -e 's/packed2/tuned2/g' "tools/$script" > "tools/$script-t4"
+    python3 -B "tools/$script-t4" tuned0
+    python3 -B "tools/$script-t4" tuned2
+done
+```
+
+[The supplemental table](tables/supplement.tsv) covers the slowest deciding placement per matched job and every other matched placement whose initial 95% wall interval crossed 1.01. Each check used eight new four-file sets, except optimized ctest220 with four to limit the time under the lock. The initial result still decides. The script for [individual files](FAULTS.md) uses a separate, untimed protocol.
+
 ## What was retained
 
 `<STAGE>`, `<WORK>` and `<HOME>` abbreviate paths. The original absolute file-list digest, used in every command, and the redacted list digest are separate. Process usernames and other sessions' lock waits are omitted. Fault addresses outside the static ranges are represented by `<dynamic>`. Program files, compiler objects, corpus contents and perf data are excluded. Scripts, receipts and hashes describe their construction. Existing Buster code, patches and data keep their notices. Original additions use [Apache-2.0 WITH LLVM-exception](../../../LICENSE). The external inputs keep [their respective terms](../../../THIRD_PARTY_NOTICES.md).

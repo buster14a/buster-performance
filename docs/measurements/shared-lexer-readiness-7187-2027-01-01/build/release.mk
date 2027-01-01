@@ -16,6 +16,7 @@ host = $(shell cat "$(rec)host")
 direct = $(shell sed -n 's/^buster-cc compile //p' $(prefix))
 opt = $(shell sed -n 's/^buster-opt compile //p' $(prefix))
 order = $(shell sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' $(prefix) | sed 's@/cc.layout@/opt.layout@')
+entry := -Wl,-e,wf_cc_start
 link = $(shell sed -n 's/^buster-cc link //p' $(prefix))
 optflags = $(host) $(opt) -funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT $(order)
 common = -DBUSTER_WF_HOT_PAD_BYTES=$* -Isrc -c
@@ -89,14 +90,13 @@ t4p/p%/buster-cc: t4s/p%/pad.o t4s/p%/cc.o t4p/p%/optimizer.o
 
 t4s/p0/ordinary: t4s/p0/pad.o t4s/p0/cc.o t4s/p0/optimizer.o
 	clang $^ -o $@ $(filter-out $(entry),$(link)) -Wl,-T,"$(rec)release/cand.ld"
-entry := -Wl,-e,wf_cc_start
 
 # Independent reconstruction from the emitted ELF inputs. Run this in the
 # same directory after 'all', with the complete results directory available.
 .PHONY: check-layout
 check-layout:
 	sha256sum --quiet -c "$(rec)t4s.sha256" -c "$(rec)t4p.sha256"
-	clang -std=c17 -O2 -Wall -Wextra -Werror -Isrc "$(rec)../tools/layout.c" -o layout
+	clang -std=c17 -O2 -Wall -Wextra -Werror "$(rec)../tools/layout.c" -o layout
 	@fresh="$$(mktemp -d ./regenerated.XXXXXXXX)"; \
 	for side in cand pair; do \
 	    optimizer=t4s; profile=lean-profiles; \
@@ -110,3 +110,18 @@ check-layout:
 	        sha256sum "$(rec)release/$$side.$$suffix"; \
 	    done; \
 	done
+
+# Optional sensitivity check. Keep the private lexer's constants in the
+# optimizer region. The analogous shared re-link must equal t4s exactly.
+.PHONY: isolated
+isolated:
+	sha256sum --quiet -c "$(rec)t4s.sha256" -c "$(rec)t4p.sha256"
+	mkdir isolated
+	@for p in $(pads); do \
+	    mkdir "isolated/p$$p"; \
+	    clang t4s/p$$p/{pad,cc,optimizer}.o -o isolated/p$$p/check $(link) -Wl,-T,"$(rec)alternatives/xs.ld"; \
+	    cmp t4s/p$$p/buster-cc isolated/p$$p/check; \
+	    (cd private; clang ../t4s/p$$p/{pad,cc}.o ../t4p/p$$p/optimizer.o \
+	        -o ../isolated/p$$p/buster-cc $(link) -Wl,-T,"$(rec)alternatives/xp.ld"); \
+	done
+	sha256sum -c "$(rec)isolated.sha256"

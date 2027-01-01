@@ -6,7 +6,7 @@
 
 The [standalone token check](token/README.md) detected the same wrong answer even when both modes agreed. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) remain pending. No production Step 2, shared walks, merges or changes to #6915.
 
-[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv)
+[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md)
 
 ## Matched startup verdict
 
@@ -20,6 +20,8 @@ The [standalone token check](token/README.md) detected the same wrong answer eve
 | Optimized, ctest220 | 0.992636 | 1056 | 1.747 |
 
 The [two-order measurements](tables/tiny-cells.tsv) use fresh outputs, normal ASLR and a new process for each source. Rows `tuned0` and `tuned2` compare the [selected executable](build/t4s.sha256) with [its matched private scanner](build/t4p.sha256). Five first-run between-files intervals extend across 1.01. The unrounded point estimates decide the gate. Fresh-copy checks are separate. See [the full decision table](tables/startup.tsv) for exact integer fault numerators and denominators.
+
+[Nine additional comparisons](tables/supplement.tsv) used fresh files at those five positions and each of the four worst positions. In every one both wall-time upper bounds were below 1.01 and there were fewer faults per file. The largest upper bound was 1.003239. The intervals refer to separate comparisons, without simultaneous coverage. These checks do not replace the first estimates.
 
 The W pairs (`wmatch0/2` and `match0/2`) also cleared the time and fault thresholds. They are retained for diagnosis because they use either the unstable tie ordering, overly broad read-only placement, or both. The selected candidate resolves the [review findings](REVIEW.md). No position or input was removed from an experiment to achieve a pass.
 

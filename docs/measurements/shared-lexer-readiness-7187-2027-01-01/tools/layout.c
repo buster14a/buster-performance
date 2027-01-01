@@ -13,7 +13,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <buster/base.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 #define BUSTER_LIMIT 8192
 #define BUSTER_SLOTS 32768
@@ -212,6 +213,7 @@ static void read_names(const char* api_path, const char* owners_path)
     char line[2048];
     while (fgets(line, sizeof(line), file))
     {
+        require(strchr(line, '\n') != NULL, api_path);
         if (starts(line, "extern "))
         {
             const char* const name = strstr(line, " wf_");
@@ -226,6 +228,7 @@ static void read_names(const char* api_path, const char* owners_path)
     FILE* const owners = input(owners_path);
     while (fgets(line, sizeof(line), owners))
     {
+        require(strchr(line, '\n') != NULL, owners_path);
         if (starts(line, "lex.c\t"))
         {
             char name[256];
@@ -432,7 +435,7 @@ static void visit(Unit* u, Node* n, bool includes)
     }
 }
 
-static void mark_table(Tables* result, Node* from, const char* name, size_t size, bool plain)
+static void mark_table(Tables* result, const Node* from, const char* name, bool plain)
 {
     static const char* const builtins[] = {
         ".rodata.wf_library_builtins",
@@ -457,7 +460,6 @@ static void mark_table(Tables* result, Node* from, const char* name, size_t size
         else if (!contains(&result->core, name))
         {
             append(&result->core, name);
-            result->core_bytes += size;
         }
     }
     const bool hot = (from->rank && from->rank <= 75) || has(opt_start, BUSTER_COUNT(opt_start), from->base);
@@ -507,7 +509,7 @@ static void relocations(const Object* o, Unit* u, Tables* result)
             }
             else if (result && starts(sec, ".rodata.") && !starts(sec, ".rodata.cst") && !starts(sec, ".rodata.str"))
             {
-                mark_table(result, from, sec, section(o, id)->sh_size, u == &direct);
+                mark_table(result, from, sec, u == &direct);
             }
         }
     }
@@ -542,9 +544,17 @@ static void classify(const Object* o, Unit* u, Tables* result)
     for (unsigned i = 0; i < o->header->e_shnum; i += 1)
     {
         const char* const name = section_name(o, i);
-        if (starts(name, ".rodata.") && contains(&result->hot, name))
+        // A single selector can match multiple sections with the same name.
+        if (starts(name, ".rodata."))
         {
-            result->hot_bytes += section(o, i)->sh_size;
+            if (contains(&result->core, name))
+            {
+                result->core_bytes += section(o, i)->sh_size;
+            }
+            if (contains(&result->hot, name))
+            {
+                result->hot_bytes += section(o, i)->sh_size;
+            }
         }
     }
     sort(&result->core);
@@ -568,11 +578,16 @@ static void read_handlers(const char* path)
     size_t cap = 0;
     while (getline(&line, &cap, file) > 0)
     {
-        const char* const first = line + strspn(line, " \t");
+        require(strchr(line, '\n') != NULL, path);
+        char* const first = line + strspn(line, " \t");
         const size_t n = strspn(first, "_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
         if (first > line && starts(first, "wf_") && first[n] == '(')
         {
-            append(&definitions, save(first, n));
+            first[n] = 0;
+            if (!contains(&definitions, first))
+            {
+                append(&definitions, save(first, n));
+            }
         }
     }
     free(line);
@@ -731,6 +746,7 @@ static void emit_link(const char* template, const char* path)
     char line[2048];
     while (fgets(line, sizeof(line), file))
     {
+        require(strchr(line, '\n') != NULL, template);
         if (!strcmp(line, "@SCANNERS@\n"))
         {
             group(out, "cc", &plain_data.core);
