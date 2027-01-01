@@ -7,6 +7,7 @@ yet, so there are no results here**, but for the replay in [`replay/RESULTS.md`]
 | File | What it is |
 | --- | --- |
 | [`RUNBOOK.md`](RUNBOOK.md) | the whole round, step by step |
+| `go.sh`, `prompts/max-design.md` | the short way: one session at max effort that designs the whole compiler, on API credits |
 | `agent.sh` | starts the agent sessions: the replay, the experiments and the build |
 | `pack.sh` | builds the pack that every request starts with: records, notes and hot source from fixed commits, 380 KB. The pack itself isn't committed, since it holds notes of a private repository. SHA-256: `5b332713b644dae3e014100e29b77559aa222294d758aca2955778ddea619a67` |
 | `batch.sh` | builds the requests, sends them, fetches answers and adds up their cost |

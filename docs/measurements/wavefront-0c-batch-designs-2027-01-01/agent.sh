@@ -2,10 +2,11 @@
 # Starts the agent sessions of RUNBOOK.md with `claude -p`, one at a time, each in its own worktree of buster at today's main.
 #   ./agent.sh check                 tools, clones and ways to the machines; spends nothing
 #   ./agent.sh ping                  a session of a few cents: does the key work, and can it run a command?
+#   ./agent.sh design                designs the whole compiler at max effort, with the source at hand
 #   ./agent.sh replay                the experiment of replay/
 #   ./agent.sh experiment 07         tries to refute design 07 on the 9700X
 #   ./agent.sh build 07              builds design 07
-#   ./agent.sh resume NAME "TEXT"    goes on with the last session of replay, experiment-07 or build-07
+#   ./agent.sh resume NAME "TEXT"    goes on with the last session of design, replay, experiment-07 or build-07
 #   ./agent.sh spent                 what the sessions cost so far
 # From the environment: PLAN=1 uses your plan's sign-in instead of the API key; BUDGET (dollars), EFFORT, PERMISSION (auto);
 # HELPERS="deepseek neon astra" allows those of the three; EXP (~/wf-exp) holds the sessions' folders; RUN (~/wf-batch) the batch's answers.
@@ -84,6 +85,11 @@ ping)
     echo 'Run "git log -1 --oneline" with your shell tool and answer with its output alone.' > "$EXP/ping/prompt.md"
     session ping low 0.50 "$EXP/ping/prompt.md"
     ;;
+design)
+    key; folder design; [ -s "$EXP/design/pack.md" ] || "$here/pack.sh" "$buster" "$memory" > "$EXP/design/pack.md"
+    cp "$RUN"/out/whole-*.md "$RUN"/out/design-*.md "$EXP/design/" 2>/dev/null || true
+    start design max-design max 60
+    ;;
 replay) key; folder replay; cp "$here/replay/design.md" "$EXP/replay/"; start replay replay high 10 ;;
 experiment)
     number "${1:-}"; key; [ -s "$RUN/out/design-$1.md" ] || die "no $RUN/out/design-$1.md"
@@ -102,5 +108,5 @@ resume)
     session "$1" xhigh 15 "$EXP/$1/prompt-again.md" --resume "$(cat "$EXP/$1/session")"
     ;;
 spent) if [ -s "$EXP/spent.tsv" ]; then cat "$EXP/spent.tsv"; awk '{ s += $1 } END { printf "%.2f dollars in all\n", s }' "$EXP/spent.tsv"; else echo "nothing yet"; fi ;;
-*) sed -n '2,13p' "$0"; exit 2 ;;
+*) sed -n '2,14p' "$0"; exit 2 ;;
 esac

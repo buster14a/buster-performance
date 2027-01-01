@@ -16,6 +16,12 @@ The order: measure whether function bodies are worth a design, collect and refut
 That leaves about $40 of $200 for answers that were cut off and sessions that go on. The credits don't roll over. They pay for the API and for `claude -p`
 with a key of the linked Console organization, not for Claude Code's own sessions.
 
+## The short way
+
+`./go.sh` asks for the API key, tries it for a few cents and, after a yes, starts one session that designs the whole compiler at max effort with the source at
+hand, for at most $60 of credits. Its design goes to `design/`. It takes the batch's answers along if there are any, so step 2 may come first or not at all. Then
+go on with step 3's reviews, or copy a part to `~/wf-batch/out/design-91.md` for step 4.
+
 ## 0. Once
 
 On a machine with the clones of `buster`, `buster-performance` and `llm-memory` side by side, `tailscale ssh` to `benchpress`, and `claude`:
