@@ -1,5 +1,11 @@
 # Evidence review
 
+**REVIEW CLEAR** for [131d1ecb6cf35509e5ddc92b670fa100b90a487c](https://github.com/buster14a/buster-performance/commit/131d1ecb6cf35509e5ddc92b670fa100b90a487c). Gemini 4 Neon at xhigh confirmed both follow-ups are resolved. No findings remain on the disposable evidence or its replay. **The relink remains rejected.**
+
+Neon verified the published 139-file manifest with GNU Awk 5.4.2 and matched the independent hardware downloads, 24 build objects and recomputed copy, distribution and position tables. A fresh checkout on Debian reproduced the controller and image maps, passed the offline replay with mawk and again with Clang 23.1.4 AddressSanitizer and UndefinedBehaviorSanitizer. Requiring a pass rejected the record on both machines. [Size limits](https://github.com/buster14a/buster-performance/actions/runs/53194397281) and [CodeQL](https://github.com/buster14a/buster-performance/actions/runs/53194396830) passed. Only this review and the inventory change to record clearance.
+
+## Review of the frozen plan and controller
+
 **REVIEW CLEAR** for the [frozen controller and page diagnosis at 3ca7ad86977e1efb9acb1800b3aeda1444e6d8e0](https://github.com/buster14a/buster-performance/commit/3ca7ad86977e1efb9acb1800b3aeda1444e6d8e0). Gemini 4 Neon at xhigh raised two follow-ups for the report. The relink failed the uninstrumented comparison.
 
 ## Follow-ups
