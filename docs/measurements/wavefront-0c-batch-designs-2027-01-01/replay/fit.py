@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""fit.py DIR: the tables of design.md from DIR/runs.tsv, as made by measure.sh."""
+"""fit.py DIR [odd|even]: the tables of design.md from DIR/runs.tsv, as made by measure.sh, or from every other run of each input. A DIR without the
+groups' runs gives the first table alone."""
 import random, statistics, sys
 from collections import defaultdict
 
@@ -9,6 +10,9 @@ runs = defaultdict(list)
 for line in open(base + '/runs.tsv'):
     _, name, stage, cycles, instructions, misses = line.split()
     runs[name, stage].append((float(cycles), float(instructions), float(misses) / 1000))  # all in millions
+if len(sys.argv) > 2:
+    for got in runs.values():
+        got[:] = got[sys.argv[2] == 'odd'::2]
 pick = None  # a resampled list of the runs' places, or None for all
 
 
@@ -45,7 +49,8 @@ def fit(members):
 print('rounds: %d to %d; %d functions, %d simple and %d other body tokens' % (min(map(len, runs.values())), max(map(len, runs.values())), functions, simple, other))
 alone = value('alone', 'FUNC_BODY', 0)
 far = step('far_1', 'far_0')
-print('control: original alone %.3f M cycles in FUNC_BODY, a copy behind everything %.3f, ratio %.3f (wanted: 0.95 to 1.05)' % (alone, far, far / alone))
+copied = step('farall_1', 'farall_0') if ('farall_1', 'FUNC_BODY') in runs else far
+print('control: original alone %.3f M cycles in FUNC_BODY, a copy behind everything %.3f, ratio %.3f (wanted: 0.95 to 1.05)' % (alone, copied, copied / alone))
 print('\nrun             M cycles  over first  M instr.  K mispred.  cycles saved a misprediction saved')
 rows = [('first (far copy)', 'far_1', 'far_0'), ('64 behind', 'at64_1', 'at64_0'), ('8 behind', 'at8_1', 'at8_0')]
 rows += [('run %d' % (j + 1), 'near_%d' % j, 'near_%d' % (j - 1)) for j in range(1, K + 1)]
@@ -54,9 +59,13 @@ for label, a, b in rows:
     c, i, m = (step(a, b, w) for w in range(3))
     saved = '%.1f' % ((far - c) / (missed - m)) if missed - m > 0.001 else ''
     print('%-16s %7.3f %10.3f %10.3f %10.1f   %s' % (label, c, c / far, i, m * 1000, saved))
+spread = [step(a, b, 1) for label, a, b in rows[1:]]
+print('instructions of the later runs: within %.2f%% of each other' % (100 * (max(spread) / min(spread) - 1)))
 e = [step('far_1', 'far_0', 0, 'ENCODE'), step(f'near_{K}', f'near_{K - 1}', 0, 'ENCODE')]
 print('encoder, first and last run: %.3f and %.3f M cycles' % tuple(e))
 
+if ('far_g00', 'FUNC_BODY') not in runs:
+    sys.exit()
 entry, one, last = fit(groups)
 print('\ncycles                 first   run %d   ratio' % (K + 1))
 for label, x, y in (('a simple token', one[0], last[0]), ('another token', one[1], last[1]), ('a function', entry[0], entry[1])):

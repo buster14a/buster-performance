@@ -57,13 +57,13 @@ def definitions(src):
                 last = (t, m.start(), m.end())
 
 
-def main():
-    src = open(sys.argv[1]).read()
-    copies, lowered = int(sys.argv[3]), int(sys.argv[4])
-    group = int(sys.argv[5]) if len(sys.argv) > 5 else 1
-    names = set(open(sys.argv[6]).read().split()) if len(sys.argv) > 6 else None
-    empty = os.environ.get('EMPTY') == '1'
-    out, waiting, at, count, skipped = [], [], 0, 0, 0
+def scan(src):
+    """every definition, and whether it may be copied"""
+    return [(d, re.search(r'always_inline|\bconstructor\b|\balias\b', src[d[0]:d[4]]) is None) for d in definitions(src)]
+
+
+def make(src, scanned, path, copies, lowered, group=1, names=None, empty=False, only=None):
+    out, waiting, at = [], [], 0
 
     def write_copies():
         for r in range(1, copies + 1):
@@ -73,20 +73,25 @@ def main():
                 out.append('\n%s%s %s__r%d%s\n' % (word, head, name, r, src[ne:body] + '{}' if empty else src[ne:end]))
         waiting.clear()
 
-    for d in definitions(src):
-        count += 1
+    for d, may in scanned:
         out.append(src[at:d[5]])
         at = d[5]
-        if re.search(r'always_inline|\bconstructor\b|\balias\b', src[d[0]:d[4]]):
-            skipped += 1
-        else:
+        if may and (only is None or d[1] in only):
             waiting.append(d)
         if len(waiting) >= group:
             write_copies()
     write_copies()
     out.append(src[at:])
-    open(sys.argv[2], 'w').write(''.join(out))
-    print(count, 'definitions,', skipped, 'not copied', file=sys.stderr)
+    with open(path, 'w') as f:
+        f.write(''.join(out))
+
+
+def main():
+    src = open(sys.argv[1]).read()
+    scanned = scan(src)
+    make(src, scanned, sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]) if len(sys.argv) > 5 else 1,
+         set(open(sys.argv[6]).read().split()) if len(sys.argv) > 6 else None, os.environ.get('EMPTY') == '1')
+    print(len(scanned), 'definitions,', sum(not may for d, may in scanned), 'not copied', file=sys.stderr)
 
 
 if __name__ == '__main__':
