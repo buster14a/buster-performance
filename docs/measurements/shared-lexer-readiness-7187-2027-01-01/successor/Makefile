@@ -7,7 +7,7 @@ export SOURCE_DATE_EPOCH := 1700000000
 here := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 pads := 0 528 1056 1584 2112 2640 3168 3696
 release ?= $(here)../build
-variants ?= s4 s5c s6a s6b s7a s7b s7c
+variants ?= s4 s5c s6a s6b s7a s7b s7c s7d s8a s8b
 
 .PHONY: relink read
 relink:

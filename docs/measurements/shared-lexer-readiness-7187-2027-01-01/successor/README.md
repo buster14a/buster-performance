@@ -18,9 +18,21 @@ The following numbers are means of the five-observation medians for the 220 dist
 
 Both absolute shared counts improved over the concurrent Trial 4 shared image on ctest220. The differences were −0.373 direct and −1.350 optimized. The [full table](table.tsv) also shows the simple average of fault differences across launches. The distinction matters. On direct ctest220 the mean of file medians increased by 0.0091 at pad 3696. The mean across launches increased by 0.0145 at pad 2640. On direct tiny launches the mean across launches increased at four pads. Neither statistic is the prespecified launcher measurement. S7c has no robust direct-mode fault margin against its own private scanner in this screen.
 
+## A stricter test of the optimized outliers
+
+The fourth screen used **nine observations per program and input** at each pad. It added 326,592 child records. The same three references ran in each rotation. S7d extends the optimizer's read-only ordering beyond the rank 1,000 cutoff. S8a and S8b group non-profiled functions by caller rank, size and name, separate small helpers used by the shared path and arrange the remaining functions by their role in expansion. They use distinct order files for the planner and directive helpers. All three kept the ordinary direct link script. [All 48 additional links](relink4.log) reproduced.
+
+| Pair over its private control | Direct Δ on ctest220 | Direct pads up, ctest220 | Direct pads up, 32 tiny files | Optimized Δ on ctest220 | Higher optimized file-pad medians |
+|---|---:|---:|---:|---:|---:|
+| S7d | −0.0017 | 4 | 5 | −2.5364 | 1 |
+| S8a | +0.0102 | 3 | 4 | −2.5415 | 0 |
+| S8b | −0.0205 | 1 | 6 | −2.5335 | 0 |
+
+These are again means of file medians, with counts of positive pads for that statistic. Both S8 pairs had no increases in the optimized medians across the 1,760 file-placement combinations, and none on the 32 tiny launches per pad. The direct counts moved both ways for these independently placed private scanners. On the direct route S8a had 247 positive ctest220 file-placement medians. S8b had 222. The screens do not establish an all-input improvement. They use fewer observations than the main child study, so the numbers of positives should not be compared as if measured in the same experiment. These runs did not replace any primary observations.
+
 ## Replay
 
-After [the clean build](../REPLAY.md), run `make -f "$rec/successor/Makefile" relink` from the directory containing `t4s`, `t4p` and `src`. The Makefile consumes the recorded [orders and scripts](orders), checks the direct prefixes and number of scanners, compares program hashes to both sets of [placement checks](places) and does not change any original image. [All 112 images reproduced](relink.log). The corrected release recipe always preserves `cc.ld`.
+After [the clean build](../REPLAY.md), run `make -f "$rec/successor/Makefile" relink` from the directory containing `t4s`, `t4p` and `src`. The Makefile consumes the recorded [orders and scripts](orders), checks the direct prefixes and number of scanners, compares program hashes to both sets of [placement checks](places) and does not change any original image. [The first 112 images reproduced](relink.log). The corrected release recipe always preserves `cc.ld`.
 
 The [original probe](run_screen.sh) needs the campaign staging path, the same input hash and a private `neon/successor/bins` directory under the stage with the added images. Its arguments are the tag, level (`0` or `2`), repeat count and ordered arm names from the plan. Use one exclusive hold for each tag and level. The probe verifies the placements under the direct hold, copies images to equal-length paths and verifies the hashes of the lists and the count of launched processes. See the [hold receipts](logs).
 

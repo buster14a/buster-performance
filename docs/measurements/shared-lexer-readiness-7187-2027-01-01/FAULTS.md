@@ -23,6 +23,17 @@ This separate check uses `wait4` on every child, so the launcher's own faults ar
 
 No single direct input was higher than the matched private scanner at all eight positions. Nine optimized inputs were higher at every position. They are 00056, 00125, 00129, 00131, 00165, 00167, 00188, 00194 and 00199. Eight contain a literal include. At this level, 111 of the 123 positive rows came from the 63 files with an include. Their average change was −0.046, and the other 157 files averaged −2.473. Under a requirement of no increase **on each individual unit** the candidate fails. Neither the distribution of medians nor a fixed-address diagnostic replaces the declared paired statistic.
 
+### Does the result repeat across copies?
+
+We grouped those same observations by executable inode. Each of four independent files per side has seven observations per input and pad. For each file we used its median. The [copy table](tables/stability.tsv) retains all 3,520 matched input-placement comparisons in both modes. A positive `separation` means even the lowest shared copy median exceeded the highest private copy median. A positive `delta` alone only says the two medians over all 28 launches differed. The [reader](tools/stability.c) also pairs launches by rotation and cycle. This pairs the same copy number even though the programs run in different slots.
+
+| Matched private vs shared | Higher shared median of 28 | Lowest shared copy median above highest private | All 28 paired launches higher |
+|---|---:|---:|---:|
+| Direct | 72 | 1 | 0 |
+| Optimized | 123 | 44 | 4 |
+
+In the direct case with separated copy medians, 00149 at pad 3696, the shared image had 5 lower counts, 10 equal and 13 higher. Within the same direct image, medians varied by copy in 981 of 1,760 private rows and 986 shared rows. In contrast, optimized 00129 at 1584 and 3696, 00176 at 1584 and 00168 at 3168 were higher on **every one of 28 paired observations**. The all-launch result refers to those specific file-position pairs. This shows why we keep the individual observations despite a clean workload-level result. No new timing, filtering or change in the acceptance rule is involved.
+
 ## How much depends on data placement
 
 The matched policy assigns tables reached from each compiled scanner to the lexer region, then places the other direct constants. A second scanner changes which regions a direct compile touches. To separate this effect we re-linked the private control with its own scanner tables left with the optimizer's constants. [The other link inputs](build/release) stay fixed, including the deterministic direct order prefix. Using the same isolated rule on the shared side yields the selected program byte for byte at each placement. This check is an additional sensitivity test. It is not the frozen `paired` control.

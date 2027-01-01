@@ -41,6 +41,8 @@ read:
 	"$(OUT)/screen" > "$(OUT)/tables/screen.tsv"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/tails.c -o "$(OUT)/tails"
 	"$(OUT)/tails" > "$(OUT)/tables/tails.tsv"
+	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/stability.c -o "$(OUT)/stability"
+	"$(OUT)/stability" > "$(OUT)/tables/stability.tsv"
 	mkdir "$(OUT)/worksets"
 	$(MAKE) --no-print-directory -f successor/Makefile read OUT="$(OUT)/worksets"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/decide.c -o "$(OUT)/decide"
