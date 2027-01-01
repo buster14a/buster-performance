@@ -1,5 +1,9 @@
 # Evidence review
 
+**REVIEW CLEAR** for [0c0dd331979d33149b0e88d3a7be35a9ef9f824d](https://github.com/buster14a/buster-performance/commit/0c0dd331979d33149b0e88d3a7be35a9ef9f824d). Gemini 4 Neon at xhigh checked the published revision after the corrections below. All findings from the first review are resolved. This clears the four-case evidence only.
+
+Neon verified the exact 89-file manifest (SHA-256 `a4299216c262bd543e83192cc34fb3177c90a03e3a3340319314d76d83b6d5da`), regenerated the page map with GNU Awk and independently replayed the record. The original measurements, binary hashes and decision were unchanged. Neon's Clang 23.1.4 sanitizer check and Codex's fresh GitHub checkout with GCC and sanitized Clang 22 reproduced the tables. Only this review and the manifest were updated to record clearance.
+
 ## Before the screen
 
 Gemini 4 Neon at [xhigh](checks/neon.json) reviewed the four-arm design, independently counted the 64 frozen traces and challenged the proposed order. Codex prepared the attribution and the single relink. The [plan, controller and image digests](https://github.com/buster14a/buster-performance/commit/26797eca586a7483d1fc5136a18d2395ec13dc13) were published before the first candidate launch.
@@ -20,7 +24,7 @@ Neon independently verified the launch order, copy identities, sums and all four
 
 The most recent private median for 00168.c is 187, compared with 187.5 for t5p in [the previous trial](../directive-helpers-7187-2027-01-01/results.tsv). A comparison against that historical value would give a misleading half-fault gain. The simultaneous private deltas are both zero.
 
-## Review of the published record
+## Initial review and corrections
 
 **REVIEW BLOCKED** on [6f61066bdce226c2e2a83a37c8aba3ad3b2a610e](https://github.com/buster14a/buster-performance/commit/6f61066bdce226c2e2a83a37c8aba3ad3b2a610e). Neon verified all 89 files, the arithmetic, both sets of traces, all scope limits and the offline replay. The static ELF map generator failed with GNU Awk. The following corrections concern replay alone.
 
