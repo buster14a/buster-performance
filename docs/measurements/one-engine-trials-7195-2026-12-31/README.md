@@ -1,8 +1,8 @@
-# `buster#7195` — One-Engine Trials Preparation Record (Baseline + Trials A, B, C)
+# `buster#7195` — One-Engine Trials Preparation Record (Baseline + Trials A, B, C, D)
 
-> **STATUS: INCOMPLETE — PREPARATION & FUNCTIONAL VERIFICATION ONLY (BASELINE + TRIALS A, B, C).**
-> **NO TIMING, NO EXPERIMENTAL `perf` COUNTS, NO 9700X (`benchpress`) WORKLOAD RUNS, NO SPEED QUALIFICATION, NO TRIAL D PREPARATION YET.**
-> Nothing in this record qualifies compile speed, code placement, or any trial arm (A–D) of [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) / [#7187](https://github.com/buster14a/buster/issues/7187).
+> **STATUS: INCOMPLETE — PREPARATION & FUNCTIONAL VERIFICATION ONLY (BASELINE + TRIALS A, B, C, D STATEMENT WALK).**
+> **NO TIMING, NO EXPERIMENTAL `perf` COUNTS, NO 9700X (`benchpress`) WORKLOAD RUNS, NO SPEED QUALIFICATION, NO EXPRESSION-WALK TRIAL.**
+> Nothing in this record qualifies compile speed, code placement, or any trial arm (A–D) of [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) / [#7187](https://github.com/buster14a/buster/issues/7187). Trial D (`D1v2`) exceeds the `24,576 B` B1 hot-code gate (`27,668 B`, `+3,092 B`, unwaived FAIL) and is archived strictly as a **disposable diagnostic**.
 > **Owner rulings (2026-12-31 21:52 UTC, `#7195` only):** disposable trial builds allowed with over-limit diagnostics recorded for all four trials; keep the real `A1` baseline, add a separate disposable capture-off control (`A1b`/`A2b`) strictly on non-SPMD inputs, and **qualify only byte-equal comparisons**. No changes to shipping code, no code PRs, original `1.01`/early-stop/retest rules unchanged, and **no waiver** for unmodified `A1`'s 43 plain `-O0` object mismatches.
 
 ## Frozen Identity, Toolchain & Path Placeholders
@@ -89,6 +89,19 @@ Starts from verified `C0 = A4R` (`91486dbd556d`, `feffd3bf035d...`), keeping `A4
 
 ---
 
+## Trial D Preparation — Statement Walk Only (`trial-d/`, Disposable Diagnostic, Hot-Set Gate RED — No Timing Run Yet)
+
+Unifies the two inclusions of `lower_walk_body.c` (`wf_lower_function_body_base` and `wf_sink_walk_body`) into one shared statement loop (`wf_lower_function_body_fast`, `5,891 B`) in `buster-opt` (`D0 == Trial A A1`, `2a9cb4e7...`; unmodified `drivers.flags`, preserving real `-O0` forced capture, SPMD, and `-O2`; `lower_walk_expr.c` untouched). Final signed disposable candidate **`D1v2` (`093640471bf59ec974a3bda66f748b122a667618`, tree `95875abcd57f`, pad-0 binary `784300c14a3b...`)** (`trial-d/INDEX.md`, `trial-d/branch-manifest.tsv`, `trial-d/bins-sha256sums.txt`):
+- **Unwaived hot-set gate failure (diagnostic only, never shippable, ZERO `16/16` pass claim on `D1` or `D1v2`):** Real counted B1 hot total is **`27,668 B`** (`.text.wf_opt_b1` `21,777 B` + `wf_lower_function_body_fast` `5,891 B`; **`+3,092 B` over `24,576 B`**, `0` `vzeroupper`), plus **`259 B`** of mode-specific zero-branch cold helpers outside the hot budget (`14 + 27 + 171 + 47 B`). Unmodified `wf_gates` (`exit=1`), strict hard-failing real hot-set gate (`patches/wf_gates_trial_d_strict.patch`, `exit=1`), and failing diagnostic companion (`patches/wf_gates_trial_d_diag_companion.patch`, `exit=1`) all fail closed; the earlier `patches/wf_gates_trial_d_hotset_only.patch` / `logs/wf-gates-trial-d-full16.log` runner is preserved strictly as **INVALIDATED** (analytical proof of its `strncmp("it has ", 7)` false-accept on `it has a vzeroupper`).
+- **Single mode decision & GDB runtime proof (`trial-d/probes/d1v2-runtime-single-dispatch-proof.txt`):** One `dispatch_key` switch (`0x62ec54`) per loop iteration (`0x62ec10..0x62ef24`), `11` hits/mode in GDB (`-O0` direct vs `-O2` IR), zero `wf_place_begin` in loop header, zero mode tests in the 4 preselected cold helpers. Initial `verify_single_walk.py` false negative (`0x62f7e0 -> 0x62ec2b` after `0x62f7d7 call wf_flush_mops_cold`) documented explicitly as a cold-flush return jump, not a second loop latch.
+- **Equivalence & hardened comparator fixes (`trial-d/matrices/`, `trial-d/probes/d1v2-corpora-comparator-faults.txt`, `trial-d/probes/d1v2-opt-list-verify-fallback-spmd-run-v2.txt`):**
+  - Fresh 424×2 plain corpus (`19/19` inline controls, `compare_opt_v4.py`): `848/848` EXACT MATCH (`401` acc / `23` rej) at BOTH `-O0` (`0` diffs vs Stage 0) and `-O2` (`381/401` distinct from `-O0`).
+  - 8 pinned corpora (`1,594` units × 2 levels, `SOURCE_DATE_EPOCH=1700000000`): `8/8` byte-identical at `-O0`; `5/5` genuinely optimized (`sqlite3`, `shell`, `lua33`, `musl1336`, `ctest220`) byte-identical and distinct from `-O0` at `-O2`; `raddbg`/`radbin`/`lnk` explicitly labeled `effective=-O0` (`corpora.h` appends `-O0`, NOT claimed as optimized equivalence). Authoritative `check_8_corpora` regeneration on unchanged `D0` matches preserved v1 `D1` and `D1v2` bit-for-bit (`75018e2e...` / `1d64bb65...`, `937 B`), while `run_trial_d_checks_v2.py` proves pre-fix exit-0 empty/missing/non-ELF escapes (`F1..F3`) and post-fix fail-closed (`F1..F5`), fixes `--opt-capture-stats` parsing (`sqlite3` `2,550` captured / `2,544` fallback; `shell` `552` / `546`), and verifies all 8 pads on `sqlite3`+`shell` at both levels.
+  - `[calls]` gate GCC record (no edit to `known.tsv`): host `/usr/bin/gcc` (`16.2.1 20261122`, `logs/d1v2-wf-gates-diag.log`) failed `6` listed-but-now-correct `unnamed-wide-union` cases (`v3:150`, `v4:53,76,113,219,346`); pinned cached `gcc (GCC) 16.2.1 20260810` (`logs/d1v2-wf-gates-diag-calls-gcc20260810.log`) passed `[calls]` (`2,700` signatures, `0` unexpected) while keeping final status `FAILED (exit=1)` for hot-size.
+- **Independent throwaway fault proofs & zero-commit placement glue:** Fault (i) split-loop `D0` rejected by `verify_single_walk.py`; Fault (ii) direct-only dangling `else` prints wrong `2 2 0 1` at `-O0` while untouched IR `-O2` optimizes and prints `0 0 2 1`; Fault (iii) tiny assembly fixtures (`exact_limit_24576`, `+1`, `vzeroupper` within & over limit) pass `4/4` after `mkdtemp()` temp-dir ownership fix (`probes/d1v2-fault-iii-mkdtemp-recheck.txt`). Zero-commit `git write-tree` glue (`patches/wf_bench_trial_d_v2_glue.patch` / `wf_bench_trial_d_v2_from_a.patch`) enforces strict `10`-sym (`D0`) vs `9`-sym (`D1v2`) optimizer hot sets (`8/8` pads PASS, `5/5` negative controls rejected).
+
+---
+
 ## Reproducing & Verifying Patches in a Disposable Git Archive
 
 Every Trial A, B, and C source patch (plus Trial A's `--text` layout/order patches) can be restored and verified from frozen `buster@f52284f6477a5f5e152c898d10e7bf29f80410f1` in an isolated throwaway tree without touching any live checkout:
@@ -115,6 +128,10 @@ git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-b/patches/b3p-source
 #   Trial C (e.g. v2 zero-copy C2 on clean frozen base + A4R layout):
 git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-c/patches/c2-source-from-frozen.patch && \
 git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-layout.patch
+
+#   Trial D (statement walk D1v2 on clean frozen base; diagnostic-only, over 24 KiB hot limit):
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-d/patches/d1v2-source.patch && \
+git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-d/patches/wf_bench_trial_d_v2_glue.patch
 ```
 
 Verify archive integrity per directory:
@@ -122,6 +139,7 @@ Verify archive integrity per directory:
 (cd <RECORD>/trial-a && sha256sum -c sha256sums.txt)
 (cd <RECORD>/trial-b && sha256sum -c sha256sums.txt)
 (cd <RECORD>/trial-c && sha256sum -c sha256sums.txt)
+(cd <RECORD>/trial-d && sha256sum -c sha256sums.txt)
 (cd <RECORD> && sed -n '/^## Archived files/,/^$/p' baseline/sha256sums.txt | grep -E '^[0-9a-f]{64}  ' | sha256sum -c -)
 ```
 
@@ -130,7 +148,7 @@ Verify archive integrity per directory:
 ## Honest Limitations & What Is Not Yet Done
 
 - **No performance data yet:** Zero 9700X timings, zero `perf` counter measurements, zero speed qualification for any arm.
-- **No Trial D preparation yet:** Awaits Astra's next instruction.
+- **Trial D hot-set gate failed (`27,668 B > 24,576 B`):** Unwaived diagnostic-only prototype; no expression-walk (`lower_walk_expr.c`) trial started.
 - **SPMD excluded from capture-off controls:** `A1b`/`A2b`/`A3`/`A4` capture-off controls apply strictly to ordinary non-SPMD inputs; unmodified `A1` remains the real baseline with `43` plain `-O0` mismatches.
 - **Trial B coverage limits:** `encode.c` `wf_emit_mop` has `0` static callers in `buster-cc` (unexercisable); extended `B2`/`B3` bulk sites insert 1 branch per batch store, not per individual vector lane.
 - **Fatal/usage prefix differences outside measured plain units:** `A1..A4` retain `buster-opt:` usage/fatal prefixes and `@manifest` refusal, and `C1`/`C2` require literal `argv[1]="cc"` (missing/unknown subcommand exits `1` with usage).
@@ -145,3 +163,4 @@ Verify archive integrity per directory:
 | `trial-a/` | Trial A (`INDEX.md`, `branch-manifest.tsv`, source + `--text` layout + approved `--sweep` glue patches, `bins-sha256sums.txt`, `layouts-sha256sums.txt`, fault proofs, 424×2 & 8-corpora tables, `SOURCE_DATE_EPOCH` clock proof, Zen 5 counter plan, C/Python tools, `sha256sums.txt`) |
 | `trial-b/` | Trial B (`INDEX.md`, `branch-manifest.tsv`, `B1`/`B2p`/`B3p`/`B2`/`B3`/`B4` patches, fault patches & BEFORE/AFTER proofs, disassembly/loop/encounter proofs, preserved invalid `399/25` & corrected `v3` `401/23` `848/848` Stage 0 cross-check, `bins-sha256sums.txt`, tools, `sha256sums.txt`) |
 | `trial-c/` | Trial C (`INDEX.md`, `branch-manifest.tsv`, v2 zero-copy `C1`/`C2` patches, preserved `legacy-v1-stack-copy/`, BEFORE/AFTER fault proofs C-(i)..C-(iv), isolated `ld` / `--wf-opt` / zero-touch / stack-frame / ISA / 8-pad placement proofs, `3,310`-proc `ctest220` + `int x;` matrices, hardened launcher + fixed `measurement-plan-c.md`, `bins-sha256sums.txt`, `sha256sums.txt`) |
+| `trial-d/` | Trial D statement-walk disposable diagnostic (`INDEX.md`, `branch-manifest.tsv`, `D1`/`D1v2` & zero-commit `wf_bench` & `wf_gates` patches incl. preserved invalidated runner, `27,668 B > 24,576 B` red hot-set logs, host vs pinned GCC `[calls]` logs, GDB single-dispatch proof, Faults (i)–(iii) + comparator pre/post fault proof, `check_8_corpora` corroboration, 424×2 `-O0`/`-O2` matrices, parameterized scripts, `bins-sha256sums.txt`, `sha256sums.txt`) |

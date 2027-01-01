@@ -1,0 +1,175 @@
+--- a/src/tests/compiler/gates.c
++++ b/src/tests/compiler/gates.c
+@@ -2023,6 +2023,30 @@
+ // same steps first. Two are allowed, as large as the limit: one with a symbol called vzeroupper, and one with the walks outside. The
+ // others have to be refused, each in its own words: a byte more, inside and outside, the instruction, inside and outside, no such section, as
+ // after a change of its name, no walk, and a file that is no object.
++static bool wf_trial_d_hot_size_failed = false;
++static unsigned long wf_trial_d_hot_size_bytes = 0ul;
++
++// Strict parser accepting ONLY pure decimal "it has <N> bytes" with N > 24576; rejects "it has a vzeroupper" and all other errors.
++static bool wf_trial_d_is_pure_over_limit_bytes(const char* text, unsigned long* out_bytes)
++{
++    bool ok = false;
++    if (strncmp(text, "it has ", 7u) == 0)
++    {
++        const char* const p = text + 7u;
++        char* end = NULL;
++        if (*p >= '0' && *p <= '9')
++        {
++            const unsigned long val = strtoul(p, &end, 10);
++            if (end != p && val > 24576ul && (strcmp(end, " bytes\n") == 0 || strcmp(end, " bytes") == 0))
++            {
++                *out_bytes = val;
++                ok = true;
++            }
++        }
++    }
++    return ok;
++}
++
+ #define BUSTER_WF_B1_HOT_LIMIT "24576"
+ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* log)
+ {
+@@ -2031,7 +2055,7 @@
+     char* argv_hot[] = {
+         "/bin/sh", "-c",
+         "export LC_ALL=C\n"
+-        "walks='wf_sink_walk_expr wf_sink_walk_body'\n"
++        "walks='wf_sink_walk_expr wf_lower_function_body_fast'\n"
+         "look()\n"
+         "{\n"
+         "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null && objdump -t \"$1\" > \"$2.symbols\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
+@@ -2049,8 +2073,8 @@
+         "objdump -d --no-show-raw-insn --disassemble=\"$walk\" \"$1\" >> \"$2.dis\" || { echo \"objdump can't read its code\"; return; } ;;\n"
+         "esac\n"
+         "done\n"
+-        "if test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
+-        "elif awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
++        "if awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
++        "elif test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
+         "else echo \"$bytes\"; fi\n"
+         "}\n"
+         "probe()\n"
+@@ -2063,10 +2087,10 @@
+         "echo \".type $1, @function; $1: $3; .skip $1 + $2 - ., 0x90; .size $1, $2\"\n"
+         "}\n"
+         "hot='.section .text.wf_opt_b1,\"ax\"'\n"
+-        "in=\"$(walk wf_sink_walk_expr 16 nop); $(walk wf_sink_walk_body 16 nop)\"\n"
++        "in=\"$(walk wf_sink_walk_expr 16 nop); $(walk wf_lower_function_body_fast 16 nop)\"\n"
+         "out()\n"
+         "{\n"
+-        "echo \".section .text.wf_sink_walk_expr,\\\"ax\\\"; $(walk wf_sink_walk_expr \"$1\" nop); .section .text.wf_sink_walk_body,\\\"ax\\\"; $(walk wf_sink_walk_body 16 \"$2\")\"\n"
++        "echo \".section .text.wf_sink_walk_expr,\\\"ax\\\"; $(walk wf_sink_walk_expr \"$1\" nop); .section .text.wf_lower_function_body_fast,\\\"ax\\\"; $(walk wf_lower_function_body_fast 16 \"$2\")\"\n"
+         "}\n"
+         "all()\n"
+         "{\n"
+@@ -2083,7 +2107,7 @@
+         "}\n"
+         "found=$(all \"$2\")\n"
+         "over=$((" BUSTER_WF_B1_HOT_LIMIT " + 1))\n"
+-        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $over bytes\nit has $over bytes\nit has a vzeroupper\nit has a vzeroupper\nthere is no .text.wf_opt_b1\nthere is no wf_sink_walk_body\"\n"
++        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $over bytes\nit has $over bytes\nit has a vzeroupper\nit has a vzeroupper\nthere is no .text.wf_opt_b1\nthere is no wf_lower_function_body_fast\"\n"
+         "test \"$found\" = \"$want\" || { echo \"the nine probes gave:\"; echo \"$found\"; } > \"$2\"\n"
+         "test \"$found\" = \"$want\" || exit 1\n"
+         "look \"$1\" \"$2\" > \"$2\"\n"
+@@ -2091,20 +2115,38 @@
+         "sh", (char*)obj, report, NULL,
+     };
+     const bool result = wf_run_proc(argv_hot, cfg->repo, NULL, log, log, NULL, 0u, 60u) == 0;
+-    char bytes[32] = { 0 };
+-    FILE* const f = result ? fopen(report, "r") : NULL;
++    char bytes[128] = { 0 };
++    FILE* const f = fopen(report, "r");
+     if (f != NULL)
+     {
+         bytes[fread(bytes, 1u, sizeof(bytes) - 1u, f)] = '\0';
+         fclose(f);
++    }
++    bool ok = false;
++    if (result && f != NULL)
++    {
+         printf("  [build] B1's hot code has %lu of its " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper PASS\n", strtoul(bytes, NULL, 10));
++        ok = true;
+     }
+     else
+     {
+-        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 and B1's walks in buster-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
+-        wf_print_file_tail(report, 4096u);
++        unsigned long over_bytes = 0ul;
++        const bool pure_over_limit = f != NULL && wf_trial_d_is_pure_over_limit_bytes(bytes, &over_bytes);
++        if (pure_over_limit)
++        {
++            wf_trial_d_hot_size_failed = true;
++            wf_trial_d_hot_size_bytes = over_bytes;
++            fprintf(stderr, "[build] FAIL (TRIAL-D DIAGNOSTIC OVER-LIMIT HOT SIZE, NOT WAIVED; continuing other suites only, final exit remains FAIL): it has %lu bytes (> " BUSTER_WF_B1_HOT_LIMIT "; 0 vzeroupper)\n", over_bytes);
++            ok = true;
++        }
++        else
++        {
++            fprintf(stderr, "[build] HARD FAIL: B1's hot code (.text.wf_opt_b1 and shared walk in buster-opt) rejected (not pure over-limit bytes):\n");
++            wf_print_file_tail(report, 4096u);
++            ok = false;
++        }
+     }
+-    return f != NULL;
++    return ok;
+ }
+ 
+ static bool wf_gate_build(const WfGateCfg* cfg)
+@@ -7709,7 +7751,7 @@
+                 printf("==> GATE [%s] at %.2fs ...\n", gates[g].name, tg0 - t_start);
+                 fflush(stdout);
+                 all_ok = gates[g].fn(&cfg);
+-                printf("==> GATE [%s]: %s (%.2fs)\n", gates[g].name, all_ok ? "PASS" : "FAIL", wf_now_sec() - tg0);
++                if (g == 0u && all_ok && wf_trial_d_hot_size_failed) { printf("==> GATE [build]: FAIL (hot-size %lu > 24576; diagnostic continuation of remaining suites, %.2fs)\n", wf_trial_d_hot_size_bytes, wf_now_sec() - tg0); } else { printf("==> GATE [%s]: %s (%.2fs)\n", gates[g].name, all_ok ? "PASS" : "FAIL", wf_now_sec() - tg0); }
+             }
+             fflush(stdout);
+         }
+@@ -7748,9 +7790,18 @@
+             (void)nftw(cfg.tmp_dir, wf_failed_remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+             printf("%s has the logs and the failed gate's files; --keep-tmp keeps the rest too\n", cfg.tmp_dir);
+         }
++        const bool final_ok = all_ok && !wf_trial_d_hot_size_failed;
+         wf_build_print_times();
+-        printf("=== WAVEFRONT GATES: %s (total %.2fs) ===\n", all_ok ? "ALL PASS" : "FAILED", wf_now_sec() - t_start);
+-        result = all_ok ? 0 : 1;
++        if (!final_ok && all_ok && wf_trial_d_hot_size_failed)
++        {
++            printf("=== WAVEFRONT GATES: FAILED (TRIAL-D DIAGNOSTIC: hot-size %lu > 24576 failed; all other selected suites passed, total %.2fs) ===\n",
++                   wf_trial_d_hot_size_bytes, wf_now_sec() - t_start);
++        }
++        else
++        {
++            printf("=== WAVEFRONT GATES: %s (total %.2fs) ===\n", final_ok ? "ALL PASS" : "FAILED", wf_now_sec() - t_start);
++        }
++        result = final_ok ? 0 : 1;
+     }
+     return result;
+ }
+@@ -7766,6 +7817,25 @@
+     {
+         result = wf_cancel_control(argv[2]);
+     }
++    else if (argc == 3 && strcmp(argv[1], "--check-b1-hot-obj") == 0)
++    {
++        char probe_tmpl[] = "/tmp/wf_hot_probe.XXXXXX";
++        if (mkdtemp(probe_tmpl) != NULL)
++        {
++            WfGateCfg probe_cfg = { 0 };
++            snprintf(probe_cfg.repo, sizeof(probe_cfg.repo), ".");
++            snprintf(probe_cfg.tmp_dir, sizeof(probe_cfg.tmp_dir), "%s", probe_tmpl);
++            char log_path[PATH_MAX];
++            snprintf(log_path, sizeof(log_path), "%s/hot.log", probe_cfg.tmp_dir);
++            wf_trial_d_hot_size_failed = false;
++            const bool p_ok = wf_b1_hot_code(&probe_cfg, argv[2], log_path);
++            result = !p_ok ? 2 : (wf_trial_d_hot_size_failed ? 1 : 0);
++            char rm_cmd[PATH_MAX + 32];
++            snprintf(rm_cmd, sizeof(rm_cmd), "rm -rf '%s'", probe_cfg.tmp_dir);
++            char* av[] = { "/bin/sh", "-c", rm_cmd, NULL };
++            (void)wf_run_proc(av, "/tmp", NULL, "/dev/null", "/dev/null", NULL, 0u, 30u);
++        }
++    }
+     else
+     {
+         result = argc > 1 && strcmp(argv[1], "--fixture") == 0 ? wf_fx_main(argc, argv) : wf_gates_main(argc, argv);

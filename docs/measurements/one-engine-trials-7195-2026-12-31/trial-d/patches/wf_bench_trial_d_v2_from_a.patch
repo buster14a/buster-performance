@@ -1,0 +1,261 @@
+diff --git a/src/buster/tools/dev/bench.c b/src/buster/tools/dev/bench.c
+index 10264ee..61005d5 100644
+--- a/src/buster/tools/dev/bench.c
++++ b/src/buster/tools/dev/bench.c
+@@ -5294,6 +5294,7 @@ struct WfbHotSet
+ // buster-cc or buster-wf, buster-opt, buster-cxx, and buster-ld.
+ static const WfbHotSet wfb_hot_driver = { { BUSTER_WF_HOT_ENGINE }, BUSTER_WFB_HOT_ENGINE_REQUIRED, "; none of buster-opt's own functions: in a buster-opt, its walks are UNCHECKED" };
+ static const WfbHotSet wfb_hot_optimizer = { { BUSTER_WF_HOT_OPTIMIZER }, BUSTER_WFB_HOT_SYM_COUNT, "" };
++static const WfbHotSet wfb_hot_optimizer_shared_body = { { BUSTER_WF_HOT_OPTIMIZER_SHARED_BODY, NULL }, 9u, "" };
+ static const WfbHotSet wfb_hot_cxx = { { BUSTER_WF_HOT_CXX }, BUSTER_WFB_HOT_CXX_REQUIRED, "" };
+ static const WfbHotSet wfb_hot_linker = { { BUSTER_WF_HOT_LINKER }, BUSTER_WFB_HOT_LINKER_REQUIRED, "" };
+ 
+@@ -5696,17 +5697,54 @@ static int wfb_check_placements_cmd(const char* const* args, uint32_t arg_count,
+ 
+ // The set for programs that are some driver of C: buster-opt's as soon as one of them has a function that only buster-opt has. So one of its functions
+ // that has another name now, or a program that isn't a buster-opt among those that are, is missing and not overlooked.
++// Strict hot-set selection for a known WFS_DRIVER_OPT side: NEVER falls back to wfb_hot_driver.
++// Returns &wfb_hot_optimizer_shared_body (9 syms) ONLY when every ELF has all 9 shared-body symbols AND lacks
++// both legacy body-walk symbols (wf_lower_function_body_base, wf_sink_walk_body); otherwise returns
++// &wfb_hot_optimizer (10 syms) so missing optimizer-only symbols always fail closed.
++static const WfbHotSet* wfb_hot_set_of_opt(const char* const* args, uint32_t arg_count)
++{
++    const WfbHotSet* set = &wfb_hot_optimizer;
++    uint32_t files = 0u;
++    bool all_shared_body = true;
++    for (uint32_t i = 0u; i < arg_count; i += 1u)
++    {
++        if (strcmp(args[i], ":::") != 0)
++        {
++            uint64_t opt_addrs[BUSTER_WFB_HOT_SYM_COUNT] = { 0 };
++            uint64_t sh_addrs[BUSTER_WFB_HOT_SYM_COUNT] = { 0 };
++            char err[256];
++            files += 1u;
++            (void)wfb_read_elf_hot_addrs(args[i], &wfb_hot_optimizer, opt_addrs, err, sizeof(err));
++            const bool has_shared_set = wfb_read_elf_hot_addrs(args[i], &wfb_hot_optimizer_shared_body, sh_addrs, err, sizeof(err));
++            const bool has_old_body = opt_addrs[1] != 0u || opt_addrs[8] != 0u;
++            all_shared_body = all_shared_body && has_shared_set && !has_old_body;
++        }
++    }
++    if (files > 0u && all_shared_body)
++    {
++        set = &wfb_hot_optimizer_shared_body;
++    }
++    return set;
++}
++
+ static const WfbHotSet* wfb_hot_set_of(const char* const* args, uint32_t arg_count)
+ {
+     const WfbHotSet* set = &wfb_hot_driver;
++    uint32_t files = 0u;
++    bool all_shared_body = true;
+     for (uint32_t i = 0u; i < arg_count; i += 1u)
+     {
+         uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT] = { 0 };
++        uint64_t sh_addrs[BUSTER_WFB_HOT_SYM_COUNT] = { 0 };
+         char err[256];
+         if (strcmp(args[i], ":::") != 0)
+         {
++            files += 1u;
+             // What it lacks doesn't matter here, nor whether it can be read: the check itself says so.
+             (void)wfb_read_elf_hot_addrs(args[i], &wfb_hot_optimizer, addrs, err, sizeof(err));
++            const bool has_shared_set = wfb_read_elf_hot_addrs(args[i], &wfb_hot_optimizer_shared_body, sh_addrs, err, sizeof(err));
++            const bool has_old_body = addrs[1] != 0u || addrs[8] != 0u;
++            all_shared_body = all_shared_body && has_shared_set && !has_old_body;
+         }
+         for (uint32_t k = 0u; k < wfb_hot_count(&wfb_hot_optimizer); k += 1u)
+         {
+@@ -5718,6 +5756,10 @@ static const WfbHotSet* wfb_hot_set_of(const char* const* args, uint32_t arg_cou
+             set = addrs[k] != 0u && !shared ? &wfb_hot_optimizer : set;
+         }
+     }
++    if (files > 0u && all_shared_body)
++    {
++        set = &wfb_hot_optimizer_shared_body;
++    }
+     return set;
+ }
+ 
+@@ -5933,6 +5975,56 @@ static bool wfb_self_test_placement_sets(const uint64_t a0[BUSTER_WFB_HOT_SYM_CO
+         int status = 0;
+         ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == cases[c].status && (set == &wfb_hot_optimizer) == cases[c].optimizer;
+     }
++    // Trial D strict optimizer hot-set tests:
++    // (1) Known optimizer side NEVER falls back to wfb_hot_driver when optimizer-only symbols vanish (cc0/cc1 rejected).
++    // (2) Genuine 10-sym opt0/opt1 selects wfb_hot_optimizer (PASS); genuine 9-sym sh0/sh1 selects wfb_hot_optimizer_shared_body (PASS).
++    char sh_paths[2][64];
++    bool sh_made = false;
++    if (ok)
++    {
++        snprintf(sh_paths[0], sizeof(sh_paths[0]), "%s/sh0", room);
++        snprintf(sh_paths[1], sizeof(sh_paths[1]), "%s/sh1", room);
++        sh_made = wfb_write_test_elf(sh_paths[0], &wfb_hot_optimizer_shared_body, a0) &&
++                  wfb_write_test_elf(sh_paths[1], &wfb_hot_optimizer_shared_body, a1);
++        ok = sh_made;
++        const char* const cc_pair[2] = { paths[0], paths[1] };
++        const char* const opt_pair[2] = { paths[2], paths[3] };
++        const char* const sh_pair[2] = { sh_paths[0], sh_paths[1] };
++        const char* const mix_pair[2] = { paths[2], sh_paths[1] };
++        const WfbHotSet* const s_cc = wfb_hot_set_of_opt(cc_pair, 2u);
++        const WfbHotSet* const s_opt = wfb_hot_set_of_opt(opt_pair, 2u);
++        const WfbHotSet* const s_sh = wfb_hot_set_of_opt(sh_pair, 2u);
++        const WfbHotSet* const s_mix = wfb_hot_set_of_opt(mix_pair, 2u);
++        ok = ok && s_cc == &wfb_hot_optimizer && s_opt == &wfb_hot_optimizer &&
++             s_sh == &wfb_hot_optimizer_shared_body && s_mix == &wfb_hot_optimizer;
++        static const struct { const char* const* p; const WfbHotSet* s; int rc; } opt_cases[4] = {
++            { NULL, &wfb_hot_optimizer, 1 },
++            { NULL, &wfb_hot_optimizer, 0 },
++            { NULL, &wfb_hot_optimizer_shared_body, 0 },
++            { NULL, &wfb_hot_optimizer, 1 },
++        };
++        const char* const* opt_pairs[4] = { cc_pair, opt_pair, sh_pair, mix_pair };
++        for (uint32_t c = 0u; ok && c < 4u; c += 1u)
++        {
++            fflush(NULL);
++            const pid_t child = fork();
++            if (child == 0)
++            {
++                (void)wfb_silence_stderr();
++                (void)dup2(2, 1);
++                const int found = wfb_check_placements_cmd(opt_pairs[c], 2u, opt_cases[c].s, 0u);
++                fflush(NULL);
++                _exit(found);
++            }
++            int status = 0;
++            ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == opt_cases[c].rc;
++        }
++    }
++    if (sh_made)
++    {
++        (void)unlink(sh_paths[0]);
++        (void)unlink(sh_paths[1]);
++    }
+     for (uint32_t i = 0u; i < named; i += 1u)
+     {
+         (void)unlink(paths[i]);
+@@ -8118,6 +8210,16 @@ int main(int argc, char** argv)
+                 check_set = &wfb_hot_linker;
+                 check_idx += 1;
+             }
++            else if (check_idx < argc && strcmp(argv[check_idx], "--optimizer-10") == 0)
++            {
++                check_set = &wfb_hot_optimizer;
++                check_idx += 1;
++            }
++            else if (check_idx < argc && strcmp(argv[check_idx], "--optimizer-shared-body-9") == 0)
++            {
++                check_set = &wfb_hot_optimizer_shared_body;
++                check_idx += 1;
++            }
+             if (check_idx + 1 < argc && strcmp(argv[check_idx], "--line-places") == 0)
+             {
+                 check_line_places = (uint32_t)strtoul(argv[check_idx + 1], NULL, 10);
+@@ -8366,7 +8468,30 @@ int main(int argc, char** argv)
+             }
+             else if (check_placements)
+             {
+-                result = wfb_check_placements_cmd((const char* const*)(argv + check_idx), (uint32_t)(argc - check_idx), check_set != NULL ? check_set : wfb_hot_set_of((const char* const*)(argv + check_idx), (uint32_t)(argc - check_idx)), check_line_places);
++                const char* const* const p_args = (const char* const*)(argv + check_idx);
++                const uint32_t p_cnt = (uint32_t)(argc - check_idx);
++                const WfbHotSet* const p_set = check_set != NULL ? check_set : wfb_hot_set_of(p_args, p_cnt);
++                if (check_set == &wfb_hot_optimizer || check_set == &wfb_hot_optimizer_shared_body)
++                {
++                    const WfbHotSet* const detected = wfb_hot_set_of_opt(p_args, p_cnt);
++                    if (detected != check_set)
++                    {
++                        fprintf(stderr, "wf_bench: --check-placements: required %s (%u syms), but binaries match %s (%u syms)\n",
++                                check_set == &wfb_hot_optimizer_shared_body ? "--optimizer-shared-body-9" : "--optimizer-10",
++                                wfb_hot_count(check_set),
++                                detected == &wfb_hot_optimizer_shared_body ? "optimizer-shared-body-9" : "optimizer-10",
++                                wfb_hot_count(detected));
++                        result = 1;
++                    }
++                    else
++                    {
++                        result = wfb_check_placements_cmd(p_args, p_cnt, p_set, check_line_places);
++                    }
++                }
++                else
++                {
++                    result = wfb_check_placements_cmd(p_args, p_cnt, p_set, check_line_places);
++                }
+             }
+             else if (run_list_once != NULL)
+             {
+diff --git a/src/buster/tools/dev/bench_sweep.c b/src/buster/tools/dev/bench_sweep.c
+index e47dc70..b3d1ac9 100644
+--- a/src/buster/tools/dev/bench_sweep.c
++++ b/src/buster/tools/dev/bench_sweep.c
+@@ -1403,6 +1403,40 @@ static void wfs_side_places(const char* directory, const char* side, WfsPlaces p
+ 
+ // Checks each side's placements independently with its own hot list. When both sides are the same program, also
+ // compares base and head at each pad; a function that the change moved is only named.
++// Strict hot-set selection for a known WFS_DRIVER_OPT side. Never falls back to wfb_hot_driver.
++// When ENV_NAME (BUSTER_SWEEP_BASE_HOT_SET / BUSTER_SWEEP_HEAD_HOT_SET) is set to "optimizer-10" or
++// "optimizer-shared-body-9", requires the exact detected optimizer set to match (failing closed even if
++// another list happens to be valid, e.g. D0 cannot match optimizer-shared-body-9 via its 35B wrapper).
++static const WfbHotSet* wfs_opt_hot_set(const char* side_name, const char* env_name, const char* const* bins, uint32_t count)
++{
++    const WfbHotSet* const detected = wfb_hot_set_of_opt(bins, count);
++    const char* const want = getenv(env_name);
++    if (want != NULL && want[0] != '\0')
++    {
++        const WfbHotSet* expected = NULL;
++        if (strcmp(want, "optimizer-10") == 0)
++        {
++            expected = &wfb_hot_optimizer;
++        }
++        else if (strcmp(want, "optimizer-shared-body-9") == 0)
++        {
++            expected = &wfb_hot_optimizer_shared_body;
++        }
++        else
++        {
++            wfb_corpora_die("%s: %s must be 'optimizer-10' or 'optimizer-shared-body-9', not '%s'", side_name, env_name, want);
++        }
++        if (detected != expected)
++        {
++            wfb_corpora_die("%s: %s requires %s (%u syms), but binaries match %s (%u syms)",
++                            side_name, env_name, want, wfb_hot_count(expected),
++                            detected == &wfb_hot_optimizer_shared_body ? "optimizer-shared-body-9" : "optimizer-10",
++                            wfb_hot_count(detected));
++        }
++    }
++    return detected;
++}
++
+ static void wfs_report_common_shifts(const char* directory, WfsPlaces base_places, WfsPlaces head_places)
+ {
+     const uint32_t bc = wfb_hot_count(base_places.set);
+@@ -1572,8 +1606,12 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
+             side_bins[s_i][p_i] = wfb_text("%s/%s/p%s/buster-cc", directory, wfs_sides[s_i], wfs_pads[p_i]);
+         }
+     }
+-    const WfbHotSet* const base_hot = sides[0].driver == WFS_DRIVER_CC ? wfb_hot_set_of(side_bins[0], BUSTER_WFS_PADS) : wfs_side_hot(&sides[0]);
+-    const WfbHotSet* const head_hot = sides[1].driver == WFS_DRIVER_CC ? wfb_hot_set_of(side_bins[1], BUSTER_WFS_PADS) : wfs_side_hot(&sides[1]);
++    const WfbHotSet* const base_hot = sides[0].driver == WFS_DRIVER_OPT ? wfs_opt_hot_set("base", "BUSTER_SWEEP_BASE_HOT_SET", side_bins[0], BUSTER_WFS_PADS)
++                                    : sides[0].driver == WFS_DRIVER_CC  ? wfb_hot_set_of(side_bins[0], BUSTER_WFS_PADS)
++                                                                        : wfs_side_hot(&sides[0]);
++    const WfbHotSet* const head_hot = sides[1].driver == WFS_DRIVER_OPT ? wfs_opt_hot_set("head", "BUSTER_SWEEP_HEAD_HOT_SET", side_bins[1], BUSTER_WFS_PADS)
++                                    : sides[1].driver == WFS_DRIVER_CC  ? wfb_hot_set_of(side_bins[1], BUSTER_WFS_PADS)
++                                                                        : wfs_side_hot(&sides[1]);
+     // For cc-first binaries with in-process optimizer linked in (e.g. Trial A4R), verify isolated --wf-opt -O2/--opt-list
+     // reachability separately while keeping honest WFS_MODE_CC above (never forcing plain -O2 to optimize).
+     if (__builtin_cpu_supports("avx512vbmi2") && sides[1].driver == WFS_DRIVER_CC && head_hot == &wfb_hot_optimizer)
+diff --git a/src/buster/tools/dev/hot_functions.h b/src/buster/tools/dev/hot_functions.h
+index cee4922..a5357f6 100644
+--- a/src/buster/tools/dev/hot_functions.h
++++ b/src/buster/tools/dev/hot_functions.h
+@@ -15,6 +15,12 @@
+ // buster-opt's. It compiles the walks over expressions and bodies once for -O0's code and once for B1's IR, and picks one in a wrapper that has
+ // the name of buster-cc's: wf_eval_expr is 84 bytes there and wf_lower_function_body_fast 35. So the walks stand here and not the wrappers (#7174).
+ // The last one speaks for B1's code behind its walks. All three of B1's come after the hot sections.
++// Trial D (#7195): unified-statement-walk buster-opt head replaces {wf_lower_function_body_base, wf_sink_walk_body}
++// with the single shared walk wf_lower_function_body_fast (9 genuine active symbols; zero fictional symbols).
++#define BUSTER_WF_HOT_OPTIMIZER_SHARED_BODY                                                                                    \
++    "wf_eval_expr_base", "wf_lower_function_body_fast", "wf_lex_tile_core", "wf_pp_expand_raw_to_tile", "wf_encode_flush",     \
++        "wf_handle_directive", "wf_warp_inactive_if", "wf_sink_walk_expr", "wf_opt_ssa_finalize"
++
+ #define BUSTER_WF_HOT_OPTIMIZER                                                                                                \
+     "wf_eval_expr_base", "wf_lower_function_body_base", "wf_lex_tile_core", "wf_pp_expand_raw_to_tile", "wf_encode_flush",     \
+         "wf_handle_directive", "wf_warp_inactive_if", "wf_sink_walk_expr", "wf_sink_walk_body", "wf_opt_ssa_finalize"

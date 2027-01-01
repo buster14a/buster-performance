@@ -1,0 +1,211 @@
+diff --git a/src/buster/compiler/lower_walk_body.c b/src/buster/compiler/lower_walk_body.c
+index fe1b3ef91e..18e3a4fd53 100644
+--- a/src/buster/compiler/lower_walk_body.c
++++ b/src/buster/compiler/lower_walk_body.c
+@@ -1,9 +1,10 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+ // Trial D (#7195, Step 1 of #7187): unified statement walk over a function's body, compiled once and shared between
+-// -O0 direct lowering and B1 IR lowering in buster-opt. One real loop with one mode-and-token switch dispatch per
+-// iteration (`mode_key | kinds[p]`); shared cases (`;`, `((void)(0));` test, loop/exit guards) are factored cleanly
+-// while direct and IR state updates, quick paths, diagnostics and fallbacks remain intact.
++// -O0 direct lowering and B1 IR lowering in buster-opt. One real loop with ONE mode-and-token switch dispatch per
++// iteration (`mode_key | kinds[p]`); cold helpers (`default:` and single-statement close) are preselected once at
++// function entry outside the loop so neither the loop nor its helpers perform a second mode test. `wf_place_begin`
++// runs only on the IR cases (preserving direct mode's per-expression placement work).
+ 
+ #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+ #define BUSTER_WF_WALK_HAS_IR 1
+@@ -113,50 +114,67 @@ static uint32_t wf_sink_stmt_expr_warm(WfEngine* eng, WfB1SinkCtx* sink, const u
+     return result;
+ }
+ 
+-// Explicit mode-dispatch helper for `default:` statements (control/storage/rare keywords), keeping the unified
+-// loop body free of mode branches outside its single `switch`.
++typedef uint64_t (*WfWalkOtherFn)(WfEngine* eng, WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st);
++typedef uint64_t (*WfWalkCloseSingleFn)(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p, uint32_t body_end, uint32_t ctrl_st);
++
++// Direct-mode cold helper for `default:` statements (preselected once at function entry; zero mode test).
+ BUSTER_WF_WARM_OZ
+-static uint64_t wf_walk_stmt_other_warm(WfEngine* eng, WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++static uint64_t wf_walk_stmt_other_direct_warm(WfEngine* eng, WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
+ {
+-    return sink != NULL ? wf_sink_stmt_other(sink, p, body_end, ctrl_st) : wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
++    BUSTER_UNUSED(sink);
++    BUSTER_UNUSED(body_end);
++    return wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
+ }
+ 
+-// Explicit mode-dispatch helper for closing unbraced single-statement control frames (`(uint8_t)ctrl_st == 255u`).
++// IR-mode cold helper for `default:` statements (preselected once at function entry; zero mode test).
++__attribute__((noinline, minsize BUSTER_WF_PLACED(".text.wf_opt_b1_cold")))
++static uint64_t wf_walk_stmt_other_ir_warm(WfEngine* eng, WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++{
++    wf_place_begin(eng);
++    return wf_sink_stmt_other(sink, p, body_end, ctrl_st);
++}
++
++// Direct-mode cold helper for closing unbraced single-statement control frames (preselected once at function entry; zero mode test).
+ BUSTER_WF_WARM_OZ
+-static uint64_t wf_walk_close_single_warm(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++static uint64_t wf_walk_close_single_direct_warm(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
+ {
+-    uint64_t cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
+-    if (sink != NULL)
++    BUSTER_UNUSED(sink);
++    uint64_t cr = 0u;
++    uint32_t csp = ctrl_st >> 8;
++    const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
++    if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
++                      (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
++                      ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
+     {
+-        if (*sink->refused_ptr == 0u)
++        const uint32_t le = top->lbl_end;
++        csp -= 1u;
++        eng->ctrl_sp = csp;
++        const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
++        ctrl_st = (csp << 8) | nbd;
++        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)le));
++        cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
++        if (BUSTER_UNLIKELY(nbd == 255u))
+         {
+-            cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
++            cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
+         }
+     }
+     else
+     {
+-        uint32_t csp = ctrl_st >> 8;
+-        const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
+-        if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
+-                          (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
+-                          ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
+-        {
+-            const uint32_t le = top->lbl_end;
+-            csp -= 1u;
+-            eng->ctrl_sp = csp;
+-            const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
+-            ctrl_st = (csp << 8) | nbd;
+-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)le));
+-            cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
+-            if (BUSTER_UNLIKELY(nbd == 255u))
+-            {
+-                cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
+-            }
+-        }
+-        else
+-        {
+-            cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
+-        }
++        cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
++    }
++    return cr;
++}
++
++// IR-mode cold helper for closing unbraced single-statement control frames (preselected once at function entry; zero mode test).
++__attribute__((noinline, minsize BUSTER_WF_PLACED(".text.wf_opt_b1_cold")))
++static uint64_t wf_walk_close_single_ir_warm(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++{
++    BUSTER_UNUSED(kinds);
++    uint64_t cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
++    if (*sink->refused_ptr == 0u)
++    {
++        wf_place_begin(eng);
++        cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
+     }
+     return cr;
+ }
+@@ -184,6 +202,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     const uint8_t* const refused_ptr = is_ir ? sink->refused_ptr : &wf_walk_never_refused;
+     const bool* const cur_term_ptr = is_ir ? sink->cur_term_ptr : NULL;
+     const uint32_t flush_limit = (check_flush && !is_ir) ? (BUSTER_WF_MOP_RING_CAP - 256u) : UINT32_MAX;
++    const WfWalkOtherFn stmt_other_fn = is_ir ? wf_walk_stmt_other_ir_warm : wf_walk_stmt_other_direct_warm;
++    const WfWalkCloseSingleFn close_single_fn = is_ir ? wf_walk_close_single_ir_warm : wf_walk_close_single_direct_warm;
+     uint32_t cbase = 0u;
+     if (is_ir)
+     {
+@@ -235,9 +255,6 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         }
+ #else
+         BUSTER_UNUSED(trace_on);
+-#endif
+-#if BUSTER_WF_WALK_HAS_IR
+-        wf_place_begin(eng);
+ #endif
+         // One mode-and-token jump by the first token. Reading `eng->b1_refused != NULL` here reflects live engine
+         // state (`b1_sink.c` maintains `eng->b1_refused` in lockstep with `eng->opt->b1_sink`) and prevents LLVM
+@@ -328,6 +345,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 p += 2u;
+                 continue;
+             }
++            wf_place_begin(eng);
+             BUSTER_WF_WALK_OPEN_IR();
+             const uint32_t id = datas[p];
+             const uint32_t local = sink->loc_fast[id].aux;
+@@ -444,6 +462,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             wf_expect(eng, (uint8_t)ctrl_st >= closed_d, p);
+             if ((uint8_t)ctrl_st >= closed_d)
+             {
++                wf_place_begin(eng);
+                 const uint64_t cr = wf_sink_close_brace(sink, p, body_end, ctrl_st, closed_d);
+                 p = (uint32_t)cr;
+                 ctrl_st = (uint32_t)(cr >> 32);
+@@ -511,6 +530,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
+             {
+                 p += 1u;
++                wf_place_begin(eng);
+                 BUSTER_WF_WALK_OPEN_IR();
+                 p = wf_sink_start_if_while(sink, p, body_end, is_while, ctrl_st, &ctrl_st);
+             }
+@@ -544,6 +564,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             }
+             else
+             {
++                wf_place_begin(eng);
+                 BUSTER_WF_WALK_OPEN_IR();
+                 p = wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
+             }
+@@ -636,6 +657,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+ #if BUSTER_WF_WALK_HAS_IR
+         case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_RETURN):
+         {
++            wf_place_begin(eng);
+             BUSTER_WF_WALK_OPEN_IR();
+             p = wf_sink_handle_return(sink, p, body_end);
+         }
+@@ -669,6 +691,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_FLOAT):
+         case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_DOUBLE):
+         {
++            wf_place_begin(eng);
+             BUSTER_WF_WALK_OPEN_IR();
+             p = wf_sink_local_decl(sink, p, body_end, false);
+         }
+@@ -748,6 +771,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_REAL):
+         case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_IMAG):
+         {
++            wf_place_begin(eng);
+             BUSTER_WF_WALK_OPEN_IR();
+             p = wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
+         }
+@@ -756,7 +780,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         default:
+         {
+ #if BUSTER_WF_WALK_HAS_IR
+-            const uint64_t cr = wf_walk_stmt_other_warm(eng, sink, p, body_end, ctrl_st);
++            const uint64_t cr = stmt_other_fn(eng, sink, p, body_end, ctrl_st);
+ #else
+             const uint64_t cr = wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
+ #endif
+@@ -770,7 +794,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u))
+         {
+ #if BUSTER_WF_WALK_HAS_IR
+-            const uint64_t cr = wf_walk_close_single_warm(eng, sink, kinds, p, body_end, ctrl_st);
++            const uint64_t cr = close_single_fn(eng, sink, kinds, p, body_end, ctrl_st);
+             p = (uint32_t)cr;
+             ctrl_st = (uint32_t)(cr >> 32);
+ #else

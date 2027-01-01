@@ -1,0 +1,811 @@
+diff --git a/src/buster/compiler/lower.c b/src/buster/compiler/lower.c
+index 99c4f3f277..f794254fa4 100644
+--- a/src/buster/compiler/lower.c
++++ b/src/buster/compiler/lower.c
+@@ -18539,9 +18539,7 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
+ }
+ 
+ // Shared iterative cold expression evaluator supporting casts, compound literals, indirect calls, builtins, _Generic, short-circuit &&/||/?:/comma, sizeof, and ++/--!
+-#if !defined(BUSTER_WF_IR_SINK) || !BUSTER_WF_IR_SINK
+ BUSTER_WF_HOT_BE_WALK
+-#endif
+ static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end);
+ 
+ // The end of the block [s, end) of a statement expression without trailing pack pragmas or empty statements behind its
+@@ -33179,42 +33177,15 @@ static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_
+     return (wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) != 0u;
+ }
+ 
+-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+-// The walk over a function's body, making the optimizer's IR: wf_sink_walk_body.
+-#define BUSTER_WF_WALK_IR 1
+-#include <buster/compiler/lower_walk_body.c>
+-#undef BUSTER_WF_WALK_IR
+-#endif
+-
+-// The same walk, making -O0's micro-ops: wf_lower_function_body_impl.
+-#define BUSTER_WF_WALK_IR 0
++// Trial D (#7195): single unified statement walk shared between direct (-O0) and B1 IR lowering.
+ #include <buster/compiler/lower_walk_body.c>
+-#undef BUSTER_WF_WALK_IR
+ 
+-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+-#define wf_lower_function_body_fast wf_lower_function_body_base
+-#endif
+ BUSTER_WF_HOT_BE_WALK
+ static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+ {
+     wf_lower_function_body_impl(eng, tile, p, body_end, true, false);
+ }
+ 
+-#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
+-#undef wf_lower_function_body_fast
+-static void wf_lower_function_body_fast(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+-{
+-    if (eng->opt != NULL && eng->opt->b1_sink != NULL)
+-    {
+-        wf_sink_walk_body(eng, tile, p, body_end);
+-    }
+-    else
+-    {
+-        wf_lower_function_body_base(eng, tile, p, body_end);
+-    }
+-}
+-#endif
+-
+ #if BUSTER_WF_ENABLE_TRACE
+ BUSTER_WF_COLD
+ static void wf_lower_function_body_trace_cold(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+diff --git a/src/buster/compiler/lower_walk_body.c b/src/buster/compiler/lower_walk_body.c
+index ae474820db..fe1b3ef91e 100644
+--- a/src/buster/compiler/lower_walk_body.c
++++ b/src/buster/compiler/lower_walk_body.c
+@@ -1,39 +1,20 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+-// The walk over a function's body, one text for both emitters (#6089). compiler/lower.c includes this file twice: with
+-// BUSTER_WF_WALK_IR 0 for -O0's micro-ops (wf_lower_function_body_impl), and in the optimizing driver with 1 for its IR
+-// (wf_sink_walk_body). What stands outside `#if BUSTER_WF_WALK_IR` is the same for both: which statement starts where, where it has to
+-// end, and what a block's end closes.
++// Trial D (#7195, Step 1 of #7187): unified statement walk over a function's body, compiled once and shared between
++// -O0 direct lowering and B1 IR lowering in buster-opt. One real loop with one mode-and-token switch dispatch per
++// iteration (`mode_key | kinds[p]`); shared cases (`;`, `((void)(0));` test, loop/exit guards) are factored cleanly
++// while direct and IR state updates, quick paths, diagnostics and fallbacks remain intact.
+ 
+-// An expression statement: the expression and its `;`. The IR's walk may have read its first operand already, so it starts at START.
+-#if BUSTER_WF_WALK_IR
+-static inline __attribute__((always_inline)) uint32_t wf_sink_stmt_expr(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p)
++#if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
++#define BUSTER_WF_WALK_HAS_IR 1
++#define BUSTER_WF_WALK_IR_KEY(tok) (256u + (uint32_t)(tok))
+ #else
+-static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
++#define BUSTER_WF_WALK_HAS_IR 0
+ #endif
++
++// Direct expression statement: the expression and its `;`.
++static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine* eng, const uint8_t* restrict kinds, uint32_t p, uint32_t ctrl_st)
+ {
+-#if BUSTER_WF_WALK_IR
+-    const uint32_t before = p;
+-    const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
+-    uint32_t result = sink->expr_next_p;
+-    wf_sink_discard(sink, ev, start, result);
+-    wf_sink_end_no_return(sink);
+-    if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
+-    {
+-        result += 1u;
+-    }
+-    else
+-    {
+-#if BUSTER_WF_ENABLE_TRACE
+-        if (result == before)
+-        {
+-            wf_census_skip(eng, WF_CSKIP_STMT_EXPR_STALL, 1u);
+-        }
+-#endif
+-        wf_fail_expected_semi_cold(eng);
+-        result += result == before ? 1u : 0u;
+-    }
+-#else
+     // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
+     eng->stmt_p = p;
+     wf_place_begin(eng);
+@@ -43,11 +24,9 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
+     {
+         result = wf_stmt_end_rare(eng, er.v, p, er.next_p, ctrl_st);
+     }
+-#endif
+     return result;
+ }
+ 
+-#if !BUSTER_WF_WALK_IR
+ // Whether the statement whose first token, a name, KINDS points to is `x = y;` or `x = 1;`. One question: each of the four tokens alone is a coin toss,
+ // and all together are rare.
+ static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const uint8_t* kinds)
+@@ -59,6 +38,18 @@ static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const
+     return ((four << 16) | (four >> 16)) - 1u <= 1u;
+ }
+ 
++// Whether the `(` at KINDS begins the 9-token assert expansion `((void)(0));`.
++static inline __attribute__((always_inline)) bool wf_is_assert_void0(const uint8_t* kinds)
++{
++    uint64_t sig8 = 0u;
++    memcpy(&sig8, kinds + 1u, 8u);
++    const uint64_t pat_vv0_9 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) |
++                               ((uint64_t)WF_TOK_RPAREN << 16) | ((uint64_t)WF_TOK_LPAREN << 24) |
++                               ((uint64_t)WF_TOK_INT << 32) | ((uint64_t)WF_TOK_RPAREN << 40) |
++                               ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
++    return sig8 == pat_vv0_9;
++}
++
+ // The rest of the statement at P, whose first operand is the call with the value V that ends in front of END, and where the next one begins.
+ BUSTER_WF_COLD
+ static uint32_t wf_stmt_call_rest_cold(WfEngine* eng, WfVal v, uint32_t p, uint32_t end, uint32_t ctrl_st)
+@@ -88,12 +79,89 @@ static uint32_t wf_stmt_call_hot(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
+     return BUSTER_LIKELY(eng->tok_kind[call.next_p] == WF_TOK_SEMI && !wf_val_is_lval(call.v)) ? call.next_p + 1u
+                                                                                                 : wf_stmt_call_rest_cold(eng, call.v, p, call.next_p, ctrl_st);
+ }
++
++#if BUSTER_WF_WALK_HAS_IR
++// Read-only zero target for `refused_ptr` in direct mode so the shared loop header checks `*refused_ptr == 0u`
++// without a mode branch.
++static const uint8_t wf_walk_never_refused = 0u;
++
++// IR expression statement helper (placed in .text.wf_opt_b1 so all IR expression-statement sites share one body
++// instead of replicating `wf_sink_discard` and error handling five times inside the unified statement loop).
++__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
++static uint32_t wf_sink_stmt_expr_warm(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t start, uint32_t p)
++{
++    const uint32_t before = p;
++    const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
++    uint32_t result = sink->expr_next_p;
++    wf_sink_discard(sink, ev, start, result);
++    wf_sink_end_no_return(sink);
++    if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
++    {
++        result += 1u;
++    }
++    else
++    {
++#if BUSTER_WF_ENABLE_TRACE
++        if (result == before)
++        {
++            wf_census_skip(eng, WF_CSKIP_STMT_EXPR_STALL, 1u);
++        }
+ #endif
++        wf_fail_expected_semi_cold(eng);
++        result += result == before ? 1u : 0u;
++    }
++    return result;
++}
++
++// Explicit mode-dispatch helper for `default:` statements (control/storage/rare keywords), keeping the unified
++// loop body free of mode branches outside its single `switch`.
++BUSTER_WF_WARM_OZ
++static uint64_t wf_walk_stmt_other_warm(WfEngine* eng, WfB1SinkCtx* sink, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++{
++    return sink != NULL ? wf_sink_stmt_other(sink, p, body_end, ctrl_st) : wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
++}
++
++// Explicit mode-dispatch helper for closing unbraced single-statement control frames (`(uint8_t)ctrl_st == 255u`).
++BUSTER_WF_WARM_OZ
++static uint64_t wf_walk_close_single_warm(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* restrict kinds, uint32_t p, uint32_t body_end, uint32_t ctrl_st)
++{
++    uint64_t cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
++    if (sink != NULL)
++    {
++        if (*sink->refused_ptr == 0u)
++        {
++            cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
++        }
++    }
++    else
++    {
++        uint32_t csp = ctrl_st >> 8;
++        const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
++        if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
++                          (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
++                          ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
++        {
++            const uint32_t le = top->lbl_end;
++            csp -= 1u;
++            eng->ctrl_sp = csp;
++            const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
++            ctrl_st = (csp << 8) | nbd;
++            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)le));
++            cr = ((uint64_t)ctrl_st << 32) | (uint64_t)p;
++            if (BUSTER_UNLIKELY(nbd == 255u))
++            {
++                cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
++            }
++        }
++        else
++        {
++            cr = wf_close_single_stmt_ctrl_cold(eng, p, body_end, csp);
++        }
++    }
++    return cr;
++}
+ 
+-#if BUSTER_WF_WALK_IR
+-#define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p)
+-// A statement that can be reached gets a block where the one before it ended in a jump.
+-#define BUSTER_WF_WALK_OPEN()               \
++#define BUSTER_WF_WALK_OPEN_IR()            \
+     do                                      \
+     {                                       \
+         if (BUSTER_UNLIKELY(*cur_term_ptr)) \
+@@ -101,38 +169,40 @@ static uint32_t wf_stmt_call_hot(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
+             wf_sink_ensure_open_bb(sink);   \
+         }                                   \
+     } while (0)
+-#define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "control stack capacity exceeded")
+-#else
+-#define BUSTER_WF_WALK_STMT_EXPR() wf_stmt_expr_warm(eng, kinds, p, ctrl_st)
+-#define BUSTER_WF_WALK_OPEN()
+-#define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "control stack capacity exceeded")
+ #endif
+ 
+-#if BUSTER_WF_WALK_IR
+-__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
+-static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
+-#else
+-// Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
++// Single unified statement loop shared by direct (-O0) lowering and B1 IR lowering in buster-opt.
+ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end, bool check_flush, bool trace_on)
+-#endif
+ {
+     const uint8_t* const restrict kinds = tile->kind;
+     const uint8_t* const restrict bdepths = tile->brace_depth;
+     const uint32_t* const restrict datas = tile->data;
+-#if BUSTER_WF_WALK_IR
+-    WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
+-    const uint8_t* const refused_ptr = sink->refused_ptr;
+-    const bool* const cur_term_ptr = sink->cur_term_ptr;
+-    const uint32_t cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
+-    eng->ctrl[cbase - 1u].target_bdepth = 0u;
+-    eng->ctrl[cbase - 1u].kind = 0u;
+-    sink->ctrl_sp = cbase;
++#if BUSTER_WF_WALK_HAS_IR
++    WfB1SinkCtx* const sink = eng->opt != NULL ? (WfB1SinkCtx*)eng->opt->b1_sink : NULL;
++    const bool is_ir = sink != NULL;
++    const uint8_t* const refused_ptr = is_ir ? sink->refused_ptr : &wf_walk_never_refused;
++    const bool* const cur_term_ptr = is_ir ? sink->cur_term_ptr : NULL;
++    const uint32_t flush_limit = (check_flush && !is_ir) ? (BUSTER_WF_MOP_RING_CAP - 256u) : UINT32_MAX;
++    uint32_t cbase = 0u;
++    if (is_ir)
++    {
++        cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
++        eng->ctrl[cbase - 1u].target_bdepth = 0u;
++        eng->ctrl[cbase - 1u].kind = 0u;
++        sink->ctrl_sp = cbase;
++    }
++    else
++    {
++        cbase = eng->walk_base;
++        eng->ctrl_sp = cbase;
++    }
+     uint32_t ctrl_st = cbase << 8;
+ 
+     while (p < body_end && BUSTER_LIKELY(*refused_ptr == 0u))
+ #else
+     // Statements that can't run are read inside the frames around them, which a `break` in them needs (#6319).
++    const uint32_t flush_limit = check_flush ? (BUSTER_WF_MOP_RING_CAP - 256u) : UINT32_MAX;
+     const uint32_t cbase = eng->walk_base;
+     eng->ctrl_sp = cbase;
+     uint32_t ctrl_st = cbase << 8; // (ctrl_sp << 8) | top_ctrl_bd; the sentinel frame below eliminates csp>0 branches!
+@@ -140,8 +210,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+     while (p < body_end)
+ #endif
+     {
+-#if !BUSTER_WF_WALK_IR
+-        if (check_flush && BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
++        if (BUSTER_UNLIKELY(eng->mop_count >= flush_limit))
+         {
+             wf_flush_mops_cold(eng);
+         }
+@@ -167,79 +236,37 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+ #else
+         BUSTER_UNUSED(trace_on);
+ #endif
+-#endif
+-#if BUSTER_WF_WALK_IR
++#if BUSTER_WF_WALK_HAS_IR
+         wf_place_begin(eng);
+ #endif
+-        // One jump by the first token. Which kind of statement comes next is hard to predict, and a chain of tests got it wrong two or three times.
++        // One mode-and-token jump by the first token. Reading `eng->b1_refused != NULL` here reflects live engine
++        // state (`b1_sink.c` maintains `eng->b1_refused` in lockstep with `eng->opt->b1_sink`) and prevents LLVM
++        // SimpleLoopUnswitch from cloning this single loop into two independent loops.
+         const uint8_t k = kinds[p];
+-        switch (k)
++#if BUSTER_WF_WALK_HAS_IR
++        const uint32_t dispatch_key = ((uint32_t)(eng->b1_refused != NULL) << 8) | (uint32_t)k;
++#else
++        const uint32_t dispatch_key = (uint32_t)k;
++#endif
++        switch (dispatch_key)
+         {
+-        case WF_TOK_IDENT: // a label, a declaration by a typedef's name, or an expression
++        case WF_TOK_IDENT: // direct: a label, a declaration by a typedef's name, or an expression
+         {
+             const uint8_t k1 = kinds[p + 1u];
+             if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
+             {
+-#if BUSTER_WF_WALK_IR
+-                wf_sink_handle_label(sink, datas[p], ctrl_st);
+-#else
+                 const uint32_t glbl = wf_place_goto_label_cold(eng, datas[p]);
+                 wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)glbl));
+-#endif
+                 p += 2u;
+                 continue;
+             }
+-#if BUSTER_WF_WALK_IR
+-            BUSTER_WF_WALK_OPEN();
+-            const uint32_t id = datas[p];
+-            const uint32_t local = sink->loc_fast[id].aux;
+-            if (k1 == WF_TOK_ASSIGN ||
+-                (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
+-                ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
+-            {
+-                wf_sink_check_plain_warm(eng, p);
+-                const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
+-                p = BUSTER_LIKELY(next_p != 0u) ? next_p : BUSTER_WF_WALK_STMT_EXPR();
+-            }
+-            else if (k1 == WF_TOK_LPAREN && (local & BUSTER_WF_B1_LOC_ANY_MASK) == 0u &&
+-                     wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+-            {
+-                const uint32_t start = p;
+-                const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
+-                if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
+-                {
+-                    wf_sink_end_no_return(sink);
+-                    p += 1u;
+-                }
+-                else if (BUSTER_LIKELY(*refused_ptr == 0u))
+-                {
+-                    sink->pre_vtop = ev;
+-                    p = wf_sink_stmt_expr(eng, sink, kinds, start, p);
+-                }
+-            }
+-            else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&
+-                     (local & BUSTER_WF_B1_LOC_ANY_MASK) == BUSTER_WF_B1_LOC_TYPEDEF)
+-            {
+-                p = wf_sink_local_decl(sink, p, body_end, false);
+-            }
+-            else
+-            {
+-                const bool maybe_decl = (k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR ||
+-                                         (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u ||
+-                                         k1 == WF_TOK_LPAREN) &&
+-                                        (local & BUSTER_WF_B1_LOC_BIND_MASK) == 0u &&
+-                                        wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF;
+-                p = BUSTER_UNLIKELY(maybe_decl && wf_sink_is_decl_ident(sink, id)) ? wf_sink_local_decl(sink, p, body_end, false)
+-                                                                                   : BUSTER_WF_WALK_STMT_EXPR();
+-            }
+-#else
+             const WfBind lb = eng->binds[datas[p]];
+             uint32_t next = 0u; // behind the statement, unless it is an expression that is still to be read
+             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
+             {
+                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
+                 next = BUSTER_UNLIKELY(((uint32_t)wf_ty_is_fn_type(wf_val_type(lb)) & (uint32_t)(k1 == WF_TOK_IDENT)) != 0u) ? wf_lower_local_decl_cold(eng, p, false)
+-                                                                                    : wf_stmt_local_decl_warm(eng, p);
++                                                                                                                             : wf_stmt_local_decl_warm(eng, p);
+             }
+             else if (k1 == WF_TOK_LPAREN)
+             {
+@@ -264,7 +291,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                     const uint32_t rrm = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                     const uint32_t differ = wf_types_differ(lty, rty, rb); // all but a `void*` and a pointer go to the walk, which looks at them
+                     if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && (rty & rrm) == 0u && (differ == 0u || !wf_convert_may_fail(lty, rty)) &&
+-                                         (lsz < 3u || rsz == 3u || k2 == WF_TOK_INT)))
++                                      (lsz < 3u || rsz == 3u || k2 == WF_TOK_INT)))
+                     {
+                         const uint8_t dst_r = l_is_reg ? (uint8_t)(lv_lo & 15u)
+                                                        : ((rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u ? (uint8_t)(rv_lo & 15u) : WF_REG_RAX);
+@@ -289,32 +316,76 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 }
+             }
+             p = BUSTER_LIKELY(next == 0u) ? wf_stmt_expr_warm(eng, kinds, p, ctrl_st) : next;
+-#endif
+         }
+         break;
+-        case WF_TOK_RBRACE: // (if/else/while/{} and `} else`, loops and switch out of line)
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_IDENT): // IR: a label, fast assign, direct call, typedef decl, or expression
++        {
++            const uint8_t k1 = kinds[p + 1u];
++            if (BUSTER_UNLIKELY(k1 == WF_TOK_COLON))
++            {
++                wf_sink_handle_label(sink, datas[p], ctrl_st);
++                p += 2u;
++                continue;
++            }
++            BUSTER_WF_WALK_OPEN_IR();
++            const uint32_t id = datas[p];
++            const uint32_t local = sink->loc_fast[id].aux;
++            if (k1 == WF_TOK_ASSIGN ||
++                (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
++                ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
++            {
++                wf_sink_check_plain_warm(eng, p);
++                const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
++                p = BUSTER_LIKELY(next_p != 0u) ? next_p : wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
++            }
++            else if (k1 == WF_TOK_LPAREN && (local & BUSTER_WF_B1_LOC_ANY_MASK) == 0u &&
++                     wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
++            {
++                const uint32_t start = p;
++                const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
++                if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
++                {
++                    wf_sink_end_no_return(sink);
++                    p += 1u;
++                }
++                else if (BUSTER_LIKELY(*refused_ptr == 0u))
++                {
++                    sink->pre_vtop = ev;
++                    p = wf_sink_stmt_expr_warm(eng, sink, kinds, start, p);
++                }
++            }
++            else if ((k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR || k1 == WF_TOK_KW_CONST) &&
++                     (local & BUSTER_WF_B1_LOC_ANY_MASK) == BUSTER_WF_B1_LOC_TYPEDEF)
++            {
++                p = wf_sink_local_decl(sink, p, body_end, false);
++            }
++            else
++            {
++                const bool maybe_decl = (k1 == WF_TOK_IDENT || k1 == WF_TOK_STAR ||
++                                         (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u ||
++                                         k1 == WF_TOK_LPAREN) &&
++                                        (local & BUSTER_WF_B1_LOC_BIND_MASK) == 0u &&
++                                        wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF;
++                p = BUSTER_UNLIKELY(maybe_decl && wf_sink_is_decl_ident(sink, id)) ? wf_sink_local_decl(sink, p, body_end, false)
++                                                                                   : wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
++            }
++        }
++        break;
++#endif
++        case WF_TOK_RBRACE: // direct: (if/else/while/{} and `} else`, loops and switch out of line)
+         {
+             const uint8_t closed_d = (uint8_t)(bdepths[p] + 1u);
+             if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+             {
+                 wf_tag_pop_to_brace_cold(eng, bdepths[p], p + 1u);
+             }
+-#if !BUSTER_WF_WALK_IR
+             if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
+             {
+                 wf_cleanup_close_cold(eng, closed_d);
+             }
+-#endif
+             p += 1u;
+             wf_expect(eng, (uint8_t)ctrl_st >= closed_d, p); // some block is open here
+-#if BUSTER_WF_WALK_IR
+-            if ((uint8_t)ctrl_st >= closed_d)
+-            {
+-                const uint64_t cr = wf_sink_close_brace(sink, p, body_end, ctrl_st, closed_d);
+-                p = (uint32_t)cr;
+-                ctrl_st = (uint32_t)(cr >> 32);
+-            }
+-#else
+             while ((uint8_t)ctrl_st >= closed_d)
+             {
+                 uint32_t csp = ctrl_st >> 8;
+@@ -359,9 +430,27 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 eng->mop_count = smc;
+             }
+             eng->ctrl_sp = ctrl_st >> 8;
+-#endif
+             continue;
+         }
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_RBRACE): // IR block close
++        {
++            const uint8_t closed_d = (uint8_t)(bdepths[p] + 1u);
++            if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
++            {
++                wf_tag_pop_to_brace_cold(eng, bdepths[p], p + 1u);
++            }
++            p += 1u;
++            wf_expect(eng, (uint8_t)ctrl_st >= closed_d, p);
++            if ((uint8_t)ctrl_st >= closed_d)
++            {
++                const uint64_t cr = wf_sink_close_brace(sink, p, body_end, ctrl_st, closed_d);
++                p = (uint32_t)cr;
++                ctrl_st = (uint32_t)(cr >> 32);
++            }
++            continue;
++        }
++#endif
+         case WF_TOK_KW_IF:
+         case WF_TOK_KW_WHILE:
+         {
+@@ -370,10 +459,6 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
+             {
+                 p += 1u;
+-#if BUSTER_WF_WALK_IR
+-                BUSTER_WF_WALK_OPEN();
+-                p = wf_sink_start_if_while(sink, p, body_end, is_while, ctrl_st, &ctrl_st);
+-#else
+                 const uint32_t w_u = (uint32_t)is_while;
+                 const uint32_t lbl0 = eng->label_count;
+                 const uint32_t mc0 = eng->mop_count;
+@@ -414,19 +499,27 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 {
+                     wf_fail_cold(eng, "control stack capacity exceeded");
+                 }
+-#endif
+             }
+             continue;
+         }
+-        case WF_TOK_LPAREN: // `((void)(0));`, as an assert leaves it, or an expression
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_IF):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_WHILE):
++        {
++            const bool is_while = (k == WF_TOK_KW_WHILE);
++            p += 1u;
++            if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
++            {
++                p += 1u;
++                BUSTER_WF_WALK_OPEN_IR();
++                p = wf_sink_start_if_while(sink, p, body_end, is_while, ctrl_st, &ctrl_st);
++            }
++            continue;
++        }
++#endif
++        case WF_TOK_LPAREN: // direct: `((void)(0));`, as an assert leaves it, or an expression
+         {
+-            uint64_t sig8 = 0u;
+-            memcpy(&sig8, kinds + p + 1u, 8u);
+-            const uint64_t pat_vv0_9 = (uint64_t)WF_TOK_LPAREN | ((uint64_t)WF_TOK_KW_VOID << 8) |
+-                                       ((uint64_t)WF_TOK_RPAREN << 16) | ((uint64_t)WF_TOK_LPAREN << 24) |
+-                                       ((uint64_t)WF_TOK_INT << 32) | ((uint64_t)WF_TOK_RPAREN << 40) |
+-                                       ((uint64_t)WF_TOK_RPAREN << 48) | ((uint64_t)WF_TOK_SEMI << 56);
+-            if (BUSTER_LIKELY(sig8 == pat_vv0_9))
++            if (BUSTER_LIKELY(wf_is_assert_void0(kinds + p)))
+             {
+ #if BUSTER_WF_ENABLE_TRACE
+                 wf_census_skip(eng, WF_CSKIP_STMT_ASSERT_VOID0, 9u);
+@@ -435,17 +528,30 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             }
+             else
+             {
+-                BUSTER_WF_WALK_OPEN();
+-                p = BUSTER_WF_WALK_STMT_EXPR();
++                p = wf_stmt_expr_warm(eng, kinds, p, ctrl_st);
+             }
+         }
+         break;
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_LPAREN): // IR: `((void)(0));`, or an expression
++        {
++            if (BUSTER_LIKELY(wf_is_assert_void0(kinds + p)))
++            {
++#if BUSTER_WF_ENABLE_TRACE
++                wf_census_skip(eng, WF_CSKIP_STMT_ASSERT_VOID0, 9u);
++#endif
++                p += 9u;
++            }
++            else
++            {
++                BUSTER_WF_WALK_OPEN_IR();
++                p = wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
++            }
++        }
++        break;
++#endif
+         case WF_TOK_KW_RETURN:
+         {
+-#if BUSTER_WF_WALK_IR
+-            BUSTER_WF_WALK_OPEN();
+-            p = wf_sink_handle_return(sink, p, body_end);
+-#else
+             p += 1u;
+             if (p < body_end && kinds[p] != WF_TOK_SEMI)
+             {
+@@ -525,10 +631,17 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             {
+                 p = wf_behind_jump_cold(eng, p, ctrl_st >> 8);
+             }
+-#endif
+         }
+         break;
+-        case WF_TOK_KW_FLOAT128: // the kinds with BUSTER_WF_ROLE_DECL_KW
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_RETURN):
++        {
++            BUSTER_WF_WALK_OPEN_IR();
++            p = wf_sink_handle_return(sink, p, body_end);
++        }
++        break;
++#endif
++        case WF_TOK_KW_FLOAT128: // direct: the kinds with BUSTER_WF_ROLE_DECL_KW
+         case WF_TOK_KW_VOID:
+         case WF_TOK_KW_CHAR:
+         case WF_TOK_KW_SHORT:
+@@ -540,15 +653,31 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         case WF_TOK_KW_FLOAT:
+         case WF_TOK_KW_DOUBLE:
+         {
+-#if BUSTER_WF_WALK_IR
+-            BUSTER_WF_WALK_OPEN();
+-            p = wf_sink_local_decl(sink, p, body_end, false);
+-#else
+             p = wf_stmt_local_decl_warm(eng, p);
+-#endif
+         }
+         break;
+-        case WF_TOK_SEMI:
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_FLOAT128): // IR: the kinds with BUSTER_WF_ROLE_DECL_KW
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_VOID):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_CHAR):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_SHORT):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_INT):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_LONG):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_UNSIGNED):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_STRUCT):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_CONST):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_FLOAT):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_DOUBLE):
++        {
++            BUSTER_WF_WALK_OPEN_IR();
++            p = wf_sink_local_decl(sink, p, body_end, false);
++        }
++        break;
++#endif
++        case WF_TOK_SEMI: // shared between direct and IR
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_SEMI):
++#endif
+         {
+ #if BUSTER_WF_ENABLE_TRACE
+             wf_census_skip(eng, WF_CSKIP_STMT_SEMI, 1u);
+@@ -562,24 +691,38 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+             if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
+             {
+                 const uint8_t nbd = bdepths[p];
+-#if BUSTER_WF_WALK_IR
++                wf_ctrl_push(&eng->ctrl[csp++], 5u, nbd, 0u, 0u, 0u, 0u, eng->undo_count);
++                eng->ctrl_sp = csp;
++                ctrl_st = (csp << 8) | (uint32_t)nbd;
++            }
++            else
++            {
++                wf_fail_cold(eng, "control stack capacity exceeded");
++            }
++            p += 1u;
++            continue;
++        }
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_LBRACE):
++        {
++            uint32_t csp = ctrl_st >> 8;
++            if (BUSTER_LIKELY(csp < BUSTER_WF_MAX_CONTROL))
++            {
++                const uint8_t nbd = bdepths[p];
+                 wf_sink_push_block_ctrl(sink, csp, nbd);
+                 csp += 1u;
+                 sink->ctrl_sp = csp;
+-#else
+-                wf_ctrl_push(&eng->ctrl[csp++], 5u, nbd, 0u, 0u, 0u, 0u, eng->undo_count);
+-                eng->ctrl_sp = csp;
+-#endif
+                 ctrl_st = (csp << 8) | (uint32_t)nbd;
+             }
+             else
+             {
+-                BUSTER_WF_WALK_FULL();
++                wf_sink_refuse_cap(sink, "control stack capacity exceeded");
+             }
+             p += 1u;
+             continue;
+         }
+-        case WF_TOK_BITNOT: // those with BUSTER_WF_ROLE_UNARY
++#endif
++        case WF_TOK_BITNOT: // direct: those with BUSTER_WF_ROLE_UNARY
+         case WF_TOK_AMP:
+         case WF_TOK_PLUS:
+         case WF_TOK_MINUS:
+@@ -590,14 +733,30 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         case WF_TOK_KW_REAL:
+         case WF_TOK_KW_IMAG:
+         {
+-            BUSTER_WF_WALK_OPEN();
+-            p = BUSTER_WF_WALK_STMT_EXPR();
++            p = wf_stmt_expr_warm(eng, kinds, p, ctrl_st);
++        }
++        break;
++#if BUSTER_WF_WALK_HAS_IR
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_BITNOT): // IR: those with BUSTER_WF_ROLE_UNARY
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_AMP):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_PLUS):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_MINUS):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_STAR):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_LNOT):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_DEC):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_INC):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_REAL):
++        case BUSTER_WF_WALK_IR_KEY(WF_TOK_KW_IMAG):
++        {
++            BUSTER_WF_WALK_OPEN_IR();
++            p = wf_sink_stmt_expr_warm(eng, sink, kinds, p, p);
+         }
+         break;
++#endif
+         default:
+         {
+-#if BUSTER_WF_WALK_IR
+-            const uint64_t cr = wf_sink_stmt_other(sink, p, body_end, ctrl_st);
++#if BUSTER_WF_WALK_HAS_IR
++            const uint64_t cr = wf_walk_stmt_other_warm(eng, sink, p, body_end, ctrl_st);
+ #else
+             const uint64_t cr = wf_stmt_ctrl_warm(eng, p, ctrl_st >> 8);
+ #endif
+@@ -608,21 +767,18 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+         }
+         }
+ 
+-#if BUSTER_WF_WALK_IR
+-        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u && *refused_ptr == 0u))
++        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u))
+         {
+-            const uint64_t cr = wf_sink_close_single(sink, p, body_end, ctrl_st);
++#if BUSTER_WF_WALK_HAS_IR
++            const uint64_t cr = wf_walk_close_single_warm(eng, sink, kinds, p, body_end, ctrl_st);
+             p = (uint32_t)cr;
+             ctrl_st = (uint32_t)(cr >> 32);
+-        }
+ #else
+-        if (BUSTER_UNLIKELY((uint8_t)ctrl_st == 255u))
+-        {
+             uint32_t csp = ctrl_st >> 8;
+             const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
+             if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
+-                                 (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
+-                                 ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
++                              (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
++                              ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
+             {
+                 const uint32_t le = top->lbl_end;
+                 csp -= 1u;
+@@ -643,13 +799,15 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
+                 p = (uint32_t)cr;
+                 ctrl_st = (uint32_t)(cr >> 32);
+             }
+-        }
+ #endif
++        }
+     }
+     // The body's tokens are all read, the last statement ended, and every block and controlled statement was closed.
+     wf_expect(eng, p == body_end && wf_stmt_can_start(kinds, p) && (ctrl_st >> 8) == cbase, p);
+ }
+ 
+-#undef BUSTER_WF_WALK_STMT_EXPR
+-#undef BUSTER_WF_WALK_OPEN
+-#undef BUSTER_WF_WALK_FULL
++#if BUSTER_WF_WALK_HAS_IR
++#undef BUSTER_WF_WALK_OPEN_IR
++#undef BUSTER_WF_WALK_IR_KEY
++#endif
++#undef BUSTER_WF_WALK_HAS_IR
+diff --git a/src/buster/compiler/opt/b1_sink.c b/src/buster/compiler/opt/b1_sink.c
+index 29ccc10a49..11925afd8a 100644
+--- a/src/buster/compiler/opt/b1_sink.c
++++ b/src/buster/compiler/opt/b1_sink.c
+@@ -8149,7 +8149,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
+             }
+             if (!eng->failed)
+             {
+-                wf_sink_walk_body(eng, tile, 1u, fn->tok_count - 1u);
++                wf_lower_function_body_fast(eng, tile, 1u, fn->tok_count - 1u);
+             }
+             eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
+             eng->diag_fn_floor = saved_fn_floor;
