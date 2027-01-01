@@ -1,7 +1,7 @@
 # Function bodies are half prediction on sqlite3.c, a third on RAD, and the rest is work
 
 Measured on 1 January 2027 on the 9700X for [buster#4961](https://github.com/buster14a/buster/issues/4961), by the method of [design.md](design.md): each
-function repeated in the source, so that the same lowering runs up to eight times in a row. `buster` at `9d4cb47a9b`, clang 23.1.4, 21 to 32 runs of each input
+function repeated in the source, so that the same lowering runs up to eight times in a row. `buster` at `9d4cb47a9b`, clang 23.1.4, 20 to 32 runs of each input
 in 3 or 4 holds.
 
 | `FUNC_BODY` | `sqlite3.c` | `lnk.c` | `raddbg_main.c`, every third function |
@@ -28,8 +28,9 @@ What that means for a whole cold compile (mispredictions of the original's bodie
   part of the bodies is instructions: 1.45 times as many a token as on `sqlite3.c`.
 - **Price a misprediction in bodies at 37 to 40 cycles,** not at 26 to 35. That is what came back here for each one that went away, refill and cold loads included.
 - **The cost is flat from the fifth run on,** and the eighth on `sqlite3.c` is no lower.
-- **A function is forgotten within some dozens of others.** With 64 functions between, most of the gain is gone (0.82, 0.86, 0.93). Within eight, two thirds to
-  half of it is left (0.66, 0.76, 0.83).
+- **The predictor forgets a function over some dozens of others.** With up to 8 functions between, nine tenths of the second run's gain are left on `sqlite3.c` and
+  `lnk.c` and three quarters on `raddbg_main.c` (0.66, 0.76 and 0.83 of a first run). With up to 64 it is half, and a third on `raddbg_main.c` (0.82, 0.86, 0.93),
+  where two functions that aren't repeated stand between any two that are.
 - **`rd_view_ui` doesn't learn.** It has 90 K tokens, and its sixth run costs 0.89 of the first. What a function repeats inside is predicted anyway, and the rest is
   too long ago after one pass.
 
