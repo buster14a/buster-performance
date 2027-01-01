@@ -29,8 +29,12 @@ read:
 	"$(OUT)/startup" < "$(OUT)/tables/tiny-cells.tsv" > "$(OUT)/tables/startup.tsv"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/screen.c -o "$(OUT)/screen"
 	"$(OUT)/screen" > "$(OUT)/tables/screen.tsv"
+	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/decide.c -o "$(OUT)/decide"
+	"$(OUT)/decide" comparisons.tsv "$(OUT)/tables" > "$(OUT)/tables/qualification.tsv"
 	cmp verified.txt "$(OUT)/verified.txt"
 	diff -ru tables "$(OUT)/tables"
+	if test "$(REQUIRE_PASS)" = 1; then "$(OUT)/decide" comparisons.tsv "$(OUT)/tables" --require-pass; fi
+	if test -n "$(STOCK)"; then mkdir "$(OUT)/pilot-check"; $(MAKE) --no-print-directory -C "$(OUT)/pilot-check" -f "$(here)pilots/Makefile" STOCK="$(STOCK)" replay; fi
 	@echo "All recorded tables reproduced. Inspect tables/startup.tsv for strict per-placement decisions."
 
 # Invoke in an empty build directory with make -f /path/to/this/Makefile.

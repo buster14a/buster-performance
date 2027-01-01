@@ -1,12 +1,12 @@
 # Trial 4 and its matched private scanner
 
-**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Both the frozen paired and original driver comparisons passed at every placement as well. Embed and frozen packed are still in progress. This checkpoint makes no eight-corpus qualification claim.
+**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Both the frozen paired and original driver comparisons passed at every placement as well. The two Embed comparisons passed. Frozen packed and A6 remain in progress. This checkpoint makes no eight-corpus qualification claim.
 
 [One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
 The [standalone token check](token/README.md) caught a lost space in both preprocessors. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). In a [second experiment](token/single/README.md) one change to the single compiled scanner made both modes read `<=` as `>=`. Both references caught all four wrong results. The 48 clean checks and 44 unaffected controls passed. The prototype remains independent of G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715). There is no production Step 2, shared walk, merge or change to #6915.
 
-[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md)
+[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md) · [Qualification table](tables/qualification.tsv)
 
 ## Matched startup verdict
 
@@ -24,6 +24,8 @@ The [two-order measurements](tables/tiny-cells.tsv) use fresh outputs, normal AS
 [Nine additional comparisons](tables/supplement.tsv) used fresh files at those five positions and each of the four worst positions. In every one both wall-time upper bounds were below 1.01 and there were fewer faults per file. The largest upper bound was 1.003239. The intervals refer to separate comparisons, without simultaneous coverage. These checks do not replace the first estimates.
 
 The [frozen paired and original driver results](tables/tiny.tsv) use separate measurements. Worst direct and optimized wall ratios over paired were 0.996151 and 0.976482. Against the original drivers they were 0.987117 and 0.916962. All four maxima came from unbatched ctest220. The optimized route used at least 13.75 fewer faults per launch on `int x;` and 14.11 fewer on ctest220 versus the standalone optimizer at every pad.
+
+Worst startup ratios versus Embed were 0.984258 direct and 0.797695 optimized. The optimized comparison uses the [two-object placement](checks/embed2-O2.places), which shifts optimizer code as well as the direct code. Its early glibc initialization remains a large part of that comparison. The matched private scanner also uses delayed initialization.
 
 The W pairs (`wmatch0/2` and `match0/2`) also cleared the time and fault thresholds. They are retained for diagnosis because they use either the unstable tie ordering, overly broad read-only placement, or both. The selected candidate resolves the [review findings](REVIEW.md). No position or input was removed from an experiment to achieve a pass.
 
