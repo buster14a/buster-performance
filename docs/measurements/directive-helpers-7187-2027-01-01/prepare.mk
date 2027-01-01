@@ -34,6 +34,10 @@ inputs:
 	test "$$(git -C stage/wavefront-inputs/c-testsuite rev-parse HEAD)" = 5c7275656d751de0e68b2d340a95b5681858ed07
 	printf 'int x;\n' > stage/int.c
 	cd stage && sha256sum --quiet -c "$(record)sources.sha256"
+	# Trial 4's content hash includes a name and length line per input.
+	(cd wavefront-inputs/c-testsuite/tests/single-exec
+	 for file in *.c; do printf '%s\t%s\n' "$$file" "$$(stat -c %s "$$file")"; cat "$$file"; done) | \
+	    sha256sum | grep -Fx 'c3d04e616b1d58df0405747eadf43afbac9982c21dbe06a11bbaa72961e8e948  -'
 
 controller:
 	cd stage

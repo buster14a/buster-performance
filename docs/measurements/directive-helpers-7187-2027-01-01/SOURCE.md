@@ -15,11 +15,17 @@ The optimizer imports [15 additional hidden functions](build/shared.txt) from th
 
 Three inline lexer leaves no longer have an optimizer-side IR definition. They are `wf_cr_finish`, `wf_newline_before_backslash` and `wf_skip_events`. Their callers moved with the directive helpers. All original lexer definitions in the direct unit remain. This is static evidence. It does not establish emitted object or diagnostic equivalence.
 
+The [linked branches](checks/calls.tsv) confirm real callers for every new import. Each placement has 29 direct calls and one tail jump to the 15 helpers. For example, at pad 1584 the optimizer’s private `wf_pp_define_cstr_line_cold` calls `wf_register_define` at `0x6ce630`. Its private `wf_opt_seed_predefs_cold` calls `wf_pp_undef_id` at `0x6a1290`. These targets are in different 64 KiB regions. Whether the process has already reached either region depends on the path through the program.
+
+At pad zero the [section sizes](checks/sections.tsv) show 77,280 fewer bytes in `.text_opt` and 352 fewer in `.text` than t4s. The file shrank from 7,116,024 to 6,973,888 bytes. The file delta also reflects alignment, data, symbols and metadata. No file-size or section-size comparison decides the fault test.
+
+A [new checkout of the published build](checks/rebuild.log) reproduced all 32 linked images, the alternate CRT image and the 11 static audit files in a different build directory.
+
 ## What review changed before measurement
 
 Neon’s first version removed three lexer wrappers, made other unused exports local and moved the SPMD directory cache. The integrated version retains these as they were in Trial 4. We also retained the frozen symbol orders. A proposed alternative moved other code, including number parsing, token and lookup routines, enough to affect the first accesses to several 64 KiB regions. That would change a second variable. Addresses suggest where faults may occur. Only the child counts decide.
 
-The first integration then failed the [fixed storage check](review/eleven.log). Three of its eleven exports had direct callers specialized to fixed storage. Exposing them as general entry points dropped those functions from the list. We kept these three callers private and shared the seven functions immediately below them instead. No image from that attempt was executed.
+The first integration then failed the [fixed storage check](review/eleven.log). Three of its eleven exports had direct callers specialized to fixed storage. Exposing them as general entry points dropped those functions from the list. We kept these three callers private and shared the seven functions immediately below them instead. No image from that attempt was executed. The [static reproducer](review/eleven.mk) independently confirmed the same three losses.
 
 | Private caller | Fixed references in Trial 4 | Shared callees |
 |---|---:|---|
