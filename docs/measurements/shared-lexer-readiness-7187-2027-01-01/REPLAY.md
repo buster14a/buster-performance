@@ -37,6 +37,8 @@ make -f "$rec/Makefile" BUSTER="$BUSTER" instruments
 
 This verifies the published hashes of the C tools and the replay version of the startup controller. Only the experiment owner name changes in the lock wrapper and sweep setup. Copy the resulting `stage/` tree into a new private directory on the 9700X. Add the entire verified `wavefront-inputs/` tree there without its Git metadata. Under `bins/` copy each `ARM/pPAD/buster-cc`, keeping its path. Use `lab/` for packed and paired, `refs/` for cc, opt, base, embed and embed2. The direct driver commands take `-O0`. The original optimizer takes `-O2`, and every combined optimizer command takes `--wf-opt -O2`.
 
+Use [the layout instructions](LAYOUTS.md) for the later re-links and matched controls.
+
 ## Repeat the short tests
 
 Use only the designated machine. Run the following in the staging root. Each tool takes its own lock, or is explicitly wrapped by `tools/hold`. Every attempt runs on CPU 2 with the SMT sibling offline. The lock wait precedes the timed command and each hold has a 110-second timeout. The commands below include the separate, untimed child profiles.

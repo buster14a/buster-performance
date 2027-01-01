@@ -27,6 +27,8 @@ read:
 	PYTHONPATH="$(old)/tools" python3 -B "$(OUT)/recheck.py" "$(OUT)/tables" | tee "$(OUT)/verified.txt"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/startup.c -o "$(OUT)/startup" -lm
 	"$(OUT)/startup" < "$(OUT)/tables/tiny-cells.tsv" > "$(OUT)/tables/startup.tsv"
+	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/screen.c -o "$(OUT)/screen"
+	"$(OUT)/screen" > "$(OUT)/tables/screen.tsv"
 	cmp verified.txt "$(OUT)/verified.txt"
 	diff -ru tables "$(OUT)/tables"
 	@echo "All recorded tables reproduced. Inspect tables/startup.tsv for strict per-placement decisions."
@@ -76,3 +78,30 @@ inputs:
 	clang -O2 source/src/buster/tools/ci/fetch-pinned.c -o fetch-pinned
 	./fetch-pinned wavefront "$(CURDIR)/wavefront-inputs"
 	find -L wavefront-inputs -name .git -prune -o -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum -c "$(here)checks/inputs.sha256"
+
+# Re-link only, at every position. Each layout selects a profile pair and a
+# read-only grouping, never a list of symbols or offsets specific to a pad.
+LAYOUTS ?= t1 g k
+.PHONY: layouts
+layouts:
+	(cd lab && sha256sum --quiet -c packed-objects.sha256 && sha256sum --quiet -c paired-objects.sha256)
+	(cd lab && sha256sum --quiet -c "$(here)build/pads.sha256")
+	@rec="$(here)build"; cd lab; \
+	read -ra flags < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags); \
+	for v in $(LAYOUTS); do \
+	    profiles=$$rec/trial2; script=$$rec/alternatives/$$v.ld; checks=$$rec/alternatives; \
+	    case $$v in t1) profiles=$$rec/trial1; script=$$profiles/isolated.ld; checks=$$rec;; esac; \
+	    for side in s p; do \
+	        src=packed; ord=cand; cores=1; \
+	        if test $$side = p; then src=paired; ord=pair; cores=2; fi; \
+	        arm=$$v$$side; mkdir "$$arm"; \
+	        link=("$${flags[@]/src\/buster\/app\/cc.order/$$profiles/$$ord.order}"); \
+	        for pad in $(pads); do \
+	            path=$$arm/p$$pad; mkdir "$$path"; \
+	            clang "base/p$$pad/pad.o" "packed/p$$pad/cc.o" "$$src/p$$pad/optimizer.o" \
+	                -o "$$path/buster-cc" "$${link[@]}" -Wl,-T,"$$script"; \
+	            test "$$(nm -S "$$path/buster-cc" | grep -Ec ' [tT] (wf_lex_tile_core$$|_ZL16wf_lex_tile_coreP)')" = $$cores; \
+	        done; \
+	        sha256sum -c "$$checks/$$arm.sha256"; \
+	    done; \
+	done
