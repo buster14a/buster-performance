@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. The [frozen paired control](tables/tiny.tsv) passed all 32 startup comparisons too. Original drivers and remaining controls are in progress. This checkpoint makes no eight-corpus qualification claim.
+**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Both the frozen paired and original driver comparisons passed at every placement as well. Embed and frozen packed are still in progress. This checkpoint makes no eight-corpus qualification claim.
 
 [One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
@@ -22,6 +22,8 @@ The [standalone token check](token/README.md) caught a lost space in both prepro
 The [two-order measurements](tables/tiny-cells.tsv) use fresh outputs, normal ASLR and a new process for each source. Rows `tuned0` and `tuned2` compare the [selected executable](build/t4s.sha256) with [its matched private scanner](build/t4p.sha256). Five first-run between-files intervals extend across 1.01. The unrounded point estimates decide the gate. Fresh-copy checks are separate. See [the full decision table](tables/startup.tsv) for exact integer fault numerators and denominators.
 
 [Nine additional comparisons](tables/supplement.tsv) used fresh files at those five positions and each of the four worst positions. In every one both wall-time upper bounds were below 1.01 and there were fewer faults per file. The largest upper bound was 1.003239. The intervals refer to separate comparisons, without simultaneous coverage. These checks do not replace the first estimates.
+
+The [frozen paired and original driver results](tables/tiny.tsv) use separate measurements. Worst direct and optimized wall ratios over paired were 0.996151 and 0.976482. Against the original drivers they were 0.987117 and 0.916962. All four maxima came from unbatched ctest220. The optimized route used at least 13.75 fewer faults per launch on `int x;` and 14.11 fewer on ctest220 versus the standalone optimizer at every pad.
 
 The W pairs (`wmatch0/2` and `match0/2`) also cleared the time and fault thresholds. They are retained for diagnosis because they use either the unstable tie ordering, overly broad read-only placement, or both. The selected candidate resolves the [review findings](REVIEW.md). No position or input was removed from an experiment to achieve a pass.
 
