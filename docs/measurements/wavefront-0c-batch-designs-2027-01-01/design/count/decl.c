@@ -3,7 +3,9 @@
 #include <buster/compiler/unit.c>
 #include <buster/compiler/cli.c>
 #include "wfr.h"
-#define MAXN 8192
+#ifndef MAXN
+#define MAXN 8192 // -DMAXN=65536 takes functions of any length whole
+#endif
 #define PAD 128
 #define NI static __attribute__((noinline))
 #define T64 __attribute__((aligned(64)))

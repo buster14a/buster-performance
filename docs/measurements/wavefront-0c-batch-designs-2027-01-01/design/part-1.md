@@ -75,6 +75,7 @@ All of them were read from `lower.c` and `lower_walk_expr.c` at `9d4cb47a9` and 
 
 Known reasons for the rest: thread-local variables, which have to leave and don't yet (most of `raddbg_main.c`); `x = y;`, for which today has a shortcut; a few values that the recording lacks. A plain recursive parser found the same
 operators with the same operands in the same order: on `sqlite3.c` all of 208,531 but 6, on `lnk.c` 66 and on `raddbg_main.c` 131 differ, by block-scope type names that the recording doesn't mark and calls with more than 30 arguments.
+Two programs that I hadn't seen while writing the kernels: `shell.c` has 41.8 instructions and 19.4 cycles a body token here and the same micro-ops in 98.9%, `radbin_main.c` 38.5, 18.5 and 92.5% **(C)**.
 
 ## 3. Instructions and mispredictions a body token
 
@@ -115,7 +116,7 @@ With a ratio of 0.50 the saving on `sqlite3.c` is 7.7 M, with 0.62 it is 6.3 M, 
 records takes 1.7. The rounds compressed four columns for ten handles a window; compressing the places once and looking the columns up saves another 0.7 to 1.0. Together that is 12% of the chain's cycles on all three programs, with every micro-op unchanged.
 Three things didn't help: letting operators that nobody reads wait for the chunk's end (the lists that remain are then as thin as before), chunks of 4,096 and of 8,000 tokens.
 
-**If this part fails,** the whole still reaches 46.1 M on `sqlite3.c` and 185.5 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
+**If this part fails,** the whole still reaches 46.1 M on `sqlite3.c` and 185.6 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
 
 ## 5. C17 cases that break it
 

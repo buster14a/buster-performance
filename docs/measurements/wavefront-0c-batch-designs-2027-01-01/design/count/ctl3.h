@@ -66,7 +66,7 @@ static __attribute__((noinline)) void pc_bulk3(const uint8_t* restrict k)
     uint32_t semi = m;
 #pragma clang loop vectorize(disable) unroll_count(4)
     for (uint32_t i = m; i-- > 0;) { semi = PICK(evk[i] == 22, i, semi); nsem[i] = (uint16_t)semi; eix[evt[i]] = (uint16_t)i; }
-    nsem[m] = (uint16_t)m; evt[m] = evt[m + 1] = evt[m + 2] = (uint16_t)(evt[m - 1] + 1);
+    nsem[m] = (uint16_t)m; evt[m] = evt[m + 1] = evt[m + 2] = (uint16_t)(evt[m - (m != 0)] + 1); // a chunk may have no event
     static uint16_t st[MAXN + 2]; uint32_t d = 1;
 #pragma clang loop vectorize(disable) unroll_count(4)
     for (uint32_t j = 0; j < nb; j += 1)

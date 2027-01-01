@@ -7,12 +7,12 @@ P={
  'sqlite3.c':dict(tok=671.739,body=542.731,rows={'lexer':(8.44,39.3,3.7),'names':(9.09,16.6,3.6),'directives':(13.67,70.1,5.2),'macro expansion':(8.98,45.3,3.6),'declarations':(13.21,47.9,3.6),'encoder and object':(5.98,6.4,1.7),'rest':(1.98,12.0,.9)},
    kernel=(3.3,3.2),bodies=(43.74,312.0,21.6),predicted=95,esc=18.2,helper=(3.1,15.0),serial=(5.90,24.3),chunks=89,rounds=15.2,mops=27.8,
    chain=(40.4,26.0,20.07),walk=(4.29,57.6),bulk=(9.08,5.7),names=(2.26,10.0),places=(.77,.6,.42),     # instructions and mispredictions a (thousand) body token; the third number: cycles here
-   decl=(5.30,2.9,2.19),today=(3.68,15.2),leave=.015,                                                # local declarations: the list pass with the stream's share; today's functions in all; the share that they keep
+   decl=(5.37,2.9,2.23),today=(3.68,15.2),leave=.015,                                                # local declarations: the list pass with the stream's share, and a scan ahead for `&` in functions longer than a chunk (11% and 51% of the tokens, 0.6 instructions, 0.3 cycles); today's functions in all; the share that they keep
    second=[('mixed widths, casts, assignments between types',6.4,.50,3.3,.7),('constants',1.25,.20,.8,.7),('?:',1.25,.15,.7,.7)],init=(0,0,0)), # thousands of operators, today's functions for them, the share that part 3 covers
  'raddbg_main.c':dict(tok=2950.,body=1444.775,rows={'lexer':(49.41,87.8,15.8),'names':(53.11,77.1,18.1),'directives':(37.11,159.0,13.5),'macro expansion':(52.62,125.9,15.2),'declarations':(103.58,155.5,24.7),'encoder and object':(15.73,7.0,4.5),'rest':(26.24,59.6,7.6)},
    kernel=(22.1,20.6),bodies=(150.19,576.7,66.3),predicted=137,esc=131.7,helper=(34.0,100.0),serial=(22.2,58.5),chunks=240,rounds=18.8,mops=47.5,
    chain=(40.54,24.3,20.59),walk=(2.85,24.7),bulk=(5.42,5.8),names=(1.74,3.8),places=(1.65,1.2,.94),
-   decl=(6.03,2.3,2.34),today=(10.38,25.1),leave=.119,
+   decl=(6.34,2.3,2.50),today=(10.38,25.1),leave=.119,
    second=[('structures by value',37.7,5.7,36.9,.8),('constants',15.4,3.85,5.9,.7),('?:',7.0,.70,2.0,.7)],init=(27.3,7.3,6.7)),
 }
 scalar=lambda i,m: i*I9*S+m*M9*ME          # M instructions, K mispredictions

@@ -53,3 +53,14 @@ Local declarations, without the stream's 0.71: 4.59, 5.58 and 5.32 instructions 
 and 98.65% of the 98.5%, 89.7% and 88.1% of the locals that it handles. Functions longer than 6,144 tokens are left out there.
 
 The recordings that `decl` reads (`.loc`) hold for each function how many registers and how much of the frame are taken when its body starts, and for each token the value that today's compiler binds to the name declared there.
+
+Two programs that weren't looked at while the passes were written, 6,144 tokens a chunk: SQLite's `shell.c` (149,341 body tokens) and `radbin_main.c` (309,838).
+
+| | `shell.c` | `radbin_main.c` |
+| --- | ---: | ---: |
+| chain, instructions / mispredictions / cycles here | 41.8 / 27 / 19.4 | 38.5 / 28 / 18.5 |
+| statements without an operator that leaves, and the same micro-ops in | 7,435, 98.9% | 7,422, 92.5% |
+| operators that leave, a body token | 0.052 | 0.092 |
+| the same jumps and labels | 248 of 248 functions | 227 of 234 |
+| uses of locals bound to another declaration than today | 0 of 13,004 | 0 of 30,187 |
+| locals with the same type and place | 99.77% of 1,725 | 99.12% of 3,084 |

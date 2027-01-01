@@ -1,6 +1,6 @@
 # Part 2: jumps and local declarations by lists
 
-Saves **1.0 M cycles on `sqlite3.c`** (2%) and **0.8 M on `raddbg_main.c`** (0.4%), predicted. Both halves are written, counted and checked against what today's compiler does, and it is less than I had assumed (1.2 and 1.5 M).
+Saves **1.0 M cycles on `sqlite3.c`** (2%) and **0.7 M on `raddbg_main.c`** (0.4%), predicted. Both halves are written, counted and checked against what today's compiler does, and it is less than I had assumed (1.2 and 1.5 M).
 It doesn't need [part 1](part-1.md): today's walk could read both lists. Marks as in [`whole.md`](whole.md): **(M)** measured on the 9700X, **(C)** counted on Zen 4, **(A)** assumed.
 
 ## 1. The mechanism
@@ -98,7 +98,7 @@ And `count/pipe4` shows the same for the scopes: tables of 128 entries in regist
 | stage | `sqlite3.c` before | after | `raddbg_main.c` before | after |
 | --- | ---: | ---: | ---: | ---: |
 | jumps and labels: a stack machine over the events, and this pass | 4.3 / 0.058 (C) | 9.1 / 0.006 (C) | 2.9 / 0.025 (C) | 5.4 / 0.006 (C) |
-| local declarations: types, places, bindings, addresses taken, and those that leave | 6.8 / 0.028 (C) | 5.4 / 0.003 (C) | 7.2 / 0.017 (C) | 6.9 / 0.004 (C) |
+| local declarations: types, places, bindings, addresses taken, and those that leave | 6.8 / 0.028 (C) | 5.5 / 0.003 (C) | 7.2 / 0.017 (C) | 7.2 / 0.004 (C) |
 
 "Before" is the whole with part 1 alone. Against today's walk the jumps can't be counted alone, because they are part of its jump table.
 
@@ -113,8 +113,9 @@ The declarations by step, instructions a body token **(C)**:
 | addresses taken | 0.13 | 0.17 | 0.17 |
 | registers and slots | 2.50 | 2.99 | 2.89 |
 | bind and unbind, clear | 0.39 | 0.50 | 0.43 |
-| **sum** | **5.30** | **6.29** | **6.03** |
-| instructions a local without the first row, today 437 and 444 | 279 | 247 | 271 |
+| a scan ahead for prefix `&` in functions longer than a chunk, 0.6 for each of their tokens | 0.07 | 0.16 | 0.31 |
+| **sum** | **5.37** | **6.45** | **6.34** |
+| instructions a local without the first and the last row, today 437 and 444 | 279 | 247 | 271 |
 | mispredictions a local, today 1.8 and 1.07 | 0.13–0.18 | 0.09–0.12 | 0.09–0.11 |
 
 **Check of the jumps (C).** Labels and jumps, renumbered in the order in which they appear, against today's micro-ops, in every function that lies whole in a chunk and has no `&& || ?: switch goto`:
@@ -135,23 +136,27 @@ What differs in `raddbg_main.c` is `if` inside statement expressions (its assert
 | of those, the same type | 100% | 99.97% | 99.99% |
 | of those, the same type and the same register or slot | **99.45%** | **98.86%** | **98.65%** |
 | names found that today's compiler doesn't record | 11 | 2 | 0 |
+| the same type and place, with functions of up to 60,000 tokens in one piece | 99.48% | 96.51% | 96.84% |
 
 - The places differ in 14, 39 and 53 functions. In 54 of these 106 the first local differs already, so a register was taken or free at the function's start that the recording doesn't show. I didn't trace each of the others; the compiler, whose objects must stay identical, has to.
 - The 11 names on `sqlite3.c` are pointers to `volatile`, which a second path of today's compiler binds without telling the recorder.
 - Half of what leaves are brace initializers (525 and 1,203). Their types and places could be handled, but their elements are part 3's.
-- **Not run:** functions longer than a chunk, which hold 11% of `sqlite3.c`'s body tokens, 26% of `lnk.c`'s and 51% of `raddbg_main.c`'s. The pass would have to carry `count`, `slot` and the open blocks over the cut. I assume the same cost a token for them **(A)**.
+- Two programs that I hadn't seen while writing the pass: `shell.c` 99.77% of 1,725 locals, `radbin_main.c` 99.12% of 3,084.
+- In a long function one difference moves every slot behind it, hence the lower numbers there. A local costs the same: 254 to 295 instructions.
+- **Cut functions.** 11% of `sqlite3.c`'s body tokens, 26% of `lnk.c`'s and 51% of `raddbg_main.c`'s are in functions longer than a chunk. At a cut the pass carries `count`, `slot` and the open blocks over. But whether a name's address is taken must be known for the whole function before
+  its first declaration, so such a function is scanned for prefix `&` once ahead. The scan is counted, the cut itself isn't built.
 
 ## 4. Predicted cycles
 
-Prices as in [part 1](part-1.md). 1.7 of the jump pass's instructions are vector code at 0.30, the rest scalar at 0.19, 0.21 together. The declarations look things up in memory, so they are priced by their cycles here, 2.19 and 2.34 a body token, times 0.55.
+Prices as in [part 1](part-1.md). 1.7 of the jump pass's instructions are vector code at 0.30, the rest scalar at 0.19, 0.21 together. The declarations look things up in memory, so they are priced by their cycles here, 2.23 and 2.50 a body token with the scan ahead, times 0.55.
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
 | jumps: mispredictions −26 K and −26 K, at 37 | −0.98 | −0.95 |
 | jumps: 4.8 and 2.6 more instructions a token | +0.52 | +0.68 |
 | local declarations: mispredictions 14.3 to 1.7 K and 23.6 to 5.9 K | −0.47 | −0.66 |
-| local declarations: the work, 0.69 to 0.65 and 1.95 to 2.07 | −0.04 | +0.12 |
-| **sum** | **−1.0** | **−0.8** |
+| local declarations: the work, 0.69 to 0.67 and 1.95 to 2.20 | −0.02 | +0.25 |
+| **sum** | **−1.0** | **−0.7** |
 
 **If this part fails,** the whole still reaches 39.9 M on `sqlite3.c` and 171.0 M on `raddbg_main.c`: the jumps then come from the small stack machine, which is counted too, and the declarations from today's function.
 
@@ -181,7 +186,7 @@ taskset -c 5 ./decl sqlite3 6144     # the line "sum": local declarations withou
 
 **Kill: more than 5 cycles a body token for both together on `sqlite3.c`**, where 3.4 are budgeted and today's code needs 5.2. Each half can also be kept alone: the jumps pay up to 2.9 cycles a token, the declarations up to 2.2.
 
-The version before this one had another kill number for the declarations: 200 instructions or 0.6 mispredictions a local. The count missed the first (279) and beat the second (0.18). I kept the pass because its cycles are below today's in spite of that, by 0.5 M
-on each program; on `raddbg_main.c` that is a fifth of what these functions cost, and only mispredictions pay for it.
+The version before this one had another kill number for the declarations: 200 instructions or 0.6 mispredictions a local. The count missed the first (279) and beat the second (0.18). I kept the pass because its cycles are below today's in spite of that, by 0.5 and
+0.4 M; on `raddbg_main.c` that is a seventh of what these functions cost, and only mispredictions pay for it.
 
-RESULT: {"title": "Jumps and local declarations by lists", "sqlite3_mcycles": -1.0, "raddbg_mcycles": -0.8, "confidence": 0.4, "kill": "count/pipe4 and count/decl on the 9700X: more than 5 cycles a body token for jumps and local declarations together on sqlite3.c"}
+RESULT: {"title": "Jumps and local declarations by lists", "sqlite3_mcycles": -1.0, "raddbg_mcycles": -0.7, "confidence": 0.4, "kill": "count/pipe4 and count/decl on the 9700X: more than 5 cycles a body token for jumps and local declarations together on sqlite3.c"}
