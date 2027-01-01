@@ -28,3 +28,5 @@ were planned, so it saves about 0.6 M instead of 0.9 on `sqlite3.c`. The whole c
 So the next experiment is the design's second one: let today's functions lower the operators that leave, from the same program, compare whole functions, and time that on `raddbg_main.c`.
 
 `results-9700x/` has every run's two lines, one full output for each program, and all outputs in `raw.tar.xz`.
+
+**Later:** the second experiment failed, see [RESULT-2.md](RESULT-2.md). It also found that these recordings had no types for casts, so fewer operators leave than the numbers above say; the times here stand.

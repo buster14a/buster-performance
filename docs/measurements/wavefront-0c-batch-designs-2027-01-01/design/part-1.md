@@ -1,5 +1,7 @@
 # Part 1: function bodies by reduction rounds and column kernels
 
+**Result, 1 January 2027: NO-GO.** The chain passed its experiment ([RESULT-1.md](RESULT-1.md)); operators that leave cost 303 and 246 cycles instead of about 70 and ended the design ([RESULT-2.md](RESULT-2.md)). The text below is the plan as it was.
+
 Saves **5.6 M cycles on `sqlite3.c`** (12%) and **7.4 M on `raddbg_main.c`** (4%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
 ([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
 

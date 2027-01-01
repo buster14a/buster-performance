@@ -1,4 +1,4 @@
-# The counting program behind the design
+# The counting program behind the design, and the handover to today's functions
 
 It lowers the recorded function bodies of a compile with the passes of [part 1](../part-1.md), counts instructions, mispredictions and cycles of each pass with `rdpmc`, and compares
 its micro-ops with today's. It is a test program: nothing in the compiler uses it, and the values of names come from a recording.
@@ -13,7 +13,15 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | `ctl.h` | the tokens that matter for jumps; jumps and labels by a stack (`pc_walk`); the names pass; scopes and slots of locals (`pn_places`) |
 | `ctl3.h` | jumps and labels by lists ([part 2](../part-2.md)), and the comparison with today's, function by function |
 | `decl.c` | a program of its own: local declarations by lists ([part 2](../part-2.md)), compared with the types and places that today's compiler gives the names |
-| `cmp3.h` | compares the micro-ops statement by statement with today's |
+| `cmp3.h` | compares the micro-ops with today's, statement by statement and, with the handover, over whole functions |
+| `leave.h`, `leave_call.h` | the handover ([RESULT-2](../RESULT-2.md)): an operator that leaves its kernel is lowered by today's function, in its own row or a side buffer |
+| `leave_full.h` | calls of the rarest forms: the body of buster's `wf_emit_call_full_cold`, changed to take operands that are already lowered |
+| `engine.c`, `lib.sh` | today's compiler as a library, `engine.so`: it compiles the source and hands over its tables |
+| `wfr.h` | reads the recordings |
+| `args/` | the arguments of each compile, one a line, with `SQLITE`, `RADDEBUGGER` and `CLANG` for the places of the sources and of clang's headers |
+| `compare.sh`, `differ.sh` | whole functions against today's micro-ops, and examples of what differs |
+| `time.sh`, `kinds.sh`, `evaluate.py` | the runs of RESULT-2 and their medians |
+| `prof.sh` | samples only the chain with `perf` |
 | `ref.h` | a plain recursive parser, which the operators, operands and their order were checked against |
 | `hooks.patch`, `record.sh` | make the recordings from a scratch copy of buster's `main` at `9d4cb47a9` |
 | `causes.py` | sorts the operators that leave the kernels by cause, from `pipe4`'s output in `NAME.out` |
@@ -25,10 +33,18 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 ./build.sh BUSTER_TREE
 taskset -c 5 ./pipe4 sqlite3 6144 first   # the first pass of a fresh process: the experiment for the 9700X
 taskset -c 5 ./pipe4 sqlite3 6144         # a second pass counted, a third compared with today's micro-ops
+./lib.sh BUSTER_TREE                      # the handover: engine.so, then NAME.args beside it with this machine's paths
+sed "s|^SQLITE/|$HOME/sqlite/|" args/sqlite3.args > sqlite3.args
+ENGINE=$PWD taskset -c 5 ./pipe4 sqlite3 6144 first
+KINDT=1 ENGINE=$PWD taskset -c 5 ./pipe4 sqlite3 6144 first   # what each kind takes
+./compare.sh BUSTER_TREE sqlite3 lnk raddbg
+./time.sh 2 OUT 11 sqlite3 raddbg lnk; ./kinds.sh 2 OUT_KINDS; python3 evaluate.py OUT OUT_KINDS
 taskset -c 5 ./decl sqlite3 6144          # local declarations; EXTRA=-DDECLS ./build.sh TREE puts the stream pass's share for them into pipe4
 ```
 
-Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, second pass, instructions / mispredictions a thousand body tokens:
+The engine must be built from the checkout that made the recordings, and compile the same source with the same arguments; `pipe4` checks the numbers of names and types. Without `ENGINE` the program is the one of RESULT-1.
+
+Counted without the handover on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, second pass, instructions / mispredictions a thousand body tokens:
 
 | pass | `sqlite3.c` | `lnk.c` | `raddbg_main.c` |
 | --- | ---: | ---: | ---: |
