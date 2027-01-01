@@ -94,7 +94,13 @@ layouts:
 	    for side in s p; do \
 	        src=packed; ord=cand; cores=1; \
 	        if test $$side = p; then src=paired; ord=pair; cores=2; fi; \
-	        arm=$$v$$side; mkdir "$$arm"; \
+	        arm=$$v$$side; \
+	        case $$v in \
+	            [t-z]) profiles=$$rec/early; script=$$rec/alternatives/$$arm.ld;; \
+	            stable) profiles=$$rec/release; script=$$profiles/w$$side.ld; checks=$$rec; \
+	                if test $$side = s; then arm=single; else arm=double; fi;; \
+	        esac; \
+	        mkdir "$$arm"; \
 	        link=("$${flags[@]/src\/buster\/app\/cc.order/$$profiles/$$ord.order}"); \
 	        for pad in $(pads); do \
 	            path=$$arm/p$$pad; mkdir "$$path"; \

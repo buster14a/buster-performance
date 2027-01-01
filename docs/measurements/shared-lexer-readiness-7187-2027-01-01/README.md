@@ -1,12 +1,12 @@
-# Shared lexer readiness for buster#7187
+# Trial 4 and its matched private scanner
 
-[Token check](token/README.md) · [Baseline reproduction](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Replay](REPLAY.md) · [Worst startup results](tables/tiny.tsv) · [Every startup decision](tables/startup.tsv)
+**Trial 4 is the selected link layout.** Qualification is in progress. The reference set includes the newly matched `t4p`, frozen `paired`, the original drivers, both Embed pad policies and frozen `packed`. [The first clean replay](REPRODUCTION.md) confirmed the startup loss. [The earlier layout trials](LAYOUTS.md) and [the review](REVIEW.md) explain the selection. The data in a screen cannot qualify a build.
 
-**The earlier shared lexer fails the matched startup test on a fresh 9700X run.** In optimized mode, the slowest unbatched ctest220 placement was 1.011345 times the matched two-lexer control and `int x;` reached 1.016044. Both workloads incurred more faults per file at all eight positions. In direct mode all times passed, but three ctest220 positions had small positive fault differences.
+[One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
-The [independent token check](token/README.md) catches the same missing separator in both modes. G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) are pending. It stays a standalone prototype.
+The [standalone token check](token/README.md) detected the same wrong answer even when both modes agreed. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) remain pending. No production Step 2, shared walks, merges or changes to #6915.
 
-The first new link order fixed both optimized startup tests. It missed the direct fault limit at six placements, so the trial continues. The [disposable follow-up](https://github.com/buster14a/buster/issues/7187#issuecomment-8280627090) continues with Neon at xhigh leading performance work. Each candidate must pass both startup workloads first. No broad corpus qualification has been run for this checkpoint. There are no production changes, shared walks, merges or changes to #6915.
+[Startup ratios and intervals](tables/tiny-cells.tsv) · [Unrounded fault decisions](tables/startup.tsv) · [Raw samples](small/runs) · [Separate child probes](tables/screen.tsv)
 
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)

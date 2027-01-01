@@ -103,6 +103,7 @@ int main(void)
     {
         screen("pools", "gabcdef", level);
         screen("tables", "ghijklmnopqrs", level);
+        screen("joint", "tuvwxyz", level);
     }
     return fflush(stdout) == 0 && !ferror(stdout) ? 0 : 2;
 }

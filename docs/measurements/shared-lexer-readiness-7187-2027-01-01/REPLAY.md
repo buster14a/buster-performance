@@ -12,6 +12,21 @@ make replay
 
 For a separate clean replay of the [token observation](token/README.md), use its own Makefile. The probe driver builds must never be timed.
 
+## Build the selected program and control directly
+
+From this record set `rec=$PWD` and set `BUSTER` to an absolute path to the Git checkout containing [f52284f647](https://github.com/buster14a/buster/tree/f52284f6477a5f5e152c898d10e7bf29f80410f1). Use the [pinned build toolchain](build/packed.log) with upstream LLVM 23.1.4 first on PATH. The following two-core build needs only the Buster checkout and this record's `build/` directory. Where the owner's queue is installed, run the Make command through `cores -n 2 --` with the title and link below.
+
+```sh
+rec=$PWD
+work=$(mktemp -d)
+cd "$work"
+make -j2 -f "$rec/build/release.mk" BUSTER="$BUSTER" all
+```
+
+The [new clean build](build/replay-t4.log) reproduced all 16 executables and the alternative CRT executable. [The release recipe](build/release.mk) verifies the source tree ID and [inputs](build/release.sha256), applies [the original packed C patch](build/lexer.patch) offline and takes its driver flags from that archive. The new changes are the two linker scripts and the symbol order profiles. The shared optimizer imports the lexer. The control restores its private scanner and the corresponding private optimizer block profile, reusing the very same direct object. It checks eight [shared binaries](build/t4s.sha256), eight [matched binaries](build/t4p.sha256), the [alternate CRT entry](build/ordinary.sha256) and the number of lexer cores per image. Different static C libraries or compiler releases can change executable hashes.
+
+The short jobs retain stock ASLR and argument padding. Give `t4s:cc t4s:shared t4p:cc t4p:embed` to the placement checker. Stage `t4s/pPAD/buster-cc` and `t4p/pPAD/buster-cc` under `bins` and the two checksum manifests at the stage root. For the matched pair the two commands are `WORKLOADS=ctest220,tiny bash tools/small run tuned0 t4p t4s 0` and `WORKLOADS=ctest220,tiny bash tools/small run tuned2 t4p t4s 2`.
+
 ## Rebuild the frozen programs
 
 The [earlier record](https://github.com/buster14a/buster-performance/tree/ec0f610c085e/docs/measurements/shared-lexer-7187-2027-01-01) holds the [complete shared lexer patch](../shared-lexer-7187-2027-01-01/build/lexer.patch), [placement profiles](../shared-lexer-7187-2027-01-01/build/lean-profiles), [private profile](../shared-lexer-7187-2027-01-01/build/paired-profile), [link order](../shared-lexer-7187-2027-01-01/build/pack-order) and [launcher sources](../shared-lexer-7187-2027-01-01/tools). Their checksums are verified on replay. The source checkout must contain Buster commit `f52284f6477a5f5e152c898d10e7bf29f80410f1`, tree `ee0e46f44f4734fb1315e51768bea11fe3b11a1f`.
