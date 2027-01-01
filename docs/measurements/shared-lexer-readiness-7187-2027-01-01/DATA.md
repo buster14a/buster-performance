@@ -45,7 +45,7 @@ Under the workload and placement, each attempt has a `raw.txt`. The first run us
 | replay0 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/replay0) |
 | replay2 | 25 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/replay2) |
 | s8a0 | 16 | [f63f1e2912](https://github.com/buster14a/buster-performance/tree/f63f1e2912/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/s8a0) |
-| s8a2 | 16 | [Current tree](small/runs/s8a2) |
+| s8a2 | 16 | [5d07eb512b](https://github.com/buster14a/buster-performance/tree/5d07eb512b/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/s8a2) |
 | t1match0 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/t1match0) |
 | t1match2 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/t1match2) |
 | tuned0 | 16 | [1876eff39a](https://github.com/buster14a/buster-performance/tree/1876eff39a/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/tuned0) |
