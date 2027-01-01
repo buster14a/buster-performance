@@ -1,17 +1,17 @@
 # The budget of whole.md: counts of this session, prices, and the rows that they give. Cycles in millions on the 9700X.
-V,S,ME=.30,.19,.037        # cycles an instruction of vector code (today's vector functions: 0.310 there, 0.567 here; the chain: 0.525 here), of scalar code; thousand cycles a misprediction in bodies
+V,S,ME=.30,.19,.037        # cycles an instruction of vector code (today's vector functions: 0.310 there, 0.567 here), of scalar code; thousand cycles a misprediction in bodies
 B=.21                      # the jump pass: 1.7 of its instructions a token are vector code, the rest scalar
-Z,MH=.55,.014              # passes with many look-ups, by their cycles here: what one is there, and a misprediction here
+Z,MH=.55,.014              # the new passes by their cycles here: what one is there (0.310 / 0.567), and a misprediction here
 I9,M9=.989,.94             # the 9700X's instructions and mispredictions for one counted here
 P={
  'sqlite3.c':dict(tok=671.739,body=542.731,rows={'lexer':(8.44,39.3,3.7),'names':(9.09,16.6,3.6),'directives':(13.67,70.1,5.2),'macro expansion':(8.98,45.3,3.6),'declarations':(13.21,47.9,3.6),'encoder and object':(5.98,6.4,1.7),'rest':(1.98,12.0,.9)},
    kernel=(3.3,3.2),bodies=(43.74,312.0,21.6),predicted=95,esc=18.2,helper=(3.1,15.0),serial=(5.90,24.3),chunks=89,rounds=15.2,mops=27.8,
-   chain=(42.5,26.0),walk=(4.29,57.6),bulk=(9.08,5.7),names=(2.26,10.0),places=(.77,.6,.42),     # instructions and mispredictions a (thousand) body token; the third number: cycles here
+   chain=(40.4,26.0,20.07),walk=(4.29,57.6),bulk=(9.08,5.7),names=(2.26,10.0),places=(.77,.6,.42),     # instructions and mispredictions a (thousand) body token; the third number: cycles here
    decl=(5.30,2.9,2.19),today=(3.68,15.2),leave=.015,                                                # local declarations: the list pass with the stream's share; today's functions in all; the share that they keep
    second=[('mixed widths, casts, assignments between types',6.4,.50,3.3,.7),('constants',1.25,.20,.8,.7),('?:',1.25,.15,.7,.7)],init=(0,0,0)), # thousands of operators, today's functions for them, the share that part 3 covers
  'raddbg_main.c':dict(tok=2950.,body=1444.775,rows={'lexer':(49.41,87.8,15.8),'names':(53.11,77.1,18.1),'directives':(37.11,159.0,13.5),'macro expansion':(52.62,125.9,15.2),'declarations':(103.58,155.5,24.7),'encoder and object':(15.73,7.0,4.5),'rest':(26.24,59.6,7.6)},
    kernel=(22.1,20.6),bodies=(150.19,576.7,66.3),predicted=137,esc=131.7,helper=(34.0,100.0),serial=(22.2,58.5),chunks=240,rounds=18.8,mops=47.5,
-   chain=(42.7,24.3),walk=(2.85,24.7),bulk=(5.42,5.8),names=(1.74,3.8),places=(1.65,1.2,.94),
+   chain=(40.54,24.3,20.59),walk=(2.85,24.7),bulk=(5.42,5.8),names=(1.74,3.8),places=(1.65,1.2,.94),
    decl=(6.03,2.3,2.34),today=(10.38,25.1),leave=.119,
    second=[('structures by value',37.7,5.7,36.9,.8),('constants',15.4,3.85,5.9,.7),('?:',7.0,.70,2.0,.7)],init=(27.3,7.3,6.7)),
 }
@@ -24,8 +24,8 @@ for p,d in P.items():
     print('bodies today: %.1f M instructions, %.0f K mispredictions: %.1f + %.1f, other stages %.1f, waits %.1f = %.1f'%(i*I9,m*M9,i*I9*S,m*M9*ME,other,w,c))
     f=(d['helper'][0]+d['esc']*.03,d['helper'][1]+.3*d['esc'])               # an operator that leaves: today's function for it, and 30 instructions and 0.3 mispredictions to get there
     l1i=d['chunks']*860*8/1e6                                                # the passes' code, 55 KB, once a chunk from L2
-    chain=(d['chain'][0]*n+d['mops']*.0234,d['chain'][1]*n); fixed=(d['serial'][0]-d['today'][0],d['serial'][1]-d['today'][1])
-    C={'chain':chain[0]*I9*V+chain[1]*M9*ME+l1i,'names':scalar(d['names'][0]*n,d['names'][1]*n)+looks(d['places'],n),'fixed':scalar(*fixed),'ops':scalar(*f),
+    merge=d['mops']*.0234*I9*V; chain=(d['chain'][0]*n+d['mops']*.0234,d['chain'][1]*n); fixed=(d['serial'][0]-d['today'][0],d['serial'][1]-d['today'][1])
+    C={'chain':looks(d['chain'],n)+merge+l1i,'names':scalar(d['names'][0]*n,d['names'][1]*n)+looks(d['places'],n),'fixed':scalar(*fixed),'ops':scalar(*f),
        'walk':1.08*n*I9*V+scalar((d['walk'][0]-1.08)*n,d['walk'][1]*n),'bulk':d['bulk'][0]*n*I9*B+d['bulk'][1]*n*M9*ME,'today':scalar(*d['today']),'decl':looks(d['decl'],n)+d['leave']*scalar(*d['today'])}
     ww=w*((d['names'][0]+d['walk'][0]-1.08)*n+d['serial'][0]+f[0])/i         # waits stay with what stays scalar
     s1=c-other-ww-sum(C[k] for k in ('chain','names','fixed','ops','walk','today')); s2a=C['walk']-C['bulk']; s2b=C['today']-C['decl']

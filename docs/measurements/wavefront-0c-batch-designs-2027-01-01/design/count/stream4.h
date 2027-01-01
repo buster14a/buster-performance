@@ -322,6 +322,7 @@ static __attribute__((noinline)) uint32_t p1_stream(const uint8_t* restrict k, c
     return o;
 }
 #define STRIDE 61
+static uint8_t iota8s[64] T64; static __attribute__((constructor)) void iota8s_(void) { for (int i = 0; i < 64; i += 1) iota8s[i] = (uint8_t)i; }
 static inline __attribute__((always_inline)) uint32_t p2_round(const uint8_t* restrict C, const uint16_t* restrict I, uint32_t n, uint64_t first, uint8_t* restrict C2, uint16_t* restrict I2, Lists* restrict S)
 {
     const __m512i trb = _mm512_load_si512(tabRB), tlb = _mm512_load_si512(tabLB), m1 = _mm512_load_si512(tabM1), m0 = _mm512_load_si512(tab0), p1 = _mm512_load_si512(tabP1), p2 = _mm512_load_si512(tabP2);
@@ -362,19 +363,21 @@ const uint64_t opn = _mm512_cmpeq_epi8_mask(c0, _mm512_set1_epi8(C_OPENI)), oc =
         _mm512_storeu_si512(I2 + o + k0, _mm512_maskz_compress_epi16((__mmask32)(keep >> 32), i1));
         o += (uint32_t)_mm_popcnt_u64(keep);
         const uint64_t av = args & v, h = hp | cpz | av, nxt = av | (_mm512_test_epi8_mask(r, _mm512_set1_epi8(H_POST)) & emit); // these two end one entry earlier
-        const __mmask32 h0 = (__mmask32)h, h1 = (__mmask32)(h >> 32);
-        const uint32_t n0 = (uint32_t)_mm_popcnt_u32(h0);
-        _mm512_storeu_si512(S->R + nh, _mm512_maskz_compress_epi8(h, _mm512_mask_mov_epi8(c0, sok, _mm512_set1_epi8(C_ARG1)))); // the centre's class says which pattern it was
-        _mm512_storeu_si512(S->E + nh, _mm512_maskz_compress_epi8(h, cp2));
-        _mm512_storeu_si512(S->L + nh, _mm512_maskz_compress_epi16(h0, _mm512_loadu_si512(I + b - 1)));
-        _mm512_storeu_si512(S->L + nh + n0, _mm512_maskz_compress_epi16(h1, _mm512_loadu_si512(I + b + 31)));
-        _mm512_storeu_si512(S->O + nh, _mm512_maskz_compress_epi16(h0, i0));
-        _mm512_storeu_si512(S->O + nh + n0, _mm512_maskz_compress_epi16(h1, i1));
-        _mm512_storeu_si512(S->X + nh, _mm512_maskz_compress_epi16(h0, _mm512_loadu_si512(I + b + 1)));
-        _mm512_storeu_si512(S->X + nh + n0, _mm512_maskz_compress_epi16(h1, _mm512_loadu_si512(I + b + 33)));
-        _mm512_storeu_si512(S->F + nh, _mm512_maskz_compress_epi16(h0, _mm512_mask_loadu_epi16(_mm512_mask_add_epi16(_mm512_loadu_si512(I + b + 2), (__mmask32)ix, _mm512_loadu_si512(I + b + 2), _mm512_set1_epi16(1)), (__mmask32)nxt, I + b + 1)));
-        _mm512_storeu_si512(S->F + nh + n0, _mm512_maskz_compress_epi16(h1, _mm512_mask_loadu_epi16(_mm512_mask_add_epi16(_mm512_loadu_si512(I + b + 34), (__mmask32)(ix >> 32), _mm512_loadu_si512(I + b + 34), _mm512_set1_epi16(1)), (__mmask32)(nxt >> 32), I + b + 33)));
-        nh += (uint32_t)_mm_popcnt_u64(h);
+        // About ten of 61 places are handles: one compress of their positions, and then each column is a look-up in two registers.
+        const __m512i at = _mm512_maskz_compress_epi8(h, _mm512_load_si512(iota8s)), t0 = _mm512_loadu_si512(I + b - 1), t1 = _mm512_loadu_si512(I + b + 31);
+        const uint32_t cnt = (uint32_t)_mm_popcnt_u64(h); uint64_t hn = _pext_u64(nxt, h), hx = _pext_u64(ix, h);
+        _mm512_storeu_si512(S->R + nh, _mm512_permutexvar_epi8(at, _mm512_mask_mov_epi8(c0, sok, _mm512_set1_epi8(C_ARG1)))); // the centre's class says which pattern it was
+        _mm512_storeu_si512(S->E + nh, _mm512_permutexvar_epi8(at, cp2));
+        __m512i p = _mm512_cvtepu8_epi16(_mm512_castsi512_si256(at)); uint32_t to = nh;
+        for (;;)
+        {
+            const __m512i one = _mm512_set1_epi16(1), p1 = _mm512_add_epi16(p, one), p2 = _mm512_add_epi16(p1, one), p3 = _mm512_mask_add_epi16(p2, (__mmask32)~hn, p2, one);
+            _mm512_storeu_si512(S->L + to, _mm512_permutex2var_epi16(t0, p, t1)); _mm512_storeu_si512(S->O + to, _mm512_permutex2var_epi16(t0, p1, t1)); _mm512_storeu_si512(S->X + to, _mm512_permutex2var_epi16(t0, p2, t1));
+            const __m512i f = _mm512_permutex2var_epi16(t0, p3, t1); _mm512_storeu_si512(S->F + to, _mm512_mask_add_epi16(f, (__mmask32)hx, f, one));
+            if (__builtin_expect(cnt <= 32 || to != nh, 1)) break;
+            p = _mm512_cvtepu8_epi16(_mm512_extracti64x4_epi64(at, 1)); to += 32; hn >>= 32; hx >>= 32;
+        }
+        nh += cnt;
     }
     S->n = nh;
     return o;

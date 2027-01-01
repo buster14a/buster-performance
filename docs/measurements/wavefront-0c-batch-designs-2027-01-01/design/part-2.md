@@ -153,7 +153,7 @@ Prices as in [part 1](part-1.md). 1.7 of the jump pass's instructions are vector
 | local declarations: the work, 0.69 to 0.65 and 1.95 to 2.07 | −0.04 | +0.12 |
 | **sum** | **−1.0** | **−0.8** |
 
-**If this part fails,** the whole still reaches 40.9 M on `sqlite3.c` and 173.2 M on `raddbg_main.c`: the jumps then come from the small stack machine, which is counted too, and the declarations from today's function.
+**If this part fails,** the whole still reaches 39.9 M on `sqlite3.c` and 171.0 M on `raddbg_main.c`: the jumps then come from the small stack machine, which is counted too, and the declarations from today's function.
 
 ## 5. C17 cases that break it
 

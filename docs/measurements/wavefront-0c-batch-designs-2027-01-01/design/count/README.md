@@ -32,13 +32,15 @@ Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, sec
 | --- | ---: | ---: | ---: |
 | stream | 5.43 / 0.2 | 5.44 / 0.2 | 5.44 / 0.2 |
 | leaves | 1.70 / 0.8 | 1.52 / 1.0 | 1.48 / 0.9 |
-| rounds | 7.35 / 1.7 | 8.42 / 2.3 | 8.80 / 2.1 |
+| rounds | 6.79 / 1.8 | 7.78 / 2.3 | 8.13 / 2.2 |
 | calls | 2.89 / 5.6 | 2.75 / 6.9 | 2.57 / 5.2 |
 | places, contexts, registers | 9.21 / 3.4 | 8.93 / 3.1 | 8.81 / 3.3 |
-| split by kind | 4.09 / 0.5 | 3.99 / 0.4 | 4.03 / 0.5 |
-| kernels | 10.40 / 13.5 | 10.07 / 12.6 | 10.13 / 11.7 |
+| split by kind | 2.43 / 0.5 | 2.36 / 0.4 | 2.39 / 0.5 |
+| kernels | 10.53 / 13.5 | 10.20 / 12.6 | 10.29 / 11.7 |
 | press | 1.43 / 0.4 | 1.43 / 0.4 | 1.44 / 0.4 |
-| **sum** | **42.5 / 26.0** | **42.5 / 26.9** | **42.7 / 24.3** |
+| **sum** | **40.4 / 26.0** | **40.4 / 26.9** | **40.5 / 24.3** |
+| cycles a body token here, median of five runs | 20.1 | 20.0 | 20.6 |
+| the same before version 5 | 42.5, 22.7 cycles | 42.5, 22.7 cycles | 42.7, 23.8 cycles |
 | statements without an operator that leaves, and the same micro-ops in | 36,603, 99.3% | 11,671, 95.9% | 23,364, 91.6% |
 
 The first pass of a fresh process needs the same instructions, and 30 / 28 / 24 mispredictions.

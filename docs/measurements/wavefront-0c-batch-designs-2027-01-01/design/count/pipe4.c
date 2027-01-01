@@ -171,44 +171,61 @@ static __attribute__((noinline)) void p3_ranks(uint32_t n)
 }
 // P4: the lists by kind.
 typedef struct { uint8_t R[MAXN + PAD], RW[MAXN + PAD], RT[MAXN + PAD]; uint16_t L[MAXN + PAD], X[MAXN + PAD], O[MAXN + PAD], F[MAXN + PAD], row[MAXN + PAD], esc[MAXN / 16 + 64]; uint32_t n; } Kind;
-static Kind KL[G_N]; static uint16_t ke[64][G_N]; static uint64_t km[G_N][MAXN / 64 + 4]; static uint16_t kc[G_N][MAXN / 64 + 4];
-enum { U_R = 1, U_RW = 2, U_RT = 4, U_L = 8, U_X = 16, U_O = 32, U_F = 64 };
-static const uint8_t uses[G_N] = { U_R | U_RT | U_L | U_X | U_F | U_O, U_RT | U_L | U_X | U_F | U_O, U_R | U_RW | U_L | U_O, U_R | U_RT | U_X | U_O, U_RW | U_L | U_X | U_O | U_F, U_L | U_O, U_RW | U_L, U_R | U_RW | U_L | U_X | U_O, U_RW | U_L, U_R | U_RW | U_RT | U_L | U_X, U_R | U_RT | U_L | U_X, U_R | U_RT | U_L | U_X | U_O };
-AI void press16(uint16_t* d, const uint16_t* s, uint32_t n, uint32_t h, __mmask32 a, __mmask32 b) { _mm512_storeu_si512(d + n, _mm512_maskz_compress_epi16(a, _mm512_loadu_si512(s))); _mm512_storeu_si512(d + n + h, _mm512_maskz_compress_epi16(b, _mm512_loadu_si512(s + 32))); }
+static Kind KL[G_N]; static uint16_t ke[64][G_N];
+// Whole records of 16 bytes go to the kind's list, one store a handle. Compressing each column for each kind took 103 compresses for 64 handles.
+enum { KCAP = 8192, KSTEP = KCAP * 16 + 832 }; // not a power of two apart, or all lists would want the same sets of the L1D
+static uint8_t KR[(G_N + 1) * KSTEP] T64; static Rec rtmp[32] T64;
+#define KREC(k) ((Rec*)(KR + (k) * KSTEP))
+ static uint64_t kmb[MAXN / 64 + 4][16] T64; static uint32_t kcb[MAXN / 64 + 4][16] T64, kev[64][16] T64, rpos[64] T64, rbase0[16] T64; static uint8_t iota8k[64] T64;
+static __attribute__((constructor)) void rtab(void) { for (uint32_t k = 0; k < 16; k += 1) rbase0[k] = (k < G_N ? k : G_N) * KSTEP; for (int i = 0; i < 64; i += 1) iota8k[i] = (uint8_t)i; }
 static __attribute__((noinline)) void p4_split(void)
 {
-    const __m512i g = _mm512_load_si512(tabG);
-    for (uint32_t k = 0; k < G_N; k += 1) KL[k].n = 0;
+    const __m512i g = _mm512_load_si512(tabG), iota = _mm512_load_si512(iota8k);
+    __m512i base = _mm512_load_si512(rbase0); uint8_t* const kr = KR;
     for (uint32_t i = 0; i < LS.n; i += 64)
     {
-        const __m512i r = _mm512_loadu_si512(LS.R + i), gv = _mm512_permutexvar_epi8(r, g), w = _mm512_loadu_si512(RWl + i), t = _mm512_loadu_si512(RTl + i);
         const __mmask64 in = _bzhi_u64(~0ull, LS.n - i < 64 ? LS.n - i : 64);
+        const __m512i gv = _mm512_mask_permutexvar_epi8(_mm512_set1_epi8(G_N), in, _mm512_loadu_si512(LS.R + i), g);
+        // A handle's number among those of its kind in this block: the n-th set bit of the kind's mask gets n.
+        __m512i pos = _mm512_setzero_si512(); uint64_t* const km = kmb[i >> 6];
 #pragma clang loop unroll(full)
-        for (uint32_t k = 0; k < G_N; k += 1)
+        for (uint32_t k = 0; k < G_N; k += 1) { const __mmask64 m = _mm512_cmpeq_epi8_mask(gv, _mm512_set1_epi8((char)k)); pos = _mm512_mask_expand_epi8(pos, m, iota); km[k] = m; }
+        _mm512_store_si512(kcb[i >> 6], base);
+#define PART(q) _mm512_store_si512(rpos + 16 * q, _mm512_add_epi32(_mm512_permutexvar_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(gv, q)), base), _mm512_slli_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(pos, q)), 4)))
+        PART(0); PART(1); PART(2); PART(3);
+        base = _mm512_add_epi32(base, _mm512_slli_epi32(_mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_popcnt_epi64(_mm512_load_si512(km)))), _mm512_cvtepi64_epi32(_mm512_popcnt_epi64(_mm512_load_si512(km + 8))), 1), 4));
+#pragma clang loop unroll(full)
+        for (uint32_t h = 0; h < 64; h += 32)
         {
-            const uint64_t m = _mm512_mask_cmpeq_epi8_mask(in, gv, _mm512_set1_epi8((char)k));
-            Kind* const q = &KL[k];
-            const uint32_t n = q->n, h = (uint32_t)_mm_popcnt_u32((uint32_t)m), u = uses[k];
-            const __mmask32 a = (__mmask32)m, b = (__mmask32)(m >> 32);
-            km[k][i >> 6] = m; kc[k][i >> 6] = (uint16_t)n;
-            if ((u & U_R) != 0) _mm512_storeu_si512(q->R + n, _mm512_maskz_compress_epi8(m, r));
-            if ((u & U_RW) != 0) _mm512_storeu_si512(q->RW + n, _mm512_maskz_compress_epi8(m, w));
-            if ((u & U_RT) != 0) _mm512_storeu_si512(q->RT + n, _mm512_maskz_compress_epi8(m, t));
-            if ((u & U_L) != 0) press16(q->L, LS.L + i, n, h, a, b);
-            if ((u & U_X) != 0) press16(q->X, LS.X + i, n, h, a, b);
-            if ((u & U_O) != 0) press16(q->O, LS.O + i, n, h, a, b);
-            if ((u & U_F) != 0) press16(q->F, LS.F + i, n, h, a, b);
-            press16(q->row, rowi + i, n, h, a, b);
-            q->n = n + (uint32_t)_mm_popcnt_u64(m);
+            const uint32_t at = i + h; uint8_t* const t = (uint8_t*)rtmp;
+#define W8(p) _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)((p) + at)))
+            const __m512i c0 = _mm512_loadu_si512(LS.L + at), c1 = _mm512_loadu_si512(LS.X + at), c2 = _mm512_loadu_si512(LS.O + at), c3 = _mm512_loadu_si512(LS.F + at), c4 = _mm512_loadu_si512(rowi + at), c5 = W8(LS.R), c6 = W8(RWl), c7 = W8(RTl);
+            const __m512i a0 = _mm512_unpacklo_epi16(c0, c1), a1 = _mm512_unpackhi_epi16(c0, c1), a2 = _mm512_unpacklo_epi16(c2, c3), a3 = _mm512_unpackhi_epi16(c2, c3), a4 = _mm512_unpacklo_epi16(c4, c5), a5 = _mm512_unpackhi_epi16(c4, c5), a6 = _mm512_unpacklo_epi16(c6, c7), a7 = _mm512_unpackhi_epi16(c6, c7);
+            const __m512i b0 = _mm512_unpacklo_epi32(a0, a2), b1 = _mm512_unpackhi_epi32(a0, a2), b2 = _mm512_unpacklo_epi32(a1, a3), b3 = _mm512_unpackhi_epi32(a1, a3), b4 = _mm512_unpacklo_epi32(a4, a6), b5 = _mm512_unpackhi_epi32(a4, a6), b6 = _mm512_unpacklo_epi32(a5, a7), b7 = _mm512_unpackhi_epi32(a5, a7);
+            _mm512_store_si512(t, _mm512_unpacklo_epi64(b0, b4)); _mm512_store_si512(t + 64, _mm512_unpackhi_epi64(b0, b4)); _mm512_store_si512(t + 128, _mm512_unpacklo_epi64(b1, b5)); _mm512_store_si512(t + 192, _mm512_unpackhi_epi64(b1, b5));
+            _mm512_store_si512(t + 256, _mm512_unpacklo_epi64(b2, b6)); _mm512_store_si512(t + 320, _mm512_unpackhi_epi64(b2, b6)); _mm512_store_si512(t + 384, _mm512_unpacklo_epi64(b3, b7)); _mm512_store_si512(t + 448, _mm512_unpackhi_epi64(b3, b7));
+#pragma clang loop unroll(full) vectorize(disable)
+            for (uint32_t x = 0; x < 32; x += 1) _mm_store_si128((__m128i*)(kr + rpos[h + x]), _mm_load_si128((const __m128i*)(t + (x & 7) * 64 + (x >> 3) * 16)));
         }
     }
-    const uint32_t w = LS.n >> 6;
-    if ((LS.n & 63) == 0) for (uint32_t k = 0; k < G_N; k += 1) { km[k][w] = 0; kc[k][w] = (uint16_t)KL[k].n; }
-    for (uint32_t r = 0; r < rounds_n; r += 1)
+    const uint32_t w = (LS.n + 63) >> 6; _mm512_store_si512(kcb[w], base); _mm512_store_si512(kmb[w], _mm512_setzero_si512()); _mm512_store_si512(kmb[w] + 8, _mm512_setzero_si512());
+    // Behind each list stand 16 empty records: a kernel always reads 16.
+    for (uint32_t k = 0; k < G_N; k += 1) for (uint32_t x = 0; x < 256; x += 64) _mm512_storeu_si512(kr + kcb[w][k] + x, _mm512_setzero_si512());
+    const __m512i zero = _mm512_load_si512(rbase0);
+    for (uint32_t r = 0; r < rounds_n; r += 1) // how far each round got in each list
     {
-        const uint32_t e = gr[r], at = e >> 6, sh = e & 63;
-#pragma clang loop unroll(full)
-        for (uint32_t k = 0; k < G_N; k += 1) ke[r][k] = (uint16_t)(kc[k][at] + (uint32_t)_mm_popcnt_u64(_bzhi_u64(km[k][at], sh)));
+        const uint32_t e = gr[r], at = e >> 6; const __m512i low = _mm512_set1_epi64((long long)_bzhi_u64(~0ull, e & 63));
+        const __m512i c = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi64_epi32(_mm512_popcnt_epi64(_mm512_and_si512(low, _mm512_load_si512(kmb[at]))))), _mm512_cvtepi64_epi32(_mm512_popcnt_epi64(_mm512_and_si512(low, _mm512_load_si512(kmb[at] + 8)))), 1);
+        _mm512_store_si512(kev[r], _mm512_add_epi32(_mm512_srli_epi32(_mm512_sub_epi32(_mm512_load_si512(kcb[at]), zero), 4), c));
+    }
+}
+// The columns once more, for the comparison only.
+static void p4_columns(void)
+{
+    for (uint32_t k = 0; k < G_N; k += 1)
+    {
+        Kind* q = &KL[k]; q->n = rounds_n != 0 ? kev[rounds_n - 1][k] : 0; for (uint32_t r = 0; r < rounds_n; r += 1) ke[r][k] = (uint16_t)kev[r][k];
+        for (uint32_t i = 0; i < q->n; i += 1) { const Rec* x = &KREC(k)[i]; q->L[i] = x->L; q->X[i] = x->X; q->O[i] = x->O; q->F[i] = x->F; q->row[i] = x->row; q->R[i] = (uint8_t)x->R; q->RW[i] = (uint8_t)x->RW; q->RT[i] = (uint8_t)x->RT; }
     }
 }
 uint64_t vdummy[MAXN + PAD];
@@ -222,12 +239,12 @@ static __attribute__((noinline)) void p5_kernels(void)
         for (uint32_t g = 0; g < G_OTHER; g += 1)
         {
             if (g == G_ARG && r + 1 != rounds_n) continue; // nothing reads what an argument leaves: all at the end, side by side
-            const uint32_t f = a[g], n = ke[r][g] - f;
-            a[g] = ke[r][g];
+            const uint32_t f = a[g], n = kev[r][g] - f;
+            a[g] = kev[r][g];
             if (n == 0) continue;
             Kind* q = &KL[g];
             uint16_t esc[MAXN / 16 + 64];
-            const Batch B = { q->R + f, q->RW + f, q->RT + f, q->L + f, q->X + f, q->O + f, q->row + f, esc }; const B3 B3_ = { q->R + f, q->RW + f, q->RT + f, q->L + f, q->X + f, q->O + f, q->F + f, q->row + f, esc };
+const B3 B3_ = { KREC(g) + f, q->L + f, q->X + f, q->O + f, esc }, B = B3_;
             static uint64_t ol[MAXN], ox[MAXN];
             if (repairing && g <= G_ASG) for (uint32_t i = 0; i < n; i += 1) { const uint64_t l = val[B.L[i]]; const uint32_t rg = (uint32_t)l & 15; if (!(l & 0x60) && rg != 3 && rg < 12 && ncp[q->F[f + i]] != ncp[q->O[f + i]]) { livef[g][f + i] = 1; n_live += 1; } else livef[g][f + i] = 0; }
             if (repairing) for (uint32_t i = 0; i < n; i += 1) { ol[i] = val[B.L[i]]; ox[i] = val[(g == G_ARG ? B.O : B.X)[i]]; }
@@ -245,6 +262,7 @@ static __attribute__((noinline)) void p5_kernels(void)
             case G_CAS: k_cassign3(val, &B3_, n); break;
             case G_COND: k_cond3(val, &B3_, n, C_LAND, C_LOR, C_RET); break;
             }
+            val[0] = 0; // the lanes behind a list's end wrote there, and a missing operand reads it
             if (repairing) { memset(escf[g] + f, 0, n); memcpy(q->esc, esc, 2 * ((n + 15) / 16)); repair(g, f, n, ol, ox); }
         }
 }
@@ -309,7 +327,7 @@ static void repair(uint32_t g, uint32_t f, uint32_t n, const uint64_t* oldl, con
             kinds_esc[g][st ? 1 : 2] += 1;
             v = q->RW[f + i] | 0x10 | (uint64_t)(depth > 1 ? lt - 16 : st ? lt & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_SID_MASK) : 2) << 8;
         }
-        else if (g == G_CALL) { kinds_esc[g][((l & 15) != WF_SYM_FUNC) ? 1 : (l >> 63) ? 2 : ((l >> 55) & 1) ? 3 : 4] += 1; v = q->RT[f + i] | (l & 0xffffff00ull); }
+        else if (g == G_CALL) { kinds_esc[g][((l & 15) != WF_SYM_FUNC) ? 1 : (l >> 63) ? 2 : ((l >> 55) & 1) ? 3 : 4] += 1; v = l & 0xffffff00ull; }
         else if (g == G_STEP || g == G_CAS) { kinds_esc[g][1] += 1; const bool pre = g == G_STEP && (q->R[f + i] == C_INCP || q->R[f + i] == C_DECP); const uint64_t u = pre ? x : l; val[pre ? q->X[f + i] : q->L[f + i]] = q->RT[f + i] | (u & 0xffffff00ull); continue; }
         else if (g == G_PRE)
         {
@@ -437,16 +455,16 @@ int main(int argc, char** argv)
             else v25_calls(n); Pc t16 = pc_now(); if (rep == cr) pc_add(&cc_, t15, t16);
             t[2] = t15; Pc t2 = pc_now(); p3_ranks(n);
             t[3] = pc_now(); p4_split();
-            t[4] = pc_now(); p5_kernels();
+            t[4] = pc_now(); if (repairing) p4_columns(); p5_kernels();
             t[5] = pc_now(); p6_press();
-            t[6] = pc_now();
+            t[6] = pc_now(); for (uint32_t k = 0; k < G_N; k += 1) KL[k].n = rounds_n != 0 ? kev[rounds_n - 1][k] : 0; 
             if (rep == 2) cmp_chunk(n);
             if (rep != cr) continue;
             pc_add(&acc[0], t[0], t[1]); pc_add(&acc[1], t1, t[2]); t[2] = t2;
             for (int i = 2; i < PH; i += 1) pc_add(&acc[i], t[i], t[i + 1]);
             toks += n; chunks += 1; mops += nout; nr += rounds_n; left += lastn; values += nval; hs += LS.n;
             for (uint32_t g = 0; g < G_N; g += 1) hn[g] += KL[g].n;
-            for (uint32_t i = 0; i < KL[G_OTHER].n; i += 1) oth[KL[G_OTHER].R[i] & 63] += 1;
+            for (uint32_t i = 0; i < KL[G_OTHER].n; i += 1) oth[KREC(G_OTHER)[i].R & 63] += 1;
         }
     }
     const double N = (double)toks; double si = 0, sm = 0, sc = 0;

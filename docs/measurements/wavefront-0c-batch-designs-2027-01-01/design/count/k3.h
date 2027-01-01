@@ -1,7 +1,7 @@
 // Third form of the kernels: today's exact micro-ops. Differs from k2.h in index, prefix, assign, args, call; adds leaves.
 #pragma once
 #include "k2.h"
-typedef struct { const uint8_t *R, *RW, *RT; const uint16_t *L, *X, *O, *F, *row; uint16_t* esc; } B3;
+
 enum { RT_COND = 0x40 };
 #define BV(c, op, d, s) { _mm512_maskz_ternarylogic_epi32(c, op, SL(d, 8), SL(s, 12), 0xfe), _mm512_setzero_si512() }
 static uint32_t k3_stride[1u << 14] __attribute__((aligned(64)));
@@ -39,14 +39,14 @@ static __attribute__((noinline)) void k_binary3(uint64_t* restrict val, const B3
     const __m512i to = _mm512_load_si512(kt_op), tf = _mm512_load_si512(kt_opf), tcc = _mm512_load_si512(kt_cc), ti = _mm512_load_si512(tidx);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(xi, B->X); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(xi, KC_X); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i), r = fetch16(val, xi.i);
-        const __m512i rt = w8(B->RT + i), t = _mm512_and_si512(rt, S1(15));
+        const __m512i rt = W16(KC_RT), t = _mm512_and_si512(rt, S1(15));
         const __mmask16 pl = PTR(l.lo), pr = PTR(r.lo), cond = _mm512_test_epi32_mask(rt, S1(RT_COND));
         const __m512i fl = form_index(l.lo, pl), fr = form_index(r.lo, pr);
         const __m512i chk = S1(BUSTER_WF_FORM_CHECK), arr = S1(BUSTER_WF_TY_ARRAY << 8);
         const __m512i bad = _mm512_ternarylogic_epi32(_mm512_and_si512(l.lo, _mm512_mask_mov_epi32(chk, pl, arr)), r.lo, _mm512_mask_mov_epi32(chk, pr, arr), 0xf8);
-        const __m512i oi = _mm512_ternarylogic_epi32(_mm512_and_si512(TAB(ti, w8(B->R + i)), BYTE0), r.lo, S1(0x30), 0xf8);
+        const __m512i oi = _mm512_ternarylogic_epi32(_mm512_and_si512(TAB(ti, W16(KC_R)), BYTE0), r.lo, S1(0x30), 0xf8);
         const __m512i of = TAB(tf, oi);
         const __mmask16 cmp = _mm512_test_epi32_mask(of, S1(KF_CMP)), shift = _mm512_test_epi32_mask(of, S1(KF_SHIFT)), shr = _mm512_test_epi32_mask(of, S1(KF_SHR));
         const __m512i cross = _mm512_ternarylogic_epi32(TAB(tcl, fl), TAB(tcr, fr), _mm512_mask_mov_epi32(S1(63), cmp, S1(15)), 0x80);
@@ -65,7 +65,7 @@ static __attribute__((noinline)) void k_binary3(uint64_t* restrict val, const B3
         rows16(ro.i, a, b, c, (V2){ _mm512_setzero_si512(), _mm512_setzero_si512() });
         const __mmask16 kk = in & (__mmask16)~_mm512_test_epi32_mask(of, S1(KF_SLOW)) & _mm512_test_epi32_mask(_mm512_and_si512(l.lo, r.lo), S1(0x20)) & _mm512_testn_epi32_mask(_mm512_or_si512(l.lo, r.lo), S1(0xfffff800)) & _mm512_cmpneq_epi32_mask(tyl, S1(3)) & _mm512_cmpneq_epi32_mask(tyl, S1(7)) & _mm512_cmpneq_epi32_mask(tyr, S1(3)) & _mm512_cmpneq_epi32_mask(tyr, S1(7));
         __m512i kv = _mm512_setzero_si512();
-        if (kk != 0) kv = fold16(_mm512_and_si512(TAB(ti, w8(B->R + i)), S1(15)), l.hi, r.hi, _mm512_test_epi32_mask(both, S1(4)));
+        if (kk != 0) kv = fold16(_mm512_and_si512(TAB(ti, W16(KC_R)), S1(15)), l.hi, r.hi, _mm512_test_epi32_mask(both, S1(4)));
         B->esc[i >> 4] = (uint16_t)(in & ~(ok | kk));
         // A comparison that a condition takes stays in the flags: its condition code stands where a displacement would.
         put16(val, li.i, _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(_mm512_or_si512(t, SL(ty, 8)), flags, S1(0x260)), kk, _mm512_or_si512(S1(0x20), SL(ty, 8))), _mm512_mask_mov_epi32(_mm512_maskz_and_epi32(flags, cc, S1(15)), kk, kv));
@@ -76,9 +76,9 @@ static __attribute__((noinline)) void k_assign3(uint64_t* restrict val, const B3
     const __m512i tl = _mm512_load_si512(kt_load), tcl = _mm512_load_si512(kt_crossl), tcr = _mm512_load_si512(kt_crossr), ts = _mm512_load_si512(kt_store);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(xi, B->X); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(xi, KC_X); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i), r = fetch16(val, xi.i);
-        const __m512i t = _mm512_and_si512(w8(B->RT + i), S1(15));
+        const __m512i t = _mm512_and_si512(W16(KC_RT), S1(15));
         const __mmask16 pl = PTR(l.lo), pr = PTR(r.lo);
         const __m512i fl = form_index(l.lo, pl), fr0 = form_index(r.lo, pr);
         const __m512i chk = S1(BUSTER_WF_FORM_CHECK), arr = S1(BUSTER_WF_TY_ARRAY << 8);
@@ -110,12 +110,12 @@ static __attribute__((noinline)) void k_prefix3(uint64_t* restrict val, const B3
     const __m512i tl = _mm512_load_si512(kt_load), tp = _mm512_load_si512(kt_pre), tr = _mm512_load_si512(kt_prom);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(xi, B->X); IX(oi, B->O); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(xi, KC_X); IXC(oi, KC_O); IXC(ro, KC_row);
         const V2 r = fetch16(val, xi.i);
         uint32_t cty[16] __attribute__((aligned(64)));
 #pragma clang loop unroll(full) vectorize(disable)
         for (int j = 0; j < 16; j += 1) cty[j] = data[oi.i[j]]; // a cast's type stands at its parenthesis
-        const __m512i t = _mm512_and_si512(w8(B->RT + i), S1(15)), k = TAB(tp, w8(B->R + i)), ct = _mm512_load_si512(cty);
+        const __m512i t = _mm512_and_si512(W16(KC_RT), S1(15)), k = TAB(tp, W16(KC_R)), ct = _mm512_load_si512(cty);
         const __mmask16 pr = PTR(r.lo), imm = _mm512_test_epi32_mask(r.lo, S1(0x20));
         const __m512i fr = form_index(r.lo, pr), t8 = SL(t, 8), tyw = _mm512_srli_epi32(r.lo, 8);
         const __mmask16 cast = _mm512_test_epi32_mask(k, S1(0x40)), amp = _mm512_test_epi32_mask(k, S1(0x80)), star = _mm512_test_epi32_mask(k, S1(0x20)), alu = _mm512_test_epi32_mask(k, S1(0x10)), not = _mm512_test_epi32_mask(k, S1(8));
@@ -144,7 +144,7 @@ static __attribute__((noinline)) void k_prefix3(uint64_t* restrict val, const B3
         o2 = _mm512_mask_mov_epi32(o2, down, _mm512_or_si512(nar, SL(t, 12)));
         const V2 b = { _mm512_maskz_or_epi32((alu & (__mmask16)~imm) | up | down, o2, t8), _mm512_setzero_si512() };
         const V2 c = { _mm512_maskz_ternarylogic_epi32(not & (__mmask16)~imm, t8, S1(WF_MOP_SETCC | (2u << 6)), S1(WF_CC_E << 16), 0xfe), _mm512_setzero_si512() };
-        const __mmask16 nc = not & (__mmask16)~imm & _mm512_test_epi32_mask(w8(B->RT + i), S1(RT_COND)) & (__mmask16)~_mm512_cmpeq_epi32_mask(_mm512_and_si512(r.lo, S1(0x60)), S1(0x60)), ncf = not & _mm512_cmpeq_epi32_mask(_mm512_and_si512(r.lo, S1(0x70)), S1(0x60));
+        const __mmask16 nc = not & (__mmask16)~imm & _mm512_test_epi32_mask(W16(KC_RT), S1(RT_COND)) & (__mmask16)~_mm512_cmpeq_epi32_mask(_mm512_and_si512(r.lo, S1(0x60)), S1(0x60)), ncf = not & _mm512_cmpeq_epi32_mask(_mm512_and_si512(r.lo, S1(0x70)), S1(0x60));
         const __m512i nreg = _mm512_mask_mov_epi32(REG(r.lo), lval, t);
         const V2 a_ = { _mm512_maskz_mov_epi32((__mmask16)~((nc & (__mmask16)~lval) | ncf), a.lo), _mm512_maskz_mov_epi32((__mmask16)~((nc & (__mmask16)~lval) | ncf), a.hi) };
         const __mmask16 n64 = pr | _mm512_cmpeq_epi32_mask(_mm512_and_si512(tyw, S1(3)), S1(3));
@@ -181,14 +181,14 @@ static __attribute__((noinline)) void k_index3(uint64_t* restrict val, const B3*
     const __m512i tl = _mm512_load_si512(kt_load);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(xi, B->X); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(xi, KC_X); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i), r = fetch16(val, xi.i);
-        const __m512i w = w8(B->RW + i), tyw = _mm512_srli_epi32(l.lo, 8), ity = _mm512_srli_epi32(r.lo, 8);
+        const __m512i w = W16(KC_RW), tyw = _mm512_srli_epi32(l.lo, 8), ity = _mm512_srli_epi32(r.lo, 8);
         const __mmask16 lval = _mm512_test_epi32_mask(l.lo, S1(0x10)), arr = _mm512_test_epi32_mask(tyw, S1(BUSTER_WF_TY_ARRAY)), imm = _mm512_test_epi32_mask(r.lo, S1(0x20)), st = _mm512_test_epi32_mask(tyw, S1(BUSTER_WF_TY_STRUCT)), deep = _mm512_test_epi32_mask(tyw, S1(0x60));
         const __m512i stride = stride16(tyw, in);
         const __mmask16 aid = arr & (__mmask16)~(st | deep) & _mm512_test_epi32_mask(tyw, S1(BUSTER_WF_TY_SID_MASK));
         const __mmask16 ok = PTR(l.lo) & (_mm512_testn_epi32_mask(tyw, S1(BUSTER_WF_TY_VOID)) | aid) & _mm512_testn_epi32_mask(ity, S1(~7u)) & _mm512_test_epi32_mask(stride, stride) & (__mmask16)~_mm512_test_epi32_mask(l.lo, S1(0x20));
-        const __m256i fo = _mm256_sub_epi16(_mm256_loadu_si256((const __m256i*)(B->F + i)), _mm256_loadu_si256((const __m256i*)(B->O + i)));
+        const __m256i fo = _mm256_sub_epi16(KC_F, KC_O);
         const __mmask16 scratch = _mm256_cmpneq_epi16_mask(fo, _mm256_set1_epi16(3)) & _mm512_testn_epi32_mask(l.lo, S1(0x40)) & _mm512_cmplt_epu32_mask(_mm512_sub_epi32(REG(l.lo), S1(WF_REG_R8)), S1(3)) & (_mm512_test_epi32_mask(l.hi, l.hi) | _mm512_testn_epi32_mask(tyw, S1(BUSTER_WF_TY_ARRAY)));
         const __m512i fr = form_index(r.lo, 0), r11 = S1(WF_REG_R11 << 8), lg = _mm512_sub_epi32(S1(31), _mm512_lzcnt_epi32(stride));
         const __mmask16 var = ok & (__mmask16)~imm, pow2 = _mm512_testn_epi32_mask(stride, _mm512_sub_epi32(stride, S1(1))), sib = pow2 & _mm512_cmple_epu32_mask(stride, S1(8));
@@ -222,9 +222,9 @@ static __attribute__((noinline)) void k_leaf3(uint64_t* restrict val, const B3* 
 {
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i);
-        const __m512i w = w8(B->RW + i);
+        const __m512i w = W16(KC_RW);
         const __mmask16 str = _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, S1(0xff)), S1(0x30)), fn = _mm512_cmpeq_epi32_mask(l.lo, l.lo) & _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, S1(0xff)), S1(WF_SYM_FUNC));
         const __m512i m = _mm512_mask_or_epi32(S1(WF_MOP_LEA_RIP | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20)), str, S1(WF_MOP_LEA_RIP | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20)), S1(1u << 16));
         rows16_2(ro.i, (V2){ _mm512_maskz_or_epi32(in, m, SL(w, 8)), S1(0x51070000) }, (V2){ _mm512_setzero_si512(), _mm512_setzero_si512() });
@@ -240,9 +240,9 @@ static __attribute__((noinline)) void k_arg3(uint64_t* restrict val, const B3* r
     const __m512i tl = _mm512_load_si512(kt_load), regs = _mm512_broadcast_i32x4(_mm_setr_epi8(WF_REG_RDI, WF_REG_RSI, WF_REG_RDX, WF_REG_RCX, WF_REG_R8, WF_REG_R9, WF_REG_RAX, WF_REG_RAX, -1, -1, -1, -1, -1, -1, -1, -1));
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(oi, B->O); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(oi, KC_O); IXC(ro, KC_row);
         const V2 r = fetch16(val, oi.i);
-        const __m512i how = _mm512_maskz_cvtepu16_epi32(in, _mm256_loadu_si256((const __m256i*)(B->L + i)));
+        const __m512i how = _mm512_maskz_cvtepu16_epi32(in, KC_L);
         const __mmask16 wide = _mm512_test_epi32_mask(how, S1(8)), keep = _mm512_test_epi32_mask(how, S1(16)), again = _mm512_test_epi32_mask(how, S1(32)), num = _mm512_test_epi32_mask(how, S1(64)), comp = _mm512_test_epi32_mask(how, S1(128));
         const __m512i reg = _mm512_and_si512(_mm512_shuffle_epi8(regs, _mm512_and_si512(how, S1(7))), BYTE0), tyw = _mm512_srli_epi32(r.lo, 8);
         const __mmask16 pr = PTR(r.lo), str = _mm512_cmpeq_epi32_mask(_mm512_and_si512(r.lo, S1(0xff)), S1(0x30)), imm = _mm512_test_epi32_mask(r.lo, S1(0x20)) & (__mmask16)~str;
@@ -268,9 +268,9 @@ static __attribute__((noinline)) void k_call3(uint64_t* restrict val, const B3* 
 {
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i);
-        const __m512i w = w8(B->RW + i), t = w;
+        const __m512i w = W16(KC_RW), t = w;
         // Nothing waits in this context: the result stays in rax, whatever the context's last register is.
         const __mmask16 fn = _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, S1(0x8f)), S1(WF_SYM_FUNC)), ok = fn & _mm512_testn_epi32_mask(l.hi, S1(1u)) & (_mm512_testn_epi32_mask(l.lo, S1(BUSTER_WF_TY_STRUCT << 8)) | PTR(l.lo)), mv = ok & _mm512_test_epi32_mask(t, t), nr = ok & _mm512_testn_epi32_mask(l.lo, S1(0xfffffa00)) & _mm512_test_epi32_mask(l.hi, S1(1u << 23));
         const V2 a = { _mm512_maskz_mov_epi32(ok, S1(WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20))), _mm512_maskz_mov_epi32(ok, S1(0x51070000)) };
@@ -287,15 +287,15 @@ static __attribute__((noinline)) void k_step3(uint64_t* restrict val, const B3* 
     const __m512i tl = _mm512_load_si512(kt_load), ts = _mm512_load_si512(kt_store), tk = _mm512_load_si512(kt_step);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(ro, B->row);
-        const __m128i rc = _mm_loadu_si128((const __m128i*)(B->R + i));
+        IN; const C16 cq = cols16(B->rec + i); IXC(ro, KC_row);
+        const __m128i rc = _mm256_cvtepi16_epi8(KC_R);
         const __m512i k = TAB(tk, _mm512_cvtepu8_epi32(rc)); // 1: +, 2: behind the operand
         const __mmask16 inc = _mm512_test_epi32_mask(k, S1(1)), post = _mm512_test_epi32_mask(k, S1(2));
-        Ix li; _mm256_store_si256((__m256i*)li.i, _mm256_maskz_mov_epi16(in, _mm256_mask_blend_epi16(post, _mm256_loadu_si256((const __m256i*)(B->X + i)), _mm256_loadu_si256((const __m256i*)(B->L + i)))));
+        Ix li; _mm256_store_si256((__m256i*)li.i, _mm256_maskz_mov_epi16(in, _mm256_mask_blend_epi16(post, KC_X, KC_L)));
         const V2 v = fetch16(val, li.i);
         const __m512i tyw = _mm512_srli_epi32(v.lo, 8);
         const __mmask16 p = PTR(v.lo), lv = _mm512_test_epi32_mask(v.lo, S1(0x10));
-        const __m512i dst = _mm512_mask_mov_epi32(_mm512_and_si512(w8(B->RT + i), S1(15)), post, w8(B->RW + i)), fl = form_index(v.lo, p), stride = _mm512_mask_mov_epi32(S1(1), p, stride16(tyw, in & p));
+        const __m512i dst = _mm512_mask_mov_epi32(_mm512_and_si512(W16(KC_RT), S1(15)), post, W16(KC_RW)), fl = form_index(v.lo, p), stride = _mm512_mask_mov_epi32(S1(1), p, stride16(tyw, in & p));
         const __mmask16 aid = _mm512_testn_epi32_mask(tyw, S1(BUSTER_WF_TY_STRUCT)) & _mm512_test_epi32_mask(tyw, S1(BUSTER_WF_TY_SID_MASK));
         const __mmask16 ok = (__mmask16)((p & _mm512_testn_epi32_mask(tyw, S1(BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) & (__mmask16)~aid & _mm512_test_epi32_mask(stride, stride)) | _mm512_testn_epi32_mask(tyw, S1(~7u))) & (__mmask16)~_mm512_test_epi32_mask(v.lo, S1(0x20)) & (__mmask16)~(lv & _mm512_cmpeq_epi32_mask(_mm512_and_si512(v.lo, S1(0x4f)), dst));
         const __mmask16 w64 = p | _mm512_cmpeq_epi32_mask(_mm512_and_si512(tyw, S1(3)), S1(3)), nar = ok & (__mmask16)~p & _mm512_testn_epi32_mask(tyw, S1(2));
@@ -318,9 +318,9 @@ static __attribute__((noinline)) void k_cassign3(uint64_t* restrict val, const B
     const __m512i tl = _mm512_load_si512(kt_load), ts = _mm512_load_si512(kt_store), tk = _mm512_load_si512(kt_cas);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(xi, B->X); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(xi, KC_X); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i), r = fetch16(val, xi.i);
-        const __m512i k = _mm512_and_si512(TAB(tk, w8(B->R + i)), BYTE0), tyl = _mm512_srli_epi32(l.lo, 8), tyr = _mm512_srli_epi32(r.lo, 8), t = _mm512_and_si512(w8(B->RT + i), S1(15));
+        const __m512i k = _mm512_and_si512(TAB(tk, W16(KC_R)), BYTE0), tyl = _mm512_srli_epi32(l.lo, 8), tyr = _mm512_srli_epi32(r.lo, 8), t = _mm512_and_si512(W16(KC_RT), S1(15));
         const __mmask16 lv = _mm512_test_epi32_mask(l.lo, S1(0x10)), l64 = _mm512_cmpeq_epi32_mask(_mm512_and_si512(tyl, S1(3)), S1(3)), r64 = _mm512_cmpeq_epi32_mask(_mm512_and_si512(tyr, S1(3)), S1(3)), sgn = _mm512_testn_epi32_mask(tyr, S1(4));
         const __mmask16 imm = _mm512_test_epi32_mask(r.lo, S1(0x20)) & ((__mmask16)~l64 | _mm512_cmpge_epi32_mask(r.hi, S1(0)));
         const __mmask16 ok = _mm512_test_epi32_mask(k, k) & _mm512_testn_epi32_mask(_mm512_or_si512(tyl, tyr), S1(~7u)) & (__mmask16)~(_mm512_test_epi32_mask(r.lo, S1(0x20)) & (__mmask16)~imm) & _mm512_cmpneq_epi32_mask(_mm512_and_si512(l.lo, S1(0x5f)), _mm512_or_si512(t, S1(0x10)));
@@ -346,14 +346,14 @@ static __attribute__((noinline)) void k_cond3(uint64_t* restrict val, const B3* 
     const __m512i tl = _mm512_load_si512(kt_load);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(xi, B->X); IX(ro, B->row);
-        const __m128i rc = _mm_loadu_si128((const __m128i*)(B->R + i));
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(xi, KC_X); IXC(ro, KC_row);
+        const __m128i rc = _mm256_cvtepi16_epi8(KC_R);
         const __mmask16 lor = _mm_cmpeq_epi8_mask(rc, _mm_set1_epi8((char)c_lor)), logic = (__mmask16)(in & (_mm_cmpeq_epi8_mask(rc, _mm_set1_epi8((char)c_land)) | lor)), ret = in & _mm_cmpeq_epi8_mask(rc, _mm_set1_epi8((char)c_ret));
         Ix vi; _mm256_store_si256((__m256i*)vi.i, _mm256_mask_mov_epi16(_mm256_load_si256((const __m256i*)xi.i), logic, _mm256_load_si256((const __m256i*)li.i)));
         const V2 v = fetch16(val, vi.i);
         const __mmask16 pr = PTR(v.lo), flags = _mm512_cmpeq_epi32_mask(_mm512_and_si512(v.lo, S1(0x70)), S1(0x60)), mem = _mm512_test_epi32_mask(v.lo, S1(0x30)) & (__mmask16)~flags, imm = mem & _mm512_test_epi32_mask(v.lo, S1(0x20));
         const __m512i tyw = _mm512_srli_epi32(v.lo, 8), fr = form_index(v.lo, pr), how = _mm512_maskz_cvtepu16_epi32(ret, _mm256_load_si256((const __m256i*)li.i));
-        const __m512i own = _mm512_maskz_mov_epi32(logic, _mm512_and_si512(w8(B->RW + i), S1(15))), reg = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(own, (__mmask16)~(mem | ret), REG(v.lo)), ret, S1(0)), r8_ = SL(reg, 8);
+        const __m512i own = _mm512_maskz_mov_epi32(logic, _mm512_and_si512(W16(KC_RW), S1(15))), reg = _mm512_mask_mov_epi32(_mm512_mask_mov_epi32(own, (__mmask16)~(mem | ret), REG(v.lo)), ret, S1(0)), r8_ = SL(reg, 8);
         const __m512i bad = _mm512_and_si512(v.lo, _mm512_mask_mov_epi32(S1(BUSTER_WF_FORM_CHECK & ~0x8800u), pr, S1(0)));
         const __mmask16 arr = pr & _mm512_test_epi32_mask(tyw, S1(BUSTER_WF_TY_ARRAY)), ok = (flags & (__mmask16)~ret) | (_mm512_testn_epi32_mask(bad, bad) & (__mmask16)~(arr & (__mmask16)~ret) & (__mmask16)~(imm & (__mmask16)~ret) & _mm512_cmpneq_epi32_mask(v.lo, S1(0)) & (__mmask16)~(ret & _mm512_test_epi32_mask(how, S1(64))));
         const __mmask16 ma = ok & (__mmask16)~flags & _mm512_cmpneq_epi32_mask(_mm512_and_si512(v.lo, S1(0x3f)), reg) & (mem | ret);

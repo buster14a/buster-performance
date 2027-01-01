@@ -4,6 +4,30 @@
 typedef struct { uint32_t key, pad; uint64_t v; } Mem;
 static Mem* mem_tab; static uint32_t mem_shift;
 typedef struct { const uint8_t *R, *RW, *RT; const uint16_t *L, *X, *O, *row; uint16_t* esc; } Batch;
+// A handle in its kind's list: values, tokens, row, class and two registers.
+typedef struct { uint16_t L, X, O, F, row, R, RW, RT; } Rec;
+typedef struct { const Rec* rec; const uint16_t *L, *X, *O; uint16_t* esc; } B3;
+typedef struct { __m512i LX, OF, rR, WT; } C16; // 16 handles by columns, two in a register
+static uint16_t c16a[32] __attribute__((aligned(64))), c16b[32] __attribute__((aligned(64)));
+static __attribute__((constructor)) void c16tab(void) { for (int f = 0; f < 4; f += 1) for (int r = 0; r < 8; r += 1) { c16a[8 * f + r] = (uint16_t)(8 * r + f); c16b[8 * f + r] = (uint16_t)(8 * r + f + 4); } }
+static inline __attribute__((always_inline)) C16 cols16(const Rec* p)
+{
+    const __m512i z0 = _mm512_loadu_si512(p), z1 = _mm512_loadu_si512(p + 4), z2 = _mm512_loadu_si512(p + 8), z3 = _mm512_loadu_si512(p + 12), ia = _mm512_load_si512(c16a), ib = _mm512_load_si512(c16b);
+    const __m512i t0 = _mm512_permutex2var_epi16(z0, ia, z1), t1 = _mm512_permutex2var_epi16(z2, ia, z3), u0 = _mm512_permutex2var_epi16(z0, ib, z1), u1 = _mm512_permutex2var_epi16(z2, ib, z3), l = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11), h = _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15);
+    return (C16){ _mm512_permutex2var_epi64(t0, l, t1), _mm512_permutex2var_epi64(t0, h, t1), _mm512_permutex2var_epi64(u0, l, u1), _mm512_permutex2var_epi64(u0, h, u1) };
+}
+#define LOW(z) _mm512_castsi512_si256(z)
+#define HIGH(z) _mm512_extracti64x4_epi64(z, 1)
+#define KC_L LOW(cq.LX)
+#define KC_X HIGH(cq.LX)
+#define KC_O LOW(cq.OF)
+#define KC_F HIGH(cq.OF)
+#define KC_row LOW(cq.rR)
+#define KC_R HIGH(cq.rR)
+#define KC_RW LOW(cq.WT)
+#define KC_RT HIGH(cq.WT)
+#define IXC(name, v) Ix name; _mm256_store_si256((__m256i*)name.i, _mm256_maskz_mov_epi16(in, v))
+#define W16(v) _mm512_cvtepu16_epi32(v)
 static uint64_t rows[65536][4] __attribute__((aligned(64)));
 static uint8_t kt_pre[64] __attribute__((aligned(64)));
 #define OR3(a, b, c) _mm512_ternarylogic_epi32(a, b, c, 0xfe)
@@ -111,15 +135,15 @@ static __attribute__((noinline)) void k_assign2(uint64_t* restrict val, const Ba
         put16(val, li.i, _mm512_ternarylogic_epi32(l.lo, vreg, S1(0xffffff00), 0xe4), _mm512_setzero_si512());
     }
 }
-static __attribute__((noinline)) void k_member2(uint64_t* restrict val, const Batch* restrict B, const uint32_t* restrict data, uint32_t n, uint32_t arrow_class)
+static __attribute__((noinline)) void k_member2(uint64_t* restrict val, const B3* restrict B, const uint32_t* restrict data, uint32_t n, uint32_t arrow_class)
 {
     const Mem* const restrict tab = mem_tab;
     const __m128i sh = _mm_cvtsi32_si128((int)mem_shift);
     for (uint32_t i = 0; i < n; i += 16)
     {
-        IN; IX(li, B->L); IX(oi, B->O); IX(ro, B->row);
+        IN; const C16 cq = cols16(B->rec + i); IXC(li, KC_L); IXC(oi, KC_O); IXC(ro, KC_row);
         const V2 l = fetch16(val, li.i);
-        const __mmask16 ar = _mm_cmpeq_epi8_mask(_mm_loadu_si128((const __m128i*)(B->R + i)), _mm_set1_epi8((char)arrow_class));
+        const __mmask16 ar = _mm_cmpeq_epi8_mask(_mm256_cvtepi16_epi8(KC_R), _mm_set1_epi8((char)arrow_class));
         uint32_t ids[16] __attribute__((aligned(64))), at[16] __attribute__((aligned(64)));
 #pragma clang loop unroll(full) vectorize(disable)
         for (int j = 0; j < 16; j += 1) ids[j] = data[oi.i[j] + 1u];
@@ -134,7 +158,7 @@ static __attribute__((noinline)) void k_member2(uint64_t* restrict val, const Ba
         const __m512i mk = _mm512_unpacklo_epi64(a, b), ml = _mm512_unpacklo_epi64(c, d), mh = _mm512_unpackhi_epi64(c, d);
         const __m512i mask = _mm512_mask_mov_epi32(S1(0x4000f000), ar, S1(0x4000f020)), want = _mm512_mask_mov_epi32(S1(0x8000), ar, S1(0x9000));
         const __mmask16 ok = _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, mask), want) & _mm512_cmpeq_epi32_mask(mk, key), loads = ok & ar & _mm512_test_epi32_mask(l.lo, S1(0x10));
-        const __m512i w = w8(B->RW + i), reg = REG(l.lo);
+        const __m512i w = W16(KC_RW), reg = REG(l.lo);
         const V2 a1 = { _mm512_maskz_ternarylogic_epi32(loads, S1(WF_MOP_LOAD_DISP | (3u << 6)), SL(w, 8), SL(reg, 12), 0xfe), _mm512_maskz_mov_epi32(loads, l.hi) };
         rows16_2(ro.i, a1, (V2){ _mm512_setzero_si512(), _mm512_setzero_si512() });
         B->esc[i >> 4] = (uint16_t)(in & ~ok);
