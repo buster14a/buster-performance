@@ -70,17 +70,22 @@ def main():
         if name in names and not re.search(r'always_inline|\bconstructor\b|\balias\b', src[start:body]):
             simple, other = split(TOKEN.findall(src[body + 1:end - 1]), typedefs)
             rows.append((other / max(1, simple + other), name, simple, other))
-    rows.sort()
+    # A function with more tokens than a group stands apart, as "big": it is too long for the predictor to keep, and would be a group alone.
+    most = sum(r[2] + r[3] for r in rows) // count
+    big = [r for r in rows if r[2] + r[3] > most]
+    rows = sorted(r for r in rows if r[2] + r[3] <= most)
     total = sum(r[2] + r[3] for r in rows)
     groups, passed = [[] for _ in range(count)], 0
     for r in rows:
         groups[min(count - 1, passed * count // max(1, total))].append(r)
         passed += r[2] + r[3]
     with open(sys.argv[3] + '/groups.tsv', 'w') as table:
-        for g, members in enumerate(groups):
-            open('%s/g%02d.txt' % (sys.argv[3], g), 'w').write(''.join(r[1] + '\n' for r in members))
-            print('g%02d' % g, len(members), sum(r[2] for r in members), sum(r[3] for r in members), sep='\t', file=table)
-    print(len(rows), 'functions,', total, 'body tokens,', '%.1f%%' % (100 * sum(r[3] for r in rows) / max(1, total)), 'of them left out in December', file=sys.stderr)
+        for name, members in [('g%02d' % g, m) for g, m in enumerate(groups)] + [('big', big)] * bool(big):
+            open('%s/%s.txt' % (sys.argv[3], name), 'w').write(''.join(r[1] + '\n' for r in members))
+            print(name, len(members), sum(r[2] for r in members), sum(r[3] for r in members), sep='\t', file=table)
+    rows += big
+    total = sum(r[2] + r[3] for r in rows)
+    print(len(rows), 'functions,', len(big), 'of them big,', total, 'body tokens,', '%.1f%%' % (100 * sum(r[3] for r in rows) / max(1, total)), 'of them left out in December', file=sys.stderr)
 
 
 if __name__ == '__main__':

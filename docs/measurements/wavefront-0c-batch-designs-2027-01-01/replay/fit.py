@@ -53,6 +53,7 @@ copied = step('farall_1', 'farall_0') if ('farall_1', 'FUNC_BODY') in runs else 
 print('control: original alone %.3f M cycles in FUNC_BODY, a copy behind everything %.3f, ratio %.3f (wanted: 0.95 to 1.05)' % (alone, copied, copied / alone))
 print('\nrun             M cycles  over first  M instr.  K mispred.  cycles saved a misprediction saved')
 rows = [('first (far copy)', 'far_1', 'far_0'), ('64 behind', 'at64_1', 'at64_0'), ('8 behind', 'at8_1', 'at8_0')]
+rows = [x for x in rows if (x[1], 'FUNC_BODY') in runs]
 rows += [('run %d' % (j + 1), 'near_%d' % j, 'near_%d' % (j - 1)) for j in range(1, K + 1)]
 missed = step('far_1', 'far_0', 2)
 for label, a, b in rows:
@@ -66,7 +67,13 @@ print('encoder, first and last run: %.3f and %.3f M cycles' % tuple(e))
 
 if ('far_g00', 'FUNC_BODY') not in runs:
     sys.exit()
-entry, one, last = fit(groups)
+print('\ngroup  other%%   tokens a function   cycles a token, first and run %d   ratio   K mispred. left' % (K + 1))
+for g, n, s, o in groups:
+    a, b = step(f'far_{g}', 'far_0'), step(f'near_{g}_{K}', f'near_{g}_{K - 1}')
+    print('%s   %5.1f %12.0f %18.1f %7.1f %15.3f %12.1f' % (g, 100 * o / (s + o), (s + o) / n, a * 1e6 / (s + o), b * 1e6 / (s + o), b / a,
+                                                        1000 * step(f'near_{g}_{K}', f'near_{g}_{K - 1}', 2)))
+small = [g for g in groups if g[0] != 'big']
+entry, one, last = fit(small)
 print('\ncycles                 first   run %d   ratio' % (K + 1))
 for label, x, y in (('a simple token', one[0], last[0]), ('another token', one[1], last[1]), ('a function', entry[0], entry[1])):
     scale = 1e6
@@ -74,7 +81,7 @@ for label, x, y in (('a simple token', one[0], last[0]), ('another token', one[1
 draws = []
 for _ in range(2000):
     pick = [random.random() for _ in range(max(map(len, runs.values())))]
-    _, x, y = fit([random.choice(groups) for _ in groups])
+    _, x, y = fit([random.choice(small) for _ in small])
     if x[1] == x[1] and x[1] > 0:
         draws.append(y[1] / x[1])
 pick = None
