@@ -16,6 +16,12 @@ The C change is exactly the [previously reviewed patch](../shared-lexer-7187-202
 
 The source patches, linker scripts, block profiles and order files are experimental evidence. No changes were made to the compiler repository. The scripts use frozen symbol names and Linux/x86-64 ELF conventions. The effect of 64 KiB grouping is specific to the tested kernel, binary and workloads.
 
+### Independent checks of Trial 4
+
+The [symbol report](checks/static/t4s/symbols.log) finds one copy of each required API name and direct calls from both compilation units into the same lexer at all eight positions. [The linked-name check](checks/static/t4s/audit.log) accounts for [132 separate functions](checks/static/t4s/linked.expected) at every position. The optimizer imports all 56 exposed names. The [fixed-front check](checks/static/t4s/specialization.txt) preserves the same 1,428 referring functions as Embed, with [20,044 versus 20,041 relocations](checks/static/t4s/refs.tsv). None of the 504 functions reached on direct edges from the exposed interface refers to that storage. The [program headers](checks/static/t4s/segments.txt) show separate R, RX and RW mappings and a non-executable stack. The original `cc.ld` assertions on the protected pages are still active.
+
+[The independent generator](tools/layout.c) recovered both symbol orders and both linker scripts byte for byte. It counts 505 directly reached names in the relocatable plain object, versus 504 labels in the linked disassembly. There is no missing branch in this difference. The object counts `memcmp` and `memmove` as relocation targets. After linking, one pair of aliases shares the address of `bcmp`, the other that of `memcpy`. The latter was already counted. [The receipt](checks/static/regenerate.log) includes the four symbol addresses. The control's optimizer contributes 63 named sections totaling 14,070 bytes to the lexer region. The shared optimizer contributes none.
+
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6

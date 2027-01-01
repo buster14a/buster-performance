@@ -1,12 +1,27 @@
 # Trial 4 and its matched private scanner
 
-**Trial 4 is the selected link layout.** Qualification is in progress. The reference set includes the newly matched `t4p`, frozen `paired`, the original drivers, both Embed pad policies and frozen `packed`. [The first clean replay](REPRODUCTION.md) confirmed the startup loss. [The earlier layout trials](LAYOUTS.md) and [the review](REVIEW.md) explain the selection. The data in a screen cannot qualify a build.
+**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Independent comparisons with the archived controls and original drivers are still in progress. This checkpoint makes no eight-corpus qualification claim.
 
 [One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
 The [standalone token check](token/README.md) detected the same wrong answer even when both modes agreed. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) remain pending. No production Step 2, shared walks, merges or changes to #6915.
 
-[Startup ratios and intervals](tables/tiny-cells.tsv) · [Unrounded fault decisions](tables/startup.tsv) · [Raw samples](small/runs) · [Separate child probes](tables/screen.tsv)
+[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv)
+
+## Matched startup verdict
+
+**All 32 positions passed with the selected programs.** At every placement the signed difference in faults per file was negative. The slowest ratio of 1.003581 is the direct ctest220 comparison at 3168. Its between-files 95% interval is 1.000648–1.006522. The worst optimized ratios are below one. Neither workload triggered the time retest in either mode.
+
+| Trial 4 vs matched private | Worst time ratio | Pad | Smallest reduction in faults/file |
+|---|---:|---:|---:|
+| Direct, `int x;` | 0.988709 | 1056 | 1.000 |
+| Direct, ctest220 | 1.003581 | 3168 | 0.237 |
+| Optimized, `int x;` | 0.989756 | 3168 | 0.875 |
+| Optimized, ctest220 | 0.992636 | 1056 | 1.747 |
+
+The [two-order measurements](tables/tiny-cells.tsv) use fresh outputs, normal ASLR and a new process for each source. Rows `tuned0` and `tuned2` compare the [selected executable](build/t4s.sha256) with [its matched private scanner](build/t4p.sha256). Five first-run between-files intervals extend across 1.01. The unrounded point estimates decide the gate. Fresh-copy checks are separate. See [the full decision table](tables/startup.tsv) for exact integer fault numerators and denominators.
+
+The W pairs (`wmatch0/2` and `match0/2`) also cleared the time and fault thresholds. They are retained for diagnosis because they use either the unstable tie ordering, overly broad read-only placement, or both. The selected candidate resolves the [review findings](REVIEW.md). No position or input was removed from an experiment to achieve a pass.
 
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)

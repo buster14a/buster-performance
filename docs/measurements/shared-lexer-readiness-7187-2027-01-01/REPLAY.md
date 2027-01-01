@@ -10,6 +10,37 @@ make replay
 
 [The Makefile](Makefile) verifies the files and the pinned original reader. It selects the original startup, child and sweep routines and applies [this adaptation](tools/reader.patch) to the temporary copy. It loads the [pair registry](pairs.tsv), checks active placement coverage, preflight and postflight, all executable hashes against the manifests, stack padding, command lines, individual copy identities, both orders, times under lock and raw closing receipts. It keeps `wf_c_analyze.py` and `build_sweeps_index.py` unchanged. The additional [C checker](tools/startup.c) independently reads the repeated samples, recomputes the medians, compares the integer products with the exact 101/100 boundary and compares the integer fault difference with zero. A successful replay means the tables are reproducible. [The decisions](tables/startup.tsv) include failures.
 
+The [archive index](ARCHIVED.tsv) points to raw samples preserved in Git history. [The restore step](tools/restore) uses a temporary working directory and index and fetches missing archive commits and blobs from origin as needed. It verifies the paths, sizes, Git IDs and SHA-256 hashes before running the calculations. Your branch, index and working files stay in place.
+
+## Regenerate the linker inputs independently
+
+The four files in [build/release](build/release) used by `release.mk` completely specify the link on this toolchain. The [independent C reconstruction](tools/layout.c) derives them again from ELF objects. It uses no timing results and does not consult the four expected files. With the full record on disk, run in the directory containing the freshly built `t4s` and `t4p`
+
+```sh
+make -f "$rec/build/release.mk" check-layout
+```
+
+This checks the SHA-256 values of the compilers before it starts. [All four outputs matched](checks/static/regenerate.log). The inputs are the compilation units before linking, the existing rank lists for each compiler, the API header, lexer source and [ownership list](checks/static/ir-owners.txt), and a [linker template](build/template.ld). The IR inventory comes from the earlier record's `tools/source-proof` on the same patch. Use its `tools/abi` on the full frozen source tree and the new build to repeat the record-layout check. The command above only needs the release files, the C tool and the recorded IR inventory.
+
+The pinned ordered objects have named function sections. Follow the emitted direct branch relocations from lexer API roots and separately mark the include path. Keep cold, trained and include-related groups in that order. The last two groups are ranked so hotter functions are close to optimizer text, with lexical tie-breaking. Keep the two mode-specific startup groups and the rest of each rank order. Read the references to named, read-only sections from the same objects. For the optimizer also consider startup and the first 75 ranked names. Shared and private builds use the same generator. The resulting section lists select real input sections in the linker template. This is a deterministic check on the frozen inputs. Other toolchains may change section names or the form of branches.
+
+### Check static ownership and specialization
+
+In a temporary verification directory, place each set of programs under its recorded name in `bins`. Use regular files for these copies. Also put the two `t4s/p0` objects and `embed/p0/cc.o` at the same relative paths. `source` points to the patched build root and `prior` to the [earlier record](../shared-lexer-7187-2027-01-01).
+
+```sh
+bash "$prior/tools/symbols" "$PWD/bins" t4s "$source" "$PWD/elf" > symbols.log
+bash "$prior/tools/specialization" "$PWD/bins" "$PWD/special" "$source" t4s > specialization.txt
+cmp "$PWD/special/closure" "$rec/checks/static/t4s/closure"
+awk -F '\t' 'NR>1 && $4==1 {print $2}' "$prior/checks/linked-lexer.tsv" | LC_ALL=C sort -u > expected
+for pad in 0 528 1056 1584 2112 2640 3168 3696
+do
+    awk 'NR==FNR{need[$1]=1;next} $4 in need {print $4}' expected "$PWD/elf/names-$pad" | LC_ALL=C sort | cmp expected -
+done
+```
+
+This checks every one of the 132 names and catches a duplicate, a missing entry or an additional out-of-line copy of a named scanning path. The tools also inspect hidden interfaces, direct branches from both compilation units, object tables and references to fixed storage. The checks of program output and execution have separate receipts.
+
 For a separate clean replay of the [token observation](token/README.md), use its own Makefile. The probe driver builds must never be timed.
 
 ## Build the selected program and control directly

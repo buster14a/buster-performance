@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Adapted from shared-lexer-7187-2027-01-01/tools/replay at ec0f610c085e.
+# Restore only registered files, possibly from several raw commits. Never
+# switch branches, edit the reader's index, or overwrite their working tree.
+set -euo pipefail
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+here=$(dirname "$(dirname "$(realpath "$0")")")
+cd "$here"
+sha256sum --quiet -c SHA256SUMS
+gd=$(git rev-parse --absolute-git-dir)
+prefix=$(git rev-parse --show-prefix)
+test "$prefix" = docs/measurements/shared-lexer-readiness-7187-2027-01-01/
+old=shared-lexer-7187-2027-01-01
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+base=$scratch/$prefix
+mkdir -p "$base" "$scratch/output" "$scratch/part"
+ln -s "$(realpath "../$old")" "$base/../$old"
+# Each path occurs once. No part is allowed to shadow any retained file.
+awk 'FNR==NR{if (substr($0,1,1)!="#") {if(seen[$1]++ || $1 !~ /^[A-Za-z0-9._/-]+$/ || $1~/^\// || $1~/(^|\/)\.\.(\/|$)/)exit 1}next}
+     $2 in seen{exit 1}' ARCHIVED.tsv SHA256SUMS
+awk 'FNR==NR{if($1!~/^#/)a[$1]++;next} !($2 in a) || b[$2]++ {exit 1}
+     END{if(length(a)==0 || length(a)!=length(b))exit 1}' ARCHIVED.tsv RAW.sha256
+for archive in $(awk -F '\t' '!/^#/ {print $4}' ARCHIVED.tsv | sort -u); do
+    [[ $archive =~ ^[0-9a-f]{40}$ ]]
+    if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$archive^{commit}" 2>/dev/null;then
+        git fetch --no-tags --no-write-fetch-head --depth=1 --filter=blob:none origin "$archive"
+    fi
+    awk -F '\t' -v sha="$archive" '!/^#/ && $4==sha' ARCHIVED.tsv >"$scratch/part/ARCHIVED.tsv"
+    awk 'FNR==NR{a[$1]=1;next} $2 in a' "$scratch/part/ARCHIVED.tsv" RAW.sha256 >"$scratch/part/RAW.sha256"
+    git ls-tree -r --full-tree "$archive" -- ":(top)$prefix" >"$scratch/tree"
+    cut -f3 "$scratch/part/ARCHIVED.tsv" | sort -u |
+        GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)' |
+        awk '$2=="missing" {print $1}' >"$scratch/missing"
+    if [ -s "$scratch/missing" ];then
+        git -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-recurse-submodules \
+            --no-write-fetch-head --filter=blob:none origin --stdin <"$scratch/missing"
+    fi
+    awk -F '\t' -v root="$prefix" '{print root $1}' "$scratch/part/ARCHIVED.tsv" >"$scratch/paths"
+    GIT_INDEX_FILE="$scratch/index" git -C "$scratch" --git-dir="$gd" --work-tree="$scratch" \
+        restore --worktree --ignore-skip-worktree-bits --source="$archive" --pathspec-from-file="$scratch/paths"
+    (cd "$scratch/part" && python3 -B "$here/../$old/tools/archive_check.py" "$scratch/tree" "$base" "$prefix" "$archive")
+done
+awk '{print substr($0,67)}' SHA256SUMS |tar -cf - --verbatim-files-from -T - |tar -C "$base" -xf -
+cd "$base"
+sha256sum --quiet -c RAW.sha256
+make --no-print-directory read OUT="$scratch/output"

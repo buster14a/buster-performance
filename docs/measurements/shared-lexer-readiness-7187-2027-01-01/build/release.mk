@@ -90,3 +90,23 @@ t4p/p%/buster-cc: t4s/p%/pad.o t4s/p%/cc.o t4p/p%/optimizer.o
 t4s/p0/ordinary: t4s/p0/pad.o t4s/p0/cc.o t4s/p0/optimizer.o
 	clang $^ -o $@ $(filter-out $(entry),$(link)) -Wl,-T,"$(rec)release/cand.ld"
 entry := -Wl,-e,wf_cc_start
+
+# Independent reconstruction from the emitted ELF inputs. Run this in the
+# same directory after 'all', with the complete results directory available.
+.PHONY: check-layout
+check-layout:
+	sha256sum --quiet -c "$(rec)t4s.sha256" -c "$(rec)t4p.sha256"
+	clang -std=c17 -O2 -Wall -Wextra -Werror -Isrc "$(rec)../tools/layout.c" -o layout
+	@fresh="$$(mktemp -d ./regenerated.XXXXXXXX)"; \
+	for side in cand pair; do \
+	    optimizer=t4s; profile=lean-profiles; \
+	    if test $$side = pair; then optimizer=t4p; profile=paired-profile; fi; \
+	    ./layout t4s/p0/cc.o "$$optimizer/p0/optimizer.o" \
+	        "$(rec)lean-profiles/cc.order" "$(rec)$$profile/opt.order" \
+	        src/buster/compiler/lex_api.h "$(rec)../checks/static/ir-owners.txt" \
+	        "$(rec)template.ld" "$$fresh/$$side.order" "$$fresh/$$side.ld" src/buster/compiler/lex.c; \
+	    for suffix in ld order; do \
+	        cmp "$$fresh/$$side.$$suffix" "$(rec)release/$$side.$$suffix"; \
+	        sha256sum "$(rec)release/$$side.$$suffix"; \
+	    done; \
+	done

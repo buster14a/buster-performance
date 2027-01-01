@@ -15,7 +15,7 @@ pads := 0 528 1056 1584 2112 2640 3168 3696
 .PHONY: replay read packed paired originals instruments inputs
 replay:
 	sha256sum --quiet -c SHA256SUMS
-	$(MAKE) --no-print-directory read OUT="$$(mktemp -d)"
+	@if test -f ARCHIVED.tsv; then bash tools/restore; else $(MAKE) --no-print-directory read OUT="$$(mktemp -d)"; fi
 
 read:
 	test -n "$(OUT)"
