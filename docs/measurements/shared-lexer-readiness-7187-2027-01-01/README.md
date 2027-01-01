@@ -1,10 +1,10 @@
 # Trial 4 and its matched private scanner
 
-**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Independent comparisons with the archived controls and original drivers are still in progress. This checkpoint makes no eight-corpus qualification claim.
+**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. The [frozen paired control](tables/tiny.tsv) passed all 32 startup comparisons too. Original drivers and remaining controls are in progress. This checkpoint makes no eight-corpus qualification claim.
 
 [One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
-The [standalone token check](token/README.md) detected the same wrong answer even when both modes agreed. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) remain pending. No production Step 2, shared walks, merges or changes to #6915.
+The [standalone token check](token/README.md) caught a lost space in both preprocessors. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). In a [second experiment](token/single/README.md) one change to the single compiled scanner made both modes read `<=` as `>=`. Both references caught all four wrong results. The 48 clean checks and 44 unaffected controls passed. The prototype remains independent of G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715). There is no production Step 2, shared walk, merge or change to #6915.
 
 [Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md)
 
