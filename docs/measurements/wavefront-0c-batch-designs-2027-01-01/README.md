@@ -2,7 +2,7 @@
 
 A way to spend a fixed budget of API credits on ideas for [buster#4961](https://github.com/buster14a/buster/issues/4961): many
 independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
-yet, so there are no results here**, but for the first look at the replay in `replay/design.md`. The scripts were run against a local imitation of the API, not the real one.
+yet, so there are no results here**, but for the replay in [`replay/RESULTS.md`](replay/RESULTS.md). The scripts were run against a local imitation of the API, not the real one.
 
 | File | What it is |
 | --- | --- |
@@ -14,7 +14,7 @@ yet, so there are no results here**, but for the first look at the replay in `re
 | `prompts/design.md`, `refute.md`, `lenses.tsv` | the two batch rounds |
 | `prompts/pick.md`, `replay.md`, `experiment.md`, `decide.md`, `build.md` | for the agent sessions |
 | `prompts/helper*.md` | what a session may hand to DeepSeek, Neon or Astra, when `HELPERS` names them |
-| `replay/` | the design of one of the three experiments, which needs no batch: what whole functions cost once they are predicted, with the script that repeats functions in the source |
+| `replay/` | the experiment that needed no batch, **with its result**: what whole functions cost once they are predicted |
 
 ## Running it
 

@@ -51,6 +51,9 @@ alone = value('alone', 'FUNC_BODY', 0)
 far = step('far_1', 'far_0')
 copied = step('farall_1', 'farall_0') if ('farall_1', 'FUNC_BODY') in runs else far
 print('control: original alone %.3f M cycles in FUNC_BODY, a copy behind everything %.3f, ratio %.3f (wanted: 0.95 to 1.05)' % (alone, copied, copied / alone))
+whole = ('farall_1', 'farall_0') if ('farall_1', 'FUNC_BODY') in runs else ('far_1', 'far_0')
+share = step(*whole, 1) / value('alone', 'FUNC_BODY', 1)
+print('the copied functions have %.3f of its instructions, so a copy costs %.3f of the original an instruction' % (share, copied / alone / share))
 print('\nrun             M cycles  over first  M instr.  K mispred.  cycles saved a misprediction saved')
 rows = [('first (far copy)', 'far_1', 'far_0'), ('64 behind', 'at64_1', 'at64_0'), ('8 behind', 'at8_1', 'at8_0')]
 rows = [x for x in rows if (x[1], 'FUNC_BODY') in runs]

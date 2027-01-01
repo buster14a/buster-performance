@@ -1,5 +1,7 @@
 # What a whole function costs once it is predicted
 
+**Measured on 1 January 2027: [RESULTS.md](RESULTS.md).** What follows is the design as it was before, with the first look.
+
 This is a measurement, not a change to the compiler. It is the second experiment of
 [buster#4961](https://github.com/buster14a/buster/issues/4961): is the part of function bodies that was never replayed slow because of
 mispredictions, or because it is work? [`../prompts/replay.md`](../prompts/replay.md) is the prompt for the session that runs it.

@@ -5,7 +5,7 @@ The order: measure whether function bodies are worth a design, collect and refut
 
 | Step | What | Paid by | Effort | At most |
 | --- | --- | --- | --- | ---: |
-| 1 | Replay of whole functions | API credits | high | $10 |
+| 1 | Replay of whole functions: done | | | |
 | 2 | 40 designs | API credits, batch | max | $35 with step 3 |
 | 3 | Pick eight and refute them | your plan, then batch | high, xhigh | |
 | 4 | Two or three experiments | API credits | xhigh | $15 each |
@@ -13,7 +13,7 @@ The order: measure whether function bodies are worth a design, collect and refut
 | 6 | Build one design | API credits | xhigh | $80 |
 | 7 | Review, sweep, queue | your plan | xhigh | |
 
-That leaves about $30 of $200 for answers that were cut off and sessions that go on. The credits don't roll over. They pay for the API and for `claude -p`
+That leaves about $40 of $200 for answers that were cut off and sessions that go on. The credits don't roll over. They pay for the API and for `claude -p`
 with a key of the linked Console organization, not for Claude Code's own sessions.
 
 ## 0. Once
@@ -31,21 +31,19 @@ export ANTHROPIC_API_KEY=...        # a key of the organization that has the cre
 Look in the Console after `ping`: the included credits have to go down, not your own balance. If a session stops because it may not run a
 command, set `PERMISSION` to another mode of `claude --permission-mode`.
 
-## 1. The replay, first
+## 1. The replay, first: done on 1 January 2027
 
-```sh
-./agent.sh replay
-```
+[Result](replay/RESULTS.md): not decided by its rule, and the third row holds. Pick body designs that lower instructions and mispredictions together. Those that only
+predict better are bounded at 23%, 15% and 12% of a cold `sqlite3.c`, `lnk.c` and `raddbg_main.c`. The design prompt has these numbers. To run it again on a newer
+`main`: `./agent.sh replay`.
 
 | It says | Then |
 | --- | --- |
 | prediction | body designs are worth picking, angles 01, 05, 10 and 31 first |
 | work | leave out designs that only improve prediction in bodies (angles 01, 02, 07, 08, 32 and their like) |
-| not decided | pick by the bound: it is about 10 M cycles for all bodies of `sqlite3.c` |
+| not decided | pick by the bounds above |
 
 ## 2. The designs
-
-It doesn't have to wait for step 1.
 
 ```sh
 ./batch.sh designs 1-4 send

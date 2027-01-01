@@ -6,9 +6,11 @@ mispredictions. Milliseconds by kind of work: kernel 0.61, lexer and names 1.45,
 function bodies 3.07, code and object 0.37, rest 0.47. Cycles a token, kernel included: 70 today, 47 if no branch were ever
 mispredicted, 39 at 2 GB/s, 26 at 3 GB/s.
 
-Measured after the pack was made, in one short hold: lowering all functions of sqlite3.c takes 20.8 M cycles with 280 K mispredictions the first time and
-10.7 M with 9 K the sixth time in a row, both with 51.6 M instructions. So perfect prediction of bodies is worth at most about 10 M cycles, 37 a
-misprediction, and the rest is work at 4.8 instructions a cycle.
+Measured after the pack was made, by lowering each function six times in a row with the same instructions: the sixth run of all bodies costs 0.51 of the first
+on sqlite3.c (20.9 to 10.7 M cycles, 281 to 9 K mispredictions), 0.64 on lnk.c and 0.68 on raddbg_main.c. So perfect prediction of bodies would save at most
+23%, 15% and 12% of a cold compile, and what stays is work: 95 instructions a body token on sqlite3.c, 138 on the two RAD units, at 4.3 to 4.8 a cycle.
+A misprediction in bodies is worth 37 to 40 cycles. Declarations, loops and jumps behave like simple statements. A design for bodies has to lower instructions too,
+or say why it gets a third of what prediction can give.
 
 The pack lists designs that were built and lost. Propose one of them again only if you name the new mechanism and say why the
 recorded cause of the loss doesn't apply to it. Turning a branch into data has lost here whenever it lengthened the chain
