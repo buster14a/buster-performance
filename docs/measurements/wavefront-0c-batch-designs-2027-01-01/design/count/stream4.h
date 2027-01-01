@@ -6,7 +6,7 @@ enum { C_SEP = 0, C_V, C_LP, C_CP, C_LBK, C_RP, C_RBK, C_COMMA, C_COLON, C_QUES,
 enum { H_BIN = 1, H_PRE = 2, H_POST = 4, H_GROUP = 8, H_SS = 16, H_TERN1 = 32, H_STMT = 64, H_DROP = 128 };
 #ifdef V3
 enum { G_BIN = 0, G_ASG, G_MEM, G_PRE, G_IDX, G_ARG, G_CALL, G_COND, G_LEAF, G_STEP, G_CAS, G_OTHER, G_N };
-enum { C_LEAFH = 61, C_ARGE, C_ARGN };
+enum { C_XTRA = C_RP, C_LANDV = C_RBK, C_LORV = C_COLON /* no handle has these */, C_LEAFH = 61, C_ARGE, C_ARGN };
 static uint8_t tabLast[128] __attribute__((aligned(64)));
 #else
 enum { G_BIN = 0, G_ASG, G_MEM, G_PRE, G_IDX, G_ARG, G_CALL, G_COND, G_OTHER, G_N };
@@ -78,6 +78,7 @@ static uint16_t gr[64]; static uint32_t rounds_n;
 
 // What the declaration pass knows about a body before its expressions are read: marks, by plain C. DROPB: not part of an expression. SEPB: separates initializer elements or declarators.
 // OPENB and CLOSEB: the braces of a compound literal. VALB: a value although its kind is a keyword. BADB: left to the fallback.
+static uint64_t forlp[MAXN / 64 + 4], forco[MAXN / 64 + 4]; static uint16_t fors[MAXN / 4 + PAD][2]; static uint32_t nfors; // the heads of for loops (pipe4.c, heads_for): the first experiment took the first expression for the condition
 static uint64_t sepb[MAXN / 64 + 4], dropb[MAXN / 64 + 4], openb[MAXN / 64 + 4], closeb[MAXN / 64 + 4], valb[MAXN / 64 + 4], badb[MAXN / 64 + 4];
 static uint64_t n_decl, n_temp, n_init, n_bad, n_sizeof, n_deep;
 #define SETB(m, i) ((m)[(i) >> 6] |= 1ull << ((i) & 63))
@@ -283,7 +284,8 @@ static __attribute__((noinline)) uint32_t p1_stream(const uint8_t* restrict k, c
         c = _mm512_mask_mov_epi8(c, (may & ~pve) | casts | postinc | (lp & pve), _mm512_permutex2var_epi8(da_, kv, db_));
         c = _mm512_mask_mov_epi8(c, szv, _mm512_set1_epi8(C_V));
         c = _mm512_mask_mov_epi8(c, ctl, _mm512_set1_epi8(C_COND));
-        c = _mm512_mask_mov_epi8(c, ctr | dcol, _mm512_setzero_si512());
+        c = _mm512_mask_mov_epi8(c, ctr | dcol | forlp[b >> 6], _mm512_setzero_si512());
+        c = _mm512_mask_mov_epi8(c, forco[b >> 6], _mm512_set1_epi8(C_COND)); // a for's condition stands behind its first `;`
         c = _mm512_mask_mov_epi8(c, tmp | vlb, _mm512_set1_epi8(C_V));
         c = _mm512_mask_mov_epi8(c, ini, _mm512_set1_epi8(C_INITC));
         c = _mm512_mask_mov_epi8(c, opn, _mm512_set1_epi8(C_OPENI));

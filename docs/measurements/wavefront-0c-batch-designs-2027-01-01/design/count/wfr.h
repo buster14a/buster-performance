@@ -47,7 +47,7 @@ static Wfr wfr_open(const char* path)
     int fd = open(path, O_RDONLY);
     struct stat sb;
     if (fd < 0 || fstat(fd, &sb) != 0) { perror(path); exit(2); }
-    const uint8_t* p = mmap(NULL, (size_t)sb.st_size, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+    const uint8_t* p = mmap(NULL, (size_t)sb.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_POPULATE, fd, 0);
     memcpy(&w.h, p, sizeof(Hdr));
     p += sizeof(Hdr);
     if (w.h.magic != 0x31524657 || w.h.version != 5) { fprintf(stderr, "bad recording\n"); exit(2); }
@@ -105,8 +105,10 @@ static Pc pc_over;
 #define pc_now() ((Pc){ 0 })
 #else
 #define STEP_CHUNK (void)0
-#define STEP_ON (void)0
-#define STEP_OFF (void)0
+static int pctl_ = -1, pack_ = -1; // PCTL=fifo PACK=fifo: perf record --control samples only the chain
+static void pctl_say(const char* s, int n) { if (pctl_ >= 0) { char b[8]; (void)!write(pctl_, s, n); (void)!read(pack_, b, 5); } }
+#define STEP_ON (getenv("PKIND") == NULL ? pctl_say("enable\n", 7) : (void)0)
+#define STEP_OFF (getenv("PKIND") == NULL ? pctl_say("disable\n", 8) : (void)0)
 static inline __attribute__((always_inline)) Pc pc_now(void) { _mm_lfence(); Pc r; r.mis = pc_read(1); r.ins = pc_read(0); r.cyc = pc_read(2); _mm_lfence(); return r; }
 #endif
 static inline void pc_add(Pc* acc, Pc a, Pc b) { acc->ins += b.ins - a.ins - pc_over.ins; acc->mis += b.mis - a.mis; acc->cyc += b.cyc - a.cyc - pc_over.cyc; }

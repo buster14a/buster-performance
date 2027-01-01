@@ -112,7 +112,7 @@ static __attribute__((noinline)) void pm_marks(const uint8_t* restrict k, const 
     {
         uint32_t behind = 0;
         for (uint32_t w = 0; w <= (n - 1) >> 6; w += 1)
-            for (uint64_t r = listb[w]; r != 0; r &= r - 1) { const uint32_t o = w << 6 | (uint32_t)_tzcnt_u64(r); if (o >= behind && o < n) { behind = pm_list(k, pd, o, n); n_list += 1; } }
+            for (uint64_t r = listb[w]; r != 0; r &= r - 1) { const uint32_t o = w << 6 | (uint32_t)_tzcnt_u64(r); if (o >= behind && o < n) { behind = pm_list(k, pd, o, n); n_list += 1; lsto[nlst] = o; lste[nlst++] = behind; } }
     }
     SEC(1)
     for (uint32_t w = 0; w <= (n - 1) >> 6; w += 1)

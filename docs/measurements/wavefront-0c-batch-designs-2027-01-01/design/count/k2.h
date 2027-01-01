@@ -135,6 +135,9 @@ static __attribute__((noinline)) void k_assign2(uint64_t* restrict val, const Ba
         put16(val, li.i, _mm512_ternarylogic_epi32(l.lo, vreg, S1(0xffffff00), 0xe4), _mm512_setzero_si512());
     }
 }
+#ifndef KEEP
+#define KEEP(ok, old, lo_, hi_) _mm512_mask_mov_epi32((old).lo, (ok), lo_), _mm512_mask_mov_epi32((old).hi, (ok), hi_)
+#endif
 static __attribute__((noinline)) void k_member2(uint64_t* restrict val, const B3* restrict B, const uint32_t* restrict data, uint32_t n, uint32_t arrow_class)
 {
     const Mem* const restrict tab = mem_tab;
@@ -157,13 +160,13 @@ static __attribute__((noinline)) void k_member2(uint64_t* restrict val, const B3
         const __m512i a = _mm512_unpacklo_epi32(q[0], q[1]), b = _mm512_unpacklo_epi32(q[2], q[3]), c = _mm512_unpackhi_epi32(q[0], q[1]), d = _mm512_unpackhi_epi32(q[2], q[3]);
         const __m512i mk = _mm512_unpacklo_epi64(a, b), ml = _mm512_unpacklo_epi64(c, d), mh = _mm512_unpackhi_epi64(c, d);
         const __m512i mask = _mm512_mask_mov_epi32(S1(0x4000f000), ar, S1(0x4000f020)), want = _mm512_mask_mov_epi32(S1(0x8000), ar, S1(0x9000));
-        const __mmask16 ok = _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, mask), want) & _mm512_cmpeq_epi32_mask(mk, key), loads = ok & ar & _mm512_test_epi32_mask(l.lo, S1(0x10));
+        const __mmask16 ok = _mm512_cmpeq_epi32_mask(_mm512_and_si512(l.lo, mask), want) & _mm512_cmpeq_epi32_mask(mk, key) & _mm512_test_epi32_mask(ml, ml), loads = ok & ar & _mm512_test_epi32_mask(l.lo, S1(0x10));
         const __m512i w = W16(KC_RW), reg = REG(l.lo);
         const V2 a1 = { _mm512_maskz_ternarylogic_epi32(loads, S1(WF_MOP_LOAD_DISP | (3u << 6)), SL(w, 8), SL(reg, 12), 0xfe), _mm512_maskz_mov_epi32(loads, l.hi) };
         rows16_2(ro.i, a1, (V2){ _mm512_setzero_si512(), _mm512_setzero_si512() });
         B->esc[i >> 4] = (uint16_t)(in & ~ok);
         const __m512i inh = _mm512_mask_mov_epi32(_mm512_and_si512(l.lo, S1(0x4f)), ar, reg);
-        put16(val, li.i, _mm512_add_epi32(ml, _mm512_mask_mov_epi32(inh, loads, w)), _mm512_mask_add_epi32(mh, (__mmask16)~ar, mh, l.hi));
+        put16(val, li.i, KEEP(ok, l, (_mm512_add_epi32(ml, _mm512_mask_mov_epi32(inh, loads, w))), (_mm512_mask_add_epi32(mh, (__mmask16)~ar, mh, l.hi))));
     }
 }
 static __attribute__((noinline)) void k_prefix2(uint64_t* restrict val, const Batch* restrict B, const uint32_t* restrict data, uint32_t n)

@@ -16,6 +16,9 @@ P={
    second=[('structures by value',37.7,5.7,36.9,.8),('constants',15.4,3.85,5.9,.7),('?:',7.0,.70,2.0,.7)],init=(27.3,7.3,6.7)),
 }
 scalar=lambda i,m: i*I9*S+m*M9*ME          # M instructions, K mispredictions
+# What the two experiments on the 9700X gave (RESULT-1.md, RESULT-2.md), million cycles: parts 1 and 2 against their budget; the operators that leave, handover included;
+# today's functions for the elements of lists in bodies, which that number holds too (leave/early-9700x.slow.txt). Part 3 isn't built and isn't counted here.
+MEASURED={'sqlite3.c':dict(first=.7,leave=5.51,lists=.18),'raddbg_main.c':dict(first=-.6,leave=32.42,lists=4.85)}
 looks=lambda p,n: ((p[2]-p[1]*MH)*Z+p[1]*M9*ME)*n
 for p,d in P.items():
     n=d['body']/1000; print('\n##',p)
@@ -39,6 +42,9 @@ for p,d in P.items():
     print('part 3 saves %.2f: initializer elements %.1f K, %.2f today; the new kernels %.2f, their loops %.2f'%(s3,o,dec,own,loops))
     tot=sum(r[2] for r in d['rows'].values())+d['kernel'][0]+c; sk=d['kernel'][0]-d['kernel'][1]; des=tot-s1-s2a-s2b-s3-sk
     print('today %.1f, design %.2f; kernel %.1f; only part 1 %.1f; without 1 and 3: %.1f, without 2: %.1f, without 3: %.1f'%(tot,des,sk,tot-s1,des+s1+s3,des+s2a+s2b,des+s3))
+    q=MEASURED[p]; new=des+s3+q['first']-C['ops']+q['leave']-q['lists']
+    print('MEASURED: operators that leave %.2f instead of %.2f: %.0f cycles for each of %.1f K; the whole %.1f, today %.1f: %+.1f'%(q['leave'],C['ops'],q['leave']*1e3/d['esc'],d['esc'],new,tot,new-tot))
+    print('   level with today at %.1f M for them, %.0f cycles each'%(q['leave']-(new-tot),(q['leave']-(new-tot))*1e3/d['esc']))
     T=d['tok']; row=lambda k,x,y,w_,cc: print('| %s | %.1f / %.3f / %.1f: %.1f |'%(k,x*I9*1000/T,y*M9/T,w_,cc))
     row('type names, types of casts (1)',*g,0,C['given']); row('marks (1)',d['marks'][0]*n,d['marks'][1]*n,0,C['marks']); row('rounds and kernels (1)',*chain,l1i,C['chain']); row('names, scopes, slots (1)',(d['names'][0]+d['places'][0])*n,(d['names'][1]+d['places'][1])*n,0,C['names'])
     row('jumps and labels (2)',d['bulk'][0]*n,d['bulk'][1]*n,0,C['bulk']); row('local declarations (2)',d['decl'][0]*n+d['leave']*d['today'][0],d['decl'][1]*n+d['leave']*d['today'][1],0,C['decl'])
