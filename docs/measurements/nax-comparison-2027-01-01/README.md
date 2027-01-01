@@ -87,11 +87,11 @@ What was refused:
 
 | Files | Why | Issue |
 | --- | --- | --- |
-| llhttp, Node.js's HTTP parser | a function with more than 512 labels (`buster-cc`) or 1,024 (`buster-opt`) | new |
-| 3 of the runtime | nax uses `_Atomic` only where `__clang__` is defined. buster doesn't define it, but its `<stdatomic.h>` refuses plain objects, as clang's does | new |
+| llhttp, Node.js's HTTP parser | a function with more than 512 labels (`buster-cc`) or 1,024 (`buster-opt`) | [#7217](https://github.com/buster14a/buster/issues/7217) |
+| 3 of the runtime | nax uses `_Atomic` only where `__clang__` is defined. buster doesn't define it, but its `<stdatomic.h>` refuses plain objects, as clang's does | [#7218](https://github.com/buster14a/buster/issues/7218) |
 | 6: `mov %%rbp, %0` three times, `rep movsb`, `cpuid`, a `mulq` loop | inline assembly outside buster's list | [#6957](https://github.com/buster14a/buster/issues/6957) |
 
-An output file that can't be written gives `wavefront compile failed (e.c): memory/io`, without the file's name.
+An output file that can't be written gives `wavefront compile failed (e.c): memory/io`, without the file's name ([#7219](https://github.com/buster14a/buster/issues/7219)).
 
 ## The linkers
 
