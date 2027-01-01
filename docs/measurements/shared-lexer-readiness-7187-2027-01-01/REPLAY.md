@@ -2,6 +2,8 @@
 
 ## Check the data without the 9700X
 
+The standard replay verifies the archived and current data. To also run the [24 corruption tests](REVIEW.md#failure-controls-for-the-receipt-readers), use `make replay NEGATIVE=1`. The two options combine with `STOCK=/absolute/path/to/stock` to check the exploratory intervals or `REQUIRE_PASS=1` to require complete coverage and a passing decision on all planned comparisons.
+
 Run from this directory in a Git checkout of buster-performance with the [earlier record](../shared-lexer-7187-2027-01-01/REPLAY.md) beside it. Use GNU Make, GNU patch, GNU coreutils, GNU sed, a C17 compiler and Python 3.12 or newer. No source modifications are needed.
 
 ```sh
@@ -15,6 +17,8 @@ The [qualification reader](tools/decide.c) uses the [explicit comparison list](c
 The [archive index](ARCHIVED.tsv) points to raw samples preserved in Git history. [The restore step](tools/restore) uses a temporary working directory and index and fetches missing archive commits and blobs from origin as needed. It verifies the paths, sizes, Git IDs and SHA-256 hashes before running the calculations. Your branch, index and working files stay in place.
 
 ## Regenerate the linker inputs independently
+
+The [layout patch](build/layout.patch) is the entire link change from the preceding packed and paired programs. The source patch is unchanged. The `from-packed` target reconstructs the former symbol orders using the old generator and original profiles, supplies the former link scripts, checks the [four preimages](build/from-packed.sha256), applies the new patch with zero fuzz and compares all four outputs against the published release inputs. It runs inside `make replay`. It can also be called from an empty directory with `make -f "$rec/Makefile" from-packed`. The C reconstruction below provides a second way to obtain those same inputs from the compiler objects.
 
 The four files in [build/release](build/release) used by `release.mk` completely specify the link on this toolchain. The [independent C reconstruction](tools/layout.c) derives them again from ELF objects. It uses no timing results and does not consult the four expected files. With the full record on disk, run in the directory containing the freshly built `t4s` and `t4p`
 

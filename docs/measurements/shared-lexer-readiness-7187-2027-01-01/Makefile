@@ -21,6 +21,8 @@ read:
 	test -n "$(OUT)"
 	cd "$(old)" && sha256sum --quiet -c SHA256SUMS
 	sha256sum --quiet -c tools/reader.sha256
+	mkdir "$(OUT)/delta"
+	$(MAKE) --no-print-directory -C "$(OUT)/delta" -f "$(here)Makefile" from-packed
 	sed -n '$(parts)' "$(old)/tools/recheck.py" > "$(OUT)/recheck.py"
 	echo "54a0f83e7efd4de8c11215283e122831015d6899585fca458329b3be66a3b399  $(OUT)/recheck.py" | sha256sum --quiet -c -
 	patch --fuzz=0 -s "$(OUT)/recheck.py" < tools/reader.patch
@@ -45,6 +47,12 @@ read:
 	"$(OUT)/decide" comparisons.tsv "$(OUT)/tables" > "$(OUT)/tables/qualification.tsv"
 	cmp verified.txt "$(OUT)/verified.txt"
 	diff -ru tables "$(OUT)/tables"
+	if test "$(NEGATIVE)" = 1; then \
+	    cp "$(old)/tools/negative.py" "$(OUT)/negative.py"; \
+	    patch --fuzz=0 -s "$(OUT)/negative.py" <tools/negative.patch; \
+	    PYTHONPATH="$(old)/tools" python3 -B "$(OUT)/negative.py" "$(OUT)/recheck.py" | tee "$(OUT)/negative.log"; \
+	    cmp checks/negative.log "$(OUT)/negative.log"; \
+	fi
 	if test "$(REQUIRE_PASS)" = 1; then "$(OUT)/decide" comparisons.tsv "$(OUT)/tables" --require-pass; fi
 	if test -n "$(STOCK)"; then mkdir "$(OUT)/pilot-check"; $(MAKE) --no-print-directory -C "$(OUT)/pilot-check" -f "$(here)pilots/Makefile" STOCK="$(STOCK)" replay; fi
 	@echo "All recorded tables reproduced. Inspect tables/startup.tsv for strict per-placement decisions."
@@ -127,3 +135,17 @@ layouts:
 	        sha256sum -c "$$checks/$$arm.sha256"; \
 	    done; \
 	done
+
+# Rebuild both former order files, then change only final link inputs.
+.PHONY: from-packed
+from-packed:
+	cmp "$(old)/build/lexer.patch" "$(here)build/lexer.patch"
+	(cd "$(here)build"; sha256sum --quiet -c release.sha256 -c lean-profiles.sha256 -c paired-profile.sha256)
+	mkdir private release
+	cp "$(here)build/lean-profiles/cc.order" "$(here)build/paired-profile/opt.order" private/
+	bash "$(old)/build/pack-order" "$(here)build/lean-profiles" >release/cand.order
+	bash "$(old)/build/pack-order" private >release/pair.order
+	for side in cand pair; do cp "$(old)/build/isolated.ld" "release/$$side.ld"; done
+	sha256sum --quiet -c "$(here)build/from-packed.sha256"
+	patch --fuzz=0 -p1 <"$(here)build/layout.patch"
+	for f in release/{cand,pair}.{ld,order}; do cmp "$(here)build/$$f" "$$f"; done

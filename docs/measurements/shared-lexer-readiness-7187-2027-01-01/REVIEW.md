@@ -28,6 +28,17 @@ The [symbol report](checks/static/t4s/symbols.log) finds one copy of each requir
 
 [The independent generator](tools/layout.c) recovered both symbol orders and both linker scripts byte for byte. It counts 505 directly reached names in the relocatable plain object, versus 504 labels in the linked disassembly. There is no missing branch in this difference. The object counts `memcmp` and `memmove` as relocation targets. After linking, one pair of aliases shares the address of `bcmp`, the other that of `memcpy`. The latter was already counted. [The receipt](checks/static/regenerate.log) includes the four symbol addresses. The control's optimizer contributes 63 named sections totaling 14,070 bytes to the lexer region. The shared optimizer contributes none.
 
+### Failure controls for the receipt readers
+
+The [adversarial checks](tools/negative.patch) adapt the original record's corruption tests. The [run](checks/negative.log) accepts the original and restored evidence and rejects all 24 changes for the expected reason. It exercises the reader after archival and checksum verification, so the top-level digest is not the reason for rejection. The harness changes only a separate temporary copy.
+
+* The tests break scanner ownership, the runtime entry, fixed-storage specialization and separation from the shared call closure.
+* A changed object hash and a changed error-stream hash each fail the release comparison. Changing the byte count of the executable or deleting a passing gate also fails. Rewriting the initial failed Arch status as a success is detected.
+* The tests alter the PMU events, stack length, output state and copy index, a source trace length and a child major-fault count.
+* A wrong compiler mode, predecessor or missing placement fails the speed replay. Removing a required startup retest fails even when its ledger row is also removed. Changing the order of the raw startup schedule with a matching new digest fails the schedule check. Both the pointer and byte dimensions of argument padding are checked independently. A falsified fault decision fails.
+
+Run `make replay NEGATIVE=1` from the record root. This is slower than the ordinary offline calculation because it repeatedly parses full raw data. The [qualification reader](tools/decide.c) also checks the exact 101/100 boundary on every invocation and rejects duplicate or partially covered comparisons.
+
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6

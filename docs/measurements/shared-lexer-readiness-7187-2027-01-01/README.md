@@ -2,9 +2,9 @@
 
 **Both modes passed the [matched experiment](MATCHED.md) on the 9700X.** The 128 corpus and placement comparisons peaked at 1.005725 direct and 1.005531 optimized. [All 176 startup decisions](STARTUP.md) passed, with fewer faults per launch at every position. Some [individual inputs](FAULTS.md) and optimized batches still incurred extra faults. The direct sweep against frozen paired also passed, peaking at 1.004356. The remaining reference sweeps are in progress.
 
-[Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Deciding cells](tables/cells.tsv)
+[Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Sweep results](RESULTS.md) · [Deciding cells](tables/cells.tsv)
 
-[One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
+[Source patch](build/lexer.patch) · [Change from packed and paired](build/layout.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 
 The [standalone token check](token/README.md) caught a lost space in both preprocessors. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). In a [second experiment](token/single/README.md) one change to the single compiled scanner made both modes read `<=` as `>=`. Both references caught all four wrong results. The 48 clean checks and 44 unaffected controls passed. The prototype remains independent of G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715). There is no production Step 2, shared walk, merge or change to #6915.
 

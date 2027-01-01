@@ -1,0 +1,65 @@
+# Shared lexer results on the 9700X
+
+**In progress.** 192 of 192 completed corpus comparisons met the unrounded 1% limit. The plan contains 704 positions across 11 pairings. The slowest deciding comparison so far was 1.005725 (0.5725% slowdown) on shell at pad 2640 in `tuned0`.
+
+[Full-precision cells](tables/cells.tsv) · [Per-corpus maxima](tables/sweeps.tsv) · [Startup](STARTUP.md) · [Active scanner and output checks](CORRECTNESS.md) · [Matched pair](MATCHED.md) · [Replay](REPLAY.md) · [Raw index](ARCHIVED.tsv)
+
+## Every comparison
+
+Each row covers SQLite, shell, Lua 33, musl 1336, ctest220, Raddbg, Radbin and lnk at offsets 0, 528, 1056, 1584, 2112, 2640, 3168 and 3696. The table shows the largest deciding wall ratio for the candidate over the specified reference. A value above one means slower. The [release hashes](build/t4s.sha256) are identical across comparisons at the same offset. A row is complete only with 64 decisions. This is diagnostic evidence for a disposable build at [f52284f647](https://github.com/buster14a/buster/tree/f52284f647).
+
+| Reference | Route | Worst ratio | Input and placement | Retests | Over 1% | Controller |
+|---|---|---:|---|---:|---:|---|
+| Matched private | Direct | 1.005725 | Shell at 2640 | 0 | 0 | [report](sweeps/tuned0/report-final.txt) |
+| Matched private | Optimized | 1.005531 | SQLite at 3168 | 0 | 0 | [report](sweeps/tuned2/report-final.txt) |
+| Frozen paired | Direct | 1.004356 | Shell at 3696 | 0 | 0 | [report](sweeps/paired0/report-final.txt) |
+| Frozen paired | Optimized | Pending | — | — | — | — |
+| Original drivers | Direct | Pending | — | — | — | — |
+| Original drivers | Optimized | Pending | — | — | — | — |
+| Embed | Direct | Pending | — | — | — | — |
+| Embed | Optimized | Pending | — | — | — | — |
+| Frozen packed | Direct | Pending | — | — | — | — |
+| Frozen packed | Optimized | Pending | — | — | — | — |
+| A6 | Direct | Pending | — | — | — | — |
+
+The [matched private control](build/t4p.sha256) uses two compiled scanners and the new placement policy. The frozen [paired](build/paired.sha256) and [packed](build/packed.sha256) programs are byte-for-byte rebuilds of the preceding two- and one-scanner experiments. The [original drivers, Embed and A6](build/control-binaries.sha256) come from the earlier pinned builds. Embed uses the build that also shifts the optimizer for that route. A6 exists only on the direct route. The combined executable uses explicit `-O0` and `--wf-opt -O2`. The original optimizer uses `-O2`.
+
+## Worst placement within each corpus
+
+Each cell is the maximum of eight deciding ratios. The suffix of the pair key gives the optimization level. The [full-precision table](tables/sweeps.tsv) identifies each worst placement and the [cell table](tables/cells.tsv) preserves both first and deciding ratios.
+
+| Pair | SQLite | Shell | Lua 33 | musl 1336 | ctest220 | Raddbg | Radbin | lnk |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| tuned0 | 1.002613 | 1.005725 | 1.002139 | 1.000922 | 1.005591 | 1.003235 | 1.002005 | 1.004560 |
+| tuned2 | 1.005531 | 1.004393 | 1.005236 | 1.005511 | 1.003228 | 1.001872 | 1.004067 | 1.004177 |
+| paired0 | 1.000309 | 1.004356 | 1.002243 | 1.001798 | 1.002720 | 1.000694 | 1.002205 | 1.001774 |
+
+## Decision rule
+
+The pinned `wf_bench --sweep --clocks` runs each corpus in a fresh process. For multi-source corpora this is one batch. At each position it makes two sets of fresh program files, with two copies of each build per set. It computes the ratio of the two arms' averages of the per-copy wall medians after the same file ran immediately before. The first run uses up to 25 rounds. Only a first unrounded ratio above 1.01 requires the four-set retest. That fresh result decides. Both the [original reader](../shared-lexer-7187-2027-01-01/tools/reference/build_sweeps_index.py) and the [additional C reader](tools/decide.c) check the raw samples. A favourable average across pads cannot offset a miss.
+
+No completed cell required a retest.
+
+### Early stopping and controls
+
+For a short run, the controller bounds the ratio of the final medians even if the remaining observations had extreme values. It stops early only when the upper bound is below 1.0075 and the possible shift in either direction is at most 0.005. This is a bound within that measurement. It does not predict variation across later measurements. The last two columns report maxima across individual cells. The control compares the base build with a second copy of itself. Spread describes variation among its measured copies. Each is based on the observed rounds only.
+
+| Pair | Short runs | Largest short upper bound | Largest absolute control deviation | Largest base spread |
+|---|---:|---:|---|---|
+| tuned0 | 64 | 1.006926 | 0.996% · ctest220 at 528 | 2.006% · SQLite at 1056 |
+| tuned2 | 64 | 1.007371 | 0.930% · musl 1336 at 1584 | 1.531% · musl 1336 at 0 |
+| paired0 | 64 | 1.006537 | 0.986% · ctest220 at 2640 | 1.771% · ctest220 at 2640 |
+
+## Faults over the whole compilation
+
+The [startup measure](tables/startup.tsv) is faults per compiler launch for unbatched ctest220 or `int x;`, checked at every placement. All 176 launch decisions had strictly fewer faults per file. The smallest reduction was 0.236932 on direct ctest220 against the matched control. Individual sources [can still fault more](FAULTS.md).
+
+The numbers below are **whole-process** differences in faults per corpus run. They cover parsing, code generation, object writing and other activity beyond startup. They are separate from the per-launch test. [Resource rows](tables/resources.tsv) include both observations when a retest occurs. The summary uses only deciding rows.
+
+| Pair | Positive cells of 64 | Minimum Δ | Maximum Δ | ctest220 minimum Δ | ctest220 maximum Δ |
+|---|---:|---:|---:|---:|---:|
+| tuned0 | 0 | -1.5 | 0 | -0.25 | 0 |
+| tuned2 | 50 | -0.5 | 3.5 | 1.25 | 3.5 |
+| paired0 | 1 | -4 | 0.25 | 0 | 0.25 |
+
+The [hardware counters and traces](COUNTERS.md) identify the original two table loads and the release changes. The [individual-file study](outliers/README.md) examines directive helpers on inputs with persistent increases. A claim of fault-free improvement on every individual translation unit or whole compiler invocation is unsupported.
