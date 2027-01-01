@@ -67,3 +67,9 @@ time. Main's Lua with only `ldo.o` replaced takes 1.02 to 1.03 with ours and 0.9
   - the final code: 1,200 files at `-O2`, and 700 with the compiler under ASan and UBSan, 100 of them with `-fperiodic-loops`;
   - two versions shortly before it: 3,250 at `-O2`, 700 at `-O1` and 700 for `-march=x86-64-v3`.
 - **`scripts/cs.py`** compares csmith's programs with clang's: 134 equal on the final code and 516 on those two versions. 100 more took too long to compare. None was different.
+
+## After the review of `451eaa97`
+
+The review found that an OR that puts two bytes into one place could become a `bswap`. **`scripts/bsg.py`** writes byte swaps and sums that are nearly one, 200 functions a file, and compares
+buster-opt's results with clang's: 1 wrong function in 2,400 on `451eaa97`, none in 40,000 on `4649a6f0`, where 15,307 `bswap` are left. On that head `rg.py` had 600 more files and `cs.py` 63 more programs
+without a difference (17 too slow). The objects of the 36 units above are the same on both heads, so the tables hold for both.
