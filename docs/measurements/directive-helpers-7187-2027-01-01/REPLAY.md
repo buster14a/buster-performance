@@ -50,7 +50,7 @@ make -s -f "$rec/build/unpack.mk" PACKAGES="$PACKAGES" unpack
 make -sj2 -f "$rec/build/sysroot.mk" SYSROOT="$PWD/sysroot" BUSTER="$BUSTER" verify-images
 ```
 
-This extracts the headers, three CRT objects from glibc and four GCC link inputs, plus the static C archive. Clang and LLD remain the upstream LLVM binaries. The binaries being reconstructed are never run on the rebuild host.
+This extracts the headers, three CRT objects from glibc and four GCC link inputs, plus the static C archive. Clang and LLD remain the upstream LLVM binaries. The [Debian receipt](checks/debian.log) confirms all 32 images match the staged files byte for byte. The binaries being reconstructed are never run on the rebuild host.
 
 ### Other static checks
 

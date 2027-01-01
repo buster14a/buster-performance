@@ -19,6 +19,8 @@ The [selection](prior.tsv) came from [Trial 4](https://github.com/buster14a/bust
 
 The [plan](PLAN.md) preceded measurement. The test used normal address randomization, four independent executable copies per program, seven rounds of four balanced orders and the original `wait4` probe. All **448 children** completed with zero major faults. The deciding statistic subtracts program medians. A positive result of any size stops the trial. A launcher total, an average across files or a majority of paired signs cannot change the decision.
 
+**The result holds across copies.** For `00129.c`, all four candidate copies had a median of 141 at each placement. The matched private copies had medians of 139 at pad 1584 and 139 or 140 at pad 3696. [Per-copy medians](checks/copies.tsv) · [Review and independent replay](REVIEW.md)
+
 ## What changed
 
 The [six-file delta](build/helpers.patch) after Trial 4 makes 15 macro-definition and include entry points available to both compilation units. It keeps one compiled lexer and all 1,428 functions that refer to static direct storage. The new private control uses the same direct object as the candidate and the frozen private optimizer object. Both programs keep their respective Trial 4 symbol orders, block profiles and link scripts. [Static checks](SOURCE.md) cover the interface and the three private callers needed for direct specialization.
