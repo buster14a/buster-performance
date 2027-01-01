@@ -24,11 +24,12 @@ The four files in [build/release](build/release) used by `release.mk` completely
 
 ```sh
 make -f "$rec/build/release.mk" check-layout
+make -f "$rec/build/ranks.mk"
 ```
 
 This checks the SHA-256 values of the compilers before it starts. [All four outputs matched](checks/static/regenerate.log). The inputs are the compilation units before linking, the existing rank lists for each compiler, the API header, lexer source and [ownership list](checks/static/ir-owners.txt), and a [linker template](build/template.ld). The IR inventory comes from the earlier record's `tools/source-proof` on the same patch. Use its `tools/abi` on the full frozen source tree and the new build to repeat the record-layout check. The command above only needs the release files, the C tool and the recorded IR inventory.
 
-The pinned ordered objects have named function sections. Follow the emitted direct branch relocations from lexer API roots and separately mark the include path. Keep cold, trained and include-related groups in that order. The last two groups are ranked so hotter functions are close to optimizer text, with lexical tie-breaking. Keep the two mode-specific startup groups and the rest of each rank order. Read the references to named, read-only sections from the same objects. For the optimizer also consider startup and the first 75 ranked names. Shared and private builds use the same generator. The resulting section lists select real input sections in the linker template. This is a deterministic check on the frozen inputs. Other toolchains may change section names or the form of branches.
+The pinned objects have both named function sections and groups of functions. [The rank tests](REVIEW.md#ranking-sections-that-hold-several-functions) exercise the cutoff on both kinds of grouped optimizer section. The probes only write to temporary files. Follow the emitted direct branch relocations from lexer API roots and separately mark the include path. Keep cold, trained and include-related groups in that order. The last two groups are ranked so hotter functions are close to optimizer text, with lexical tie-breaking. Keep the two mode-specific startup groups and the rest of each rank order. Read the references to named, read-only sections from the same objects. For optimizer data consider all code sections, prioritizing those whose earliest ranked member lies within the first 75 or that contain a startup symbol. Shared and private builds use the same generator. The resulting section lists select real input sections in the linker template. This is a deterministic check on the frozen inputs. Other toolchains may change section names or the form of branches.
 
 ### Check static ownership and specialization
 

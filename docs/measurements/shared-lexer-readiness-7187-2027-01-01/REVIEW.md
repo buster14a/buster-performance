@@ -50,6 +50,14 @@ Two evidence gaps were confirmed and corrected.
 
 The reviewer attributed the isolated small direct increases to variation in address randomization. The [copy study](FAULTS.md#does-the-result-repeat-across-copies) finds substantial within-image variation, and no direct input was higher in all 28 comparisons. It cannot establish the cause of every increase. We keep all positives. Likewise, the extra [S8a and S8b measurements](successor/README.md) show that changing the grouping policy affects the control as well. They cannot retroactively qualify the earlier build against an untested alternative.
 
+### Ranking sections that hold several functions
+
+Neon's later layout work exposed a limitation in the offline reconstruction. A section such as `.text.wf_opt_b1_cold` has 211 member functions. Using its name as if it were the name of a single ranked function misses their profile ranks. Also, `.wf_opt_agg` has 39 members and lacks the `.text.` prefix. The [C reader](tools/layout.c) now computes the earliest positive member rank for every executable section by ELF section index and checks the startup list across its members. Only the data-selection pass uses those ranks. It still uses named function sections to reproduce the original direct-edge walk.
+
+**No measured input changed.** The earliest grouped optimizer ranks in the two frozen objects were 113 and 117, outside the 75-function priority group. No grouped optimizer section had a startup-list member. The corrected generator produced the same two orders and two linker scripts byte for byte with Clang 23.1.4 and under GCC ASan and UBSan. [The build-host replay](checks/static/section-replay.log) confirmed the [section and rank report](checks/static/section-ranks.log) again on the independent rebuild.
+
+The [eight boundary tests](build/ranks.mk) move one member of each of those two groups to rank 75 and then 76 in **temporary** profile lists for each arm. At 75 the groups add 32 and 6 section selectors, respectively. At 76 the [resulting hashes](build/rank-probes.sha256) match the unchanged release scripts. These altered profiles were never linked or timed.
+
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6

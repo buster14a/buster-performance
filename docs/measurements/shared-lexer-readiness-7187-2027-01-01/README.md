@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**512 of 512 completed [corpus and placement comparisons](RESULTS.md) passed.** The highest deciding ratio so far is 1.005981 on Lua 33 at pad 2640 against embed in direct mode. [All 176 startup checks](STARTUP.md) passed with fewer faults per launch at each placement. Some [individual inputs](FAULTS.md) and complete batches had more faults. The remaining reference sweeps are running.
+**576 of 576 completed [corpus and placement comparisons](RESULTS.md) passed.** The highest deciding ratio so far is 1.006248 on shell at pad 1584 against the frozen packed build in direct mode. [All 176 startup checks](STARTUP.md) passed with fewer faults per launch at each placement. Some [individual inputs](FAULTS.md) and complete batches had more faults. The remaining reference sweeps are running.
 
 [Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Sweep results](RESULTS.md) · [Deciding cells](tables/cells.tsv)
 

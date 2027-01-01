@@ -11,9 +11,10 @@ Open `results/raw/` inside a linked directory. The first file for a cell is `pPA
 | Record | Files | Source |
 |---|---:|---|
 | embed0 | 64 | [ea73f7cc96](https://github.com/buster14a/buster-performance/tree/ea73f7cc96/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/embed0) |
-| embed2 | 64 | [Current tree](sweeps/embed2) |
+| embed2 | 64 | [879a52c665](https://github.com/buster14a/buster-performance/tree/879a52c665/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/embed2) |
 | original0 | 64 | [95fa6df79d](https://github.com/buster14a/buster-performance/tree/95fa6df79d/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original0) |
 | original2 | 64 | [971edf97dd](https://github.com/buster14a/buster-performance/tree/971edf97dd/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original2) |
+| packed0 | 64 | [Current tree](sweeps/packed0) |
 | paired0 | 64 | [119e1adf30](https://github.com/buster14a/buster-performance/tree/119e1adf30/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/paired0) |
 | paired2 | 64 | [95c72fe43a](https://github.com/buster14a/buster-performance/tree/95c72fe43a/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/paired2) |
 | tuned0 | 64 | [ac3fffd36e](https://github.com/buster14a/buster-performance/tree/ac3fffd36e/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/tuned0) |

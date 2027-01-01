@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Regenerate Trial 4's symbol order and section selections from the frozen
 // profiles and the two compiler objects. This independent version reads ELF
-// relocation tables directly. It is
-// for the pinned Clang/lld x86-64 build, where ordered code uses function sections.
+// relocation tables directly for the pinned Clang/lld x86-64 build.
 // Never run a compiler or infer a rule from timings in this program.
 #define _POSIX_C_SOURCE 200809L
 #include <elf.h>
@@ -435,7 +434,52 @@ static void visit(Unit* u, Node* n, bool includes)
     }
 }
 
-static void mark_table(Tables* result, const Node* from, const char* name, bool plain)
+typedef struct Heat Heat;
+struct Heat
+{
+    unsigned functions;
+    unsigned first;
+    bool startup;
+};
+
+// A custom executable section need not have the name of any function.
+// Rank it by the earliest ranked member, including special optimizer sections.
+// The zero value means that no member is in the training order.
+static Heat* section_heat(const Object* o, Unit* u)
+{
+    Heat* const groups = calloc(o->header->e_shnum, sizeof(*groups));
+    require(groups != NULL, "section rank storage");
+    for (size_t i = 0; i < o->symbol_count; i += 1)
+    {
+        const Elf64_Sym* const s = &o->symbols[i];
+        if (ELF64_ST_TYPE(s->st_info) != STT_FUNC || s->st_shndx == SHN_UNDEF || s->st_size == 0)
+        {
+            continue;
+        }
+        const unsigned id = s->st_shndx;
+        require(section(o, id)->sh_flags & SHF_EXECINSTR, "function outside code");
+        const Node* const n = node(u, string_at(o, o->strings, s->st_name));
+        Heat* const h = &groups[id];
+        h->functions += 1;
+        if (n->rank && (!h->first || n->rank < h->first))
+        {
+            h->first = n->rank;
+        }
+        h->startup |= has(opt_start, BUSTER_COUNT(opt_start), n->base);
+    }
+    for (unsigned i = 0; i < o->header->e_shnum; i += 1)
+    {
+        const Heat h = groups[i];
+        if (h.functions > 1)
+        {
+            printf("%s group %s: %u functions, first rank %u, startup %d\n",
+                   u == &direct ? "direct" : "optimizer", section_name(o, i), h.functions, h.first, h.startup);
+        }
+    }
+    return groups;
+}
+
+static void mark_table(Tables* result, const Node* from, const char* name, bool plain, const Heat* h)
 {
     static const char* const builtins[] = {
         ".rodata.wf_library_builtins",
@@ -462,7 +506,7 @@ static void mark_table(Tables* result, const Node* from, const char* name, bool 
             append(&result->core, name);
         }
     }
-    const bool hot = (from->rank && from->rank <= 75) || has(opt_start, BUSTER_COUNT(opt_start), from->base);
+    const bool hot = (h->first && h->first <= 75) || h->startup;
     if (!plain && hot && !contains(&result->hot, name))
     {
         append(&result->hot, name);
@@ -473,10 +517,17 @@ static void mark_table(Tables* result, const Node* from, const char* name, bool 
 // over named data references. Merged literal pools are grouped separately.
 static void relocations(const Object* o, Unit* u, Tables* result)
 {
+    Heat* const groups = result ? section_heat(o, u) : NULL;
     for (unsigned i = 0; i < o->header->e_shnum; i += 1)
     {
         const Elf64_Shdr* const rel = section(o, i);
-        if (rel->sh_type != SHT_RELA || !starts(section_name(o, rel->sh_info), ".text."))
+        if (rel->sh_type != SHT_RELA || !(section(o, rel->sh_info)->sh_flags & SHF_EXECINSTR))
+        {
+            continue;
+        }
+        // Only named function sections define the frozen direct-edge graph.
+        // Data heat also covers the grouped instructions in .wf_opt_*.
+        if (!result && !starts(section_name(o, rel->sh_info), ".text."))
         {
             continue;
         }
@@ -509,10 +560,11 @@ static void relocations(const Object* o, Unit* u, Tables* result)
             }
             else if (result && starts(sec, ".rodata.") && !starts(sec, ".rodata.cst") && !starts(sec, ".rodata.str"))
             {
-                mark_table(result, from, sec, u == &direct);
+                mark_table(result, from, sec, u == &direct, &groups[rel->sh_info]);
             }
         }
     }
+    free(groups);
 }
 
 static void classify(const Object* o, Unit* u, Tables* result)
