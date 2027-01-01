@@ -1,0 +1,3 @@
+# cgo.sh REPEATS BUILD...: compile time of the builds on the 9700X under its lock.
+S=/tmp/claude-0/s/040322028272/scratchpad; N=$1; shift; R='~/buster-fast-bench/claude-7019-cc'; D=/dev/shm/cc; rm -rf $D; mkdir -p $D/in; cp $S/inputs/corpus/sqlite/*.[ch] $D/in; for b in "$@"; do cp $S/bin/$b $D/; done; cp $S/rt/cc.py $D; cd $D
+tar cf - . | zstd -q -3 | tailscale ssh david@benchpress "rm -rf $R; mkdir -p $R; cd $R; zstd -dc | tar xf -; EXCLUSIVE_OWNER=claude-7019 EXCLUSIVE_TITLE='buster-opt: seven optimizations' EXCLUSIVE_LINK=https://github.com/buster14a/buster/pull/7223 ~/buster-fast-bench/exclusive.sh timeout 115 python3 cc.py $N $* 2>&1" | grep -E '^(sqlite3|shell|Assert|Trace)'

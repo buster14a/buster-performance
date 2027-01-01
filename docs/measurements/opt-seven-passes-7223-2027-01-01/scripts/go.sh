@@ -1,0 +1,3 @@
+# go.sh REPEATS BUILD...: makes the programs here, runs them on the 9700X under its lock, and prints the table.
+S=/tmp/claude-0/s/040322028272/scratchpad; N=$1; shift; rm -rf /dev/shm/rt; python3 $S/rt/mk.py "$@" || exit 1
+R='~/buster-fast-bench/claude-7019-rt'; cd /dev/shm/rt; tar cf - --exclude='o.*' --exclude='pad*' . | zstd -q -3 | tailscale ssh david@benchpress "rm -rf $R; mkdir -p $R; cd $R; zstd -dc | tar xf -; EXCLUSIVE_OWNER=claude-7019 EXCLUSIVE_TITLE='buster-opt: seven optimizations' EXCLUSIVE_LINK=https://github.com/buster14a/buster/pull/7223 ~/buster-fast-bench/exclusive.sh timeout 115 python3 run.py $N $* 2>&1" | grep -E '^[a-z0-9_-]+ +[0-9.]+M |programs|Assert|Error'

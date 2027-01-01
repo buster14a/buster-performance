@@ -1,0 +1,2 @@
+S=/tmp/claude-0/s/040322028272/scratchpad; python3 $S/rt/lua12.py "$@" || exit 1; R='~/buster-fast-bench/claude-7019-rt'; cd /dev/shm/l12
+tar cf - lua.*.* *.lua run.py | zstd -q -3 | tailscale ssh david@benchpress "rm -rf $R; mkdir -p $R; cd $R; zstd -dc | tar xf -; EXCLUSIVE_OWNER=claude-7019 EXCLUSIVE_TITLE='buster-opt: seven optimizations' EXCLUSIVE_LINK=https://github.com/buster14a/buster/pull/7223 ~/buster-fast-bench/exclusive.sh timeout 115 python3 run.py $* 2>&1" | grep -E '\.lua|Error|Assert'
