@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**Both modes passed the matched startup test on the 9700X.** The worst ratio was 1.003581. Both workloads had fewer faults per file at all eight positions. Both the frozen paired and original driver comparisons passed at every placement as well. The two Embed comparisons passed. Frozen packed and A6 remain in progress. This checkpoint makes no eight-corpus qualification claim.
+**Trial 4 passed all [176 startup comparisons](STARTUP.md) on the 9700X.** The worst wall-time ratio was 1.003581. Both workloads had fewer faults per launch at every placement. The [individual-file study](FAULTS.md) found exceptions for specific files within ctest220. The broad equivalence checks are running. Eight-corpus qualification is still pending.
 
 [One source patch](build/lexer.patch) · [Block profiles](build/lean-profiles) · [Private optimizer profile](build/paired-profile) · [Final orders and linker scripts](build/release) · [Release Makefile](build/release.mk) · [Replay](REPLAY.md)
 

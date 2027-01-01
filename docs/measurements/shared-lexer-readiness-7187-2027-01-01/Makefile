@@ -29,6 +29,8 @@ read:
 	"$(OUT)/startup" < "$(OUT)/tables/tiny-cells.tsv" > "$(OUT)/tables/startup.tsv"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/screen.c -o "$(OUT)/screen"
 	"$(OUT)/screen" > "$(OUT)/tables/screen.tsv"
+	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/tails.c -o "$(OUT)/tails"
+	"$(OUT)/tails" > "$(OUT)/tables/tails.tsv"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/decide.c -o "$(OUT)/decide"
 	"$(OUT)/decide" comparisons.tsv "$(OUT)/tables" > "$(OUT)/tables/qualification.tsv"
 	cmp verified.txt "$(OUT)/verified.txt"

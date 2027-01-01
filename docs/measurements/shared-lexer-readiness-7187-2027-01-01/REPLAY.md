@@ -58,7 +58,7 @@ make -j2 -f "$rec/build/release.mk" BUSTER="$BUSTER" all
 
 The [new clean build](build/replay-t4.log) reproduced all 16 executables and the alternative CRT executable. [The release recipe](build/release.mk) verifies the source tree ID and [inputs](build/release.sha256), applies [the original packed C patch](build/lexer.patch) offline and takes its driver flags from that archive. The new changes are the two linker scripts and the symbol order profiles. The shared optimizer imports the lexer. The control restores its private scanner and the corresponding private optimizer block profile, reusing the very same direct object. It checks eight [shared binaries](build/t4s.sha256), eight [matched binaries](build/t4p.sha256), the [alternate CRT entry](build/ordinary.sha256) and the number of lexer cores per image. Different static C libraries or compiler releases can change executable hashes.
 
-The short jobs retain stock ASLR and argument padding. Give `t4s:cc t4s:shared t4p:cc t4p:embed` to the placement checker. Stage `t4s/pPAD/buster-cc` and `t4p/pPAD/buster-cc` under `bins` and the two checksum manifests at the stage root. For the matched pair the two commands are `WORKLOADS=ctest220,tiny bash tools/small run tuned0 t4p t4s 0` and `WORKLOADS=ctest220,tiny bash tools/small run tuned2 t4p t4s 2`.
+The short jobs retain stock ASLR and argument padding. Stage `t4s/pPAD/buster-cc` and `t4p/pPAD/buster-cc` under `bins` and the two checksum manifests at the stage root. The [complete startup commands](#compare-the-selected-layout-to-all-references) run each primary pair once.
 
 ## Rebuild the frozen programs
 
@@ -119,6 +119,30 @@ For each subsequent row of [pairs.tsv](pairs.tsv), stage the corresponding binar
 The launcher's own safety checks compare the tiny source and 220 unbatched objects on all copies of the input programs before and after timing. These checks cover only the two startup workloads. Broader equivalence and corpus experiments wait on both startup tests.
 
 The benchmark writes fresh output. For each order a set has four files in the original two-order schedule. Use two sets, 25 measured rounds, and the second of two successive runs. A first between-files estimate strictly above 1.01 requires a fresh four-set run, which decides. There is no discretionary retry for faults. For each workload and pad, sum the differences between the per-copy, per-order fault medians and divide by four times the deciding number of sets and the number of launches (one or 220). Any positive numerator fails. The files and rounds intervals are descriptive. A new measurement on different physical pages can differ.
+
+### Compare the selected layout to all references
+
+Run from the same private benchmark stage after the startup setup in the preceding section. The jobs take their own holds. Settings apply to every offset, to both sides, with the same corpus and instrument hashes. Always start a new campaign in a fresh stage. Never wrap a series in an exclusive hold.
+
+```sh
+bash tools/hold places-t4 bash places-script tools/places checks bins t4s:cc t4s:shared t4p:cc t4p:embed
+WORKLOADS=ctest220,tiny bash tools/small run tuned0 t4p t4s 0
+WORKLOADS=ctest220,tiny bash tools/small run tuned2 t4p t4s 2
+WORKLOADS=ctest220,tiny bash tools/small run paired0 paired t4s 0
+WORKLOADS=ctest220,tiny bash tools/small run paired2 paired t4s 2
+WORKLOADS=ctest220,tiny bash tools/small run original0 cc t4s 0
+WORKLOADS=ctest220,tiny bash tools/small run original2 opt t4s 2
+WORKLOADS=ctest220,tiny bash tools/small run embed0 embed t4s 0
+WORKLOADS=ctest220,tiny bash tools/small run embed2 embed2 t4s 2
+WORKLOADS=ctest220,tiny bash tools/small run packed0 packed t4s 0
+WORKLOADS=ctest220,tiny bash tools/small run packed2 packed t4s 2
+WORKLOADS=ctest220,tiny bash tools/small run fresh0 base t4s 0
+jq -e -s 'length==176 and all(.[]; .deciding_faults_delta <= 0 and (.deciding_over_1pct == false))' \
+   small/runs/{{tuned,paired,original,embed,packed}[02],fresh0}/*/p*/decision.json
+```
+
+The [comparison list](comparisons.tsv) names every pair in order. The original optimizer uses `-O2` and every combined program adds `--wf-opt` on that route. The previous A6 comparison is direct only. The order of arrival at the lock may vary. Preflight and postflight are mandatory. Rebuild and recheck all executable digests before each new campaign. Only continue to full equivalence once startup passes.
+
 
 ## Fresh-set sensitivity
 

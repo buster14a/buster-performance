@@ -48,3 +48,7 @@ done
 ```
 
 The [reader](tools/reader.patch) checks the position of each arm in four rotations of all seven programs, the identity of four physical copies per program, the launch stack and input hashes, each exit through the launcher's success protocol, per-file object size, the aggregate byte count and the last object digest. Each set's 220 counts must sum to the child total in the launcher receipt. These data describe resource use. Full native byte and diagnostic comparisons are a separate step.
+
+## Persistent increases
+
+[The follow-up](outliers/README.md) examines directive helpers on these inputs. The most conservative of the three diagnostic reorders reduced positive optimized medians from 145 to 52 of 1,760 in a separate five-repeat measurement. Its absolute direct fault count rose slightly. No diagnostic outcome replaces Trial 4's measurements.
