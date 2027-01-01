@@ -1,0 +1,69 @@
+#!/bin/bash
+# Counter-only pad-zero control. The identically named private optimizer table needs a distinct name
+# to keep its original position. Compile with that name once and check against the measured load image.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+recipe=$(dirname "$(realpath "$0")")
+grep -F '  base/p0/pad.o' "$recipe/pads.sha256" |sha256sum --quiet -c -
+mkdir seat seat/p0
+grep -F 'packed/p0/' packed-objects.sha256|grep -F '.o'|sha256sum --quiet -c -
+cd src-packed
+read -ra host <../build/host
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT "${place[@]}")
+clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES=0 -Dwf_pp_dup_tok=wf_pp_alt_tok -Isrc -c src/buster/app/opt.c -o ../seat/optimizer.o
+obj=("$root/base/p0/pad.o" "$root/packed/p0/cc.o" "$root/seat/optimizer.o")
+for label in repeat shifted;do
+    awk -v label="$label" '$0=="wf_ascii_lut_lo" {a++;print label=="shifted" ? "wf_pp_dup_tok" : $0;next}
+        $0=="wf_pp_dup_tok" {b++;print "wf_pp_alt_tok";print label=="shifted" ? "wf_ascii_lut_lo" : $0;next}
+        {print} END{if(a!=1||b!=1)exit 1}' src/buster/app/cc.order >"../seat/$label.order"
+    opts=("${ld[@]/src\/buster\/app\/cc.order/..\/seat\/$label.order}")
+    clang "${obj[@]}" -o "../seat/$label" "${opts[@]}" -Wl,-T,../isolated.ld
+done
+cd "$root"
+cp seat/shifted seat/p0/buster-cc
+sha256sum seat/p0/buster-cc >seat.sha256
+cat seat.sha256
+sha256sum seat/optimizer.o seat/repeat seat/*.order >seat-objects.sha256
+for target in packed/p0/buster-cc seat/repeat seat/shifted;do
+    label=${target##*/}
+    nm -nS --defined-only "$target" >"seat/$label.nm"
+    if [ "$label" != buster-cc ];then
+        grep -Fxq '000000000047d250 0000000000000080 r wf_pp_alt_tok' "seat/$label.nm"
+    fi
+    grep -E ' (wf_ascii_lut_lo|wf_pp_dup_tok|wf_lex_tile_core|wf_lex_tile)$' "seat/$label.nm"
+done
+test "$(stat -c %s seat/shifted)" = "$(stat -c %s packed/p0/buster-cc)"
+grep -q '00000000004203c0 0000000000000080 r wf_ascii_lut_lo$' seat/shifted.nm
+grep -Fxq '0000000000410880 0000000000000080 r wf_pp_dup_tok' seat/shifted.nm
+grep -Fxq '0000000000410880 0000000000000080 r wf_ascii_lut_lo' seat/repeat.nm
+grep -Fxq '00000000004203c0 0000000000000080 r wf_pp_dup_tok' seat/repeat.nm
+cmp seat/buster-cc.nm <(sed 's/ wf_pp_alt_tok$/ wf_pp_dup_tok/' seat/repeat.nm)
+cmp <(grep -vE ' (wf_pp_dup_tok|wf_ascii_lut_lo)$' seat/shifted.nm) <(grep -vE ' (wf_pp_dup_tok|wf_ascii_lut_lo)$' seat/repeat.nm)
+echo 'Exactly two named symbol addresses moved'
+python3 -B - <<'PY'
+from pathlib import Path
+import struct
+if not __debug__:raise RuntimeError("Run without -O")
+a,b,c=[Path(f).read_bytes() for f in ('packed/p0/buster-cc','seat/repeat','seat/shifted')]
+def sections(f):
+    off=struct.unpack_from('<Q',f,32)[0]
+    entry,n=struct.unpack_from('<HH',f,54)
+    return [struct.unpack_from('<IIQQQQQQ',f,off+i*entry) for i in range(n)]
+load=[x for x in sections(a) if x[0]==1]
+assert sections(a)==sections(b)==sections(c)
+for _,flags,offset,va,phys,size,mem,align in load:
+    assert va-offset==0x400000
+    assert a[offset:offset+size]==b[offset:offset+size]
+    delta=[va+i for i in range(size) if a[offset+i]!=c[offset+i]]
+    if flags==4:
+        assert all(0x410880<=x<0x410900 or 0x4203c0<=x<0x420440 for x in delta)
+    if flags==5:assert len(delta)==18
+    if flags==6:assert not delta
+    print(hex(va),flags,size,'bytes unchanged under private rename, changed bytes under swap',len(delta))
+PY
+python3 -B "$recipe/../tools/table-proof.py" "$root" >seat/instructions.tsv
+cmp seat/instructions.tsv "$recipe/../checks/seat-instructions.tsv"

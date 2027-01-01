@@ -1,0 +1,121 @@
+#!/bin/bash
+# Non-timed tests, with no sibling driver in the executable directory.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+ulimit -c 0
+bins=$(realpath "$1")
+repo=$(realpath "$2")
+work=$(realpath -m "$3")
+arm=$4
+shift 4
+mkdir -p "$work"/{bin,include,user}
+cd "$work"
+test ! -e bin/buster-opt
+cp "$repo/include/spmd.h" include/
+printf '#define USER_INCLUDED 1\n' >user/spmd.h
+cat >probe.c <<'C'
+#ifdef __OPTIMIZE__
+int optimized(int x) {return 1+x;}
+#else
+int plain(int x) {return 1+x;}
+#endif
+C
+cat >installed.c <<'C'
+#include <spmd.h>
+#if !defined(foreach) || !defined(__SPMD_C__)
+#error incorrect installed header
+#endif
+int f(int a) { return a + 1; }
+C
+printf '#include <spmd.h>\nint x = USER_INCLUDED;\n' >override.c
+printf 'int x;\n' >tiny.c
+printf '#define L 1\r\n#if 0\r\n"\r\n#else\r\nint y = L\\\r\n + 4;\r\n#endif\r\n' >cr.c
+printf 'int x;\r#define VAL 117\rint f(void) { return VAL; }\r' >lone.c
+printf 'long double a=1.0625L; __float128 b=1.5Q; double c=0x1.23p4;\n' >ld.c
+printf 'int f(int i){ return i+0x1p+; }\n' >bad.c
+printf 'int f(int n){int a[n]; a[0]=n; return (int)sizeof(a) + a[0];}\n' >vla.c
+printf 'int f(int n){int a[n]; top: a[0]=n; if(--n>0) goto top; return a[0];}\n' >loop.c
+printf '/* unterminated\n' >broken.c
+printf 'const char *s = __DATE__ " " __TIME__;\n' >date.c
+printf 'int f(void) {return 3;}\n' >a.c
+printf 'int g(void) {return 7;}\n' >b.c
+function compare {
+    local tag=$1 expected=$2 route=$3
+    shift 3
+    local source n rc
+    for side in ref new;do
+        source=$candidate
+        if [ "$side" = ref ];then source="$bins/$route/p0/buster-cc";fi
+        cp "$source" bin/trial
+        rc=0
+        test ! -e out.o
+        timeout 20 bin/trial "$@" -c -o out.o >"$side.out" 2>"$side.err" || rc=$?
+        if [ "$rc" != "$expected" ];then
+            echo "unexpected status in $tag ($side) wanted $expected got $rc" >&2
+            head -c 400 "$side.err" >&2; exit 1
+        fi
+        if [ "$rc" = 0 ];then
+            readelf -h out.o | grep -q 'REL (Relocatable file)'
+            mv out.o "$side.o"
+        else
+            test ! -e out.o && test -s "$side.err"
+        fi
+    done
+    cmp ref.out new.out
+    cmp ref.err new.err
+    n=-
+    if [ "$expected" = 0 ];then
+        cmp ref.o new.o
+        n=$(sha256sum new.o |cut -c1-64)
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$entry" "$tag" "$expected" "$n" "$(sha256sum new.out|cut -c1-64)" "$(sha256sum new.err|cut -c1-64)"
+}
+for p in "$@"; do
+    for entry in buster-cc ordinary; do
+        if [ "$entry" = ordinary ] && [[ "$arm" = pool || "$arm" = paired || "$arm" = seat ]];then continue;fi
+        if [ "$entry" = ordinary ] && [ "$p" != 0 ];then continue;fi
+        candidate="$bins/$arm/p$p/$entry"
+        test -x "$candidate"
+        compare optimized 0 opt --wf-opt -O2 --opt-list probe.c
+        grep -q '^wf_opt_fn: 0 optimized optimized' new.err
+        nm new.o |grep ' T optimized$' >/dev/null
+        compare forced 0 opt --host-tier=zen5 --wf-opt -O2 --opt-list probe.c
+        compare capture 0 opt --wf-opt -O0 --opt-capture-stats probe.c
+        compare reject 1 opt --wf-opt -O0 -fPIC probe.c
+        compare installed2 0 opt --wf-opt -O2 installed.c
+        compare installed0 0 opt --wf-opt -O0 installed.c
+        compare system 0 opt --wf-opt -O2 -isystem user override.c
+        compare user 0 opt --wf-opt -O2 -Iuser override.c
+        compare nostd 1 opt --wf-opt -O2 -nostdinc installed.c
+        compare direct-installed 1 cc -O0 installed.c
+        compare spmd2 0 opt --wf-opt -O2 --spmd-lanes=16 "$repo/src/samples/compiler/opt/spmd/lanes.c"
+        compare spmd0 0 opt --wf-opt -O0 "$repo/src/samples/compiler/opt/spmd/lanes.c"
+        compare direct 0 cc -O0 probe.c
+        compare ignore 0 cc -O2 probe.c
+        compare pipe 0 cc -O0 --wf-pipe --tile-target 4096 cr.c
+        for f in cr lone ld vla loop date;do
+            compare "$f-cc" 0 cc -O0 "$f.c"
+            compare "$f-opt" 0 opt --wf-opt -O2 "$f.c"
+        done
+        for f in broken bad; do
+            compare "$f-cc" 1 cc -O0 "$f.c"
+            compare "$f-opt" 1 opt --wf-opt -O2 "$f.c"
+        done
+        for level in 0 2;do
+            flags=(-O0)
+            if [ "$level" = 2 ];then flags=(--wf-opt -O2);fi
+            strace -f -qq -e trace=execve,execveat,openat,arch_prctl,brk,exit_group -o trace bin/trial "${flags[@]}" -c tiny.c -o tiny.o
+            test "$(grep -Ec 'execve(at)?\(' trace)" = 1
+            shape=$(awk '{sub(/^[0-9]+ +/,""); sub(/\(.*/,"");print}' trace | paste -sd ',')
+            echo -e "$p\t$entry\ttrace-O$level\t$shape"
+            if [ "$entry" = buster-cc ] && [[ "$arm" != embed* ]] && [[ "$arm" != eager ]];then
+                ! grep -q 'arch_prctl(' trace || exit 1
+            fi
+        done
+        timeout 10 bin/trial -O2 -c probe.c -o --wf-opt
+        nm -- --wf-opt |grep ' T plain$' >/dev/null
+        timeout 10 bin/trial -O2 -c probe.c -o --wf-opt --wf-opt
+        nm -- --wf-opt |grep ' T optimized$' >/dev/null
+    done
+done
+echo PASS

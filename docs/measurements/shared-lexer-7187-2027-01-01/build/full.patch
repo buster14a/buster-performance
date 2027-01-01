@@ -1,0 +1,1293 @@
+--- a/src/buster/app/cc.c
++++ b/src/buster/app/cc.c
+@@ -6,6 +6,7 @@
+ #define BUSTER_WF_ENABLE_TRACE 0
+ #endif
+ #define BUSTER_WF_LATE_SECTION ".bss.wf_libc_late" // in front of the large arrays (os.c)
++#define BUSTER_WF_LEX_OWNER 1
+ #include <buster/compiler/unit.c>
+ #define BUSTER_WF_CC_TOOL "buster-cc"
+ #define BUSTER_WF_USE_STATIC_FRONT 1
+--- a/src/buster/app/opt.c
++++ b/src/buster/app/opt.c
+@@ -5,6 +5,9 @@
+ #define BUSTER_WF_OPT 1
+ #define BUSTER_WF_IR_SINK 1
+ #define BUSTER_WF_OPT_CODEGEN 1
++#ifdef BUSTER_WF_EMBED_OPT
++#define BUSTER_WF_LEX_USER 1
++#endif
+ #include <buster/compiler/unit.c>
+ // The IR's library has functions for its tests alone (text and binary forms, analyses by themselves).
+ #pragma clang diagnostic push
+--- a/src/buster/compiler/engine.h
++++ b/src/buster/compiler/engine.h
+@@ -88,6 +88,8 @@
+ #endif
+ #if BUSTER_WF_OPT
+ #include <buster/compiler/opt/state.h>
++#else
++typedef struct WfOptCtx WfOptCtx;
+ #endif
+ 
+ // The C++ front end's text (#6135): 1 in buster-cxx, where the engine's lexer, interner and preprocessor read C++ and
+@@ -3314,16 +3316,15 @@
+     uint16_t cc_slot;
+     uint16_t b1_slot;
+     uint8_t placed; // which reading of this body placed the label
+-#if BUSTER_WF_OPT
+-    uint32_t whole;
+-#endif
+ };
++_Static_assert(sizeof(WfJumpName) == 32u, "the optimizer-only whole-array index is a separate column");
+ 
+ typedef struct WfJumpNames WfJumpNames;
+ struct WfJumpNames
+ {
+     uint32_t slot[BUSTER_WF_MAX_IDENTS];
+     WfJumpName rows[BUSTER_WF_MAX_IDENTS];
++    uint32_t whole[]; // the optimizer alone allocates this column, indexed by row, never by identifier
+ };
+ 
+ // Labels in token order, and a range tree over them. For n labels, positions use [0,n) and the tree uses
+@@ -3402,11 +3403,6 @@
+     WfScopeNote scope_notes[2];
+     uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
+     uint32_t stmt_steps; // of the walks to a statement's end, and of the reader of statements that nobody evaluates, for the same
+-#if BUSTER_WF_OPT
+-    const uint8_t* stored;
+-    uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
+-    bool repeats_known;
+-#endif
+ };
+ 
+ typedef struct WfSwitchCase WfSwitchCase;
+@@ -4867,12 +4863,6 @@
+     struct WfParamAlign* param_aligns;
+     uint32_t param_align_count;
+     uint32_t param_align_cap;
+-#if BUSTER_WF_OPT
+-    // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
+-    WfOptCtx* opt;
+-    uint8_t* b1_refused; // while B1 reads a function: whether it refused something, which ends its walks; else NULL
+-    uint8_t b1_error; // whose words the error that it found has (WfB1Error)
+-#endif
+     // Lowering-only 64-bit enumeration constant values, separate from the front-end's literal i64_pool so a
+     // pipelined front end never shares its writes with lowering (#5585).
+     uint64_t* enum_const_pool;
+@@ -5126,6 +5116,15 @@
+     struct WfDemand* dm;
+     uint32_t late_name_count; // of late_names. A table's are in the first 256 KiB, and here is room.
+     uint32_t late_name_cap;
++    // The two C modes must agree on the type, including every field past the lexer. This is the
++    // 48-byte alignment hole before addr_taken_ids in the plain driver. Never populate it at -O0.
++    WfOptCtx* opt;
++    uint8_t* b1_refused;
++    const uint8_t* jumps_stored;
++    uint64_t* jumps_repeat;
++    uint32_t jumps_unavailable_whole;
++    uint8_t b1_error;
++    bool jumps_repeats_known;
+     uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
+     WfSwitchFrame switch_stack[16];
+     // Static-initializer string-literal storage reuse pool (#6591).
+@@ -5298,6 +5297,12 @@
+ #endif
+ };
+ 
++#if defined(BUSTER_WF_LEX_OWNER) || defined(BUSTER_WF_LEX_USER)
++_Static_assert(sizeof(WfEngine) == 506624u && offsetof(WfEngine, mops) == 64u, "plain engine shape");
++_Static_assert(offsetof(WfEngine, addr_taken_ids) == 81472u && offsetof(WfEngine, inc_stack) == 83024u, "front-end offsets");
++_Static_assert(offsetof(WfEngine, lex_runs) == 163584u && offsetof(WfEngine, last_held) == 506572u, "through the last field");
++#endif
++
+ // The I-th entry of fn_fixups. They stand in descending order, so that the first are next to the small fields.
+ static inline WfFnSymFixup* wf_fn_fixup(WfEngine* eng, uint32_t i)
+ {
+@@ -6893,7 +6898,7 @@
+     uint32_t last_name; // the last identifier, by number, in the body, or one behind it
+ };
+ 
+-#if BUSTER_WF_OPT
++#if BUSTER_WF_OPT || defined(BUSTER_WF_LEX_OWNER)
+ #define BUSTER_WF_B1_INVALID 255u // *b1_refused where the function has an error
+ 
+ // Whose words an error has that B1 found, so that both drivers say the same.
+@@ -6908,7 +6913,7 @@
+ BUSTER_WF_PRESERVE_COLD
+ static void wf_fail_cold(WfEngine* eng, const char* reason)
+ {
+-#if BUSTER_WF_OPT
++#if BUSTER_WF_OPT || defined(BUSTER_WF_LEX_OWNER)
+     // -O0's copy of the reader reads a function that B1 refused, and finds its errors.
+     const bool counts = !eng->failed && (eng->b1_refused == NULL || *eng->b1_refused == 0u);
+ #else
+@@ -6919,7 +6924,7 @@
+         eng->failed = true;
+         eng->fail_limit = false;
+         eng->fail_reason = reason;
+-#if BUSTER_WF_OPT
++#if BUSTER_WF_OPT || defined(BUSTER_WF_LEX_OWNER)
+         if (eng->b1_refused != NULL)
+         {
+             *eng->b1_refused = BUSTER_WF_B1_INVALID;
+--- a/src/buster/compiler/unit.c
++++ b/src/buster/compiler/unit.c
+@@ -74,7 +74,39 @@
+ #include <buster/os.c>
+ #include <buster/compiler/number.c>
+ #include <buster/compiler/integer.c>
++#ifdef BUSTER_WF_LEX_USER
++#include <buster/compiler/lex_api.h>
++// These are referenced only by the lexer. Their remaining definitions stay local and are dead here.
++BUSTER_MAYBE_UNUSED static void wf_pp_count_on(WfEngine* eng);
++BUSTER_MAYBE_UNUSED static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
++BUSTER_MAYBE_UNUSED static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
++BUSTER_MAYBE_UNUSED static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
++BUSTER_MAYBE_UNUSED static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
++BUSTER_MAYBE_UNUSED static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
++BUSTER_MAYBE_UNUSED static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static uint64_t wf_define_streak_batch(WfEngine* restrict eng, uint64_t pos0, uint64_t hp0);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static uint64_t wf_late_define(WfEngine* restrict eng, uint64_t pos, uint64_t hp);
++BUSTER_MAYBE_UNUSED static void wf_unregister_define(WfEngine* eng, const uint8_t* name, uint32_t name_len);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static void wf_pp_define_full_cold(WfEngine* eng, uint64_t name_start, uint32_t name_len, uint64_t after_name, uint64_t line_end);
++BUSTER_WF_PRESERVE_END_COLD BUSTER_MAYBE_UNUSED static void wf_pp_check_redef_fast_cold(WfEngine* eng, uint32_t mid, uint32_t dkind, uint32_t va, uint32_t vb);
++BUSTER_WF_PRESERVE_END_COLD BUSTER_MAYBE_UNUSED static void wf_pp_check_redef_raw_cold(WfEngine* eng, uint32_t mid, uint64_t after_name, uint32_t raw_len);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static int64_t wf_pp_eval_if_cold(WfEngine* eng, uint64_t p, uint64_t end);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, uint32_t len, uint32_t* io_i, int64_t* out_val);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t len, uint32_t open, uint32_t n, bool counts, uint32_t* end, int64_t* out);
++BUSTER_WF_END_OZ BUSTER_MAYBE_UNUSED static bool wf_pp_if_call_has_form(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t args, const uint8_t* last, uint32_t last_len);
++BUSTER_WF_END_OZ BUSTER_MAYBE_UNUSED static bool wf_pp_if_name_is_operand(WfEngine* eng, const uint8_t* name, uint32_t len);
++BUSTER_WF_END_OZ BUSTER_MAYBE_UNUSED static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t* name, uint32_t len);
++BUSTER_WF_END_OZ BUSTER_MAYBE_UNUSED static bool wf_pp_if_dead_query_ok(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_marker);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static bool wf_pp_pop_include_cold(WfEngine* eng);
++BUSTER_WF_PRESERVE_TAIL_COLD BUSTER_MAYBE_UNUSED static void wf_pp_end_name_cold(WfEngine* eng);
++BUSTER_WF_PRESERVE_END_COLD BUSTER_MAYBE_UNUSED static bool wf_pp_in_system_header_cold(const WfEngine* eng);
++BUSTER_WF_WARM_FE BUSTER_MAYBE_UNUSED static void wf_hdr_rec_abort_cold(WfEngine* eng);
++#else
+ #include <buster/compiler/lex.c>
++#endif
+ #include <buster/compiler/demand.c>
+ #include <buster/compiler/intern.c>
+ #include <buster/compiler/pp.c>
+--- a/src/buster/compiler/lex.c
++++ b/src/buster/compiler/lex.c
+@@ -3,7 +3,7 @@
+ // Wavefront Stage 1 V3: Adaptive 128 B Comment/#if Warp + In-Register VPERMB Op Merge + Branch-Free VPCOMPRESSB Lexer.
+ #pragma once
+ 
+-#include <buster/compiler/engine.h>
++#include <buster/compiler/lex_api.h>
+ 
+ #define BUSTER_WF_CLS_STR 0x81u
+ #define BUSTER_WF_CLS_CHAR 0x82u
+@@ -59,7 +59,7 @@
+         ['>'] = WF_TOK_GT | BUSTER_WF_CLS_DUP,                                                                                 \
+         ['?'] = WF_TOK_QUESTION,                                                                                               \
+     }
+-static const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64))) = { BUSTER_WF_ASCII_LOW(BUSTER_WF_CLS_RARE), BUSTER_WF_ASCII_LOW(0) };
++const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64))) = { BUSTER_WF_ASCII_LOW(BUSTER_WF_CLS_RARE), BUSTER_WF_ASCII_LOW(0) };
+ 
+ BUSTER_WF_PRESERVE_COLD static void wf_on_cr_cold(WfEngine* eng, uint64_t at);
+ 
+@@ -69,7 +69,6 @@
+ 
+ // A text that has shown a '\r' is read only where it is checked for lone ones (#6654), and what is checked goes on for so many bytes behind
+ // the place where it is read: a token, a splice or a short line is in it as a whole, whatever its reader looks at.
+-#define BUSTER_WF_CR_AHEAD 4096u
+ 
+ // Whether the text up to `to` and BUSTER_WF_CR_AHEAD more has to be checked: the caller then calls wf_on_cr_cold and reads the place again.
+ // `returns` is not 0 if the caller sees a '\r' there, which may be the text's first.
+@@ -86,7 +85,7 @@
+ }
+ 
+ // Whether one of the 256 bytes at s is a carriage return (cr) without a newline (lf) behind it: not 0 then.
+-static inline __attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s, __m512i cr, __m512i lf)
++__attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s, __m512i cr, __m512i lf)
+ {
+     __mmask64 lone = 0u;
+ #pragma clang loop unroll(full)
+@@ -100,7 +99,7 @@
+ 
+ // Where a check may end: behind the last of the 64 bytes at s that is no blank, line end or `\`, since a carriage return can change
+ // what stands before it in a splice. 0 if there is none.
+-static inline __attribute__((always_inline)) uint32_t wf_cr_border(const uint8_t* s, __m512i blank, __m512i backslash)
++__attribute__((always_inline)) uint32_t wf_cr_border(const uint8_t* s, __m512i blank, __m512i backslash)
+ {
+     const __m512i v = _mm512_loadu_si512((const void*)s);
+     return 64u - (uint32_t)_lzcnt_u64((uint64_t)_mm512_mask_cmpneq_epi8_mask(_mm512_cmpgt_epu8_mask(v, blank), v, backslash));
+@@ -170,7 +169,7 @@
+ }
+ 
+ // The rest of the text, if a part of it is checked.
+-static inline __attribute__((always_inline)) void wf_cr_finish(WfEngine* eng)
++__attribute__((always_inline)) void wf_cr_finish(WfEngine* eng)
+ {
+     if (BUSTER_UNLIKELY(eng->cur_cr_end - 1u < BUSTER_WF_CR_DONE - 1u))
+     {
+@@ -180,7 +179,7 @@
+ 
+ BUSTER_WF_PRESERVE_FE_COLD static void wf_cr_check_line_cold(WfEngine* eng, uint64_t at);
+ 
+-static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
++const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
+     BUSTER_WF_CLS_RARE, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
+     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
+     WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
+@@ -199,14 +198,14 @@
+     WF_TOK_BITOR | BUSTER_WF_CLS_DUP, WF_TOK_RBRACE, WF_TOK_BITNOT, BUSTER_WF_CLS_RARE,
+ };
+ 
+-static const uint8_t wf_iota64[64] __attribute__((aligned(64))) = {
++const uint8_t wf_iota64[64] __attribute__((aligned(64))) = {
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+     32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+ };
+ 
+-static const uint8_t wf_shift1_64[64] __attribute__((aligned(64))) = {
++const uint8_t wf_shift1_64[64] __attribute__((aligned(64))) = {
+     1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15, 16,
+     17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+     33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+@@ -217,12 +216,12 @@
+ // looked up in parallel with classification. '/' already takes the comment path, and '%' the rare one (its digraphs,
+ // #5303). The bit assignments in wf_op_second also encode '->', and the digraphs '<:' '<%' ':>', without a separate
+ // test; no other pair of these bytes matches ('::', ':<', '<>' stay two tokens).
+-static const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
++const uint8_t wf_op_first[128] __attribute__((aligned(64))) = {
+     ['='] = 1, ['!'] = 1, ['*'] = 1, ['^'] = 1,
+     ['+'] = 1 | 2, ['-'] = 1 | 4 | 8, ['>'] = 1 | 8, ['<'] = 1 | 16,
+     ['&'] = 1 | 32, ['|'] = 1 | 64, [':'] = 8,
+ };
+-static const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
++const uint8_t wf_op_second[128] __attribute__((aligned(64))) = {
+     ['='] = 1, ['+'] = 2, ['-'] = 4, ['>'] = 8, ['<'] = 16, ['&'] = 32, ['|'] = 64, [':'] = 16,
+ };
+ 
+@@ -230,7 +229,7 @@
+ // ('&' carries no BUSTER_WF_CLS_DUP so that '&=' leaves '<:' its slot). '<%' is fixed up by the rare path's '%'.
+ #define BUSTER_WF_M_LO(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u))
+ #define BUSTER_WF_M_HI(c, ch) ((((uint32_t)(c) + (uint32_t)(ch)) & 127u) - 64u)
+-static const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
++const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64))) = {
+     [BUSTER_WF_M_LO(WF_TOK_PLUS | BUSTER_WF_CLS_DUP, '+')]  = WF_TOK_INC,
+     [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '-')] = WF_TOK_DEC,
+     [BUSTER_WF_M_LO(WF_TOK_BITOR | BUSTER_WF_CLS_DUP, '=')] = WF_TOK_OR_ASSIGN,
+@@ -248,7 +247,7 @@
+     [BUSTER_WF_M_LO(WF_TOK_MINUS | BUSTER_WF_CLS_DUP, '>')] = WF_TOK_ARROW,
+ };
+ 
+-static const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64))) = {
++const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64))) = {
+     [BUSTER_WF_M_HI(WF_TOK_AMP, '&')]                       = WF_TOK_LAND,
+     [BUSTER_WF_M_HI(WF_TOK_AMP, '=')]                       = WF_TOK_AND_ASSIGN,
+     [BUSTER_WF_M_HI(WF_TOK_COLON, '>')]                     = WF_TOK_RBRACKET,
+@@ -263,7 +262,7 @@
+ #undef BUSTER_WF_M_HI
+ 
+ // 256-byte LUT for fast identifier scanning inside #define / long-word fallback (zero 4-range branch chains!).
+-static const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
++const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64))) = {
+     ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+     ['A'] = 1, ['B'] = 1, ['C'] = 1, ['D'] = 1, ['E'] = 1, ['F'] = 1, ['G'] = 1, ['H'] = 1, ['I'] = 1, ['J'] = 1,
+     ['K'] = 1, ['L'] = 1, ['M'] = 1, ['N'] = 1, ['O'] = 1, ['P'] = 1, ['Q'] = 1, ['R'] = 1, ['S'] = 1, ['T'] = 1,
+@@ -292,31 +291,31 @@
+     return _mm512_permutexvar_epi8(v, _mm512_load_si512(bound));
+ }
+ 
+-static inline __attribute__((always_inline)) __mmask64 wf_name_mask(__m512i v)
++__attribute__((always_inline)) __mmask64 wf_name_mask(__m512i v)
+ {
+     return _mm512_cmpgt_epi8_mask(v, wf_name_bound(v));
+ }
+ 
+-static inline __attribute__((always_inline)) __mmask64 wf_name_start_mask(__m512i v)
++__attribute__((always_inline)) __mmask64 wf_name_start_mask(__m512i v)
+ {
+     return _mm512_cmpgt_epi8_mask(_mm512_subs_epi8(v, _mm512_set1_epi8(1)), wf_name_bound(v));
+ }
+ 
+ // The mask through the first backslash covers the whole block when there is none. A newline cannot
+ // share the backslash's lane, so any intersection puts the first newline strictly before it.
+-static inline bool wf_newline_before_backslash(uint64_t newlines, uint64_t backslashes)
++bool wf_newline_before_backslash(uint64_t newlines, uint64_t backslashes)
+ {
+     return (newlines & _blsmsk_u64(backslashes)) != 0u;
+ }
+ 
+ // What the tile's words are made of.
+-static inline bool wf_is_word_byte(uint8_t c)
++bool wf_is_word_byte(uint8_t c)
+ {
+     return wf_ident_char_lut[c] != 0u;
+ }
+ 
+ // The bytes that may stand before an escaped newline: a backslash, and the blanks clang and gcc accept behind it (#5980).
+-static const uint8_t wf_nl_tail_lut[256] = {
++const uint8_t wf_nl_tail_lut[256] = {
+     ['\\'] = 1,
+     [' '] = 1,
+     ['\t'] = 1,
+@@ -325,7 +324,7 @@
+ };
+ 
+ // Whether the newline (LF or CR LF) before the physical line that starts at `line` may be escaped.
+-static inline __attribute__((always_inline)) bool wf_newline_maybe_escaped(const uint8_t* src, uint64_t line)
++__attribute__((always_inline)) bool wf_newline_maybe_escaped(const uint8_t* src, uint64_t line)
+ {
+     const uint8_t b = src[line - 2u];
+     return wf_nl_tail_lut[BUSTER_UNLIKELY(b == '\r') && line > 2u ? src[line - 3u] : b] != 0u;
+@@ -386,7 +385,7 @@
+     return pos < len ? pos : len;
+ }
+ 
+-static const uint8_t wf_hex_lut[256] __attribute__((aligned(64))) = {
++const uint8_t wf_hex_lut[256] __attribute__((aligned(64))) = {
+     ['0'] = 1,  ['1'] = 2,  ['2'] = 3,  ['3'] = 4,  ['4'] = 5,
+     ['5'] = 6,  ['6'] = 7,  ['7'] = 8,  ['8'] = 9,  ['9'] = 10,
+     ['a'] = 11, ['b'] = 12, ['c'] = 13, ['d'] = 14, ['e'] = 15, ['f'] = 16,
+@@ -395,7 +394,7 @@
+ 
+ // Warm hex / octal / >8-digit / suffixed integer parser (returns uint32_t for #if/#define fast use).
+ BUSTER_WF_PRESERVE_WARM_FE
+-static uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
++uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len)
+ {
+     uint64_t val = 0;
+     if (BUSTER_LIKELY(len >= 2u && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')))
+@@ -528,7 +527,7 @@
+ 
+ // Whether a literal's suffix is an imaginary-constant suffix: one i/I/j/J, optionally with one f/F/l/L in either order.
+ // Such a constant stays a pp-number token, which lowering turns into a complex value (#5562).
+-static inline bool wf_imaginary_suffix(const char* text, uint32_t len)
++bool wf_imaginary_suffix(const char* text, uint32_t len)
+ {
+     bool imaginary = false;
+     bool scale = false;
+@@ -555,7 +554,7 @@
+ }
+ 
+ // Whether a pp-number spelling ends in an imaginary-constant suffix (1.0i, 1.0iF, 1.0fi, 1i, 0x1p0i, ...).
+-static inline bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
++bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len)
+ {
+     bool result = false;
+     if (len != 0u && ((text[0] >= '0' && text[0] <= '9') || text[0] == '.'))
+@@ -615,26 +614,6 @@
+ // The first error clang reports for a C17 numeric constant, as its NumericLiteralParser reads one: radix, digits,
+ // a period and exponent, then the integer or floating suffix. The check is cold and runs only for a constant whose
+ // shape is already being rejected or deferred as WF_TOK_PP_NUMBER; a well-formed constant on a fast path pays nothing.
+-typedef enum WfNumDiagKind
+-{
+-    WF_NUM_DIAG_NONE,
+-    WF_NUM_DIAG_EXPONENT,
+-    WF_NUM_DIAG_DIGIT,
+-    WF_NUM_DIAG_SUFFIX,
+-    WF_NUM_DIAG_HEX_EXPONENT,
+-    WF_NUM_DIAG_HEX_SIGNIFICAND,
+-    WF_NUM_DIAG_TOO_LARGE,
+-} WfNumDiagKind;
+-
+-typedef struct WfNumDiag WfNumDiag;
+-struct WfNumDiag
+-{
+-    uint32_t offset;
+-    uint8_t kind;
+-    uint8_t character;
+-    uint8_t radix;
+-    bool floating;
+-};
+ 
+ typedef struct WfNumScan WfNumScan;
+ struct WfNumScan
+@@ -650,7 +629,7 @@
+     return at < scan->length ? scan->bytes[at] : 0u;
+ }
+ 
+-static inline bool wf_num_digit(uint8_t c)
++bool wf_num_digit(uint8_t c)
+ {
+     return c >= '0' && c <= '9';
+ }
+@@ -806,7 +785,7 @@
+ }
+ 
+ BUSTER_WF_COLD
+-static bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDiag* diagnostic)
++bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDiag* diagnostic)
+ {
+     WfNumScan scan;
+     scan.bytes = bytes;
+@@ -952,7 +931,7 @@
+ // Diagnoses a malformed numeric constant spelling when it becomes a token. False if the spelling is a well-formed
+ // constant (including a valid imaginary one, which lowering turns into a complex value, #5562).
+ BUSTER_WF_COLD
+-static bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length)
++bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length)
+ {
+     WfNumDiag error;
+     const bool bad = wf_num_diagnose_cold(bytes, length, &error);
+@@ -963,7 +942,7 @@
+     return bad;
+ }
+ 
+-static void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
++void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
+                                    uint16_t* out_hi, uint32_t* out_end_off)
+ {
+     const char last = len > 0u ? text[len - 1u] : '\0';
+@@ -1016,9 +995,8 @@
+ 
+ // Decimal and hexadecimal floating constants longer than the hot prefix parse in a cold copy of their whole
+ // spelling. C17 places no 60-byte cap on a floating constant; a long exponent or suffix must keep its value and type.
+-#define BUSTER_WF_FLOAT_SPELLING_MAX 4095u
+ BUSTER_WF_COLD
+-static void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uint32_t len, uint64_t* out_bits,
++void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uint32_t len, uint64_t* out_bits,
+                                          uint8_t* out_kind, uint16_t* out_hi, uint32_t* out_end_off)
+ {
+     char copy[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
+@@ -1041,7 +1019,7 @@
+ 
+ // The source offset behind tile token I, a run of word characters. Its length is a byte, and 255 stands for any length from
+ // there on, as the digits of the least double's exact value have.
+-static inline uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i)
++uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i)
+ {
+     uint32_t end = tile->data[i] + (uint32_t)tile->tok_len[i];
+     if (BUSTER_UNLIKELY(tile->tok_len[i] == 255u))
+@@ -1055,13 +1033,13 @@
+ }
+ 
+ // Whether c is a sign, which a pp-number takes behind an e, E, p or P.
+-static inline bool wf_num_is_sign(uint8_t c)
++bool wf_num_is_sign(uint8_t c)
+ {
+     return ((uint32_t)(c - '+') & ~2u) == 0u;
+ }
+ 
+ // The end of the pp-number (C17 6.4.8) that src[p - 1] is part of. The source's zero padding ends one at the file's end.
+-static uint64_t wf_num_end(const uint8_t* src, uint64_t p)
++uint64_t wf_num_end(const uint8_t* src, uint64_t p)
+ {
+     bool more = true;
+     while (more)
+@@ -1076,7 +1054,7 @@
+ // Whether src[at] goes on a pp-number that starts before it. What a number holds may stand in front of one too (`a.5`), so the text
+ // is read from behind the last byte that a number can't hold.
+ BUSTER_WF_COLD_END
+-static bool wf_num_covers_cold(const uint8_t* src, uint64_t at)
++bool wf_num_covers_cold(const uint8_t* src, uint64_t at)
+ {
+     uint64_t p = at;
+     bool more = true;
+@@ -1133,7 +1111,7 @@
+ }
+ 
+ BUSTER_WF_PRESERVE_WARM_FE
+-static void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
++void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len)
+ {
+     while (BUSTER_UNLIKELY(len >= 255u) && wf_ident_char_lut[p[len]] != 0u)
+     {
+@@ -1436,7 +1414,7 @@
+ }
+ 
+ // Fast >=3-digit parser: branchless 3..8-digit decimal SWAR64 + branchless 1..8-digit hex SWAR64/PEXT!
+-static inline __attribute__((always_inline)) bool wf_parse_int_3p_fast(const uint8_t* p, uint32_t len, uint32_t* out_val)
++__attribute__((always_inline)) bool wf_parse_int_3p_fast(const uint8_t* p, uint32_t len, uint32_t* out_val)
+ {
+     bool result;
+     bool done = false;
+@@ -1549,7 +1527,7 @@
+ // Whether the newline before the physical line that starts at `line` is escaped: a splice (C17 5.1.1.2 phase 2),
+ // `\` LF or `\` CR LF, with the blanks clang and gcc accept behind the backslash (#5980), so the line continues the
+ // logical line before it.
+-static inline bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64_t line)
++bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64_t line)
+ {
+     uint64_t p = line;
+     const bool newline = p > floor && src[p - 1u] == '\n';
+@@ -1616,7 +1594,7 @@
+ }
+ 
+ // The first byte at or after p that a splice doesn't remove.
+-static inline uint64_t wf_after_splices(const uint8_t* src, uint64_t p)
++uint64_t wf_after_splices(const uint8_t* src, uint64_t p)
+ {
+     uint64_t result = p;
+     bool more = src[p] == '\\';
+@@ -1638,14 +1616,6 @@
+ // Where a skipped-group scan's check of logical lines (#5293) has got to: pos, and whether a token precedes pos on
+ // its logical line (token 2: not known yet, as at the scan's start, where the first check works it out). The checks
+ // only move it forward.
+-typedef struct WfSkipLine
+-{
+-    uint64_t pos;
+-    uint64_t accept;
+-    uint8_t token;
+-} WfSkipLine;
+-
+-#define BUSTER_WF_SKIP_LINE_AT(start) ((WfSkipLine){ .pos = (start), .accept = UINT64_MAX, .token = 2u })
+ 
+ // Lexes from *io_pos to the '#' at hash_pos with comment, quote and splice state (C17 5.1.1.2 phases 2 and 3), for
+ // whether a token precedes the '#' on its logical line: *io_token, which is that answer for *io_pos on entry. A newline
+@@ -1776,7 +1746,7 @@
+ 
+ // Whether that '#' starts a directive: only whitespace precedes it on its physical line and, after a splice, only
+ // whitespace and comments on its logical line.
+-static inline __attribute__((always_inline)) bool wf_skip_hash_line_start(const uint8_t* src, uint64_t floor, uint64_t hash_pos, WfSkipLine* line)
++__attribute__((always_inline)) bool wf_skip_hash_line_start(const uint8_t* src, uint64_t floor, uint64_t hash_pos, WfSkipLine* line)
+ {
+     const uint32_t hash_class = wf_skip_hash_class(src, floor, hash_pos);
+     return BUSTER_UNLIKELY(hash_class == 2u) ? wf_skip_hash_after_splice_cold(src, hash_pos, line) : hash_class != 0u;
+@@ -1785,11 +1755,6 @@
+ static bool wf_is_macro_defined_src(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+ static bool wf_is_macro_defined(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+ static bool wf_try_get_macro_int_exact(WfEngine* eng, const uint8_t* name, uint32_t name_len, int64_t* out_val);
+-#define BUSTER_WF_DEF_KIND_EMPTY 0u
+-#define BUSTER_WF_DEF_KIND_INT 1u
+-#define BUSTER_WF_DEF_KIND_LAZY 2u
+-#define BUSTER_WF_DEF_KIND_FULL 3u
+-#define BUSTER_WF_DEF_BATCH_MAX 8u
+ static void wf_register_define(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint8_t val_kind, uint32_t val_data);
+ static void wf_register_define_lazy(WfEngine* eng, const uint8_t* name, uint32_t name_len, uint32_t tok_start, uint32_t tok_count);
+ static void wf_register_define_empty(WfEngine* eng, const uint8_t* name, uint32_t name_len);
+@@ -1862,7 +1827,7 @@
+ 
+ // The bytes of the splice at p (2 for LF, 3 for CRLF, and the blanks clang and gcc accept between the backslash and the
+ // newline, #5894), or 0.
+-static inline uint32_t wf_spl_len(const uint8_t* src, uint64_t p, uint64_t len)
++uint32_t wf_spl_len(const uint8_t* src, uint64_t p, uint64_t len)
+ {
+     uint32_t k = 0u;
+     if (p + 1u < len && src[p] == '\\')
+@@ -1897,7 +1862,7 @@
+ }
+ 
+ // The first position at or after p that does not start a splice.
+-static inline uint64_t wf_spl_skip(const uint8_t* src, uint64_t p, uint64_t len)
++uint64_t wf_spl_skip(const uint8_t* src, uint64_t p, uint64_t len)
+ {
+     uint32_t k = wf_spl_len(src, p, len);
+     while (k != 0u)
+@@ -1909,7 +1874,7 @@
+ }
+ 
+ // The start of the splices that end at p, after lo: the byte before it is the one phase 2 leaves before p.
+-static inline uint64_t wf_spl_skip_back(const uint8_t* src, uint64_t p, uint64_t lo)
++uint64_t wf_spl_skip_back(const uint8_t* src, uint64_t p, uint64_t lo)
+ {
+     bool more = p > lo + 2u && src[p - 1u] == '\n';
+     while (more)
+@@ -1931,7 +1896,7 @@
+ // prefix before its quote, a name before '(' (a function-like #define), a pp-number's '.', exponent sign or digit after
+ // it, a comment opener or a multi-character punctuator. It may say yes for two tokens (`x.y`, `a+1`); the rewrite then
+ // moves nothing.
+-static inline bool wf_splice_joins(uint8_t a, uint8_t b)
++bool wf_splice_joins(uint8_t a, uint8_t b)
+ {
+     const uint8_t ca = wf_spl_cls[a];
+     const uint8_t cb = wf_spl_cls[b];
+@@ -1973,17 +1938,10 @@
+ // between its backslash and the character it escapes (`\\` LF `n`), where a reader that pairs raw bytes takes the
+ // splice's backslash for that character, or before one of its digits (`\1\` LF `2`); or a splice has blanks before its
+ // newline, which the literal's readers would keep.
+-typedef struct
+-{
+-    uint64_t end;
+-    uint64_t last;
+-    bool cut;
+-    bool open;
+-} WfSplLiteral;
+ 
+ // Reads the character constant or string literal whose quote is at p.
+ BUSTER_WF_PRESERVE_FE_COLD
+-static WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len)
++WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len)
+ {
+     const uint8_t quote = src[p];
+     WfSplLiteral lit = { .end = wf_spl_skip(src, p + 1u, len), .last = p, .cut = false, .open = true };
+@@ -2043,7 +2001,7 @@
+ // A block comment's end when a splice cuts its `*/` (#5969, #6654). '*', '\n' and '\r' all satisfy (b & 0xd8) == 0x08,
+ // so a scan that looks for a slash behind any of them costs the exact same two vector ops. Only a hit whose byte before
+ // the slash is not '*' comes to wf_comment_spliced_close_cold.
+-static inline __attribute__((always_inline)) __mmask64 wf_star_or_newline(__m512i v)
++__attribute__((always_inline)) __mmask64 wf_star_or_newline(__m512i v)
+ {
+     return _mm512_cmpeq_epi8_mask(_mm512_and_si512(v, _mm512_set1_epi8((char)0xd8)), _mm512_set1_epi8(0x08));
+ }
+@@ -2051,7 +2009,7 @@
+ // Whether only splices stand between the slash and a star of the comment whose text starts at `from`: the star's
+ // position, or 0.
+ BUSTER_WF_PRESERVE_FE_COLD
+-static uint64_t wf_comment_spliced_star_cold(const uint8_t* src, uint64_t from, uint64_t slash)
++uint64_t wf_comment_spliced_star_cold(const uint8_t* src, uint64_t from, uint64_t slash)
+ {
+     const uint64_t p = wf_spl_skip_back(src, slash, from);
+     return p != slash && p > from && src[p - 1u] == '*' ? p - 1u : 0u;
+@@ -2460,7 +2418,7 @@
+ 
+ // The end of the directive's logical line, whose text goes on at pos.
+ BUSTER_WF_WARM_FE
+-static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len)
++uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len)
+ {
+     uint64_t result = pos;
+     bool more = true;
+@@ -2573,7 +2531,7 @@
+     return result;
+ }
+ 
+-static inline __attribute__((always_inline)) uint64_t wf_pp_skip_ws(const uint8_t* src, uint64_t p, uint64_t end)
++__attribute__((always_inline)) uint64_t wf_pp_skip_ws(const uint8_t* src, uint64_t p, uint64_t end)
+ {
+     while (p < end)
+     {
+@@ -2744,7 +2702,7 @@
+ // line comment's '/', a newline or the end; *out_unclosed says whether it stopped at EOF inside a block comment.
+ // Scalar: it runs only where a directive has one of those rare bytes after its '#' (#5308).
+ BUSTER_WF_PRESERVE_FE_COLD
+-static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t len, bool* out_unclosed)
++uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t len, bool* out_unclosed)
+ {
+     bool done = false;
+     bool unclosed = false;
+@@ -3096,7 +3054,7 @@
+ // Bits 0..2 and 5 require a specific follower. A '#' qualifies unless followed by
+ // 'd', '%' followed by ':' qualifies as a '#' (the digraph, #5303), or by a backslash, which may start a splice in it (#5937), and either quote always stops the scan. Saturating
+ // the indices keeps high bytes from aliasing ASCII punctuation through the permutes.
+-static inline __attribute__((always_inline)) __m512i wf_skip_events(__m512i cur, __m512i next)
++__attribute__((always_inline)) __m512i wf_skip_events(__m512i cur, __m512i next)
+ {
+     static const uint8_t first[64] __attribute__((aligned(64))) = {
+         ['/'] = 1 | 4, ['*'] = 2, ['#'] = 8, ['"'] = 16, ['\''] = 16, ['%'] = 32,
+@@ -3111,7 +3069,7 @@
+ }
+ 
+ BUSTER_WF_PRESERVE_COLD
+-static void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool invalidate, bool underflow)
++void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool invalidate, bool underflow)
+ {
+     const uint32_t dep = eng->inc_depth;
+     if (dep > 0u)
+@@ -3240,7 +3198,7 @@
+ 
+ // The unit's main file ends inside a conditional (#5294); an included file's end is checked when it is popped. A
+ // _Pragma still waiting for its operand fails here too (#5303).
+-static inline __attribute__((always_inline)) void wf_cond_check_eof(WfEngine* eng)
++__attribute__((always_inline)) void wf_cond_check_eof(WfEngine* eng)
+ {
+     if (__builtin_expect(eng->pp_if_depth != 0u, 0))
+     {
+@@ -4046,7 +4004,7 @@
+ // Checks the parameters of a function-like #define, whose '(' is at src[p - 1] (#6340, #6618). wf_pp_params_check takes
+ // the plain lists without duplicate candidates; comments, splices, `...`, `$`, duplicate names and long lists come here.
+ BUSTER_WF_PRESERVE_COLD
+-static void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
++void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+ {
+     static const uint8_t va_args[] = "__VA_ARGS__";
+     const uint8_t* const src = eng->src;
+@@ -4209,7 +4167,7 @@
+ // macro that is never used, whose body nothing else reads. wf_pp_hashes_check settles nearly all of them by the text beside
+ // each; the others come here with everything that is wrong.
+ BUSTER_WF_PRESERVE_END_COLD
+-static void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
++void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+ {
+     const uint8_t* const src = eng->src;
+     const char* error = NULL;
+@@ -4279,7 +4237,7 @@
+ // Refuses __VA_ARGS__ outside the replacement list of a C99 variadic (`...`) macro (C17 6.10.3p5, #6618).
+ // Called only when the macro's text has a "__" candidate (so 98% of #defines never enter this function).
+ BUSTER_WF_PRESERVE_END_COLD
+-static void wf_pp_va_args_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
++void wf_pp_va_args_check_cold(WfEngine* eng, uint64_t p, uint64_t next)
+ {
+     static const uint8_t va_args[] = "__VA_ARGS__";
+     const uint8_t* const src = eng->src;
+@@ -4429,7 +4387,7 @@
+ // same object/function kind, identical parameter spelling/variadicness, and identical replacement-list tokens and
+ // internal whitespace separation (leading/trailing whitespace and splice boundaries ignored). Zero allocation.
+ BUSTER_WF_PRESERVE_END_COLD
+-static bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uint8_t* b, uint64_t blen)
++bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uint8_t* b, uint64_t blen)
+ {
+     bool same = true;
+     const bool a_func = alen > 0u && a[0] == '(';
+@@ -4855,7 +4813,7 @@
+ }
+ 
+ BUSTER_WF_WARM_FE __attribute__((noinline))
+-static bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, uint64_t line_end)
++bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, uint64_t line_end)
+ {
+     bool result = true;
+     const __m512i vsp = _mm512_set1_epi8(' ');
+@@ -4935,7 +4893,7 @@
+     return joins ? 0u : k;
+ }
+ 
+-static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n);
++
+ 
+ BUSTER_WF_PRESERVE_FE_COLD
+ static uint32_t wf_if_skip_cmt_cold(const uint8_t* s, uint32_t i, uint32_t n)
+@@ -4994,7 +4952,7 @@
+ }
+ 
+ // The first byte at or after i (before n) that is not a space or a tab, or n.
+-static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n)
++uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n)
+ {
+     const __m512i vsp = _mm512_set1_epi8(' ');
+     const __m512i vtab = _mm512_set1_epi8('\t');
+@@ -5016,7 +4974,7 @@
+ 
+ // The end of the identifier or number characters ([A-Za-z0-9_$]) starting at i, or n. Source, spliced
+ // lines and pasted tokens all have at least 64 readable bytes past their end. Only bytes before n count.
+-static inline uint32_t wf_name_end_padded(const uint8_t* s, uint32_t i, uint32_t n)
++uint32_t wf_name_end_padded(const uint8_t* s, uint32_t i, uint32_t n)
+ {
+     uint32_t r = n;
+     while (i < n)
+@@ -5142,7 +5100,6 @@
+ // C, and this engine doesn't: `defined` says no, but a line that asks it first goes on to name the query, as in
+ // `defined(__has_c_attribute) && __has_c_attribute(nodiscard)`, and clang's own headers ask `__building_module(...)` behind
+ // `__has_feature(modules) &&`. The answer is 0.
+-#define BUSTER_WF_IF_QUERIES 6u
+ typedef struct WfIfQuery WfIfQuery;
+ struct WfIfQuery
+ {
+@@ -5177,7 +5134,7 @@
+ // The place of the len bytes at name in wf_if_query_names, or UINT32_MAX. Each of those names has a place of its own in the table, by a product of
+ // its length and its bytes 4 to 11.
+ BUSTER_WF_WARM_FE
+-static uint32_t wf_if_query(const uint8_t* name, uint32_t len)
++uint32_t wf_if_query(const uint8_t* name, uint32_t len)
+ {
+     static const uint8_t places[32] = { 5, 0, 4, 11, 10, 0, 2, 0, 18, 0, 19, 0, 7, 3, 1, 0, 16, 0, 15, 13, 14, 17, 12, 0, 8, 0, 0, 0, 20, 0, 9, 6 };
+     uint32_t result = UINT32_MAX;
+@@ -5198,7 +5155,7 @@
+ // without a macro, or <header> or "header". Otherwise 0, and wf_pp_eval_if_cold has to read the line, as it does for a header if the
+ // unit writes a depfile, which lists what the search finds whether or not the answer counts (#5301).
+ BUSTER_WF_END_OZ
+-static uint32_t wf_if_query_end(WfEngine* eng, const uint8_t* s, uint32_t p, uint32_t n, uint32_t query)
++uint32_t wf_if_query_end(WfEngine* eng, const uint8_t* s, uint32_t p, uint32_t n, uint32_t query)
+ {
+     p = wf_if_skip_ws(s, p, n);
+     bool ok = !(eng->dep_track && query < 2u) && p < n && s[p] == '(';
+@@ -5262,7 +5219,7 @@
+ 
+ // Where the call at i ends whose `(` is at open, or 0. Its arguments are plain operands, or it is a query (wf_if_dead_query_cold).
+ BUSTER_WF_END_OZ
+-static uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n)
++uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n)
+ {
+     // `__has_include_next(<stddef.h>)` is the most frequent of these: a name that starts as the queries do is looked up as one first.
+     const bool query = name_end - i > 8u && s[i] == '_' && s[i + 2u] == 'h' && s[i + 5u] == '_';
+@@ -5655,8 +5612,7 @@
+ }
+ 
+ // The precedence of `#if`'s binary operators, 0 for any other token. `?:` is 2, the comma 1 and a prefix operator 13.
+-#define BUSTER_WF_PP_PREC_PREFIX 13u
+-static const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
++const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1] = {
+     [WF_TOK_LOR] = 3u,
+     [WF_TOK_LAND] = 4u,
+     [WF_TOK_BITOR] = 5u,
+@@ -5677,7 +5633,7 @@
+     [WF_TOK_PERCENT] = 12u,
+ };
+ 
+-static inline uint32_t wf_pp_binop_prec(uint8_t tok)
++uint32_t wf_pp_binop_prec(uint8_t tok)
+ {
+     return tok <= WF_TOK_PERCENT ? wf_pp_prec[tok] : 0u;
+ }
+@@ -6015,7 +5971,7 @@
+     return result;
+ }
+ 
+-static inline __attribute__((always_inline)) bool wf_line_has_unclosed_bc(__m512i v, uint64_t m_nl, uint64_t m_sl)
++__attribute__((always_inline)) bool wf_line_has_unclosed_bc(__m512i v, uint64_t m_nl, uint64_t m_sl)
+ {
+     bool result;
+     const uint64_t before_nl = (m_nl & (0u - m_nl)) - 1u;
+@@ -6093,7 +6049,7 @@
+ 
+ // Branchless 16B SSE2 skip over 1..16 horizontal spaces/tabs (#5490 M1): out-of-line, called only when src[p] <= ' '.
+ BUSTER_WF_WARM_FE __attribute__((noinline))
+-static uint64_t wf_skip_htab_simd16(const uint8_t* src, uint64_t p, uint64_t len)
++uint64_t wf_skip_htab_simd16(const uint8_t* src, uint64_t p, uint64_t len)
+ {
+     const __m128i vsp = _mm_set1_epi8(' ');
+     const __m128i vtb = _mm_set1_epi8('\t');
+@@ -6128,7 +6084,7 @@
+ 
+ // Fast classifier for <=64B clean #define lines (#5490 M3a/M3b): classifies empty, plain 31-bit int,
+ // 1-token ident alias (!= __LINE__), and 1-token U/wide numeric literal (proven not HAS_INT) directly from ZMM `v`.
+-static inline __attribute__((always_inline)) bool wf_classify_define_le64(
++__attribute__((always_inline)) bool wf_classify_define_le64(
+     const uint8_t* line, __m512i v, uint64_t stop, uint64_t m_sl, uint64_t is_ident_start,
+     uint32_t nlen, uint32_t nl_off, uint64_t q, uint32_t* out_kind, uint32_t* out_a, uint32_t* out_b)
+ {
+@@ -6231,7 +6187,7 @@
+ // Registers a #define of a plain number whose line has more than 64 bytes, as a comment behind the number makes it. v holds the 64
+ // bytes from the name on and stop the places in them that no name goes over. Returns whether it did. *next is the place behind the
+ // line if it was looked for, and else 0.
+-static inline __attribute__((always_inline)) bool wf_define_long_int(
++__attribute__((always_inline)) bool wf_define_long_int(
+     WfEngine* eng, uint64_t q, uint32_t nlen, __m512i v, uint64_t stop, uint64_t len, uint64_t* next)
+ {
+     const uint8_t* const src = eng->src;
+@@ -6807,7 +6763,7 @@
+ // The offset past the closing quote of the string literal whose opening quote is at src[pos], or len. For source whose
+ // splices are still in it, *out_nl says whether a newline stands before that quote: a splice, which may cut an escape
+ // (#5775), or a string left open (#5894; both wf_lex_string_line_cold).
+-static inline uint64_t wf_scan_string_src(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_nl)
++uint64_t wf_scan_string_src(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_nl)
+ {
+     const __m512i vq = _mm512_set1_epi8('"');
+     const __m512i vbs = _mm512_set1_epi8('\\');
+@@ -6846,13 +6802,13 @@
+     return result;
+ }
+ 
+-static inline uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
++uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len)
+ {
+     bool newline = false;
+     return wf_scan_string_src(src, pos, len, &newline);
+ }
+ 
+-static inline uint32_t wf_punct_tok_len(uint8_t k)
++uint32_t wf_punct_tok_len(uint8_t k)
+ {
+     static const uint8_t lut[64] = {
+         [WF_TOK_LPAREN] = 1u, [WF_TOK_RPAREN] = 1u, [WF_TOK_LBRACE] = 1u, [WF_TOK_RBRACE] = 1u,
+@@ -6873,13 +6829,6 @@
+ // A character constant as clang decodes it (#5419): the offset past its closing quote, its value's 32 bits and its
+ // type, 0 for int (a plain or L constant), the type of char16_t (u) or char32_t (U), or BUSTER_WF_CHAR_BAD for a
+ // constant that clang refuses and wf_char_const_cold was asked to keep (#5895).
+-typedef struct
+-{
+-    uint64_t end;
+-    uint32_t value;
+-    uint32_t ty;
+-} WfCharConst;
+-#define BUSTER_WF_CHAR_BAD UINT32_MAX
+ // The value wf_scan_char gives for such a constant. It is negative, and a caller decodes a negative one again on its
+ // cold path, so a kept constant costs the others no test.
+ #define BUSTER_WF_CHAR_BAD_VALUE UINT32_C(0x80000000)
+@@ -6903,7 +6852,7 @@
+ 
+ // The well-formed UTF-8 sequence at src[p, len) as a code point, its length in *n_out, or 0 in *n_out when the bytes
+ // there are not one (a stray continuation byte, an overlong form, a surrogate, past U+10FFFF or cut short).
+-static uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len, uint32_t* n_out)
++uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len, uint32_t* n_out)
+ {
+     const uint32_t b0 = src[p];
+     const uint32_t n = b0 >= 0xf0u ? 4u : (b0 >= 0xe0u ? 3u : (b0 >= 0xc2u ? 2u : 0u));
+@@ -6922,7 +6871,7 @@
+ 
+ // Why a \u or \U escape of a character constant or a string literal is refused (C17 6.4.3p2), or NULL. It names code point
+ // cp; whole is whether it has its 4 or 8 digits.
+-static const char* wf_ucn_error(uint32_t cp, bool whole)
++const char* wf_ucn_error(uint32_t cp, bool whole)
+ {
+     const char* err = NULL;
+     if (!whole)
+@@ -6940,7 +6889,6 @@
+     return err;
+ }
+ 
+-#define BUSTER_WF_NO_HEX_DIGITS "\\x used with no following hex digits"
+ 
+ // Decodes the character constant whose opening quote is at src[pos] as clang does (#5419), with the prefix before it in
+ // the source. A \x or octal escape is one code unit of the prefix's width (8, 16 or 32 bits); \u, \U and a UTF-8
+@@ -6953,7 +6901,7 @@
+ // failing (#5895). Its token is a WF_TOK_SPELL, which `#` spells, an unused argument drops, and
+ // wf_pp_spell_lit_value_cold decodes again, without `keep`, where its value is read.
+ BUSTER_WF_PRESERVE_COLD
+-static WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, bool keep)
++WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, bool keep)
+ {
+     const uint8_t prefix = wf_char_src_prefix(src, pos);
+     const bool narrow = prefix == 0u || prefix == '8';
+@@ -7121,7 +7069,7 @@
+ // (#5895), whose src_off is never UINT32_MAX. src_off is where the constant, prefix included, is spelled in eng->src,
+ // or UINT32_MAX (#5448).
+ BUSTER_WF_PRESERVE_COLD
+-static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
++uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off)
+ {
+     uint32_t data = cc.value;
+ #if BUSTER_WF_CXX
+@@ -7191,7 +7139,7 @@
+ }
+ 
+ // The value of simple escape \e plus one, or 0: n t r a b f v, GNU's e and E, and the escapes of \ ' " ?.
+-static const uint8_t wf_char_esc_lut[256] = {
++const uint8_t wf_char_esc_lut[256] = {
+     ['n'] = '\n' + 1u, ['t'] = '\t' + 1u, ['r'] = '\r' + 1u, ['a'] = '\a' + 1u, ['b'] = '\b' + 1u, ['f'] = '\f' + 1u,
+     ['v'] = '\v' + 1u, ['e'] = 28u,       ['E'] = 28u,       ['\\'] = '\\' + 1u, ['\''] = '\'' + 1u, ['"'] = '"' + 1u,
+     ['?'] = '?' + 1u,
+@@ -7201,7 +7149,7 @@
+ // value. One character (a lone byte above 0x7f as a signed char, #5451), a simple escape and a \x escape of one or
+ // two digits or an octal one, below 0x80, are read here; the rest go to wf_char_const_cold (#5419): a prefixed
+ // constant, which may change their reading, takes this path only when its value is the same.
+-static inline uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
++uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
+ {
+     uint64_t p = pos + 1u;
+     uint32_t val = 0u;
+@@ -8401,15 +8349,9 @@
+ 
+ // Pairs of operator characters that overlap, cut from the left with the longest token first (C17 6.4p4): m_all starts a pair that is
+ // an operator, m_sh_eq also `<<=` or `>>=`. `<<=` is one, `<<==` is `<<=` `=`, and `<<<=` is `<<` `<=` (#6198).
+-typedef struct WfLexOperators WfLexOperators;
+-struct WfLexOperators
+-{
+-    uint64_t pairs;
+-    uint64_t triples;
+-};
+ 
+ BUSTER_WF_PRESERVE_END_COLD
+-static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
++WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
+ {
+     WfLexOperators cut = { 0u, 0u };
+     while (m_all != 0u)
+@@ -8846,7 +8788,7 @@
+ }
+ 
+ BUSTER_WF_HOT_FE
+-static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
++uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens)
+ {
+     WfTile* const tile = eng->tile;
+     eng->lex_start_count = start_count;
+--- /dev/null
++++ b/src/buster/compiler/lex_api.h
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
++// Disposable #7187. Both translation units use these types and declarations.
++#pragma once
++#include <buster/compiler/engine.h>
++
++#define BUSTER_WF_CR_AHEAD 4096u
++#define BUSTER_WF_FLOAT_SPELLING_MAX 4095u
++#define BUSTER_WF_DEF_KIND_EMPTY 0u
++#define BUSTER_WF_DEF_KIND_INT 1u
++#define BUSTER_WF_DEF_KIND_LAZY 2u
++#define BUSTER_WF_DEF_KIND_FULL 3u
++#define BUSTER_WF_DEF_BATCH_MAX 8u
++#define BUSTER_WF_IF_QUERIES 6u
++#define BUSTER_WF_PP_PREC_PREFIX 13u
++#define BUSTER_WF_CHAR_BAD UINT32_MAX
++#define BUSTER_WF_NO_HEX_DIGITS "\\x used with no following hex digits"
++
++typedef enum WfNumDiagKind
++{
++    WF_NUM_DIAG_NONE,
++    WF_NUM_DIAG_EXPONENT,
++    WF_NUM_DIAG_DIGIT,
++    WF_NUM_DIAG_SUFFIX,
++    WF_NUM_DIAG_HEX_EXPONENT,
++    WF_NUM_DIAG_HEX_SIGNIFICAND,
++    WF_NUM_DIAG_TOO_LARGE,
++} WfNumDiagKind;
++
++typedef struct WfNumDiag WfNumDiag;
++struct WfNumDiag
++{
++    uint32_t offset;
++    uint8_t kind;
++    uint8_t character;
++    uint8_t radix;
++    bool floating;
++};
++
++typedef struct WfSkipLine
++{
++    uint64_t pos;
++    uint64_t accept;
++    uint8_t token;
++} WfSkipLine;
++
++#define BUSTER_WF_SKIP_LINE_AT(start) ((WfSkipLine){ .pos = (start), .accept = UINT64_MAX, .token = 2u })
++
++typedef struct WfSplLiteral
++{
++    uint64_t end;
++    uint64_t last;
++    bool cut;
++    bool open;
++} WfSplLiteral;
++
++typedef struct WfCharConst
++{
++    uint64_t end;
++    uint32_t value;
++    uint32_t ty;
++} WfCharConst;
++
++typedef struct WfLexOperators WfLexOperators;
++struct WfLexOperators
++{
++    uint64_t pairs;
++    uint64_t triples;
++};
++
++extern const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64)));
++extern uint64_t wf_lone_returns_256(const uint8_t* s, __m512i cr, __m512i lf);
++extern uint32_t wf_cr_border(const uint8_t* s, __m512i blank, __m512i backslash);
++extern void wf_cr_finish(WfEngine* eng);
++extern const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64)));
++extern const uint8_t wf_iota64[64] __attribute__((aligned(64)));
++extern const uint8_t wf_shift1_64[64] __attribute__((aligned(64)));
++extern const uint8_t wf_op_first[128] __attribute__((aligned(64)));
++extern const uint8_t wf_op_second[128] __attribute__((aligned(64)));
++extern const uint8_t wf_op_merge_lo[64] __attribute__((aligned(64)));
++extern const uint8_t wf_op_merge_hi[64] __attribute__((aligned(64)));
++extern const uint8_t wf_ident_char_lut[256] __attribute__((aligned(64)));
++extern __mmask64 wf_name_mask(__m512i v);
++extern __mmask64 wf_name_start_mask(__m512i v);
++extern bool wf_newline_before_backslash(uint64_t newlines, uint64_t backslashes);
++extern bool wf_is_word_byte(uint8_t c);
++extern const uint8_t wf_nl_tail_lut[256];
++extern bool wf_newline_maybe_escaped(const uint8_t* src, uint64_t line);
++extern const uint8_t wf_hex_lut[256] __attribute__((aligned(64)));
++extern BUSTER_WF_PRESERVE_MOST uint32_t wf_parse_int_slow(const uint8_t* p, uint32_t len);
++extern bool wf_imaginary_suffix(const char* text, uint32_t len);
++extern bool wf_pp_number_is_imaginary(const uint8_t* text, uint32_t len);
++extern bool wf_num_digit(uint8_t c);
++extern bool wf_num_diagnose_cold(const uint8_t* bytes, uint32_t length, WfNumDiag* diagnostic);
++extern bool wf_diagnose_numeric_cold(WfEngine* eng, const uint8_t* bytes, uint32_t length);
++extern void wf_parse_float_literal(WfEngine* eng, const char* text, uint32_t len, uint64_t* out_bits, uint8_t* out_kind,
++                                   uint16_t* out_hi, uint32_t* out_end_off);
++extern void wf_parse_float_spelling_cold(WfEngine* eng, const uint8_t* text, uint32_t len, uint64_t* out_bits,
++                                         uint8_t* out_kind, uint16_t* out_hi, uint32_t* out_end_off);
++extern uint32_t wf_tile_word_end(const WfEngine* eng, const WfTile* tile, uint32_t i);
++extern bool wf_num_is_sign(uint8_t c);
++extern uint64_t wf_num_end(const uint8_t* src, uint64_t p);
++extern bool wf_num_covers_cold(const uint8_t* src, uint64_t at);
++extern BUSTER_WF_PRESERVE_MOST void wf_parse_int_slow_ext(WfEngine* eng, WfTile* tile, uint32_t idx, const uint8_t* p, uint32_t len);
++extern bool wf_parse_int_3p_fast(const uint8_t* p, uint32_t len, uint32_t* out_val);
++extern bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64_t line);
++extern uint64_t wf_after_splices(const uint8_t* src, uint64_t p);
++extern bool wf_skip_hash_line_start(const uint8_t* src, uint64_t floor, uint64_t hash_pos, WfSkipLine* line);
++extern uint32_t wf_spl_len(const uint8_t* src, uint64_t p, uint64_t len);
++extern uint64_t wf_spl_skip(const uint8_t* src, uint64_t p, uint64_t len);
++extern uint64_t wf_spl_skip_back(const uint8_t* src, uint64_t p, uint64_t lo);
++extern bool wf_splice_joins(uint8_t a, uint8_t b);
++extern BUSTER_WF_PRESERVE_MOST WfSplLiteral wf_spl_literal(const uint8_t* src, uint64_t p, uint64_t len);
++extern __mmask64 wf_star_or_newline(__m512i v);
++extern BUSTER_WF_PRESERVE_MOST uint64_t wf_comment_spliced_star_cold(const uint8_t* src, uint64_t from, uint64_t slash);
++extern uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len);
++extern uint64_t wf_pp_skip_ws(const uint8_t* src, uint64_t p, uint64_t end);
++extern BUSTER_WF_PRESERVE_MOST uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t len, bool* out_unclosed);
++extern __m512i wf_skip_events(__m512i cur, __m512i next);
++extern BUSTER_WF_PRESERVE_MOST void wf_hdr_guard_note_cold(WfEngine* eng, uint64_t after_pos, bool invalidate, bool underflow);
++extern void wf_cond_check_eof(WfEngine* eng);
++extern BUSTER_WF_PRESERVE_MOST void wf_pp_params_check_cold(WfEngine* eng, uint64_t p, uint64_t next);
++extern BUSTER_WF_PRESERVE_MOST void wf_pp_hashes_check_cold(WfEngine* eng, uint64_t p, uint64_t next);
++extern BUSTER_WF_PRESERVE_MOST void wf_pp_va_args_check_cold(WfEngine* eng, uint64_t p, uint64_t next);
++extern BUSTER_WF_PRESERVE_MOST bool wf_pp_redef_raw_same_cold(const uint8_t* a, uint64_t alen, const uint8_t* b, uint64_t blen);
++extern bool wf_pp_tail_is_ws_or_comment(const uint8_t* src, uint64_t p, uint64_t line_end);
++extern uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n);
++extern uint32_t wf_name_end_padded(const uint8_t* s, uint32_t i, uint32_t n);
++extern uint32_t wf_if_query(const uint8_t* name, uint32_t len);
++extern uint32_t wf_if_query_end(WfEngine* eng, const uint8_t* s, uint32_t p, uint32_t n, uint32_t query);
++extern uint32_t wf_if_dead_call_end(WfEngine* eng, const uint8_t* s, uint32_t i, uint32_t name_end, uint32_t open, uint32_t n);
++extern const uint8_t wf_pp_prec[WF_TOK_PERCENT + 1];
++extern uint32_t wf_pp_binop_prec(uint8_t tok);
++extern bool wf_line_has_unclosed_bc(__m512i v, uint64_t m_nl, uint64_t m_sl);
++extern uint64_t wf_skip_htab_simd16(const uint8_t* src, uint64_t p, uint64_t len);
++extern bool wf_classify_define_le64(
++    const uint8_t* line, __m512i v, uint64_t stop, uint64_t m_sl, uint64_t is_ident_start,
++    uint32_t nlen, uint32_t nl_off, uint64_t q, uint32_t* out_kind, uint32_t* out_a, uint32_t* out_b);
++extern bool wf_define_long_int(
++    WfEngine* eng, uint64_t q, uint32_t nlen, __m512i v, uint64_t stop, uint64_t len, uint64_t* next);
++extern uint64_t wf_scan_string_src(const uint8_t* src, uint64_t pos, uint64_t len, bool* out_nl);
++extern uint64_t wf_scan_string(const uint8_t* src, uint64_t pos, uint64_t len);
++extern uint32_t wf_punct_tok_len(uint8_t k);
++extern uint32_t wf_char_utf8_decode(const uint8_t* src, uint64_t p, uint64_t len, uint32_t* n_out);
++extern const char* wf_ucn_error(uint32_t cp, bool whole);
++extern BUSTER_WF_PRESERVE_MOST WfCharConst wf_char_const_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, bool keep);
++extern BUSTER_WF_PRESERVE_MOST uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_t plain, uint8_t* out_kind, uint32_t src_off);
++extern const uint8_t wf_char_esc_lut[256];
++extern uint64_t wf_scan_char(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val);
++extern BUSTER_WF_PRESERVE_MOST WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq);
++extern uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_tokens);
+--- a/src/buster/compiler/lower_jumps.c
++++ b/src/buster/compiler/lower_jumps.c
+@@ -28,7 +28,7 @@
+     // Captured spans are disjoint and stable until wf_opt_reset_unit_cold. Either reader can go first.
+     // A check, retry or fallback on the same body can keep its facts, but must place its labels again.
+     // Both label tables check an old slot against the current count and name.
+-    if (stored && j->current && j->stored == eng->tile->kind && j->end == end && j->reading < UINT8_MAX)
++    if (stored && j->current && eng->jumps_stored == eng->tile->kind && j->end == end && j->reading < UINT8_MAX)
+     {
+         j->reading += 1u;
+         j->placed = false;
+@@ -41,7 +41,7 @@
+         j->end = end;
+         j->current = false;
+ #if BUSTER_WF_OPT
+-        j->stored = stored ? eng->tile->kind : NULL;
++        eng->jumps_stored = stored ? eng->tile->kind : NULL;
+ #endif
+     }
+ }
+@@ -69,7 +69,7 @@
+         j->first_addressed = 0u;
+         j->last_addressed = 0u;
+ #if BUSTER_WF_OPT
+-        j->repeats_known = false;
++        eng->jumps_repeats_known = false;
+ #endif
+     }
+     return j;
+@@ -85,7 +85,11 @@
+     WfJumpFacts* const j = wf_jump_facts_cold(eng);
+     if (j->names == NULL)
+     {
+-        j->names = (WfJumpNames*)wf_slab_alloc(&eng->slab, sizeof(WfJumpNames), 64u);
++        size_t bytes = sizeof(WfJumpNames);
++#if BUSTER_WF_OPT
++        bytes += BUSTER_WF_MAX_IDENTS * sizeof(uint32_t);
++#endif
++        j->names = (WfJumpNames*)wf_slab_alloc(&eng->slab, bytes, 64u);
+     }
+     WfJumpName* name = &j->unavailable;
+     if (j->names != NULL && id < BUSTER_WF_MAX_IDENTS)
+@@ -96,6 +100,9 @@
+             slot = j->used++;
+             j->names->slot[id] = slot;
+             j->names->rows[slot] = (WfJumpName){ .id = id };
++#if BUSTER_WF_OPT
++            j->names->whole[slot] = 0u;
++#endif
+         }
+         name = &j->names->rows[slot];
+     }
+@@ -103,10 +110,22 @@
+     {
+         wf_fail_cold(eng, "jump fact table capacity exceeded");
+         *name = (WfJumpName){ 0 };
++#if BUSTER_WF_OPT
++        eng->jumps_unavailable_whole = 0u;
++#endif
+     }
+     return name;
+ }
+ 
++#if BUSTER_WF_OPT
++static inline uint32_t* wf_jump_name_whole(WfEngine* eng, uint32_t id)
++{
++    WfJumpName* const name = wf_jump_name_cold(eng, id);
++    const WfJumpFacts* const j = &eng->jumps;
++    return name == &j->unavailable ? &eng->jumps_unavailable_whole : &j->names->whole[name - j->names->rows];
++}
++#endif
++
+ // A token in the body is never zero. Record the first and last direct origin of each name, the last possible
+ // address of it (the same conservative && as for dead code) and the last computed jump. No label walk here.
+ BUSTER_WF_PRESERVE_END_COLD
+--- a/src/buster/compiler/memory.c
++++ b/src/buster/compiler/memory.c
+@@ -686,7 +686,7 @@
+ // Where the lexer has to stop on its way from COUNT tokens to LIMIT: where the columns that it writes end. They get longer first if
+ // they are full.
+ BUSTER_WF_PRESERVE_FE_COLD
+-static uint32_t wf_tile_lex_room_cold(WfEngine* eng, uint32_t count, uint32_t limit)
++BUSTER_MAYBE_UNUSED static uint32_t wf_tile_lex_room_cold(WfEngine* eng, uint32_t count, uint32_t limit)
+ {
+     const WfTile* const tile = eng->tile;
+     const bool raw = tile->data == tile->buf1_data;
+--- a/src/buster/compiler/pp.c
++++ b/src/buster/compiler/pp.c
+@@ -10170,7 +10170,8 @@
+         {
+             uint32_t sbuf_i = 0u;
+             bool found_clang_inc = false;
+-#if BUSTER_WF_OPT
++#if BUSTER_WF_OPT || defined(BUSTER_WF_LEX_OWNER)
++            // This cold initialization can now run from the shared lexer for an optimized unit.
+             // Install include/spmd.h beside bin/. Keep -I and -isystem ahead of it and respect -nostdinc.
+             if (eng->opt != NULL && eng->inc_dir_count < BUSTER_WF_MAX_INC_DIRS - after_count)
+             {
+--- a/src/buster/compiler/opt/b1_sink.c
++++ b/src/buster/compiler/opt/b1_sink.c
+@@ -6788,12 +6788,12 @@
+ BUSTER_WF_OPT_B1_COLD_OZ
+ static void wf_b1_vla_uses(WfEngine* eng, WfJumpFacts* j)
+ {
+-    j->repeats_known = true;
+-    if (j->repeat == NULL)
++    eng->jumps_repeats_known = true;
++    if (eng->jumps_repeat == NULL)
+     {
+-        j->repeat = (uint64_t*)wf_slab_alloc(&eng->slab, BUSTER_WF_TILE_WORDS * sizeof(uint64_t), 64u);
++        eng->jumps_repeat = (uint64_t*)wf_slab_alloc(&eng->slab, BUSTER_WF_TILE_WORDS * sizeof(uint64_t), 64u);
+     }
+-    if (j->repeat == NULL || j->end > BUSTER_WF_TILE_MAX)
++    if (eng->jumps_repeat == NULL || j->end > BUSTER_WF_TILE_MAX)
+     {
+         wf_fail_cold(eng, "jump repetition table capacity exceeded");
+     }
+@@ -6843,7 +6843,7 @@
+                     if ((bit & whole) != 0u && (kinds[t - 1u] != WF_TOK_LPAREN || outer == WF_TOK_AMP || outer == WF_TOK_LPAREN ||
+                                                 outer == WF_TOK_KW_TYPEOF || outer == WF_TOK_KW_SIZEOF || outer == WF_TOK_KW_ALIGNOF))
+                     {
+-                        wf_jump_name_cold(eng, datas[t])->whole = t;
++                        *wf_jump_name_whole(eng, datas[t]) = t;
+                     }
+                     if ((bit & labels) != 0u)
+                     {
+@@ -6869,7 +6869,7 @@
+                 }
+                 events = _blsr_u64(events);
+             }
+-            j->repeat[i >> 6] = blocks | jumps;
++            eng->jumps_repeat[i >> 6] = blocks | jumps;
+         }
+     }
+ }
+@@ -6878,13 +6878,13 @@
+ static bool wf_b1_lowers_vla(WfEngine* eng, uint32_t id, uint32_t p)
+ {
+     WfJumpFacts* const j = wf_jump_origins_cold(eng);
+-    if (!j->repeats_known)
++    if (!eng->jumps_repeats_known)
+     {
+         wf_b1_vla_uses(eng, j);
+     }
+     const uint32_t bit = p - 1u;
+-    return j->repeat != NULL && p != 0u && p < j->end && j->end <= BUSTER_WF_TILE_MAX &&
+-           ((j->repeat[bit >> 6] >> (bit & 63u)) & 1u) == 0u && wf_jump_name_cold(eng, id)->whole < p;
++    return eng->jumps_repeat != NULL && p != 0u && p < j->end && j->end <= BUSTER_WF_TILE_MAX &&
++           ((eng->jumps_repeat[bit >> 6] >> (bit & 63u)) & 1u) == 0u && *wf_jump_name_whole(eng, id) < p;
+ }
+ 
+ BUSTER_WF_OPT_B1_COLD_OZ
+--- a/src/buster/compiler/opt/capture.c
++++ b/src/buster/compiler/opt/capture.c
+@@ -1088,7 +1088,7 @@
+ 
+ static void wf_opt_reset_unit_cold(WfEngine* eng)
+ {
+-    eng->jumps.stored = NULL;
++    eng->jumps_stored = NULL;
+     WfOptCtx* const opt = eng->opt;
+     if (opt != NULL && opt->initialized)
+     {

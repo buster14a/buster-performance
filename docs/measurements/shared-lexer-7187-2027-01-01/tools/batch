@@ -1,0 +1,108 @@
+#!/bin/bash
+# Non-timed two-unit tests. Use the same input paths for each side, with only one compiler file in bin/.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+ulimit -c 0
+repo=$(realpath "$1")
+ref=$(realpath "$2")
+trial=$(realpath "$3")
+work=$(realpath -m "$4")
+mkdir -p "$work"/{bin,include,after,user}
+cd "$work"
+test ! -e bin/buster-opt
+cp "$repo/include/spmd.h" include/
+printf '#error wrong include priority\n' >after/spmd.h
+printf '#define LETTER 17\n' >user/spmd.h
+cat >a.c <<'C'
+#define HEADER <spmd.h>
+#if !__has_include(HEADER)
+#error no installed header
+#endif
+#include HEADER
+#if !defined(foreach) || !defined(__SPMD_C__)
+#error wrong mode
+#endif
+int f(int n) { int a[n]; a[0] = n; return (int)sizeof(a) + a[0]; }
+C
+cat >b.c <<'C'
+#include <spmd.h>
+#ifndef foreach
+#error wrong installed header
+#endif
+int g(int n) { int a[n]; one: a[0] = n; if (--n > 0) goto one; return a[0]; }
+C
+cat >x.c <<'C'
+%:define ADD(x,y) x + y
+#define M(x) ((x) <<= 2, (x) >>= 1)
+#line 93 "file_x"
+#ifndef CLI
+#error missing switch
+#endif
+int x(int n) { M(n); return ADD(CLI, n) + __LINE__; }
+C
+cat >y.c <<'C'
+#if 0
+#denied
+%:def\
+ine DEAD 1
+#elif 1
+#define WORD ab\
+cd
+#endif
+#define LIT "\141\
+bc"
+const char *WORD = LIT;
+int y(int n) { int a[n]; return sizeof a + ((1 << n) >> 3) + L'\u03c0'; }
+C
+cat >z.c <<'C'
+int z(int n) { int a[n]; int x = n; void *p = &&l; goto *p; l: a[0] = x; return a[0]; }
+C
+printf 'int again(void) { return CLI; }\n' >forced.c
+printf 'const char *q = __DATE__ " " __TIME__;\n' >dt.c
+printf '#include <spmd.h>\nint priority = LETTER;\n' >prior.c
+printf 'int f(int n) { __asm__ volatile (""); return n + 4e+; }\n' >late.c
+printf 'struct S { int x[0x1p+]; }; int main(void) {return 1;}\n' >lazy.c
+printf 'int f(void) { return 0x12zq; }\n' >badint.c
+printf "int f(void) { return '\\\\x'; }\n" >badchar.c
+printf 'int f(void) { return 0x1.2; }\n' >badfloat.c
+awk 'BEGIN{print "unsigned char bytes[]={";for(i=0;i<16384;i++)printf i%2?"%d,":"0x%x,",i%256;print "};"}' >bytes.c
+function compare {
+    local tag=$1 expected=$2
+    shift 2
+    local status source
+    for side in ref new;do
+        source=$ref
+        if [ "$side" = new ];then source=$trial;fi
+        cp "$source" bin/trial
+        mkdir "$tag-$side"
+        status=0
+        timeout 35 bin/trial --wf-opt "$@" -c >"$tag-$side/out" 2>"$tag-$side/err" || status=$?
+        if [ "$status" != "$expected" ];then
+            echo "$tag $side: expected $expected got $status" >&2
+            head -c 600 "$tag-$side/err" >&2
+            exit 1
+        fi
+        if [ "$expected" = 0 ];then
+            for f in "$@"; do case "$f" in *.c) test -s "${f%.c}.o"; mv "${f%.c}.o" "$tag-$side/";; esac;done
+        else
+            test -s "$tag-$side/err"
+        fi
+        if compgen -G '*.o' >/dev/null; then echo 'unexpected object' >&2; exit 1;fi
+    done
+    diff -qr "$tag-ref" "$tag-new"
+    printf "%s\t%s\t" "$tag" "$expected"
+    (cd "$tag-new"; sha256sum * |sha256sum|cut -c1-64)
+}
+for n in 0 2;do
+    compare ab$n 0 -O$n -idirafter after a.c b.c
+    compare ba$n 0 -O$n -idirafter after b.c a.c
+    compare inc$n 0 -O$n -include spmd.h -DCLI=9 a.c b.c forced.c
+    compare override$n 0 -O$n -Iuser prior.c
+    compare x$n 0 -O$n -DCLI=8 x.c y.c z.c bytes.c
+    compare y$n 0 -O$n -DCLI=8 z.c y.c x.c
+    for f in late lazy badint badchar badfloat; do compare "$f$n" 1 -O$n "$f.c";done
+done
+TZ=America/New_York compare ny 0 -O2 dt.c
+TZ=UTC compare utc 0 -O2 dt.c
+compare list 0 -O2 --opt-list --opt-verify --opt-report --opt-capture-stats --tile-target 4096 -DCLI=7 x.c
+echo PASS

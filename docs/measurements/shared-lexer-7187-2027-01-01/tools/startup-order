@@ -1,0 +1,63 @@
+#!/bin/bash
+# Event order in the uninstrumented executables. No elapsed times.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+bins=$(realpath "$1")
+tests=$(realpath "$2")/c-testsuite/tests/single-exec
+mkdir "$3"
+cd "$3"
+printf 'int x;\n' >int.c
+for prefix in local header;do
+    for value in null string;do
+        ptr=0
+        if [ "$value" = string ]; then ptr='"v"'; fi
+        {
+            if [ "$prefix" = header ];then echo '#include <stdio.h>';fi
+            echo "extern int use(const char*); int main(void) { return use($ptr); }"
+        } >"$prefix-$value.c"
+    done
+done
+for unit in int 00001 00056 00216 00220 local-null local-string header-null header-string;do
+    src="$unit.c"
+    if [ ! -f "$src" ];then src="$tests/$unit.c";fi
+    for arm in opt embed2 eager lazy lean packed pool;do
+        exe=$bins/$arm/p0/buster-cc
+        flags=(--wf-opt -O2)
+        if [ "$arm" = opt ];then flags=(-O2);fi
+        nm "$exe" >names
+        case "$arm" in
+            embed2|eager|lazy) core=$(awk '$3~/^_ZL16wf_lex_tile_coreP/{print "0x"$1}' names);;
+            *) core=$(awk '$3=="wf_lex_tile_core"{print "0x"$1}' names);;
+        esac
+        libc=$(awk '$3=="wf_cc_start_glibc"{print "0x"$1}' names)
+        test -n "$core" && test -n "$libc"
+        cat >commands <<GDB
+set disable-randomization off
+set startup-with-shell off
+set pagination off
+set debuginfod enabled off
+tbreak *$core
+commands
+  silent
+  printf "entered-lexer %p\\n", \$pc
+  continue
+end
+tbreak *$libc
+commands
+  silent
+  printf "entered-libc %p caller %p\\n", \$pc, *(void **)\$rsp
+  info symbol *(void **)\$rsp
+  continue
+end
+run
+GDB
+        out=$arm-$unit
+        timeout 30 "${GDB:-gdb}" -nx -q -batch -x commands --args "$exe" "${flags[@]}" -w -c "$src" -o "$out.o" >"$out.txt" 2>&1 || { tail -12 "$out.txt" >&2;exit 1; }
+        grep -F 'exited normally' "$out.txt" >/dev/null
+        cmp "opt-$unit.o" "$out.o"
+        event=$(awk '/^entered-/ {print $1}' "$out.txt" |paste -sd ,)
+        case "$event" in entered-lexer|entered-lexer,entered-libc|entered-libc,entered-lexer) ;; *) exit 1;;esac
+        who=$(awk '/^entered-libc/{getline; sub(/ in section .*$/,"");print}' "$out.txt")
+        printf '%s\t%s\t%s\t%s\t%s\n' "$unit" "$arm" "$event" "${who:--}" "$(sha256sum "$out.o"|cut -c1-64)"
+    done
+done

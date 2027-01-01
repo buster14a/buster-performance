@@ -1,0 +1,56 @@
+#!/bin/bash
+# Prepare the native PMU run. The same verified inputs go to every arm.
+set -euo pipefail
+export SOURCE_DATE_EPOCH=1700000000 LC_ALL=C
+series=$1
+level=$2
+shift 2
+out=counters/$series
+mkdir "$out"
+sha256sum --quiet -c tools.sha256
+for a in "$@"; do
+    arm=${a%_dup}
+    binary="$arm/p0/buster-cc"
+    sha=$(awk -v path="$binary" '$2==path {print $1}' "$arm.sha256")
+    echo "$sha  bins/$binary" | sha256sum --quiet -c -
+    prefix=no
+    if [ "$level" = 2 ] && [ "$arm" != opt ]; then prefix=opt; fi
+    printf '%s\t%s\t%s\t%s\n' "$a" "$prefix" "$sha" "$binary" >>"$out/arms.tsv"
+done
+test "$(wc -l < "$out/arms.tsv")" = "$#"
+d=$PWD/wavefront-inputs/corpus/sqlite
+for w in sqlite3 shell tiny; do
+    source=$d/$w.c
+    args=("-O$level" -w -c)
+    if [ "$w" = tiny ]; then source=$PWD/int.c; args=("-O$level" -c)
+    else
+        if [ "$w" = sqlite3 ]; then args+=(-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION);fi
+        args+=("-I$d")
+    fi
+    args+=("$source")
+    file=$out/$w.manifest
+    cat >"$file" <<MANIFEST
+series=$series
+workload=$w
+out_state=existing
+cycles=8
+copies=4
+source_path=$source
+source_sha256=$(sha256sum "$source" | cut -d' ' -f1)
+launcher=none
+launcher_sha256=none
+list_path=none
+list_sha256=none
+args=${args[*]}
+MANIFEST
+    while IFS=$'\t' read -r name prefix sha f;do
+        flags=()
+        if [ "$prefix" = opt ];then flags=(--wf-opt);fi
+        target=$out/$w.$name
+        test ! -e "$target.o"
+        "$PWD/bins/$f" "${flags[@]}" "${args[@]}" -o "$target.o" >"$target.out" 2>"$target.err"
+        for stream in o out err;do cmp "$out/$w.$1.$stream" "$target.$stream"; done
+        test -s "$target.o"
+        printf 'arm\t%s\t%s\t%s\t%s\t%s\n' "$name" "$prefix" "$PWD/bins/$f" "$sha" "$(sha256sum "$target.o" |cut -d' ' -f1)" >>"$file"
+    done < "$out/arms.tsv"
+done

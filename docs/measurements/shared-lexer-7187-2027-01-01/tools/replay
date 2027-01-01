@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# Use a private tree and index so a verification never replaces the reader's files.
+set -euo pipefail
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+here=$(dirname "$(dirname "$(realpath "$0")")")
+cd "$here"
+sha256sum --quiet -c SHA256SUMS
+gd=$(git rev-parse --absolute-git-dir)
+prefix=$(git rev-parse --show-prefix)
+test "$prefix" = docs/measurements/shared-lexer-7187-2027-01-01/
+archive=$(awk -F '\t' '!/^#/ {print $4}' ARCHIVED.tsv |sort -u)
+[[ $archive =~ ^[0-9a-f]{40}$ ]]
+if ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$archive^{commit}" 2>/dev/null;then
+    git fetch --no-tags --no-write-fetch-head --depth=1 --filter=blob:none origin "$archive"
+fi
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+git ls-tree -r --full-tree "$archive" -- ":(top)$prefix" >"$scratch/tree"
+# Batch any missing blobs. A sparse restore can otherwise send one request per sample.
+awk -F '\t' '!/^#/ {print $3}' ARCHIVED.tsv |sort -u |
+    GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)' |
+    awk '$2=="missing" {print $1}' >"$scratch/missing"
+if [ -s "$scratch/missing" ];then
+    git -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-recurse-submodules \
+        --no-write-fetch-head --filter=blob:none origin --stdin <"$scratch/missing"
+fi
+# Scope the restore to this one record, even on a partial clone.
+GIT_INDEX_FILE="$scratch/index" git -C "$scratch" --git-dir="$gd" --work-tree="$scratch" \
+    restore --worktree --ignore-skip-worktree-bits --source="$archive" -- "$prefix"
+python3 -B tools/archive_check.py "$scratch/tree" "$scratch/$prefix" "$prefix" "$archive"
+awk '{print substr($0,67)}' SHA256SUMS |tar -cf - --verbatim-files-from -T - |tar -C "$scratch/$prefix" -xf -
+cd "$scratch/$prefix"
+sha256sum --quiet -c RAW.sha256
+python3 -B tools/recheck.py "$scratch/tables" >"$scratch/review.txt"
+diff -ru tables "$scratch/tables"
+cmp verified.txt "$scratch/review.txt"
+cat "$scratch/review.txt"
+printf 'Replay agrees with every table and verified.txt.\n'

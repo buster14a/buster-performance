@@ -1,0 +1,59 @@
+#!/bin/bash
+# Follow the pad-zero table diagnostic at the other standard placements, without choosing a new order.
+# Run after build/seat in the separate lab directory. Only the two addresses may move.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+recipe=$(dirname "$(realpath "$0")")
+sha256sum --quiet -c "$recipe/pads.sha256"
+test "${CORES:-2}" -ge 1
+sha256sum --quiet -c seat-objects.sha256
+sha256sum --quiet -c seat.sha256
+sha256sum --quiet -c packed.sha256
+sha256sum --quiet -c packed-objects.sha256
+mkdir shifted shifted/p0
+cp seat/p0/buster-cc shifted/p0/buster-cc
+cp seat/optimizer.o shifted/p0/optimizer.o
+cp seat/repeat shifted/p0/repeat
+cd src-packed
+read -ra host <../build/host
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT "${place[@]}")
+function replicate {
+    local n=$1 path="$root/shifted/p$1"
+    mkdir "$path"
+    if [ "$n" -lt 2112 ];then
+        clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Dwf_pp_dup_tok=wf_pp_alt_tok -Isrc -c src/buster/app/opt.c -o "$path/optimizer.o"
+    else
+        cp "$root/shifted/p$((n-2112))/optimizer.o" "$path/optimizer.o"
+    fi
+    local obj=("$root/base/p$n/pad.o" "$root/packed/p$n/cc.o" "$path/optimizer.o")
+    local label target
+    for label in repeat shifted;do
+        target=$label
+        if [ "$label" = shifted ];then target=buster-cc;fi
+        local opts=("${ld[@]/src\/buster\/app\/cc.order/..\/seat\/$label.order}")
+        clang "${obj[@]}" -o "$path/$target" "${opts[@]}" -Wl,-T,../isolated.ld
+    done
+    printf 'Built table position probe at %s\n' "$n"
+}
+if [ "${CORES:-2}" -gt 1 ];then
+    replicate 528 &
+    pid=$!
+    replicate 1056
+    wait "$pid"
+else
+    replicate 528
+    replicate 1056
+fi
+replicate 1584
+for n in 2112 2640 3168 3696;do replicate "$n";done
+cd "$root"
+sha256sum shifted/p*/buster-cc >shifted.sha256
+sha256sum packed/p*/cc.o shifted/p*/{optimizer.o,repeat} >shifted-objects.sha256
+cat shifted.sha256
+sha256sum --quiet -c "$recipe/shifted.sha256"
+python3 -B "$recipe/../tools/position-proof.py" "$root" >shifted/verified.tsv
+cmp shifted/verified.tsv "$recipe/../checks/position-proof.tsv"

@@ -1,0 +1,64 @@
+#!/bin/bash
+# Count dynamic PCs in the pad-2112 ctest220 arms. Untimed, within a private user mount namespace.
+# bash run RECORD BINARIES INPUTS WORK [front|paired]    (WORK contains dr/ and the target header subset in headers/)
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+ulimit -c 0
+record=$(realpath "$1")
+bins=$(realpath "$2")
+inputs=$(realpath "$3")
+work=$(realpath "$4")
+cd "$work"
+case "${5:-last}" in last|front|paired) ;; *) exit 2;; esac
+order=${5:-last}
+if [ "${6:-}" != inner ]; then
+    (cd headers; sha256sum --quiet -c "$record/trace/headers.sha256")
+    gcc -O2 -DLINUX -DX86_64 -Idr/include -fPIC -shared -o probe.so "$record/trace/pc.c" -Ldr/lib64/release -ldynamorio -Wl,-z,now
+    while IFS= read -r h;do
+        case "$h" in *..*) exit 1 ;; /usr/include/*|/usr/lib/clang/23/include/*) ;; *) exit 2 ;; esac
+        if [ ! -e "headers$h" ];then mkdir -p "headers$h";fi
+    done < "$record/trace/inc.names"
+    # Preserve the measured lengths of source and executable paths.
+    base="/mnt/$(printf '%044d' 0)"
+    exec bwrap --unshare-user --ro-bind / / --bind "$work" "$work" --proc /proc --dev /dev --tmpfs /tmp --tmpfs /mnt --tmpfs /usr/lib --ro-bind /usr/lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu --tmpfs /dev/shm \
+        --ro-bind "$work/headers/usr/include" /usr/include --tmpfs /usr/local/include \
+        --ro-bind "$work/headers/usr/lib/clang/23/include" /usr/lib/clang/23/include \
+        --ro-bind "$inputs" "$base/wavefront-inputs" -- bash "$record/trace/run" "$record" "$bins" "$base/wavefront-inputs" "$work" "$order" inner
+fi
+units=("$inputs"/c-testsuite/tests/single-exec/*.c)
+test "${#units[@]}" = 220
+wd=/dev/shm/wf7187-hold.exactpc0
+mkdir "$wd"
+cd "$wd"
+dest="$work/rows"
+if [ "$order" != last ];then dest="$work/$order";fi
+mkdir "$dest"
+i=0
+list=(opt embed2 lazy twin lean order packed)
+if [ "$order" = paired ];then list=(paired); i=6;fi
+for arm in "${list[@]}";do
+    if [ "$order" = front ]; then
+        case "$arm" in opt|embed2|packed) ;; *) i=$((i+1)); continue ;; esac
+    fi
+    rel=$arm/p2112/buster-cc
+    exe=$(printf '%s/a%02dc00' "$wd" "$i")
+    cp --reflink=never "$bins/$rel" "$exe"
+    case "$arm" in opt|embed2) hashes=control-binaries ;; *) hashes=$arm ;; esac
+    expected=$(awk -v path="$rel" '$2==path{print $1}' "$record/build/$hashes.sha256")
+    test "${#expected}" = 64
+    echo "$expected  $exe"|sha256sum --quiet -c -
+    prefix="$dest/$arm"
+    args=(-w -c "${units[@]}" --wf-opt -O2)
+    if [ "$order" = front ];then args=(--wf-opt -w -c "${units[@]}" -O2);fi
+    addr=$(nm "$exe" |awk '$3=="strlen"{print $1}')
+    env -i PATH=/usr/bin:/bin LC_ALL=C SOURCE_DATE_EPOCH=1700000000 "$exe" "${args[@]}"
+    sha256sum *.o | cmp - "$record/ctest/p2112-G1/reference.sha256"
+    # Leave existing objects as in the counter experiment.
+    env -i PATH=/usr/bin:/bin LC_ALL=C SOURCE_DATE_EPOCH=1700000000 timeout 180 "$work/dr/bin64/drrun" -quiet \
+        -vm_base 0x20000000 -disable_traces -max_bb_instrs 1 -c "$work/probe.so" "$prefix.pcs" "$addr" \
+        -- "$exe" "${args[@]}" 2>"$prefix.strings"
+    sha256sum *.o | cmp - "$record/ctest/p2112-G1/reference.sha256"
+    echo "$arm $expected 220/220 pre and post"
+    awk '{s+=$2} END{print NR,"PCs",s,"hits"}' "$prefix.pcs"
+    i=$((i+1))
+done

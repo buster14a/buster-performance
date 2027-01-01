@@ -1,0 +1,49 @@
+#!/bin/bash
+# Non-paired translation units retain local OS state and lexer functions.
+set -euo pipefail
+export LC_ALL=C
+source=$(realpath "$1")
+out=$(realpath -m "$2")
+read -ra host <"$3"
+mkdir -p "$out"
+cd "$source"
+flags=("${host[@]}" -g0 -O0 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -Isrc)
+clang "${flags[@]}" -c src/buster/os.c -o "$out/os.o"
+for pair in cc:app/cc opt:app/opt cxx:app/cxx trace:tools/dev/memtrace_cc;do
+    bin=${pair%:*}
+    path=${pair#*:}
+    extra=()
+    if [ "$bin" = trace ];then extra=(-Wno-unused-function);fi
+    clang "${flags[@]}" "${extra[@]}" -c "src/buster/$path.c" -o "$out/$bin.o"
+    nm -g "$out/$bin.o" >"$out/$bin.public"
+    if grep -E ' wf_(libc_late|cc_start_glibc|lex_|api_|opt_driver_main|opt_spmd_dir_cold)' "$out/$bin.public";then exit 1;fi
+    clang "$out/$bin.o" "$out/os.o" -fuse-ld=lld -lm -o "$out/$bin"
+    echo "$bin linked with os.o, no shared symbols"
+done
+for test in driver opt/opt;do
+    clang "${flags[@]}" -Wno-unused-function -fsyntax-only "src/tests/compiler/$test.c"
+    echo "$test syntax OK"
+done
+cd "$out"
+printf 'int x;\n' >tiny.c
+for bin in cc opt trace;do
+    timeout 15 "./$bin" -c tiny.c -o "$bin.smoke.o"
+    cmp cc.smoke.o "$bin.smoke.o"
+done
+echo PASS
+cat >probe.c <<'C'
+#ifdef __OPTIMIZE__
+int optimized(int x) {return 1+x;}
+#else
+int plain(int x) {return 1+x;}
+#endif
+C
+cp opt buster-opt
+strace -f -qq -e trace=execve -o smoke.strace ./cc --wf-opt -O2 --opt-list -c probe.c -o through.o >through.out 2>through.err
+./opt -O2 --opt-list -c probe.c -o direct.o >direct.out 2>direct.err
+test "$(grep -c 'execve(' smoke.strace)" = 2
+grep -F '/buster-opt"' smoke.strace >/dev/null
+grep -Fx 'wf_opt_fn: 0 optimized optimized' through.err
+for suffix in o out err;do cmp "through.$suffix" "direct.$suffix";done
+echo 'standalone sibling dispatch: 2 execve, output and messages equal'
+sha256sum through.o direct.o

@@ -1,0 +1,86 @@
+#!/bin/bash
+# Non-deciding counter experiment on the batched ctest220 unit set. Measure perf's target directly.
+# Move just --wf-opt to argv[1] on *_first, keeping equal stack size. The original optimizer
+# accepts --wf-opt as an idempotent option. The separate deciding sweeps use each driver's own arguments.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+pad=$1
+group=$2
+test "$pad" = 2112 && test "$group" = G1
+arms=(opt embed2 lean packed opt_first embed2_first lean_first packed_first)
+case "$group" in
+    G1) events='{cycles:u,cycles:k,instructions:u,ex_ret_brn:u,ex_ret_brn_misp:u},page-faults,minor-faults';;
+    G2) events='{ic_tag_hit_miss.instruction_cache_miss:u,ic_cache_fill_l2:u,ic_cache_fill_sys:u,op_cache_hit_miss.op_cache_miss:u,op_cache_hit_miss.all_op_cache_accesses:u}';;
+    *) exit 2;;
+esac
+sha256sum --quiet -c small/list.sha256
+mapfile -t units <small/list
+test "${#units[@]}" = 220
+function arguments {
+    if [[ $1 == *_first ]];then flags=(--wf-opt -w -c "${units[@]}" -O2)
+    else flags=(-w -c "${units[@]}" --wf-opt -O2);fi
+}
+out="$root/ctest/argv-p$pad-$group"
+mkdir -p "$root/ctest"
+mkdir "$out"
+w=$(mktemp -d /dev/shm/wf7187-hold.XXXXXXXX)
+trap 'rm -rf -- "$w"' EXIT
+cd "$w"
+function manifest {
+    local files=(*.o)
+    test "${#files[@]}" = 220
+    sha256sum "${files[@]}" >"$1"
+}
+function run {
+    env -i PATH=/usr/bin:/bin LC_ALL=C SOURCE_DATE_EPOCH=1700000000 "$@" >"$w/stdout" 2>"$w/stderr"
+    test ! -s "$w/stdout" && test ! -s "$w/stderr"
+}
+function name_copy {
+    printf '%s/a%02dc%02d' "$w" "$1" "$2"
+}
+k=${#arms[@]}
+for i in "${!arms[@]}";do
+    a=${arms[i]}
+    arguments "$a"
+    arm=${a%_first}
+    src=$arm/p$pad/buster-cc
+    want=$(awk -v path="$src" '$2==path{print $1}' "$root/$arm.sha256")
+    for j in 0 1 2 3;do
+        exe=$(name_copy "$i" "$j")
+        cp --reflink=never "$root/bins/$src" "$exe"
+        echo "$want  $exe"|sha256sum --quiet -c -
+        printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$j" "$a" "$want" "$(stat -c %i "$exe")" >>"$out/copies.tsv"
+    done
+    run "$exe" "${flags[@]}"
+    manifest "$w/object-digests"
+    if [ "$i" = 0 ];then cp "$w/object-digests" "$out/reference.sha256"; fi
+    cmp "$w/object-digests" "$out/reference.sha256"
+    rm -f -- ./*.o
+done
+test "$(cut -f5 "$out/copies.tsv"|sort -u|wc -l)" = "$((k*4))"
+arguments opt
+run "$(name_copy 0 0)" "${flags[@]}"
+for ((cycle=0;cycle<4;cycle++)); do
+    for ((rotation=0;rotation<k;rotation++));do
+        copy=$(((cycle+rotation)%4))
+        for ((pos=0;pos<k;pos++));do
+            i=$(((pos+k-rotation)%k))
+            arguments "${arms[i]}"
+            exe=$(name_copy "$i" "$copy")
+            run "$exe" "${flags[@]}"
+            run /usr/bin/perf stat -j --no-scale -o "$w/reading" -e "$events" -- "$exe" "${flags[@]}"
+            printf '# slot cycle=%s rot=%s pos=%s copy=%s arm=%s\n' "$cycle" "$rotation" "$pos" "$copy" "${arms[i]}" >>"$out/events.txt"
+            cat "$w/reading" >>"$out/events.txt"
+        done
+    done
+done
+for i in "${!arms[@]}";do
+    rm -f -- ./*.o
+    arguments "${arms[i]}"
+    run "$(name_copy "$i" 0)" "${flags[@]}"
+    manifest "$w/check"
+    cmp "$w/check" "$out/reference.sha256"
+done
+test "$(grep -c '^# slot ' "$out/events.txt")" = "$((4*k*k))"
+echo "verified $k arms, 4 distinct copies of each, $((4*k*k)) slots, 220 objects pre and post"

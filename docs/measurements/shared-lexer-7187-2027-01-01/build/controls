@@ -1,0 +1,82 @@
+#!/bin/bash
+# Run in a new directory on the original #7195 build host, with LLVM 23.1.4 first on PATH.
+# Arguments are the frozen buster checkout and a directory with the files listed in REPLAY.md.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+frozen=f52284f6477a5f5e152c898d10e7bf29f80410f1
+source_repo=$(realpath "$1")
+rec=$(realpath "$2")
+root=$PWD
+mkdir cc opt base embed embed2 src-cc src-base src-embed
+git -C "$source_repo" archive "$frozen" src | tar -xf - -C src-cc
+test "$(git -C "$source_repo" rev-parse "$frozen^{tree}")" = ee0e46f44f4734fb1315e51768bea11fe3b11a1f
+cp -a src-cc/src src-base/
+patch -d src-base -p1 --fuzz=0 <"$rec/a6-layout.patch"
+cp -a src-base/src src-embed/
+patch -d src-embed -p1 --fuzz=0 <"$rec/embedded.patch"
+read -ra host <"$rec/host"
+flags=src-cc/src/buster/app/drivers.flags
+read -ra cc_flags < <(sed -n 's/^buster-cc compile //p' "$flags")
+read -ra cc_link < <(sed -n 's/^buster-cc link //p' "$flags")
+read -ra opt_flags < <(sed -n 's/^buster-opt compile //p' "$flags")
+read -ra opt_link < <(sed -n 's/^buster-opt link //p' "$flags")
+clang --version
+ld.lld --version
+ld --version | head -1
+getconf GNU_LIBC_VERSION
+sha256sum "$(command -v clang)" "$(command -v ld.lld)" "$(command -v ld)" /usr/lib/{libc.a,crt1.o,crti.o,crtn.o} "$(clang -print-libgcc-file-name)"
+pads=(0 528 1056 1584 2112 2640 3168 3696)
+for n in "${pads[@]}"; do
+    mkdir -p {cc,opt,base,embed,embed2}/p"$n"
+    (cd src-cc; clang -DWF_PAD_BYTES="$n" -c src/buster/tools/dev/pad.c -o ../base/p"$n"/pad.o)
+done
+function compile_object {
+    local kind=$1 n=$2
+    case "$kind" in
+        cc|base|embed)
+            cd "$root/src-$kind"
+            clang "${host[@]}" "${cc_flags[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o ../"$kind"/p"$n"/cc.o ;;
+        opt)
+            cd "$root/src-cc"
+            clang "${host[@]}" "${opt_flags[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/opt.c -o ../opt/p"$n"/opt.o ;;
+        embed2)
+            cd "$root/src-embed"
+            clang "${host[@]}" "${opt_flags[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT -Isrc -c src/buster/app/opt.c -o ../embed2/p"$n"/optimizer.o ;;
+    esac
+    echo "built $kind $n"
+}
+function link_pad {
+    local n=$1 pad="$root/base/p$1/pad.o"
+    (cd src-cc; clang "$pad" ../opt/p"$n"/opt.o -o ../opt/p"$n"/buster-cc "${opt_link[@]}")
+    for arm in cc base; do
+        (cd "src-$arm"; clang "$pad" ../"$arm"/p"$n"/cc.o -o ../"$arm"/p"$n"/buster-cc "${cc_link[@]}")
+    done
+    # Embed at the original fixed optimizer pad, and the same control varying the optimizer placement too.
+    for arm in embed embed2; do
+        local p=0
+        if [ "$arm" = embed2 ]; then p=$n; fi
+        (cd src-embed; clang "$pad" ../embed/p"$n"/cc.o ../embed2/p"$p"/optimizer.o -o ../"$arm"/p"$n"/buster-cc "${cc_link[@]}" -Wl,-T,"$rec/ro.ld")
+        readelf -WS "$arm"/p"$n"/buster-cc | grep -F ' .dormant_ro '
+    done
+    for list in cc opt A6 embed; do grep "  .*/p$n/buster-cc$" "$rec/$list.sha256" | sha256sum -c -; done
+}
+for n in "${pads[@]}"; do
+    jobs=()
+    for arm in embed2 opt cc base embed; do
+        if [[ "$n" -ge 2112 && "$arm" != opt && "$arm" != embed2 ]]; then
+            # Only the low six bits enter ordered cc builds. Hash-check every relink independently.
+            cp "$arm/p$((n-2112))/cc.o" "$arm/p$n/cc.o"
+        else
+            (compile_object "$arm" "$n") &
+            jobs+=("$!")
+            if [ "${#jobs[@]}" = "${CORES:-2}" ]; then
+                for pid in "${jobs[@]}"; do wait "$pid"; done
+                jobs=()
+            fi
+        fi
+    done
+    for pid in "${jobs[@]}"; do wait "$pid"; done
+    link_pad "$n"
+done
+cmp embed/p0/buster-cc embed2/p0/buster-cc
+sha256sum {cc,opt,base,embed,embed2}/p*/buster-cc

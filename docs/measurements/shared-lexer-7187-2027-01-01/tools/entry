@@ -1,0 +1,84 @@
+#!/bin/bash
+# Non-timed proof from the exact uninstrumented executables. Stop at each entry before its first instruction.
+set -eu -o pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+bins=$(realpath "$1")
+work=$(realpath -m "$2")
+arm=$3
+shift 3
+mkdir -p "$work"
+cd "$work"
+cat >probe.c <<'C'
+#ifdef __OPTIMIZE__
+int optimized(int x) { return x * 3 + 1; }
+#else
+int plain(int x) { return x * 3 + 1; }
+#endif
+C
+function find_pc {
+    awk -v sym="$1" '$3==sym && $2~/[Tt]/ {n++;addr=$1} END{if (n!=1)exit 1;print "0x"addr}' syms
+}
+function unique_name {
+    awk -v sym="$1" '$2=="t" && $3~("^_ZL"length(sym)sym"P.*[.]__uniq[.][0-9]+$"){n++;name=$3}END{if(n!=1)exit 1;print name}' syms
+}
+for pad in "$@"; do
+    f="$bins/$arm/p$pad/buster-cc"
+    nm "$f" >syms
+    for level in 0 2;do
+        flags=(-O0)
+        ref=cc
+        symbol=plain
+        walk=wf_lower_function_body_fast
+        entry=wf_lex_tile
+        core=wf_lex_tile_core
+        if [ "$level" = 2 ];then
+            flags=(--wf-opt -O2)
+            ref=opt
+            symbol=optimized
+            walk=$(unique_name wf_sink_walk_body)
+            if [[ "$arm" = embed* || "$arm" = lazy || "$arm" = paired ]];then
+                entry=$(unique_name wf_lex_tile)
+                core=$(unique_name wf_lex_tile_core)
+            fi
+        fi
+        e=$(find_pc "$entry")
+        c=$(find_pc "$core")
+        w=$(find_pc "$walk")
+        cat >commands <<GDB
+set disable-randomization off
+set startup-with-shell off
+set pagination off
+set debuginfod enabled off
+tbreak *$e
+tbreak *$c
+tbreak *$w
+run
+printf "entry %p %p %p\\n", \$pc, \$rdi, *(void **)\$rsp
+continue
+printf "core %p %p %p\\n", \$pc, \$rdi, *(void **)\$rsp
+continue
+printf "walk %p\\n", \$pc
+continue
+GDB
+        out=$arm-$pad-$level
+        test ! -e "$out.o"
+        timeout 35 "${GDB:-gdb}" -nx -q -batch -x commands --args "$f" -c probe.c -o "$out.o" "${flags[@]}" >"$out.txt" 2>&1 || { tail -16 "$out.txt" >&2;exit 1; }
+        grep -F 'exited normally' "$out.txt" >/dev/null
+        read -r entry_ip eng caller < <(awk '$1=="entry" {print $2,$3,$4}' "$out.txt")
+        read -r core_ip engine back < <(awk '$1=="core" {print $2,$3,$4}' "$out.txt")
+        read -r walk_ip < <(awk '$1=="walk" {print $2}' "$out.txt")
+        test "$eng" = "$engine"
+        (( entry_ip == e && core_ip == c && walk_ip == w && eng != 0 ))
+        nm "$out.o" | awk -v name="$symbol" '$2=="T" && $3==name{n++}END{exit n!=1}'
+        "$bins/$ref/p$pad/buster-cc" -c probe.c -o "$out-ref.o" "-O$level"
+        cmp "$out-ref.o" "$out.o"
+        if [ "$level" = 0 ];then
+            plain_entry=$entry_ip; plain_core=$core_ip
+        elif [[ "$arm" = embed* || "$arm" = lazy || "$arm" = paired ]];then
+            test "$plain_entry" != "$entry_ip" && test "$plain_core" != "$core_ip" || exit 1
+        else
+            test "$plain_entry" = "$entry_ip" && test "$plain_core" = "$core_ip" || exit 1
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$arm" "$pad" "$level" "$entry_ip" "$core_ip" "$eng" "$caller" "$back" "$walk_ip" "$symbol" "$(sha256sum "$out.o"|cut -c1-64)"
+    done
+done

@@ -1,0 +1,45 @@
+#!/bin/bash
+# Compare the two C record layouts and every previously visible named WfEngine field.
+set -euo pipefail
+export LC_ALL=C
+source=$(realpath "$1")
+trial=$(realpath "$2")
+read -ra host <"$3"
+mkdir -p "$4"
+out=$(realpath "$4")
+for side in cc opt owner user;do
+    dir=$trial
+    case "$side" in
+        cc|opt) file=$side; dir=$source; flags=();;
+        owner) file=cc; flags=(-DBUSTER_WF_LEX_OWNER=1);;
+        user) file=opt; flags=(-DBUSTER_WF_EMBED_OPT -funique-internal-linkage-names);;
+    esac
+    cd "$dir"
+    read -ra cf < <(sed -n "s/^buster-$file compile //p" src/buster/app/drivers.flags)
+    if [ "$side" = user ] && [ -f src/buster/app/opt.layout ];then
+        read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+        cf+=("${place[@]}")
+    fi
+    common=("${host[@]}" "${cf[@]}" "${flags[@]}" -Isrc -DBUSTER_WF_HOT_PAD_BYTES=0)
+    clang "${common[@]}" -M src/buster/app/$file.c >"$out/$side.dep"
+    clang "${common[@]}" -fsyntax-only -Xclang -fdump-record-layouts-complete src/buster/app/$file.c >"$out/$side.records"
+    cd "$out"
+    awk '/^ *0 \| struct WfEngine$/{live=1} live && /^ *[0-9]+ \|   [^ ]/{print} live && /\[sizeof=/{print;exit}' "$side.records" | sed -E 's/ at [^)]*:[[:digit:]]+:[[:digit:]]+/ at source/g' >"$side.engine"
+    awk '/^ *0 \| (struct|union) (WfEngine|WfJumpName|WfJumpNames|WfJumpFacts|WfTile|WfPipe|WfStaticFront|WfNumDiag|WfCharConst|WfLexOperators|WfSplLiteral|WfSkipLine)$/{live=1} live{print} live && /\[sizeof=/{live=0}' "$side.records" |sed -E 's/ at [^)]*:[[:digit:]]+:[[:digit:]]+/ at source/g' >"$side.types"
+    echo "$side"
+    grep -E ' (inc_stack|f128_lit_pool|lex_runs|last_held|addr_taken_ids|mop_count|opt)$|\[sizeof=' "$side.engine"
+    test "$(wc -l <"$side.engine")" -gt 850
+done
+grep -q 'compiler/lex.c' owner.dep
+if grep -F 'compiler/lex.c' user.dep;then exit 1;fi
+for d in owner user;do
+    grep -q 'compiler/lex_api.h' "$d.dep"
+    grep -q 'compiler/lex_leaf.h' "$d.dep"
+done
+test "$(grep -cE '^ *0 \| (struct|union) Wf' user.types)" = 12
+cmp user.types owner.types
+cmp owner.engine user.engine
+grep -Ev ' (opt|b1_refused|b1_error|jumps_stored|jumps_repeat|jumps_unavailable_whole|jumps_repeats_known)$' owner.engine >owner-common
+cmp cc.engine owner-common
+sha256sum cc.engine owner-common user.types owner.types
+echo "PASS. One lexer source inclusion. All 12 compared types match. All plain fields keep their offsets."

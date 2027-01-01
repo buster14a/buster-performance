@@ -1,0 +1,59 @@
+#!/bin/bash
+# Non-deciding attribution only. Read each child's minflt/majflt in the original launcher using wait4.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+level=$1
+p=$2
+case "$level/$p" in
+    0/0) arms=(cc base embed lean order packed);;
+    2/0|2/2112) arms=(opt embed2 lazy twin lean order packed);;
+    *) exit 2;;
+esac
+root=$PWD
+sha256sum --quiet -c small/list.sha256
+sha256sum --quiet -c fault-child.sha256
+list=$(cut -c1-64 small/list.sha256)
+mkdir -p children
+d="$root/children/O$level-p$p"
+mkdir "$d"
+w=$(mktemp -d /dev/shm/wf7187-units.XXXXXXXX)
+trap 'rm -rf -- "$w"' EXIT
+k=${#arms[@]}
+function filename { printf '%s/a%02dc%02d' "$w" "$1" "$2"; }
+for i in "${!arms[@]}";do
+    arm=${arms[i]}
+    src=$arm/p$p/buster-cc
+    want=$(awk -v path="$src" '$2==path{print $1}' "$arm.sha256")
+    for j in 0 1 2 3;do
+        exe=$(filename "$i" "$j")
+        cp --reflink=never "bins/$src" "$exe"
+        echo "$want  $exe"|sha256sum --quiet -c -
+        printf '%s\t%s\t%s\t%s\t%s\n' "$i" "$j" "$arm" "$want" "$(stat -c %i "$exe")" >>"$d/copies.tsv"
+    done
+done
+test "$(cut -f5 "$d/copies.tsv"|sort -u|wc -l)" = "$((k*4))"
+for ((cycle=0;cycle<4;cycle++));do
+    for ((rot=0;rot<k;rot++));do
+        copy=$(((rot+cycle)%4))
+        for ((pos=0;pos<k;pos++));do
+            i=$(((pos+k-rot)%k))
+            arm=${arms[i]}
+            case "$level/$arm" in
+                0/*) pfx=00; pp=2; pb=40 ;;
+                2/opt) pfx=02; pp=2; pb=49 ;;
+                2/*) pfx=E2; pp=1; pb=40 ;;
+            esac
+            printf '# slot cycle=%s rot=%s pos=%s copy=%s arm=%s\n' "$cycle" "$rot" "$pos" "$copy" "$arm" >>"$d/units.tsv"
+            env -i PATH=/usr/bin:/bin LC_ALL=C SOURCE_DATE_EPOCH=1700000000 tools/fault-child --bin "$(filename "$i" "$copy")" \
+                --list "$root/small/list" --expect-list-sha256 "$list" --expect-count 220 --out "$w/tmp.o" \
+                --prefix "$pfx" --pad-ptrs "$pp" --pad-bytes "$pb" --keep-last --verify --report-rusage \
+                >>"$d/units.tsv" 2>"$w/err" || { tail -5 "$w/err";exit 1; }
+            test "$(wc -l <"$w/err")" = 3
+            sed -E 's@bin=[^ ]+ @bin=<copy> @' "$w/err" >>"$d/units.tsv"
+            sha256sum "$w/tmp.o"|cut -c1-64 >>"$d/units.tsv"
+            rm "$w/tmp.o"
+        done
+    done
+done
+test "$(wc -l <"$d/units.tsv")" = "$((225*k*k*4))"
+echo "verified $((k*k*4)) sets of 220 individual children, $k programs"

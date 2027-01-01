@@ -1,0 +1,57 @@
+#!/bin/bash
+# Keep the C sources of lean unchanged. Apply each side's placement profile with its own code-generation flags.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+arm=$1
+case "$arm" in order|orderonly) ;; *)exit 2;; esac
+sha256sum --quiet -c lean-profiles.sha256
+mkdir "$arm" "src-$arm"
+cp -a src-lean/src "src-$arm/"
+cd "src-$arm"
+cp ../lean-profiles/cc.layout src/buster/app/cc.layout
+cat ../lean-profiles/opt.layout.* >src/buster/app/opt.layout
+awk '!seen[$0]++' ../lean-profiles/cc.order ../lean-profiles/opt.order >src/buster/app/cc.order
+read -ra host <../build/host
+read -ra cf < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT)
+case "$arm" in
+    order) of+=("${place[@]}") ;;
+    orderonly) of+=(-DBUSTER_WF_ORDERED=1 -ffunction-sections -fdata-sections) ;;
+    *) exit 2 ;;
+esac
+crt=()
+for f in "${ld[@]}"; do if [ "$f" != "-Wl,-e,wf_cc_start" ];then crt+=("$f"); fi;done
+function build_one {
+    local n=$1 path="$root/$arm/p$1"
+    mkdir "$path"
+    if [ "$n" -lt 2112 ]; then
+        clang "${host[@]}" "${cf[@]}" -DBUSTER_WF_LEX_OWNER=1 -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o "$path/cc.o"
+        clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/opt.c -o "$path/optimizer.o"
+    else
+        cp "$root/$arm/p$((n-2112))"/{cc,optimizer}.o "$path/"
+    fi
+    clang "$root/base/p$n/pad.o" "$path/cc.o" "$path/optimizer.o" -o "$path/buster-cc" "${ld[@]}" -Wl,-T,../isolated.ld
+    if [ "$n" = 0 ]; then
+        clang "$root/base/p$n/pad.o" "$path/cc.o" "$path/optimizer.o" -o "$path/ordinary" "${crt[@]}" -Wl,-T,../isolated.ld
+    fi
+    readelf -WS "$path/buster-cc" | grep -F ' .dormant_ro '
+    echo "built $arm p$n"
+}
+jobs=()
+for n in 0 528 1056 1584 2112 2640 3168 3696;do
+    (build_one "$n") &
+    jobs+=("$!")
+    if [ "${#jobs[@]}" = "${CORES:-2}" ] || [ "$n" = 1584 ];then
+        for pid in "${jobs[@]}";do wait "$pid";done
+        jobs=()
+    fi
+done
+for pid in "${jobs[@]}";do wait "$pid";done
+cd "$root"
+sha256sum "$arm"/p*/buster-cc > "$arm.sha256"
+sha256sum "$arm"/p*/{cc,optimizer}.o "$arm"/p0/ordinary > "$arm-objects.sha256"
+cat "$arm.sha256"

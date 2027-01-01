@@ -1,0 +1,48 @@
+#!/bin/bash
+# Apply incremental patches to the verified #7195 Embed tree. Always build with both placements varied.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+arm=$1
+shift
+[[ $arm =~ ^[a-z][a-z0-9]+$ ]]
+mkdir "$arm" "src-$arm"
+cp -a src-embed/src "src-$arm/"
+for patch in "$@"; do patch --fuzz=0 -p1 -d "src-$arm" <"$patch"; done
+cd "src-$arm"
+read -ra host <../build/host
+read -ra cf < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+crt=()
+for f in "${ld[@]}"; do if [ "$f" != "-Wl,-e,wf_cc_start" ];then crt+=("$f"); fi;done
+function build_one {
+    local n=$1 path="$root/$arm/p$1"
+    mkdir "$path"
+    if [ "$n" -lt 2112 ]; then
+        clang "${host[@]}" "${cf[@]}" -DBUSTER_WF_LEX_OWNER=1 -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o "$path/cc.o"
+    else
+        cp "$root/$arm/p$((n-2112))/cc.o" "$path/cc.o"
+    fi
+    clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT -Isrc -c src/buster/app/opt.c -o "$path/optimizer.o"
+    clang "$root/base/p$n/pad.o" "$path/cc.o" "$path/optimizer.o" -o "$path/buster-cc" "${ld[@]}" -Wl,-T,../isolated.ld
+    if [ "$n" = 0 ]; then
+        clang "$root/base/p$n/pad.o" "$path/cc.o" "$path/optimizer.o" -o "$path/ordinary" "${crt[@]}" -Wl,-T,../isolated.ld
+    fi
+    readelf -WS "$path/buster-cc" | grep -F ' .dormant_ro '
+    echo "built $arm p$n"
+}
+jobs=()
+for n in ${PADS:-0 528 1056 1584 2112 2640 3168 3696}; do
+    (build_one "$n") &
+    jobs+=("$!")
+    if [ "${#jobs[@]}" = "${CORES:-2}" ] || [ "$n" = 1584 ];then
+        for pid in "${jobs[@]}";do wait "$pid";done
+        jobs=()
+    fi
+done
+for pid in "${jobs[@]}";do wait "$pid";done
+cd "$root"
+sha256sum "$arm"/p*/buster-cc > "$arm.sha256"
+sha256sum "$arm"/p*/{cc,optimizer}.o "$arm"/p0/ordinary > "$arm-objects.sha256"
+cat "$arm.sha256"

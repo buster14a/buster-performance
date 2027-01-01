@@ -1,0 +1,54 @@
+#!/bin/bash
+# Rebuild the final disposable candidate in a fresh directory, without modifying a source checkout.
+# bash rebuild BUSTER_CHECKOUT FRESH_DIR [PAD ...]       (all eight pads when omitted)
+# Put the pinned upstream LLVM 23.1.4 first on PATH. The final hashes also depend on the CRT and libc.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+frozen=f52284f6477a5f5e152c898d10e7bf29f80410f1
+recipe=$(dirname "$(realpath "$0")")
+source_repo=$(realpath "$1")
+mkdir "$2"
+cd "$2"
+shift 2
+if [ "$#" = 0 ];then set -- 0 528 1056 1584 2112 2640 3168 3696;fi
+test "$(git -C "$source_repo" rev-parse "$frozen^{tree}")" = ee0e46f44f4734fb1315e51768bea11fe3b11a1f
+git -C "$source_repo" archive "$frozen" src |tar xf -
+patch -s --fuzz=0 -p1 <"$recipe/lexer.patch"
+(cd "$recipe"; sha256sum --quiet -c lean-profiles.sha256)
+cp "$recipe/lean-profiles/cc.layout" src/buster/app/cc.layout
+cat "$recipe"/lean-profiles/opt.layout.* >src/buster/app/opt.layout
+bash "$recipe/pack-order" "$recipe/lean-profiles" >src/buster/app/cc.order
+read -ra host <"$recipe/controls7195/host"
+read -ra cf < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT "${place[@]}")
+crt=()
+for f in "${ld[@]}";do if [ "$f" != "-Wl,-e,wf_cc_start" ];then crt+=("$f");fi;done
+clang --version
+ld.lld --version
+getconf GNU_LIBC_VERSION
+for n in "$@";do
+    case "$n" in 0|528|1056|1584|2112|2640|3168|3696) ;; *) exit 2;; esac
+    path="packed/p$n"
+    test ! -e "$path"
+    mkdir -p "$path"
+    clang -DWF_PAD_BYTES="$n" -c src/buster/tools/dev/pad.c -o "$path/pad.o"
+    if test "$n" -ge 2112 && test -s "packed/p$((n-2112))/optimizer.o";then
+        cp "packed/p$((n-2112))"/{cc,optimizer}.o "$path/"
+    else
+        clang "${host[@]}" "${cf[@]}" -DBUSTER_WF_LEX_OWNER=1 -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o "$path/cc.o" &
+        pid=$!
+        clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/opt.c -o "$path/optimizer.o"
+        wait "$pid"
+    fi
+    clang "$path"/{pad,cc,optimizer}.o -o "$path/buster-cc" "${ld[@]}" -Wl,-T,"$recipe/isolated.ld"
+    if [ "$n" = 0 ];then
+        clang "$path"/{pad,cc,optimizer}.o -o "$path/ordinary" "${crt[@]}" -Wl,-T,"$recipe/isolated.ld"
+        grep -F '  packed/p0/ordinary' "$recipe/packed-objects.sha256" |sha256sum -c -
+    fi
+    readelf -WS "$path/buster-cc" | grep -E ' [.]lexer_ro | [.]dormant_ro '
+    nm -S "$path/buster-cc" | awk '$4~/wf_lex_tile_core/{cores++} $4=="wf_lex_tile"{tile++} END{if(cores!=1||tile!=1)exit 1}'
+    grep -F "  $path/buster-cc" "$recipe/packed.sha256"|sha256sum -c -
+done

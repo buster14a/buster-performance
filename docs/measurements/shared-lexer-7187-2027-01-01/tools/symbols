@@ -1,0 +1,74 @@
+#!/bin/bash
+# Non-timed ELF audit for each actual executable. Inputs include the two pad-zero relocatable objects.
+set -euo pipefail
+export LC_ALL=C
+bins=$(realpath "$1")
+arm=$2
+headers=$(realpath "$3")
+work=$(realpath -m "$4")
+mkdir -p "$work"
+cd "$work"
+api=$headers/src/buster/compiler/lex_api.h
+sed -nE 's/^extern [^(]* (wf_[[:alnum:]_]+)[(\[].*/\1/p' "$api" |sort -u >api
+n=76
+if [ -f "$headers/src/buster/compiler/lex_leaf.h" ]; then n=56; fi
+test "$(wc -l <api)" = "$n"
+sed -nE 's/^((static|BUSTER_WF_[[:alnum:]_]*) )?[^({;]* (wf_[[:alnum:]_]+)[(\[].*/\3/p' "$headers/src/buster/compiler/lex.c" |sort -u >lex.names
+obj="$bins/$arm/p0"
+nm --defined-only "$obj/cc.o" | awk '{print $NF}' |sort -u >owner
+nm --defined-only "$obj/optimizer.o" | awk '{print $NF}' |sort -u >user
+nm -u "$obj/optimizer.o" |awk '{print $NF}' |sort -u >imports
+functions="T wf_opt_driver_main"
+if [ "$n" = 56 ]; then
+    functions+=$'\nT wf_opt_spmd_dir_cold'
+    if nm "$obj/cc.o" "$obj/optimizer.o" |grep -w wf_libc_late_init;then exit 1;fi
+    nm -g "$obj/optimizer.o" |grep -E ' U wf_cc_start_glibc$'
+    nm -g "$obj/cc.o" |grep -E ' T wf_cc_start_glibc$'
+fi
+test "$(nm --defined-only -g "$obj/optimizer.o" |awk '{print $2,$3}' |grep -vx "V __llvm_fs_discriminator__" |sort)" = "$functions"
+comm -23 api owner >missing
+test ! -s missing
+comm -12 api imports >lex.imports
+for name in wf_lex_tile wf_lex_operators_cold;do grep -qx "$name" lex.imports;done
+test -z "$(grep -E 'wf_lex_|wf_handle_directive|wf_warp_inactive_if|wf_consume_special|wf_try_eval_if_flat' user)"
+echo "exported $(wc -l <api) imported $(wc -l <lex.imports) after dead-code removal"
+for s in wf_tables wf_columns wf_front_places;do
+    for o in cc optimizer;do
+        read -r off section bytes < <(objdump -t "$obj/$o.o" | awk -v sym="$s" '$NF==sym && $3=="O"{print $1,$4,$5}')
+        objcopy --dump-section "$section=section.bin" "$obj/$o.o" discard.o
+        dd if=section.bin of="$s.$o" bs=1 skip="$((16#$off))" count="$((16#$bytes))" status=none
+        test "$(wc -c <"$s.$o")" = "$((16#$bytes))"
+    done
+    cmp "$s.cc" "$s.optimizer"
+    echo "matched $s $(wc -c <"$s.cc") bytes $(sha256sum "$s.cc"|cut -c1-64)"
+done
+for p in 0 528 1056 1584 2112 2640 3168 3696;do
+    exe="$bins/$arm/p$p/buster-cc"
+    nm -nS --defined-only "$exe" >"names-$p"
+    echo "pad $p $(sha256sum "$exe" |cut -c1-64) bytes $(stat -c %s "$exe")"
+    readelf -WS "$exe" |grep -F ' .dormant_ro '
+    if [ "$n" = 56 ];then readelf -WS "$exe" |grep -F ' .lexer_ro ';fi
+    awk 'NR==FNR{need[$1]=1;next} $4 in need {count[$4]++} END{for(n in need)if(count[n]!=1){print n,count[n];bad=1}exit bad}' api "names-$p"
+    awk '$3~/^[Tt]$/ && $4~/wf_lex_|wf_handle_directive|wf_warp_inactive_if|wf_consume_special|wf_try_eval_if_flat/{print $4}' "names-$p" >"one-$p"
+    awk '($0!~/^wf_/ || $0~/[.]/ || seen[$1]++){print "clone",$0;bad=1}END{if(NR<10 || bad || !seen["wf_lex_tile"] || !seen["wf_lex_tile_core"] || !seen["wf_handle_directive"] || !seen["wf_warp_inactive_if"])exit 1}' "one-$p"
+    printf 'lexer symbols %s\n' "$(wc -l <"one-$p")"
+    for name in wf_lex_tile wf_lex_tile_core wf_handle_directive wf_warp_inactive_if wf_lex_operators_cold;do
+        awk -v sym="$name" '$4==sym{print $1,$2,$3,$4}' "names-$p"
+    done
+    for name in wf_eval_expr wf_lower_function_body_fast wf_encode_flush wf_lower_tile wf_build_elf; do
+        objdump -d -Mintel --no-show-raw-insn --disassemble="$name" "$exe" >fn
+        refs=$(grep -c '<wf_cc_front+' fn)
+        test "$refs" -gt 0
+        if grep -Eq '<(_ZL[0-9]+)?wf_(sink_walk|opt_|eval_expr_base|lower_function_body_base)' fn; then echo "unexpected optimizer edge in $name";exit 1;fi
+        printf '%s fixed references=%s example=' "$name" "$refs"
+        awk '/<wf_cc_front\+/{print;exit}' fn
+    done
+    for name in wf_compile_memory "$(awk '$3=="t" && $4~/^_ZL17wf_compile_memoryP/ {print $4}' "names-$p")" wf_lex_tile;do
+        target=wf_lex_tile
+        if [ "$name" = wf_lex_tile ];then target=wf_lex_tile_core;fi
+        echo "from $name"
+        objdump -d -Mintel --no-show-raw-insn --disassemble="$name" "$exe" |grep -E "(call|jmp)[[:space:]]+[0-9a-f]+ <$target>$"
+    done
+    off=$(strings -t d "$exe" |awk '$2=="/usr/include" && NF==2 {if(!seen++)print $1}')
+    if test -n "$off";then echo "/usr/include first file offset=$off line=$((off%64))";fi
+done

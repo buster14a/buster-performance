@@ -1,0 +1,63 @@
+#!/bin/bash
+# Independent preprocessing/IR ownership check on the packed release inputs. No timing is taken here.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+repo=$(realpath "$1")
+record=$(dirname "$(dirname "$(realpath "$0")")")
+mkdir "$2"
+cd "$2"
+git -C "$repo" archive f52284f6477a5f5e152c898d10e7bf29f80410f1 src |tar xf -
+patch -s --fuzz=0 -p1 <"$record/build/lexer.patch"
+cp "$record/build/lean-profiles/cc.layout" src/buster/app/cc.layout
+cat "$record"/build/lean-profiles/opt.layout.* >src/buster/app/opt.layout
+bash "$record/build/pack-order" "$record/build/lean-profiles" >src/buster/app/cc.order
+read -ra host <"$record/build/controls7195/host"
+read -ra cf < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT "${place[@]}")
+cf+=(-DBUSTER_WF_LEX_OWNER=1)
+for mode in cc opt;do
+    if [ "$mode" = cc ];then flags=("${cf[@]}");else flags=("${of[@]}");fi
+    clang "${host[@]}" "${flags[@]}" -Isrc -DBUSTER_WF_HOT_PAD_BYTES=0 -H -S -emit-llvm -Xclang -disable-llvm-passes \
+        "src/buster/app/$mode.c" -o "$mode.ll" 2>"$mode.includes"
+    grep -E '/(lex[.]c|lex_api[.]h|lex_leaf[.]h)$' "$mode.includes" >"$mode.lexer"
+done
+python3 -B - <<'PY'
+from pathlib import Path
+import re
+all_funcs={}
+for mode in ('cc','opt'):
+    includes=Path(mode+'.lexer').read_text().splitlines()
+    assert sum(line.endswith('/lex.c') for line in includes)==int(mode=='cc')
+    assert all(sum(line.endswith('/'+x) for line in includes)==1 for x in ('lex_api.h','lex_leaf.h'))
+    ids=set()
+    files={}
+    fns={}
+    for line in Path(mode+'.ll').open():
+        if line.startswith('define '):
+            info=re.search(r'!dbg !(\d+)',line)
+            if info: ids.add(info[1])
+        elif line.startswith('!'):
+            file=re.match(r'!(\d+) = !DIFile\(filename: "src/buster/compiler/(lex\.c|lex_leaf\.h|lex_api\.h)"',line)
+            if file:
+                files[file[1]]=file[2]
+            if 'DISPFlagDefinition' in line:
+                fn=re.match(r'!(\d+) = distinct !DISubprogram\(name: "(wf_[^"]+)", .*?file: !(\d+), line: (\d+)',line)
+                if fn and fn[1] in ids:
+                    assert fn[2] not in fns,fn
+                    fns[fn[2]]=(fn[3],fn[4])
+    all_funcs[mode]={n:(files.get(f,'-'),line) for n,(f,line) in fns.items()}
+    for file in ('lex.c','lex_leaf.h','lex_api.h'):
+        print(mode,file,sum(f==file for f,line in all_funcs[mode].values()),'IR definitions')
+owned={n for n,(f,line) in all_funcs['cc'].items() if f=='lex.c'}
+assert {'wf_lex_tile','wf_lex_tile_core','wf_handle_directive','wf_warp_inactive_if'} <= owned
+assert owned.isdisjoint(all_funcs['opt'].keys())
+assert not any(f=='lex.c' for f,line in all_funcs['opt'].values())
+assert not any(f=='lex_api.h' for z in all_funcs.values() for f,line in z.values())
+for fn in sorted({k for d in all_funcs.values() for k,v in d.items() if v[0]!='-'}):
+    source,line=next(z[fn] for z in all_funcs.values() if fn in z)
+    assert source!='-'
+    print('\t'.join([source,line,fn,*[str(int(fn in z)) for z in all_funcs.values()]]))
+print("PASS")
+PY

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Count relocations in each function (several functions can share a section).
+# The reachability walk follows direct calls and tail branches, stopping at libc startup.
+set -euo pipefail
+export LC_ALL=C
+bins=$(realpath "$1")
+out=$(realpath -m "$2")
+src=$(realpath "$3")
+arm=$4
+mkdir -p "$out";cd "$out"
+for name in embed "$arm";do
+    llvm-objdump -dr --no-show-raw-insn -Mintel "$bins/$name/p0/cc.o" | awk '
+        /^[0-9a-f]+ <.+>:$/{symbol=$2;gsub(/<|>:/,"",symbol)}
+        /R_X86_64_.*[.]bss[.]wf_cc_front/ {x[symbol]++}
+        END{for(s in x)print s,x[s]}' | sort >"$name.static"
+    cut -d' ' -f1 "$name.static" >"$name.list"
+    printf "%s functions referencing .bss.wf_cc_front %s\n" "$name" "$(wc -l <"$name.list")"
+done
+test "$(wc -l <embed.list)" = 1428
+cmp embed.list "$arm.list"
+paste embed.static "$arm.static" >refs.tsv
+sed -nE 's/^extern [^(]* (wf_[[:alnum:]_]+)[(\[].*/\1/p' "$src/src/buster/compiler/lex_api.h"|sort -u >api
+nm -u "$bins/$arm/p0/optimizer.o" |awk '{print $NF}'|sort -u >imports
+comm -12 api imports >roots
+cmp api roots
+nm -g "$bins/$arm/p0/cc.o" |awk '$2=="T" {print $NF}'|sort -u >fn
+comm -12 roots fn >live
+test -s live
+objdump -d --no-show-raw-insn -Mintel "$bins/$arm/p0/buster-cc" |awk '
+    /^[[:xdigit:]]+ <.*>:$/{name=$2;gsub(/<|>:/,"",name)}
+    /[[:space:]](call|j[a-z]+)[[:space:]]+[[:xdigit:]]+ <[^+]*>$/ {
+        dest=$NF; gsub(/<|>/,"",dest)
+        if(name != dest && name !~ /^_ZL/ && dest ~ /^(wf_|mem|str|bcmp)/) print name,dest
+    }' | sort -u >edges
+awk 'FNR==NR{s[$1]=1;next} $1!="wf_cc_start_glibc"{a[$1,++n[$1]]=$2}
+     END{do{more=0;for(x in s)for(i=1;i<=n[x];i++){y=a[x,i];if(!(y in s)){s[y]=1;more=1}}}while(more);for(x in s)print x}' live edges | sort >closure
+comm -12 closure "$arm.list" >unsafe
+test ! -s unsafe || { cat unsafe; exit 1; }
+grep -qx wf_lex_tile_core closure
+grep -qx wf_warp_inactive_if closure
+echo "direct-call closure $(wc -l <closure), overlap with fixed storage references 0"
+for obj in cc optimizer;do
+    readelf -Ws "$bins/$arm/p0/$obj.o" | awk '$5=="GLOBAL" && $7!="UND" && $8~/^wf_/ {n++; if($8!="wf_cc_start" && $6!="HIDDEN"){print $8;bad=1}} END{print n,"definitions";if(n==0||bad)exit 1}'
+    if readelf -Wr "$bins/$arm/p0/$obj.o" | grep -E 'R_X86_64_.*GOT.* wf_';then exit 1;fi
+done
+readelf -Wl "$bins/$arm/p0/buster-cc"

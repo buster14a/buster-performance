@@ -1,0 +1,78 @@
+#!/bin/bash
+# Match the final optimizer placement method with two scanners. Reuse packed's real plain objects.
+# Run in the full lab directory. To regenerate opt.layout and opt.order supply BUSTER and INPUTS.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+recipe=$(dirname "$(realpath "$0")")
+mkdir src-paired paired
+cp -a src-packed/src src-paired/
+cd src-paired
+test "$(grep -c '^#ifdef BUSTER_WF_LEX_USER$' src/buster/compiler/unit.c)" = 1
+test "$(grep -c '^#if BUSTER_WF_SHARED_LEX$' src/buster/compiler/lex_api.h)" = 1
+sed -i 's/^#ifdef BUSTER_WF_LEX_USER$/#if 0 \/\/ Restore private scanner only in this control./' src/buster/compiler/unit.c
+sed -i 's/^#if BUSTER_WF_SHARED_LEX$/#if 0 \/\/ Private scanner uses internal linkage./' src/buster/compiler/lex_api.h
+cd "$root"
+if [ "$#" = 2 ];then
+    repo=$(realpath "$1")
+    inputs=$(realpath "$2")
+    mkdir train-paired paired-profile
+    cd train-paired
+    git -C "$repo" archive f52284f6477a5f5e152c898d10e7bf29f80410f1 build.sh cmake | tar -xf -
+    cp -a ../src-paired/src .
+    patch --fuzz=0 -p1 <../layout-lean.patch
+    clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o train
+    cp ../packed/p0/cc.o .
+    mkdir opt
+    BUSTER_TRIAL_OPT=1 ./train --inputs "$inputs" --clang "$(dirname "$(command -v clang)")" --output opt/layout --order opt/order --keep opt
+    split -b 650000 -d opt/layout ../paired-profile/opt.layout.
+    cp opt/order ../paired-profile/opt.order
+    cd "$root"
+    sha256sum paired-profile/* >paired-profile.sha256
+else
+    test "$#" = 0
+    cp -a "$recipe/paired-profile" "$recipe/paired-profile.sha256" .
+fi
+sha256sum --quiet -c paired-profile.sha256
+sha256sum --quiet -c lean-profiles.sha256
+sha256sum --quiet -c packed-objects.sha256
+mkdir paired-order
+cp lean-profiles/cc.order paired-order/
+cp paired-profile/opt.order paired-order/
+cd src-paired
+cat ../paired-profile/opt.layout.* >src/buster/app/opt.layout
+bash ../pack-order ../paired-order >src/buster/app/cc.order
+read -ra host <../build/host
+read -ra of < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ld < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+read -ra place < <(sed -n 's/^buster-cc compile .* -gline-tables-only /-gline-tables-only /p' src/buster/app/drivers.flags | sed 's@/cc.layout@/opt.layout@')
+of+=(-funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT "${place[@]}")
+function build_pair {
+    local n=$1 path="$root/paired/p$1"
+    mkdir "$path"
+    if [ "$n" -lt 2112 ];then
+        clang "${host[@]}" "${of[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/opt.c -o "$path/optimizer.o"
+    else
+        cp "$root/paired/p$((n-2112))/optimizer.o" "$path/"
+    fi
+    clang "$root/base/p$n/pad.o" "$root/packed/p$n/cc.o" "$path/optimizer.o" -o "$path/buster-cc" "${ld[@]}" -Wl,-T,../isolated.ld
+    test "$(nm -S "$path/buster-cc" |grep -Ec ' [tT] (wf_lex_tile_core$|_ZL16wf_lex_tile_coreP)')" = 2
+    printf 'matched placement control built p%s\n' "$n"
+}
+test "${CORES:-2}" -ge 1
+for p in 0 1056 2112 3168;do
+    if [ "${CORES:-2}" -eq 1 ];then
+        build_pair "$p"
+        build_pair "$((p+528))"
+    else
+        build_pair "$p" &
+        pid=$!
+        build_pair "$((p+528))"
+        wait "$pid"
+    fi
+done
+awk 'NR==FNR{if($0 !~ /^ /){split($0,a,":");need[a[1]]=1};next} $NF in need {ok[$NF]=1} END{for(x in need)if(!ok[x]){print x;bad=1};exit bad}' src/buster/app/opt.layout <(nm ../paired/p0/optimizer.o)
+cd "$root"
+sha256sum paired/p*/buster-cc >paired.sha256
+sha256sum packed/p*/cc.o paired/p*/optimizer.o >paired-objects.sha256
+cat paired.sha256
