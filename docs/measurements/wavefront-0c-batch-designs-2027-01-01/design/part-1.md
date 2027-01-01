@@ -1,0 +1,139 @@
+# Part 1: function bodies by reduction rounds and column kernels
+
+Saves **5.6 M cycles on `sqlite3.c`** (12%) and **9.3 M on `raddbg_main.c`** (5%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
+([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
+
+## 1. The mechanism
+
+1. A chunk of up to 6,144 body tokens becomes a stream of one class byte and one 16-bit index a token, in which operands are values already.
+2. A round finds every operator with finished operands from its neighbours alone (the class two places before and behind decides who binds tighter), lists it and compresses the consumed tokens out; about 15 rounds empty the chunk.
+3. A count over the token at which each operator ends gives its place in today's order, and the number of waiting left operands gives its register.
+4. The list is split by kind, and one kernel a kind computes 16 operators at a time into rows of four micro-ops, which are then pressed together.
+5. What a kernel doesn't know goes, one operator at a time, to the function that lowers it today.
+
+**What it removes, not moves.** Today's walk asks at each token: is this an operand, which operator follows, does it bind tighter, which form do its operands have, which path lowers it? These are 250,500 of the
+312,000 mispredictions in `sqlite3.c`'s bodies and 30.3 of 43.7 M instructions **(C)**. None of these questions becomes a question somewhere else: precedence is a byte comparison, the kind of operator is a
+compress mask, the form is a table index. What is left to predict is how often each loop runs: 15 rounds, and 11 kinds a round.
+
+Instructions don't fall: 55.8 a body token in today's walk, 52.2 in what replaces it. They become vector instructions, which cost more each. The gain is the mispredictions alone.
+
+## 2. Data and hot loops
+
+Sizes and lifetimes are in [`whole.md`](whole.md), section 2. The round, the places and a kernel are there in section 3. The rest:
+
+**Stream** (`count/stream4.h`, 2.2 KB). Three additions with carry find the tokens of a cast, of `sizeof (type)` and of a declaration's type: a run of type tokens and stars that starts behind `(` carries into its `)`.
+
+```c
+u64 type = type_keyword | typedef_name | after_struct, run = type | star, start = type & ~(run << 1 | c);
+carry = addcarry_u64(carry, run, start & (lparen << 1 | c), &t);  u64 cast = t & ~run & rparen;   // the ) of every cast among 64 tokens
+zmm cls = permutex2var_epi8(CLASS, kind, CLASS + 64);                                              // binary or prefix by what stands before
+cls = mask_mov_epi8(cls, may_be_prefix & ~after_value | cast | postfix, permutex2var_epi8(CLASS2, kind, CLASS2 + 64));
+u64 keep = ~(type_inside | member_name | open_of_cast | doubled_separator);
+storeu(C + o, maskz_compress_epi8(keep, cls)); storeu(I + o, maskz_compress_epi16(keep, index_or_value_number)); ...
+```
+
+**Calls** (`count/vpass.h`, 9.2 KB unrolled). Today's order of arguments depends on how many of them have to be computed. 64 arguments of about 26 calls at once; `S` marks the first argument of each call, `E` the last, `x` those to compute:
+
+```c
+u64 xp = x | E, first = xp & ~(xp - S) & x;            // subtracting 1 at each call's start borrows up to its lowest set bit and never past E
+u64 x2 = x & ~first, xq = x2 | E, below = ~xq & (xq - S);                                   // the places before the second one
+u64 many = (((x2 & ~E) + ~E) | x2) & E;                // the sum carries into E when a call has a second one
+u64 M = (many << 1) - pdep(pext(many, E), S);          // every place of those calls: each computed argument waits in the frame and is loaded at the end
+zmm call = add(popcnt_epi8(and(shuffle(S), BELOW)), before), place = sub(iota, permutexvar(call, maskz_compress(S, iota)));   // argument number
+```
+
+**Split** (5.5 KB unrolled): `permutexvar_epi8(class, KIND)`, and for each of 12 kinds one compare and the compress of the columns which that kernel reads. **Press** (0.5 KB): `compress_epi64(test(row))` for two rows a turn.
+
+**Kernels** (27.6 KB): binary, assignment, member, prefix and cast, index, argument, call, condition and return, leaf, `++`/`--`, compound assignment. Each step of a round runs the kernels that have work. All of a
+chunk's code is 55 KB and runs once from front to back.
+
+**An operator that leaves** keeps its row and its planned register. Its kernel sets a bit; after the kernel, a loop over the set bits calls today's function with the operands' values and writes the result's value. So its users in
+later rounds see nothing unusual. More than four micro-ops go to a side buffer whose place the row holds **(A, not built)**.
+
+### The rules that give today's micro-ops
+
+All of them were read from `lower.c` and `lower_walk_expr.c` at `9d4cb47a9` and checked with the comparison. They are what the kernels and passes implement:
+
+1. An operator's register is the number of left operands that wait in its context: r8, r9, r10, rsi, rdi, rdx, rcx, rax. Each call's arguments and each index are a context of their own.
+2. The last operator of a context writes the register in which the result is needed: rax for a statement, an index or a return, the parameter's register for the first computed argument. Parentheses around a whole context change nothing, except behind a prefix operator.
+3. Arguments of one token (a local, a constant, a string) are loaded behind all computed ones. One computed argument goes straight to its register. From the second on, each computed one goes through rax into a frame slot, and all are loaded at the end.
+4. A call's result stays in rax if nothing waits there, otherwise it moves to its register; `char` and `short` are extended first.
+5. An index goes to r11 and is extended there; strides of 1, 2, 4, 8 use `lea`, others `shl` or `imul`. A constant index only changes the displacement.
+6. A comparison in front of a condition stays in the flags. `&&` and `||` put their jump at the operator.
+7. A constant takes the size of its place; an `int` that goes to 64 bits is extended in place; `char` and `short` in registers are narrowed.
+
+**Check (C).** Operation, size, registers and immediates have to be equal; symbol numbers, labels and frame slots are not compared. Statements that are an expression, an `if`, a `while` or a `return`:
+
+| | `sqlite3.c` | `lnk.c` | `raddbg_main.c` |
+| --- | ---: | ---: | ---: |
+| such statements, share of body tokens | 43,758, 79% | 20,726, 59% | 44,330, 62% |
+| of them without an operator that leaves | 36,603 | 11,671 | 23,364 |
+| of those, with the same micro-ops | **99.2%** | **95.9%** | **91.6%** |
+
+Known reasons for the rest: thread-local variables, which have to leave and don't yet (most of `raddbg_main.c`); `x = y;`, for which today has a shortcut; a few values that the recording lacks. A plain recursive parser found the same
+operators with the same operands in the same order: on `sqlite3.c` all of 208,531 but 6, on `lnk.c` 66 and on `raddbg_main.c` 131 differ, by block-scope type names that the recording doesn't mark and calls with more than 30 arguments.
+
+## 3. Instructions and mispredictions a body token
+
+| stage | `sqlite3.c` before | after | `raddbg_main.c` before | after |
+| --- | ---: | ---: | ---: | ---: |
+| today's walk over expressions and statements | 55.8 / 0.462 (C) | – | 58.1 / 0.266 (C) | – |
+| names: one value an operand | in the walk | 2.4 / 0.020 (C) | in the walk | 1.9 / 0.011 (C) |
+| stream and leaves | – | 7.1 / 0.001 (C) | – | 6.9 / 0.001 (C) |
+| rounds | – | 7.4 / 0.002 (C) | – | 8.8 / 0.002 (C) |
+| calls | – | 2.9 / 0.006 (C) | – | 2.6 / 0.005 (C) |
+| places and registers, split | – | 14.0 / 0.012 (C) | – | 13.6 / 0.008 (C) |
+| kernels and press | – | 12.1 / 0.017 (C) | – | 11.8 / 0.014 (C) |
+| jumps and labels, by a stack as today | in the walk | 5.2 / 0.057 (C) | in the walk | 3.4 / 0.024 (C) |
+| their micro-ops between the rows | – | 1.2 / 0.000 (A) | – | 0.8 / 0.000 (A) |
+| functions for single operators | 12.6 / 0.060 (C) | 6.7 / 0.038 (A) | 29.2 / 0.089 (C) | 26.3 / 0.097 (A) |
+| local declarations, frames and the like, unchanged | 12.2 / 0.053 (C) | 10.9 / 0.045 (A) | 16.7 / 0.045 (C) | 15.4 / 0.040 (A) |
+| **sum** | **80.6 / 0.575** | **69.8 / 0.197** | **104.0 / 0.399** | **91.4 / 0.203** |
+
+Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 37.9 M and 107 K after.
+
+## 4. Predicted cycles
+
+On the 9700X a program needs 0.989 of the instructions and 0.94 of the mispredictions counted here. Prices: scalar code 0.19 cycles an instruction (fitted in the record), a misprediction in a body 37 **(M)** `replay/RESULTS.md`,
+and vector code 0.30. The last one comes from today's own AVX-512 functions: together they cost 0.310 on the 9700X and 0.567 here, mispredictions taken out, and the chain costs 0.525 here **(C)**.
+
+| M cycles | `sqlite3.c` | `raddbg_main.c` |
+| --- | ---: | ---: |
+| mispredictions: 293 to 100 K, 542 to 276 K, at 37 | −7.1 | −9.8 |
+| instructions: 43.3 M scalar to 24.5 M vector and 12.9 M scalar; 148.5 M to 65.1 M and 65.5 M | +1.6 | +3.7 |
+| waits: what stays scalar keeps its share | −0.7 | −4.8 |
+| the passes' 55 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.6 |
+| **sum** | **−5.6** | **−9.3** |
+
+With vector code at 0.27 cycles the saving on `sqlite3.c` is 6.3 M, at 0.34 it is 4.6 M, and at Zen 4's own 0.525 nothing is left. That one price decides, and it can be measured without touching the compiler.
+M1's eight-wide pass had 0.287 on the 9700X **(M)** `wavefront-4961-ceiling-2026-12-21`.
+
+Without this part the whole reaches 45.5 M on `sqlite3.c` and 182.1 M on `raddbg_main.c`: part 2 needs it, parts 3 and 4 don't.
+
+## 5. C17 cases that break it
+
+| case | detection | cost |
+| --- | --- | --- |
+| a form that a kernel doesn't know: structures by value, bit-fields, floating point, `/ %`, `_Atomic`, `__int128`, mixed widths, indirect calls | the kernel tests type words against a mask of known forms; the result is one bit an operator | 0.033 (`sqlite3.c`), 0.093 (`lnk.c`), 0.091 (`raddbg_main.c`) operators a body token leave **(C)**; 200 to 290 instructions and 1.1 mispredictions each **(A)** |
+| a call while an operand waits in a register | the prefix sum of waiting operands at the call | 346 on `sqlite3.c`; today's push and pop, by the fallback |
+| more than eight waiting operands | 4 bits of count, tested once a chunk | none seen; today's walk |
+| `?:` and comma as values, statement expressions, `_Generic`, `asm`, builtins with types | `?:` is listed by the rounds and leaves; the others stay in the stream | 1,246 `?:` on `sqlite3.c`; 0.06% of its tokens are left over |
+| a name that is a type only in its block | the names pass runs before the stream and knows the scope | in its 2.4 instructions |
+| order of side effects, `volatile` | rows stand in today's order | none |
+| errors | a value without a type (0) always leaves | today's walk for the function, with today's messages |
+
+## 6. The cheapest experiment
+
+It needs no new code. Build [`count/`](count) on the 9700X, bring the recordings of the three programs, and run each once in a fresh process:
+
+```sh
+taskset -c 5 ./pipe4 sqlite3 6144 first
+```
+
+The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 43 instructions, 0.035 mispredictions, 15 cycles.
+
+**Kill: more than 20 cycles a body token on `sqlite3.c`.** That would take half of the saving. Between 17 and 20, look first at the pass that misses its price (the program prints each) before building more.
+
+The second experiment, before the compiler changes: let today's functions lower the operators that leave, from the same program, and compare whole functions. It tests the assumption of 200 instructions an operator.
+
+RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -5.6, "raddbg_mcycles": -9.3, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from stream to pressed micro-ops on sqlite3.c"}

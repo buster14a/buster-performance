@@ -1,7 +1,7 @@
 # The whole compiler for strict 0C throughput (buster#4961)
 
-**Version 2, 1 January 2027.** The total is **38.6 M cycles for `sqlite3.c`** (47.2 today, −18%) and **165.3 M for `raddbg_main.c`** (187.8 today, −12%).
-That is 1.34 GB/s on `sqlite3.c`, not the goal of 2. Almost all of the saving is in the function bodies. Everything else, 25 M cycles on `sqlite3.c`, stays nearly as it
+**Version 2, 1 January 2027.** The total is **39.3 M cycles for `sqlite3.c`** (47.2 today, −17%) and **167.1 M for `raddbg_main.c`** (187.8 today, −11%).
+That is 1.32 GB/s on `sqlite3.c`, not the goal of 2. Almost all of the saving is in the function bodies. Everything else, 25 M cycles on `sqlite3.c`, stays nearly as it
 is, and that alone is more than a compile at 2 GB/s may take (26 M, bodies included).
 
 The new lowering of the bodies exists as a counting program ([`count/`](count)). It runs on the recorded bodies of three programs and gives **the same micro-ops as today's
@@ -131,26 +131,28 @@ about 2.95 M (1,444,775).
 | directives | 20.1 / 0.098 / 0.5: **5.2** | **5.2** | 12.4 / 0.051 / 1.6: **13.5** | **13.5** |
 | macro expansion | 13.2 / 0.063 / 0.5: **3.6** | **3.6** | 17.6 / 0.040 / 1.4: **15.2** | **15.2** |
 | declarations | 19.4 / 0.067 / −0.4: **3.6** | **3.6** | 34.7 / 0.050 / 0.4: **24.7** | **24.7** |
-| **bodies** | 64.4 / 0.437 / 1.0: **21.6** (M) | **13.5** | 50.4 / 0.184 / 8.6: **66.3** (M) | **47.8** |
-| – rounds and kernels (part 1) | | 35.6 (C) / 0.028 (C) / 0.6: 7.9 | | 21.5 (C) / 0.014 (C) / 1.7: 20.7 |
-| – second kernels (part 2) | | 0.4 / 0.004 / 0: 0.2 (A) | | 1.0 / 0.004 / 0: 1.2 (A) |
+| **bodies** | 64.4 / 0.437 / 1.0: **21.6** (M) | **14.2** | 50.4 / 0.184 / 8.6: **66.3** (M) | **49.6** |
+| – rounds and kernels (part 1) | | 35.6 (C) / 0.028 (C) / 0.6: 8.5 | | 21.5 (C) / 0.014 (C) / 1.7: 22.3 |
+| – second kernels (part 2) | | 0.4 / 0.004 / 0: 0.2 (A) | | 1.0 / 0.004 / 0: 1.3 (A) |
 | – operators by today's functions | | 2.6 / 0.014 / 0: 0.7 (A) | | 5.3 / 0.018 / 0: 5.0 (A) |
-| – jumps and labels (part 3) | | 4.9 (C) / 0.006 (C) / 0: 1.1 | | 1.9 (C) / 0.002 (C) / 0: 1.7 |
+| – jumps and labels (part 3) | | 4.9 (C) / 0.006 (C) / 0: 1.1 | | 1.9 (C) / 0.002 (C) / 0: 1.8 |
 | – names, local declarations, frames (part 3) | | 7.7 / 0.035 / 0.3: 2.1 (A) | | 6.9 / 0.020 / 3.8: 9.8 (A) |
 | – counted as bodies by the replay, elsewhere by me | in 21.6 | 1.6 | in 66.3 | 9.4 |
 | encoder and object | 8.8 / 0.009 / 0.4: **1.7** | **1.7** | 5.3 / 0.002 / 1.3: **4.5** | **4.5** |
 | rest | 2.9 / 0.017 / 0.2: **0.9** | **0.9** | 8.8 / 0.019 / 0.8: **7.6** | **7.6** |
-| **sum** | **47.2** | **38.6** | **187.8** | **165.3** |
+| **sum** | **47.2** | **39.3** | **187.8** | **167.1** |
 
 Where the numbers come from:
 
 - Today's instructions and mispredictions are my profile by function **(C)**, put into stages and brought to the 9700X with the ratio of the totals there and here (0.989 and 0.94). Cycles of
   the kernel and the bodies are measured (**(M)** `replay/RESULTS.md` and the record's profiles); the other rows follow the record's profile by function. "Waits" is what remains of a row after
   0.19 cycles an instruction and 33 a misprediction (37 in bodies), so it also holds the error of those prices: that is why declarations show −0.4.
-- **The price of vector code is assumed: 0.275 cycles an instruction.** The nearest measurement is M1's eight-wide pass C2 on the 9700X, 49.1 instructions in 14.1 cycles: 0.287
-  (`wavefront-4961-ceiling-2026-12-21`). Here on Zen 4, which does each 512-bit operation in two halves, the chain takes 0.53. At 0.25 the sum is 37.9 M, at 0.35 it is 40.6 M.
-- Of the design's 38.6 M on `sqlite3.c`, 23.9 M are work that stays as it was measured, 9.0 M are counted instructions and mispredictions at these prices, and 5.7 M are assumed. Of
-  `raddbg_main.c`'s 165.3 M: 108.8, 22.4 and 34.1. [`count/budget.py`](count/budget.py) has the arithmetic.
+- **The price of vector code is 0.30 cycles an instruction**, and that is the number on which most depends. It comes from today's own AVX-512 functions: eight of them (lexer, encoder, the name
+  table's batches, newlines, skipped text) cost 0.310 cycles an instruction on the 9700X, mispredictions taken out (the record's cycles by function **(M)** over my instruction counts **(C)**), and 0.567 on
+  this Zen 4, which does each 512-bit operation in two halves. The chain costs 0.525 here **(C)**. M1's eight-wide pass C2 had 0.287 on the 9700X **(M)** (`wavefront-4961-ceiling-2026-12-21`).
+  At 0.27 the sum is 38.5 M, at 0.34 it is 40.4 M.
+- Of the design's 39.3 M on `sqlite3.c`, 23.9 M are work that stays as it was measured, 9.6 M are counted instructions and mispredictions at these prices, and 5.8 M are assumed. Of
+  `raddbg_main.c`'s 167.1 M: 108.8, 24.1 and 34.2. [`count/budget.py`](count/budget.py) has the arithmetic.
 
 **What holds the sum up.** The sum is under 40 M, but not by much, and the bodies aren't the reason any more. The stages before them (lexer, names, directives, expansion, declarations) take
 19.7 M on `sqlite3.c`, the kernel 2.8, encoder, object and rest 2.6: 25.1 M without a single body token. 2 GB/s needs 26 M for everything. The preprocessor in the wide sense (names, directives,
@@ -180,12 +182,12 @@ Largest first. What the whole still reaches is the sum of section 4 without that
 
 | part | saves, `sqlite3.c` / `raddbg_main.c` | cheapest experiment that could refute it | kill | without it |
 | --- | ---: | --- | --- | ---: |
-| [1. Bodies by rounds and column kernels](part-1.md) | −6.2 / −10.9 | run the counting program that exists on the 9700X: first pass over each corpus in a fresh process, cycles from `perf_event` around the passes | more than 20 cycles a body token from stream to press on `sqlite3.c` (14.5 budgeted) | 45.4 / 181.7 |
-| [2. Second kernels for what leaves the first ones](part-2.md) | −0.5 / −5.8 | count what today's functions cost for the operators that leave, by class, with one counter a class | less than 80 cycles an operator on `raddbg_main.c` | 39.2 / 171.1 |
-| [3. Jumps, locals and frames in bulk](part-3.md) | −1.3 / −1.8 | the control pass that exists, compared with today's jumps and labels at every place | more than 9 instructions a body token, or a place that stays different | 40.0 / 167.1 |
-| [4. The large tier's anonymous memory as one front in huge pages](part-4.md) | −0.5 / −4.0 | count page faults and kernel cycles of today's `main`, then with one `mmap` and `madvise` in `arena.c` | fewer than 200 faults left on `raddbg_main.c` today | 39.1 / 169.3 |
+| [1. Bodies by rounds and column kernels](part-1.md) | −5.6 / −9.3 | run the counting program that exists on the 9700X: first pass over each corpus in a fresh process, cycles from `perf_event` around the passes | more than 20 cycles a body token from stream to press on `sqlite3.c` (15.3 budgeted) | 45.5 / 182.1 |
+| [2. Second kernels for what leaves the first ones](part-2.md) | −0.5 / −5.7 | count what today's functions cost for the operators that leave, by class, with one counter a class | less than 80 cycles an operator on `raddbg_main.c` | 39.9 / 172.8 |
+| [3. Jumps, locals and frames in bulk](part-3.md) | −1.2 / −1.7 | the control pass that exists, compared with today's jumps and labels at every place | more than 9 instructions a body token, or a place that stays different | 40.6 / 168.8 |
+| [4. The large tier's anonymous memory as one front in huge pages](part-4.md) | −0.5 / −4.0 | count page faults and kernel cycles of today's `main`, then with one `mmap` and `madvise` in `arena.c` | fewer than 200 faults left on `raddbg_main.c` today | 39.8 / 171.1 |
 
-Part 2 needs part 1. Parts 3 and 4 work with today's walk too. Without part 1 and 2 the whole reaches 45.4 M and 181.7 M.
+Part 2 needs part 1. Parts 3 and 4 work with today's walk too. Without parts 1 and 2 the whole reaches 45.5 M and 182.1 M.
 
 **Why this isn't one of the designs that lost.**
 
@@ -205,10 +207,10 @@ Part 2 needs part 1. Parts 3 and 4 work with today's walk too. Without part 1 an
 3. **Names first.** Split names from today's walk: a pass writes `val[]` for a function, and the walk reads it. Identical objects, and level within 1%.
 4. **The chain beside the walk.** A chunk goes through the chain; statements with an operator that leaves go to today's walk. 56% of `sqlite3.c`'s body tokens are in such clean statements today **(C)**, so this step
    is about level in time, but every object must be identical, and the walk stays as the check.
-5. **The fallback by operator.** Today's functions for single operators get rows to write to. From here the walk isn't called for ordinary statements. This is the step that pays: about −6 M on `sqlite3.c`.
+5. **The fallback by operator.** Today's functions for single operators get rows to write to. From here the walk isn't called for ordinary statements. This is the step that pays: about −5.5 M on `sqlite3.c`.
 6. **Jumps and locals in bulk (part 3)**, then **one second kernel after the other (part 2)**, each with its own count of what it takes.
 7. Delete the walk's expression code: about 60 KB of hot code.
 
 Each step compares objects over the whole corpus of `wf_gates`, and the chain keeps a mode that runs both and compares micro-ops, as the counting program does.
 
-RESULT: {"title": "Function bodies by reduction rounds and column kernels, the rest as today", "sqlite3_mcycles": -8.6, "raddbg_mcycles": -22.5, "confidence": 0.3, "kill": "run count/pipe4 on the 9700X, first pass in a fresh process: more than 20 cycles a body token from the stream to the pressed micro-ops on sqlite3.c"}
+RESULT: {"title": "Function bodies by reduction rounds and column kernels, the rest as today", "sqlite3_mcycles": -7.9, "raddbg_mcycles": -20.7, "confidence": 0.3, "kill": "run count/pipe4 on the 9700X, first pass in a fresh process: more than 20 cycles a body token from the stream to the pressed micro-ops on sqlite3.c"}
