@@ -27,7 +27,8 @@ I divide by the budget's number of operators, because the kill numbers were set 
 ## Why it costs that much
 
 - **Mispredictions: 69,000 on `sqlite3.c` and 330,000 on `raddbg_main.c`,** 3.8 and 2.5 for each operator of the budget, where I had planned 1.1 and today's functions have 0.8 to 0.9. At 37 cycles each they are nearly half of the cost on `sqlite3.c` and over a third on
-  `raddbg_main.c`. An operator comes without its neighbours in the source, so the branches of today's functions see a mix of cases that nothing announces.
+  `raddbg_main.c`. My explanation, which I didn't test on its own: an operator comes without its neighbours in the source, so the branches of today's functions see a mix of cases that nothing announces.
+  Predictors that start cold explain only a small part, since the second run over the same chunk is just 8 to 13% cheaper.
 - **Only half of the cycles are today's functions.** Samples on Zen 4 here give them 50% on `sqlite3.c` and 52% on `raddbg_main.c`. The arguments of calls take 18% and 21%, operands, saves and results 29% and 22%, lists in braces 3% and 6%.
   If all of that were free, `raddbg_main.c` would still need about 16.8 M cycles, more than its limit; `sqlite3.c` would need about 2.8 M, less than its limit.
 - **Calls are the largest kind**, and on `raddbg_main.c` lists in braces are the second:

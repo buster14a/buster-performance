@@ -4,6 +4,8 @@ A way to spend a fixed budget of API credits on ideas for [buster#4961](https://
 independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
 yet, so there are no results here**, but for the replay in [`replay/RESULTS.md`](replay/RESULTS.md). The scripts were run against a local imitation of the API, not the real one.
 
+**The design of the max session has been tested and ended with NO-GO:** [`design/whole.md`](design/whole.md), [`design/RESULT-1.md`](design/RESULT-1.md) (passed) and [`design/RESULT-2.md`](design/RESULT-2.md) (failed).
+
 | File | What it is |
 | --- | --- |
 | [`RUNBOOK.md`](RUNBOOK.md) | the whole round, step by step |
