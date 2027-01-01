@@ -43,3 +43,22 @@ After [the clean build](../REPLAY.md), run `make -f "$rec/successor/Makefile" re
 The [original probe](run_screen.sh) needs the campaign staging path, the same input hash and a private `neon/successor/bins` directory under the stage with the added images. Its arguments are the tag, level (`0` or `2`), repeat count and ordered arm names from the plan. Use one exclusive hold for each tag and level. The probe verifies the placements under the direct hold, copies images to equal-length paths and verifies the hashes of the lists and the count of launched processes. See the [hold receipts](logs).
 
 The raw files are split only at line boundaries. Concatenating each numbered set in lexical order recovers the original output byte for byte. The [reader](groups.c) checks each slot, rotation, stack shape, list identity, reported kernel totals, object lengths, zero major faults and complete source coverage. The main `make replay` verifies the per-stream hashes, replays these groups and compares the resulting table. `delta_medians` compares averages of within-file medians. `delta_launch_mean` divides the difference of raw sums by the total number of launches. `positive_medians` counts file and pad combinations with a higher median. The final two columns count files with increases on at least five pads or on all eight.
+
+## Formal comparison of S8a with its private scanner
+
+**S8a fails the direct startup limit.** This is a separate follow-up to the diagnostic screens, with the original launcher, ordinary ASLR, fresh files, both orders and the same exact 1% and zero-increase conditions. The [measured control](../build/s8ap.sha256) and [shared program](../build/s8as.sha256) match the independently reproduced links above. The primary comparison list and release identities did not change.
+
+| Route and workload | Worst ratio | Pad | Highest Δ faults per launch | Positive pads |
+|---|---:|---:|---:|---:|
+| Direct, `int x;` | 1.009154 | 1584 | +0.125000 | 1 |
+| Direct, ctest220 | 1.000306 | 3168 | +0.002273 | 3 |
+
+The exact excess on `int x;` was 1/8 at pad 2640. Unbatched ctest220 had increases of 4/1,760 at 2640 and 3696, and 1/1,760 at 3168. The sum over placements is favorable for ctest220. The [per-placement condition](../tables/startup.tsv) rejects every positive difference. The optimized launch check is separate. There is no full S8a sweep.
+
+To repeat after `relink`, copy the 16 `s8as` and `s8ap` programs under `bins` in the same kind of fresh 9700X stage as the main study. Put the two SHA-256 files at the stage root and use the [original controller setup](../REPLAY.md). These commands perform their own individual holds.
+
+```sh
+bash tools/hold places-s8a bash places-script tools/places checks bins s8as:cc s8as:shared s8ap:cc s8ap:embed
+WORKLOADS=ctest220,tiny bash tools/small run s8a0 s8ap s8as 0
+WORKLOADS=ctest220,tiny bash tools/small run s8a2 s8ap s8as 2
+```

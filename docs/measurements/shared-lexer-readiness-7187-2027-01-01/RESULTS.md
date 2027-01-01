@@ -1,8 +1,8 @@
 # Shared lexer results on the 9700X
 
-**In progress.** 576 of 576 completed corpus comparisons met the unrounded 1% limit. The plan contains 704 positions across 11 pairings. The slowest deciding comparison so far was 1.006248 (0.6248% slowdown) on shell at pad 1584 in `packed0`.
+**Pass.** 704 of 704 completed corpus comparisons met the unrounded 1% limit. The slowest deciding comparison was 1.006248 (0.6248% slowdown) on shell at pad 1584 in `packed0`.
 
-[Full-precision cells](tables/cells.tsv) · [Per-corpus maxima](tables/sweeps.tsv) · [Startup](STARTUP.md) · [Active scanner and output checks](CORRECTNESS.md) · [Matched pair](MATCHED.md) · [Replay](REPLAY.md) · [Raw samples](DATA.md)
+[Controller exits](checks/sweep-status.log) · [Full-precision cells](tables/cells.tsv) · [Per-corpus maxima](tables/sweeps.tsv) · [Startup](STARTUP.md) · [Active scanner and output checks](CORRECTNESS.md) · [Matched pair](MATCHED.md) · [Replay](REPLAY.md) · [Raw samples](DATA.md)
 
 ## Every comparison
 
@@ -19,8 +19,8 @@ Each row covers SQLite, shell, Lua 33, musl 1336, ctest220, Raddbg, Radbin and l
 | Embed | Direct | 1.005981 | Lua 33 at 2640 | 0 | 0 | [report](sweeps/embed0/report-final.txt) |
 | Embed | Optimized | 1.004712 | SQLite at 2640 | 0 | 0 | [report](sweeps/embed2/report-final.txt) |
 | Frozen packed | Direct | 1.006248 | Shell at 1584 | 0 | 0 | [report](sweeps/packed0/report-final.txt) |
-| Frozen packed | Optimized | Pending | — | — | — | — |
-| A6 | Direct | Pending | — | — | — | — |
+| Frozen packed | Optimized | 1.003931 | lnk at 528 | 0 | 0 | [report](sweeps/packed2/report-final.txt) |
+| A6 | Direct | 1.005911 | Lua 33 at 2640 | 0 | 0 | [report](sweeps/fresh0/report-final.txt) |
 
 The [matched private control](build/t4p.sha256) uses two compiled scanners and the new placement policy. The frozen [paired](build/paired.sha256) and [packed](build/packed.sha256) programs are byte-for-byte rebuilds of the preceding two- and one-scanner experiments. The [original drivers, Embed and A6](build/control-binaries.sha256) come from the earlier pinned builds. Embed uses the build that also shifts the optimizer for that route. A6 exists only on the direct route. The combined executable uses explicit `-O0` and `--wf-opt -O2`. The original optimizer uses `-O2`.
 
@@ -39,6 +39,8 @@ Each cell is the maximum of eight deciding ratios. The suffix of the pair key gi
 | embed0 | 0.999982 | 1.002806 | 1.005981 | 1.001714 | 1.005696 | 1.002676 | 1.002431 | 1.003306 |
 | embed2 | 1.004712 | 0.994790 | 0.983882 | 0.976507 | 0.967107 | 0.995652 | 0.996452 | 0.999752 |
 | packed0 | 1.000845 | 1.006248 | 0.998957 | 1.002296 | 1.001137 | 1.002669 | 1.004772 | 1.001789 |
+| packed2 | 1.003657 | 0.999504 | 1.002021 | 1.002772 | 0.996676 | 0.999675 | 0.999937 | 1.003931 |
+| fresh0 | 1.001142 | 1.000841 | 1.005911 | 1.000252 | 1.005326 | 1.003809 | 1.001317 | 1.002190 |
 
 ## Decision rule
 
@@ -61,6 +63,8 @@ For a short run, the controller bounds the ratio of the final medians even if th
 | embed0 | 64 | 1.007491 | 0.885% · SQLite at 528 | 2.042% · SQLite at 528 |
 | embed2 | 64 | 1.007247 | 1.035% · SQLite at 1584 | 2.130% · SQLite at 1584 |
 | packed0 | 64 | 1.007360 | 1.002% · ctest220 at 1584 | 1.545% · ctest220 at 1584 |
+| packed2 | 64 | 1.006995 | 1.014% · musl 1336 at 0 | 1.286% · musl 1336 at 0 |
+| fresh0 | 64 | 1.007297 | 0.995% · ctest220 at 3168 | 1.738% · Shell at 3168 |
 
 ## Faults over the whole compilation
 
@@ -79,5 +83,7 @@ The numbers below are **whole-process** differences in faults per corpus run. Th
 | embed0 | 1 | -1.25 | 0.25 | 0 | 0.25 |
 | embed2 | 0 | -20 | -3.5 | -19.75 | -15.5 |
 | packed0 | 3 | -4 | 0.5 | 0 | 0.5 |
+| packed2 | 0 | -18.5 | -15.25 | -18.5 | -16.5 |
+| fresh0 | 2 | -1.5 | 0.5 | -0.25 | 0.5 |
 
 The [hardware counters and traces](COUNTERS.md) identify the original two table loads and the release changes. The [individual-file study](outliers/README.md) examines directive helpers on inputs with persistent increases. A claim of fault-free improvement on every individual translation unit or whole compiler invocation is unsupported.
