@@ -9,8 +9,9 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | `vpass.h` | leaves, calls and contexts |
 | `pipe4.c` | places and registers, split by kind, the order of the kernels, press, the main program |
 | `k3.h`, `k2.h`, `kbin.h` | the kernels |
-| `ctl.h` | the tokens that matter for jumps; jumps and labels by a stack (`pc_walk`); the names pass |
+| `ctl.h` | the tokens that matter for jumps; jumps and labels by a stack (`pc_walk`); the names pass; scopes and slots of locals (`pn_places`) |
 | `ctl3.h` | jumps and labels by lists ([part 2](../part-2.md)), and the comparison with today's, function by function |
+| `decl.c` | a program of its own: local declarations by lists ([part 2](../part-2.md)), compared with the types and places that today's compiler gives the names |
 | `cmp3.h` | compares the micro-ops statement by statement with today's |
 | `ref.h` | a plain recursive parser, which the operators, operands and their order were checked against |
 | `hooks.patch`, `record.sh` | make the recordings from a scratch copy of buster's `main` at `9d4cb47a9` |
@@ -22,6 +23,7 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 ./build.sh BUSTER_TREE
 taskset -c 5 ./pipe4 sqlite3 6144 first   # the first pass of a fresh process: the experiment for the 9700X
 taskset -c 5 ./pipe4 sqlite3 6144         # a second pass counted, a third compared with today's micro-ops
+taskset -c 5 ./decl sqlite3 6144          # local declarations; EXTRA=-DDECLS ./build.sh TREE puts the stream pass's share for them into pipe4
 ```
 
 Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, second pass, instructions / mispredictions a thousand body tokens:
@@ -42,3 +44,10 @@ Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, sec
 The first pass of a fresh process needs the same instructions, and 30 / 28 / 24 mispredictions.
 
 Jumps and labels by lists: 9.08 / 5.7, 7.04 / 6.3 and 5.42 / 5.8, the same as today's in 1,190 of 1,195, 736 of 747 and 908 of 1,050 functions. By a stack: 4.29 / 57.6, 3.44 / 29.0, 2.85 / 24.7.
+
+Names: 2.26 / 10.0, 2.05 / 7.4 and 1.74 / 3.8; scopes and slots 0.77 / 0.6, 1.37 / 1.2 and 1.65 / 1.2. Of 53,273, 46,922 and 106,172 uses of locals none finds another declaration than today's compiler.
+
+Local declarations, without the stream's 0.71: 4.59, 5.58 and 5.32 instructions a body token, 279, 247 and 271 a local; 0.13, 0.09 and 0.09 mispredictions a local (up to 0.18 in other runs). Same type and place as today: 99.45%, 98.86%
+and 98.65% of the 98.5%, 89.7% and 88.1% of the locals that it handles. Functions longer than 6,144 tokens are left out there.
+
+The recordings that `decl` reads (`.loc`) hold for each function how many registers and how much of the frame are taken when its body starts, and for each token the value that today's compiler binds to the name declared there.

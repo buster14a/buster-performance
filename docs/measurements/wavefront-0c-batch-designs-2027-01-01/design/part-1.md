@@ -1,6 +1,6 @@
 # Part 1: function bodies by reduction rounds and column kernels
 
-Saves **6.0 M cycles on `sqlite3.c`** (13%) and **10.2 M on `raddbg_main.c`** (5%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
+Saves **6.1 M cycles on `sqlite3.c`** (13%) and **9.8 M on `raddbg_main.c`** (5%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
 ([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
 
 ## 1. The mechanism
@@ -31,6 +31,9 @@ cls = mask_mov_epi8(cls, may_be_prefix & ~after_value | cast | postfix, permutex
 u64 keep = ~(type_inside | member_name | open_of_cast | doubled_separator);
 storeu(C + o, maskz_compress_epi8(keep, cls)); storeu(I + o, maskz_compress_epi16(keep, index_or_value_number)); ...
 ```
+
+**Names and scopes** (`count/ctl.h`, 2.4 KB) are in `whole.md`, section 3. A function's locals are bound in the name table once, when the function starts, so the loop over the values has no stop in it. Of a name that is declared twice the last
+declaration is bound, and a check of 32 uses a turn sends a use outside that block one declaration back. Stopping the loop at each such name instead costs about the same, but then nothing has put the slots in.
 
 **Calls** (`count/vpass.h`, 9.2 KB unrolled). Today's order of arguments depends on how many of them have to be computed. 64 arguments of about 26 calls at once; `S` marks the first argument of each call, `E` the last, `x` those to compute:
 
@@ -78,7 +81,7 @@ operators with the same operands in the same order: on `sqlite3.c` all of 208,53
 | stage | `sqlite3.c` before | after | `raddbg_main.c` before | after |
 | --- | ---: | ---: | ---: | ---: |
 | today's walk over expressions and statements | 55.8 / 0.462 (C) | – | 58.1 / 0.266 (C) | – |
-| names: one value an operand | in the walk | 2.4 / 0.020 (C) | in the walk | 1.9 / 0.011 (C) |
+| names: one value an operand; scopes and slots of locals | in the walk | 3.0 / 0.011 (C) | in the walk | 3.4 / 0.005 (C) |
 | stream and leaves | – | 7.1 / 0.001 (C) | – | 6.9 / 0.001 (C) |
 | rounds | – | 7.4 / 0.002 (C) | – | 8.8 / 0.002 (C) |
 | calls | – | 2.9 / 0.006 (C) | – | 2.6 / 0.005 (C) |
@@ -87,10 +90,10 @@ operators with the same operands in the same order: on `sqlite3.c` all of 208,53
 | jumps and labels, by a stack as today | in the walk | 4.3 / 0.058 (C) | in the walk | 2.9 / 0.025 (C) |
 | their micro-ops between the rows | – | 1.2 / 0.000 (A) | – | 0.8 / 0.000 (A) |
 | functions for single operators | 12.6 / 0.060 (C) | 6.7 / 0.038 (A) | 29.2 / 0.089 (C) | 26.3 / 0.097 (A) |
-| local declarations, frames and the like, unchanged | 12.2 / 0.053 (C) | 10.9 / 0.045 (A) | 16.7 / 0.045 (C) | 15.4 / 0.040 (A) |
-| **sum** | **80.6 / 0.575** | **68.0 / 0.188** | **104.0 / 0.399** | **90.0 / 0.197** |
+| local declarations, starts and ends of functions, unchanged | 12.2 / 0.053 (C) | 10.9 / 0.045 (A) | 16.7 / 0.045 (C) | 15.4 / 0.040 (A) |
+| **sum** | **80.6 / 0.575** | **68.6 / 0.177** | **104.0 / 0.399** | **91.3 / 0.191** |
 
-Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 36.9 M and 102 K after.
+Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 37.2 M and 96 K after.
 
 ## 4. Predicted cycles
 
@@ -99,16 +102,16 @@ and vector code 0.30. The last one comes from today's own AVX-512 functions: tog
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
-| mispredictions: 293 to 95 K, 542 to 268 K, at 37 | −7.3 | −10.1 |
-| instructions: 43.3 M scalar to 24.0 M vector and 12.5 M scalar; 148.5 M to 63.7 M and 64.7 M | +1.4 | +3.2 |
+| mispredictions: 293 to 90 K, 542 to 259 K, at 37 | −7.5 | −10.5 |
+| instructions: 43.3 M scalar to 24.0 M vector and 12.4 M scalar; 148.5 M to 63.7 M and 64.5 M; the scope pass by its cycles | +1.5 | +3.9 |
 | waits: what stays scalar keeps its share | −0.7 | −4.9 |
 | the passes' 54 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.7 |
-| **sum** | **−6.0** | **−10.2** |
+| **sum** | **−6.1** | **−9.8** |
 
-With vector code at 0.27 cycles the saving on `sqlite3.c` is 6.7 M, at 0.34 it is 5.0 M, and at Zen 4's own 0.53 half a million is left. That one price decides, and it can be measured without touching the compiler.
+With vector code at 0.27 cycles the saving on `sqlite3.c` is 6.9 M, at 0.34 it is 5.1 M, and at Zen 4's own 0.53 half a million is left. That one price decides, and it can be measured without touching the compiler.
 M1's eight-wide pass had 0.287 on the 9700X **(M)** `wavefront-4961-ceiling-2026-12-21`.
 
-**If this part fails,** the whole still reaches 45.9 M on `sqlite3.c` and 184.8 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
+**If this part fails,** the whole still reaches 46.1 M on `sqlite3.c` and 185.5 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
 
 ## 5. C17 cases that break it
 
@@ -118,7 +121,9 @@ M1's eight-wide pass had 0.287 on the 9700X **(M)** `wavefront-4961-ceiling-2026
 | a call while an operand waits in a register | the prefix sum of waiting operands at the call | 346 on `sqlite3.c`; today's push and pop, by the fallback |
 | more than eight waiting operands | 4 bits of count, tested once a chunk | none seen; today's walk |
 | `?:` and comma as values, statement expressions, `_Generic`, `asm`, builtins with types | `?:` is listed by the rounds and leaves; the others stay in the stream | 1,246 `?:` on `sqlite3.c`; 0.06% of its tokens are left over |
-| a name that is a type only in its block | the names pass runs before the stream and knows the scope | in its 2.4 instructions |
+| a name that is a type only in its block | the names pass runs before the stream and knows the scope | in its instructions |
+| a name declared twice in a function | the use lies outside the block of the last declaration, then of the one before: 32 uses a turn | 2,358 of 53,273 uses on `sqlite3.c`, 25,348 of 106,172 on `raddbg_main.c`; counted; all find the declaration that today's compiler gives them **(C)** |
+| a declaration behind a use in the same block (`x = 1; { int x; … }`, or `x` meaning an outer name first) | the declaration's range starts at its own token, not at the brace | none |
 | order of side effects, `volatile` | rows stand in today's order | none |
 | errors | a value without a type (0) always leaves | today's walk for the function, with today's messages |
 
@@ -136,4 +141,4 @@ The line "all of the chain" gives instructions, mispredictions and **cycles a bo
 
 The second experiment, before the compiler changes: let today's functions lower the operators that leave, from the same program, and compare whole functions. It tests the assumption of 200 instructions an operator.
 
-RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -6.0, "raddbg_mcycles": -10.2, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
+RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -6.1, "raddbg_mcycles": -9.8, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from stream to pressed micro-ops on sqlite3.c"}

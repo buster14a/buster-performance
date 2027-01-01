@@ -86,7 +86,7 @@ On `raddbg_main.c`, with the prices of [part 1](part-1.md) (scalar 0.19, vector 
 "Saved" has the kernels' own cost taken off. On `sqlite3.c` the same kernels find 2,500 constants and `?:` and no structures worth naming. With 6,400 mixed widths, casts and assignments between types, which cost today's functions
 0.5 M instructions, it is 0.1 M cycles: this part is for programs like `raddbg_main.c`.
 
-**If this part fails,** the whole still reaches 39.9 M on `sqlite3.c` and 174.6 M on `raddbg_main.c`. Nothing else depends on it.
+**If this part fails,** the whole still reaches 40.0 M on `sqlite3.c` and 175.7 M on `raddbg_main.c`. Nothing else depends on it.
 
 ## 5. C17 cases that break it
 

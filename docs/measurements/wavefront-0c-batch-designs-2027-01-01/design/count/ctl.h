@@ -101,6 +101,54 @@ static __attribute__((noinline)) void pn_names(const uint8_t* restrict k, const 
         bind[r & 0xfffff] = e;
     }
 }
+// A local's word holds its number until the calls have their slots. Then 32 values at a time find the declaration whose block they are in, from the last one of that name back, and get its frame slot.
+// Number 0 is what the name means outside the function: its range holds every token. A chunk has about a hundred locals, so the tables are registers, not gathers.
+static uint64_t vplace[MAXN + PAD]; static uint16_t lfirst[1024] T64, llast[1024] T64, lslot[1024] T64, lprev[1024] T64; static uint32_t lcount;
+AI __m512i look(const uint16_t* t, __m512i x, __mmask32 h, bool big) // t[x] for 128 entries, or 512
+{
+    __m512i r = _mm512_mask_mov_epi16(_mm512_permutex2var_epi16(_mm512_load_si512(t), x, _mm512_load_si512(t + 32)), h, _mm512_permutex2var_epi16(_mm512_load_si512(t + 64), x, _mm512_load_si512(t + 96)));
+    for (uint32_t q = 1; big && q < 4; q += 1)
+        r = _mm512_mask_mov_epi16(r, _mm512_cmpeq_epi16_mask(_mm512_srli_epi16(x, 7), _mm512_set1_epi16((short)q)), _mm512_mask_mov_epi16(_mm512_permutex2var_epi16(_mm512_load_si512(t + 128 * q), x, _mm512_load_si512(t + 128 * q + 32)), h, _mm512_permutex2var_epi16(_mm512_load_si512(t + 128 * q + 64), x, _mm512_load_si512(t + 128 * q + 96))));
+    return r;
+}
+AI void places_of(uint64_t* restrict v, uint32_t n, bool big)
+{
+    static uint16_t wi[MAXN + PAD], wt[MAXN + PAD], wl[MAXN + PAD]; uint32_t m = 0; // uses outside the block of the declaration that they have so far: value, token, declaration
+    const __m512i w0 = _mm512_mask_add_epi16(_mm512_slli_epi16(_mm512_load_si512(iota16), 2), 0xffff0000u, _mm512_slli_epi16(_mm512_load_si512(iota16), 2), _mm512_setzero_si512()), fl = _mm512_set1_epi16(BUSTER_WF_VAL_FAST_LOCAL), b6 = _mm512_set1_epi16(64);
+    for (uint32_t i = 0; i < n; i += 32)
+    {
+        const __m512i a = _mm512_loadu_si512(v + i), b = _mm512_loadu_si512(v + i + 8), c = _mm512_loadu_si512(v + i + 16), d = _mm512_loadu_si512(v + i + 24), at = _mm512_loadu_si512(vtok + i);
+        const __m512i lo = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_inserti128_si256(_mm256_castsi128_si256(_mm512_cvtepi64_epi16(a)), _mm512_cvtepi64_epi16(b), 1)), _mm256_inserti128_si256(_mm256_castsi128_si256(_mm512_cvtepi64_epi16(c)), _mm512_cvtepi64_epi16(d), 1), 1);
+        const __m512i x = _mm512_mask_mov_epi16(_mm512_permutex2var_epi16(a, _mm512_add_epi16(w0, _mm512_set1_epi16(2)), b), 0xffff0000u, _mm512_permutex2var_epi16(c, _mm512_add_epi16(w0, _mm512_set1_epi16(2)), d));
+        const __mmask32 loc = _mm512_mask_test_epi16_mask(_bzhi_u32(~0u, n - i < 32 ? n - i : 32), lo, fl), h = _mm512_test_epi16_mask(x, b6);
+        const __mmask32 out = _mm512_mask_cmplt_epu16_mask(loc, at, look(lfirst, x, h, big)) | _mm512_mask_cmpgt_epu16_mask(loc, at, look(llast, x, h, big));
+        _mm512_storeu_si512(wi + m, _mm512_maskz_compress_epi16(out, _mm512_add_epi16(_mm512_load_si512(iota16), _mm512_set1_epi16((short)i)))); _mm512_storeu_si512(wt + m, _mm512_maskz_compress_epi16(out, at)); _mm512_storeu_si512(wl + m, _mm512_maskz_compress_epi16(out, x));
+        m += (uint32_t)_mm_popcnt_u32(out);
+        // A slot counts units of 8 bytes. The table's are 0 here, and the number is added, so that it can be checked.
+        const __m512i s = _mm512_maskz_add_epi16(loc, look(lslot, x, h, big), x);
+#define OUT8(q, r, w) _mm512_storeu_si512(v + i + q, _mm512_mask_add_epi32(r, 0xaaaa, r, _mm512_slli_epi64(_mm512_cvtepi16_epi64(w), 32)))
+        _mm512_storeu_si512(v + i, _mm512_mask_mov_epi32(a, 0xaaaa, _mm512_slli_epi64(_mm512_cvtepi16_epi64(_mm512_castsi512_si128(s)), 32))); _mm512_storeu_si512(v + i + 8, _mm512_mask_mov_epi32(b, 0xaaaa, _mm512_slli_epi64(_mm512_cvtepi16_epi64(_mm512_extracti32x4_epi32(s, 1)), 32)));
+        _mm512_storeu_si512(v + i + 16, _mm512_mask_mov_epi32(c, 0xaaaa, _mm512_slli_epi64(_mm512_cvtepi16_epi64(_mm512_extracti32x4_epi32(s, 2)), 32))); _mm512_storeu_si512(v + i + 24, _mm512_mask_mov_epi32(d, 0xaaaa, _mm512_slli_epi64(_mm512_cvtepi16_epi64(_mm512_extracti32x4_epi32(s, 3)), 32)));
+    }
+    while (m != 0) // one declaration further back, for all that are left
+    {
+        uint32_t o = 0;
+        for (uint32_t i = 0; i < m; i += 32)
+        {
+            const __mmask32 in = _bzhi_u32(~0u, m - i < 32 ? m - i : 32);
+            const __m512i g = _mm512_loadu_si512(wi + i), at = _mm512_loadu_si512(wt + i), y = _mm512_loadu_si512(wl + i), x = look(lprev, y, _mm512_test_epi16_mask(y, b6), big); const __mmask32 h = _mm512_test_epi16_mask(x, b6);
+            const __mmask32 out = _mm512_mask_cmplt_epu16_mask(in, at, look(lfirst, x, h, big)) | _mm512_mask_cmpgt_epu16_mask(in, at, look(llast, x, h, big));
+            const __m512i s = _mm512_add_epi16(look(lslot, x, h, big), x); uint16_t sb[32], gb[32]; const uint32_t done = in & ~out; _mm512_storeu_si512(sb, _mm512_maskz_compress_epi16(done, s)); _mm512_storeu_si512(gb, _mm512_mask_compress_epi16(_mm512_set1_epi16((short)(n + 40u)), done, g));
+#pragma clang loop vectorize(disable) unroll(full)
+            for (uint32_t q = 0; q < 32; q += 1) ((int32_t*)v)[gb[q] * 2u + 1u] = (int16_t)sb[q];
+            _mm512_storeu_si512(wi + o, _mm512_maskz_compress_epi16(out, g)); _mm512_storeu_si512(wt + o, _mm512_maskz_compress_epi16(out, at)); _mm512_storeu_si512(wl + o, _mm512_maskz_compress_epi16(out, x));
+            o += (uint32_t)_mm_popcnt_u32(out);
+        }
+        m = o;
+    }
+}
+static __attribute__((noinline)) void pn_places_big(uint64_t* restrict v, uint32_t n) { places_of(v, n, true); }
+static __attribute__((noinline)) void pn_places(uint64_t* restrict v, uint32_t n) { if (__builtin_expect(lcount < 128, 1)) places_of(v, n, false); else pn_places_big(v, n); }
 // Tables and arrays of the pass without a stack of frames (ctl3.h).
 static uint16_t eix[MAXN + 2 * PAD], pairx[MAXN + PAD], nsem[MAXN + PAD], endof[MAXN + PAD], hl[MAXN + PAD], bl[MAXN + PAD], jl[MAXN + PAD], cl2[MAXN + PAD]; static uint32_t nh_, nb_, nj_, nc_;
 static uint8_t tabHead[128] T64;

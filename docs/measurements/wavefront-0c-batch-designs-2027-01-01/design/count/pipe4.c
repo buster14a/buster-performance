@@ -355,8 +355,12 @@ int main(int argc, char** argv)
     { const uint32_t bits = 19; mem_tab = aligned_alloc(64, sizeof(Mem) << bits); memset(mem_tab, 0xff, sizeof(Mem) << bits); mem_shift = 32 - bits; FILE* f = fopen(name, "r"); uint64_t r[2]; while (fread(r, 16, 1, f) == 1) { mem_tab[((uint32_t)r[0] * 0x9e3779b1u) >> mem_shift] = (Mem){ (uint32_t)r[0], 0, r[1] }; hput((uint32_t)r[0], r[1]); } fclose(f); }
     cmp_open(argv[1], &w); const bool first = argc > 3 && strcmp(argv[3], "first") == 0; const int cr = first ? 0 : 1; cm_show = argc > 3 && !first ? (uint32_t)atoi(argv[3]) : 0;
     pc_open(); pc_calibrate();
+#ifdef DECLS
+    for (int i = 0; i < 64; i += 1) iota8d[i] = (uint8_t)i;
+    tabThru[27] = tabThru[20] = tabThru[16] = 1; uint64_t sdn = 0, sda = 0;
+#endif
     ctl_tables(); ctl2_tables(); ctl3_tables(); Pc cb = { 0 }; uint64_t scb = 0, sheads = 0; for (int i = 0; i < 256; i += 1) base_of[i] = bind;
-    Pc ce = { 0 }, cw = { 0 }, cn = { 0 }, cc_ = { 0 }; uint64_t sev = 0, scm = 0, srun = 0, sdecl = 0, sdup = 0;
+    Pc cv = { 0 }; static uint32_t vwant[MAXN + PAD]; uint64_t slmax = 0, sbig = 0, slocal = 0, sother = 0, sglob = 0, swrong = 0; Pc ce = { 0 }, cw = { 0 }, cn = { 0 }, cc_ = { 0 }; uint64_t sev = 0, scm = 0, srun = 0, sdecl = 0, sdup = 0;
     Pc cl_ = { 0 }; uint64_t bad15 = 0, badl = 0, bad25 = 0, badl2 = 0;
     enum { PH = 6 }; Pc acc[PH] = { { 0 } }; static const char* pn[PH] = { "stream", "rounds", "ranks", "split", "kernels", "press" };
     static uint64_t oth[64]; uint64_t toks = 0, chunks = 0, mops = 0, hn[G_N] = { 0 }, nr = 0, left = 0, values = 0, hs = 0;
@@ -384,16 +388,43 @@ int main(int argc, char** argv)
             Pc t[PH + 1];
             t[0] = pc_now(); const uint32_t s = p1_stream(K, TD, PD, n, bufC[0] + PAD, bufI[0] + PAD);
             t[1] = pc_now();
+#ifdef DECLS
+            if (rep == cr) { sdn += dndS; sda += dnaS; }
+#endif
             // The values come from the names pass: here from the recording, with a walk over the tokens that stayed.
             val[0] = 0;
             for (uint32_t i = 1; i < nval; i += 1) val[i] = K[vtok[i]] == 5 ? 0 : K[vtok[i]] == 3 ? wf_val_pack(0u, 0x30u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), vtok[i]) : out[vtok[i]];
 
             memcpy(ctrb_x, ctrb_, sizeof ctrb_x);
             // Runs between declarations and ends of scopes that had some: where the names pass has to stop.
-            { nrun = 0; uint32_t vi = 1; static uint32_t seen[1u << 20]; static uint32_t fnno = 1; uint32_t dd = 0; for (uint32_t i = 0; i < n; i += 1) { while (vi < nval && vtok[vi] < i) vi += 1; if (K[i] == 18 && !GETB(dropb, i) && !GETB(openb, i)) { if (dd == 0) { fnno += 1; if (nrun == 0 || runs[nrun - 1] != vi) runs[nrun++] = vi; } dd += 1; } else if (K[i] == 19 && !GETB(dropb, i) && !GETB(closeb, i)) { dd -= dd != 0; } else if (K[i] == 1 && !GETB(dropb, i) && i != 0 && GETB(dropb, i - 1) && (K[i - 1] == 58 || ty_of_kind[K[i - 1]] || TD[i - 1])) { const uint32_t id = D[i] & 0xfffff; if (rep == cr) sdecl += 1; if (seen[id] == fnno) { if (rep == cr) sdup += 1; if (nrun == 0 || runs[nrun - 1] != vi) runs[nrun++] = vi; } seen[id] = fnno; } } runs[nrun++] = nval; }
+            {
+                // A function's locals are bound once, when it starts: of a name that is declared twice, the last one. Each use then looks for the declaration whose block it is in (pn_places).
+                nrun = 0; uint32_t vi = 1, nl = 0, fa = 0; static uint32_t lastof[1u << 20], ids[MAXN]; lfirst[0] = 0; llast[0] = 0xffff; lprev[0] = 0;
+                for (uint32_t i = 0; i <= n; i += 1)
+                {
+                    if (i == n || (i != 0 && chf[i] != chf[i - 1]))
+                    {
+                        for (; vi < nval && vtok[vi] < i; vi += 1)
+                        {
+                            const uint32_t t = vtok[vi], j = K[t] == 1 ? lastof[D[t] & 0xfffff] : 0; uint32_t x = j; while (x != 0 && !(t >= lfirst[x] && t <= llast[x])) x = lprev[x];
+                            vplace[vi] = j != 0 ? (uint64_t)j << 32 | BUSTER_WF_VAL_FAST_LOCAL : 0; vwant[vi] = x; if (rep == cr) { slocal += j != 0; sother += x != j; sglob += j != 0 && x == 0; }
+                        }
+                        if (nrun == 0 || runs[nrun - 1] != vi) runs[nrun++] = vi;
+                        for (; fa < nl; fa += 1) lastof[ids[fa + 1]] = 0;
+                        if (i == n) { lcount = nl + 1; slmax = nl > slmax ? nl : slmax; sbig += nl >= 127; break; }
+                    }
+                    if (K[i] == 1 && !GETB(dropb, i) && i != 0 && GETB(dropb, i - 1) && (K[i - 1] == 58 || ty_of_kind[K[i - 1]] || TD[i - 1]) && nl < 511)
+                    {
+                        // The block ends at its `}`; that of a name in a for's head with the statement.
+                        uint32_t e = i; int dep = 0; if (PD[i] == 1) { while (e < n && !(K[e] == 17 && PD[e] == 0)) e += 1; e += 1; if (K[e] != 18) { while (e < n && !(K[e] == 22 && PD[e] == 0)) e += 1; } else { dep = 1; e += 1; for (; e < n && dep > 0; e += 1) dep += (K[e] == 18) - (K[e] == 19); e -= 1; } }
+                        else for (; e < n && chf[e] == chf[i]; e += 1) { dep += K[e] == 18; if (K[e] == 19 && dep-- == 0) break; }
+                        const uint32_t id = D[i] & 0xfffff; nl += 1; ids[nl] = id; lprev[nl] = (uint16_t)lastof[id]; lfirst[nl] = (uint16_t)i; llast[nl] = (uint16_t)(e < n ? e : n); lastof[id] = nl; if (rep == cr) { sdecl += 1; sdup += lprev[nl] != 0; }
+                    }
+                }
+            }
             pc_events3(K, PD, n); chf3 = chf; ctl3_last = false; ctl3_semis(K, n); Pc y0 = pc_now(); pc_events3(K, PD, n); pc_bulk3(K); Pc y1 = pc_now(); if (rep == 2) ctl3_compare(n); if (rep == cr) { pc_add(&cb, y0, y1); scb += ncm3; sheads += nh_; }
-            Pc x0 = pc_now(); pc_events(K, PD, n); Pc x1 = pc_now(); pc_walk(); Pc x2 = pc_now(); pn_names(K, D, vdummy); __asm__ volatile("" ::: "memory"); Pc x3 = pc_now();
-            if (rep == cr) { pc_add(&ce, x0, x1); pc_add(&cw, x1, x2); pc_add(&cn, x2, x3); sev += nev; scm += ncm; srun += nrun; }
+            Pc x0 = pc_now(); pc_events(K, PD, n); Pc x1 = pc_now(); pc_walk(); Pc x2 = pc_now(); pn_names(K, D, vdummy); __asm__ volatile("" ::: "memory"); Pc x3 = pc_now(); pn_places(vplace, nval); Pc x4 = pc_now(); if (rep == cr) for (uint32_t i = 1; i < nval; i += 1) swrong += (uint32_t)(vplace[i] >> 32) != vwant[i];
+            if (rep == cr) { pc_add(&ce, x0, x1); pc_add(&cw, x1, x2); pc_add(&cn, x2, x3); pc_add(&cv, x3, x4); sev += nev; scm += ncm; srun += nrun; }
             const bool check = rep == 0 && !first;
             static Lists P; static uint8_t plast[MAXN + 2 * PAD]; static uint64_t sbin[MAXN / 64 + 4]; static uint32_t pn15;
             if (check) { p15_leaves(K, n); pn15 = nleaf; P = LS; memcpy(plast, lastr, n + 1); }
@@ -423,6 +454,10 @@ int main(int argc, char** argv)
     for (int i = 0; i < PH; i += 1) { printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", pn[i], acc[i].ins / N, 1000.0 * acc[i].mis / N, acc[i].cyc / N); sc += acc[i].cyc / N; si += acc[i].ins / N; sm += 1000.0 * acc[i].mis / N; }
     printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", "sum", si, sm, sc);
     printf("  all of the chain, leaves and calls too: %.2f instr/token, %.2f mispredicts/Ktoken, %.2f cycles/token\n", si + (cl_.ins + cc_.ins) / N, sm + 1000.0 * (cl_.mis + cc_.mis) / N, sc + (cl_.cyc + cc_.cyc) / N);
+#ifdef DECLS
+    printf("  the stream pass found %lu declarations and %lu addresses\n", sdn, sda);
+#endif
+    printf("  slots and scopes of the values %.2f instr/token %.2f mis/Ktoken %.2f cycles/token here; %lu uses of names that a local has, %lu of them not the last one, %lu of these none of them; %lu wrong; at most %lu locals in a chunk, %lu times 127 or more\n", cv.ins / N, 1000.0 * cv.mis / N, cv.cyc / N, slocal, sother, sglob, swrong, slmax, sbig);
     printf("  control in bulk (with events) %.2f instr/token %.2f mis/Ktoken, %.2f cycles/token here, %lu heads, %lu labels and jumps\n", cb.ins / N, 1000.0 * cb.mis / N, cb.cyc / N, sheads, scb);
     printf("  events %.2f instr/token %.2f mis/Ktoken (%lu events); control walk %.2f, %.2f (%lu micro-ops); names %.2f, %.2f (%lu runs; %lu locals, %lu of them declared before in their function)\n", ce.ins / N, 1000.0 * ce.mis / N, sev, cw.ins / N, 1000.0 * cw.mis / N, scm, cn.ins / N, 1000.0 * cn.mis / N, srun, sdecl, sdup);
     static const char* gn[G_N] = { "binary", "assign", "member", "prefix", "index", "arg", "call", "cond", "leaf", "step", "op=", "other" };

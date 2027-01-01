@@ -200,12 +200,19 @@ static __attribute__((noinline)) void p0_marks(const uint8_t* k, const uint8_t* 
     }
 }
 static uint64_t stayb[MAXN / 64 + 4];
+#ifdef DECLS
+static uint8_t tabThru[128] T64, iota8d[64] T64; static uint16_t dposS[MAXN + PAD], dapS[MAXN + PAD], dstS[MAXN + PAD]; static uint64_t datb[MAXN / 64 + 4]; static uint32_t dndS, dnaS, dnsS;
+static inline __attribute__((always_inline)) uint32_t dput(uint16_t* d, uint32_t n, uint64_t m, uint32_t b) { _mm512_storeu_si512(d + n, _mm512_add_epi16(_mm512_set1_epi16((short)b), _mm512_cvtepu8_epi16(_mm512_castsi512_si256(_mm512_maskz_compress_epi8(m, _mm512_load_si512(iota8d)))))); return n + (uint32_t)_mm_popcnt_u64(m); }
+#endif
 static __attribute__((noinline)) uint32_t p1_stream(const uint8_t* restrict k, const uint8_t* restrict td, const uint8_t* restrict pd, uint32_t n, uint8_t* restrict C, uint16_t* restrict I)
 {
     const __m512i ca = _mm512_load_si512(tabC), cb = _mm512_load_si512(tabC + 64), da_ = _mm512_load_si512(tabC2), db_ = _mm512_load_si512(tabC2 + 64);
     const __m512i q1a = _mm512_load_si512(tabQ1), q1b = _mm512_load_si512(tabQ1 + 64), q2a = _mm512_load_si512(tabQ2), q2b = _mm512_load_si512(tabQ2 + 64);
     __m512i i0 = _mm512_load_si512(iota16);
     uint64_t c_da = 0, c_tag = 0, c_lp = 0, c_sz = 0, c_ve = 0, c_ctrl = 0, c_run = 0, c_sep = 0, c_sepk = 0;
+#ifdef DECLS
+    uint64_t c_st = 1, c_ct = 0, c_su = 0, c_tg = 0; uint32_t dnd = 0, dna = 0, dns = 0;
+#endif
     unsigned char a0 = 0, a1 = 0, a2 = 0; uint64_t c_lc = 0; stayb[0] = 0;
     uint64_t open0 = 0, openctl = 0;
     uint32_t o = 1, oi = 1, nv = 1;
@@ -247,6 +254,18 @@ static __attribute__((noinline)) uint32_t p1_stream(const uint8_t* restrict k, c
         const uint64_t postinc = inc & pve;
         pve |= postinc << 1;
         CTRB(b >> 6, ctr);
+#ifdef DECLS // part 2: where declarations start, and the names behind a prefix & whose own address it is
+        {
+            const uint64_t stp = sep0 & pd0, at = starts & ((stp << 1) | c_st | (ctl << 1) | c_ct);
+            const __m512i k2 = _mm512_permutex2var_epi8(_mm512_load_si512(tabThru), _mm512_loadu_si512(k + b + 2), _mm512_load_si512(tabThru + 64));
+            const uint64_t am = _mm512_mask_cmpeq_epi8_mask(may & ~pve, kv, _mm512_set1_epi8(47)) & _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(k + b + 1), _mm512_set1_epi8(1)) & ~_mm512_test_epi8_mask(k2, k2);
+            c_st = stp >> 63; c_ct = ctl >> 63; datb[b >> 6] = at;
+            dnd = dput(dposS, dnd, at, b); dna = dput(dapS, dna, am, b);
+            // `{` behind struct or union and maybe a tag
+            const uint64_t su = _mm512_cmpeq_epi8_mask(_mm512_or_si512(kv, _mm512_set1_epi8(1)), _mm512_set1_epi8(73)), s1 = su << 1 | c_su, tg = s1 & _mm512_cmpeq_epi8_mask(kv, _mm512_set1_epi8(1)), body = (s1 | tg << 1 | c_tg) & _mm512_cmpeq_epi8_mask(kv, _mm512_set1_epi8(18));
+            c_su = su >> 63; c_tg = tg >> 63; if (__builtin_expect(body != 0, 0)) dns = dput(dstS, dns, body, b);
+        }
+#endif
         const uint64_t dcol = T2(Q2_COLON) & ((sep0 << 1) | c_sep); // the colon of `default`
         c_sep = sep0 >> 63;
         const uint64_t ini = sepb[b >> 6], opn = openb[b >> 6], cls = closeb[b >> 6], tmp = casts & ((opn >> 1) | (openb[(b >> 6) + 1] << 63));
@@ -297,6 +316,9 @@ static __attribute__((noinline)) uint32_t p1_stream(const uint8_t* restrict k, c
         o += (uint32_t)_mm_popcnt_u64(keep);
     }
     nval = nv;
+#ifdef DECLS
+    dndS = dnd; dnaS = dna; dnsS = dns;
+#endif
     return o;
 }
 #define STRIDE 61
