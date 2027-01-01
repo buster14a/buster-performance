@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**Trial 4 has passed the first 320 [corpus and placement comparisons](RESULTS.md).** Both modes passed against the [matched pair](MATCHED.md) and frozen paired control. The direct sweep against the original driver peaked at 1.002398. [All 176 startup decisions](STARTUP.md) passed, with fewer faults per launch at every position. Some [individual inputs](FAULTS.md) and optimized batches still incurred extra faults. The remaining reference sweeps are in progress.
+**384 of 384 completed [corpus and placement comparisons](RESULTS.md) passed.** The highest deciding ratio so far is 1.005847 on Lua 33 at pad 2640 against paired in optimized mode. [All 176 startup checks](STARTUP.md) passed with fewer faults per launch at each placement. Some [individual inputs](FAULTS.md) and complete batches had more faults. The remaining reference sweeps are running.
 
 [Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Sweep results](RESULTS.md) · [Deciding cells](tables/cells.tsv)
 
@@ -8,7 +8,7 @@
 
 The [standalone token check](token/README.md) caught a lost space in both preprocessors. [All 50 clean observations and 44 unaffected controls passed](token/summary.tsv). In a [second experiment](token/single/README.md) one change to the single compiled scanner made both modes read `<=` as `>=`. Both references caught all four wrong results. The 48 clean checks and 44 unaffected controls passed. The prototype remains independent of G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715). There is no production Step 2, shared walk, merge or change to #6915.
 
-[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](small/runs) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md) · [Qualification table](tables/qualification.tsv)
+[Baseline](REPRODUCTION.md) · [Layout trials](LAYOUTS.md) · [Review](REVIEW.md) · [Raw samples](DATA.md) · [Archived files](ARCHIVED.tsv) · [Child probes](tables/screen.tsv) · [Individual-file limits](FAULTS.md) · [Qualification table](tables/qualification.tsv)
 
 ## Matched startup verdict
 

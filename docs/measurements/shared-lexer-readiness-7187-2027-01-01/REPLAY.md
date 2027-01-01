@@ -14,7 +14,7 @@ make replay
 
 The [qualification reader](tools/decide.c) uses the [explicit comparison list](comparisons.tsv). For each full sweep it checks the first raw samples, any mandatory retest, the ratio of sums of per-copy medians and the exact `100 × head > 101 × base` test. It checks all 16 startup decisions and all 64 corpus decisions per row. On an incomplete campaign it marks missing comparisons PENDING. Partial and duplicate sets are errors. `make replay REQUIRE_PASS=1` also requires a PASS for every row in the [qualification table](tables/qualification.tsv). This tests the per-workload limits in the preceding report. Read [the individual-file results](FAULTS.md) separately.
 
-The [archive index](ARCHIVED.tsv) points to raw samples preserved in Git history. [The restore step](tools/restore) uses a temporary working directory and index and fetches missing archive commits and blobs from origin as needed. It verifies the paths, sizes, Git IDs and SHA-256 hashes before running the calculations. Your branch, index and working files stay in place.
+The [data index](DATA.md) links to the trees that contain the measurements. The [archive file](ARCHIVED.tsv) identifies exact paths and Git objects. [The restore step](tools/restore) uses a temporary working directory and index and fetches missing archive commits and blobs from origin as needed. It verifies the paths, sizes, Git IDs and SHA-256 hashes before running the calculations. Your branch, index and working files stay in place.
 
 ## Regenerate the linker inputs independently
 
@@ -161,7 +161,18 @@ do
 done
 ```
 
-[The supplemental table](tables/supplement.tsv) covers the slowest deciding placement per matched job and every other matched placement whose initial 95% wall interval crossed 1.01. Each check used eight new four-file sets, except optimized ctest220 with four to limit the time under the lock. The initial result still decides. The script for [individual files](FAULTS.md) uses a separate, untimed protocol.
+For the other 13 positions with a 95% files or rounds interval across the threshold, also include a workload maximum if it qualifies. These are consistency checks only. The new files and holds are separate from the primary comparison.
+
+```sh
+sed -e 's/("packed0","packed2")/("paired0","packed0","fresh0","original0")/' \
+    -e '/^[ ]*if pad==worst:continue$/d' tools/wide-interval > tools/other-intervals
+for pair in original0 fresh0 packed0 paired0;do
+   python3 -B tools/other-intervals "$pair"
+done
+test "$(wc -l <small/wide-ledger.tsv)" = 18
+```
+
+[The supplemental table](tables/supplement.tsv) keeps time and cycle estimates for both methods. We used eight new four-file sets, except optimized ctest220 with four to limit the time under the lock. The initial result still decides. The script for [individual files](FAULTS.md) uses a separate, untimed protocol.
 
 ## Repeat the release comparisons after startup passes
 

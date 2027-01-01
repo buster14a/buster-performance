@@ -54,6 +54,25 @@ For the other mode, use another fresh directory with `../bin/run -O2 "$src" clan
 
 The [raw records](evidence) contain each command with its status, both unedited preprocessor outputs, Buster's framed trace and the decision. Each block starts with its path and byte length. Empty streams have their hashes above. Only the standalone test tools and diagnostic overlays in this folder are new. The build obtains `tokfuzz.c`, the drivers and all compiler code from Buster at the stated pin. The C sources and changes use Apache-2.0 WITH LLVM-exception. Clang and GCC run externally.
 
+## One compiled scanner and independent reader checks
+
+The [second witness](single/README.md) changes one table initializer in the one compiled lexer shared by both modes. This addresses a different question from applying the same source error to two independent driver builds. The optimizer object stays identical. Both modes misread `<=` as `>=`, and the reader detects the change on both inputs in both modes. The 48 clean and 44 unaffected observations all match Clang and GCC.
+
+We also rebuilt the standalone readers, generator and suite runners with ASan and UBSan using Clang 19.1.7 and GCC 14.2.0 separately. Each configuration [reproduced both transcripts and 2,354 input and stream hashes](sanitizers.log). These runs reuse the six unmodified probe binaries from the two experiments. The independent preprocessing commands continue to use Clang 23.1.4 and GCC 14.2.0 on PATH. The separately instrumented compiler examined in [the release checks](../CORRECTNESS.md#extra-sanitizer-run) has its own results.
+
+In the first GCC reader build, `-Werror` rejected 28 possible formatting truncations in the pinned `tokfuzz.c`, including command and self-test paths outside the standalone check. For this auxiliary build only, [the recipe](sanitizers.mk) passes the frozen test include directory to GCC as a system include. This leaves the warning policy for the new C files and the runtime checks enabled. The Clang reader build treats the same directory as a regular include. This is a bounded test of the reader paths, with no claim about unused upstream helper functions.
+
+To repeat, use the absolute paths of the original and single-lexer work directories in `OWN` and `SINGLE`. Both normal replays must have completed. Run from this directory on a system with the corresponding sanitizer runtimes.
+
+```sh
+rec=$PWD
+for compiler in clang-19 gcc
+do
+    make -s -C "$(mktemp -d)" -f "$rec/sanitizers.mk" \
+        SANCC="$compiler" OWN="$OWN" SINGLE="$SINGLE" check
+done
+```
+
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6

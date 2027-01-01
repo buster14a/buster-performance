@@ -33,7 +33,13 @@ The table reports two independent maxima. The pad given is for **time**. The hig
 | A6 | -O0 | `int x;` | 0.921098 | 3696 | -4.875000 |
 | A6 | -O0 | ctest220 | 0.985122 | 3168 | -2.542045 |
 
-[Raw stream index](ARCHIVED.tsv) · [Retained inputs and reports](small) · [Full time, interval and fault table](tables/tiny-cells.tsv) · [Exact per-placement decisions](tables/startup.tsv)
+[Raw stream index](DATA.md) · [Retained inputs and reports](small) · [Full time, interval and fault table](tables/tiny-cells.tsv) · [Exact per-placement decisions](tables/startup.tsv)
+
+### Uncertainty across fresh copies
+
+Two independent sets give the initial between-files interval only one degree of freedom. On the 176 qualifying positions, **18 initial wall intervals** spanned 1.01, all between files. There were 13 on `int x;` and five on ctest220. The intervals between rounds did not cross the limit. The earlier point estimate still decides each row.
+
+[22 separate measurements](tables/supplement.tsv) cover all 18, plus the four worst matched positions. In the first nine checks against the matched control, both upper bounds were at most 1.003239. The 13 additional positions covered the original direct driver, A6, frozen packed and frozen paired. Their worst new point estimate was 0.995498. Their largest upper bounds were 0.997098 between files and 0.996258 between rounds. All 22 retained a reduction in faults per launch. These are individual 95% intervals after selecting cases for follow-up. They do not have simultaneous coverage and do not replace any primary measurement.
 
 **What the fault limit covers.** These decisions apply to the prescribed per-file workload estimate at each placement. Repeated observations of each source separately reveal exceptions. In the [28-observation child study](FAULTS.md), 72 of 1,760 direct file-placement medians and 123 of 1,760 optimized ones exceeded the matched control. Nine optimized inputs did so at every placement. A claim of no extra fault on every individual translation unit would be false. The [directive-path investigation](outliers/README.md) narrows the cause. The isolated private-table layout in that study is an additional sensitivity check.
 
