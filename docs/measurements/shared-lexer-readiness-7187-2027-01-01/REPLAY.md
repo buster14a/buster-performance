@@ -161,7 +161,7 @@ do
 done
 ```
 
-For the other 13 positions with a 95% files or rounds interval across the threshold, also include a workload maximum if it qualifies. These are consistency checks only. The new files and holds are separate from the primary comparison.
+For the other 13 positions with a 95% files or rounds interval across the threshold, also include a workload maximum if it qualifies. These are consistency checks only. The new files and holds are separate from the primary comparison. The final command runs the original A6 default-flag sensitivity in its own directory.
 
 ```sh
 sed -e 's/("packed0","packed2")/("paired0","packed0","fresh0","original0")/' \
@@ -170,6 +170,7 @@ for pair in original0 fresh0 packed0 paired0;do
    python3 -B tools/other-intervals "$pair"
 done
 test "$(wc -l <small/wide-ledger.tsv)" = 18
+WORKLOADS=ctest220,tiny bash tools/small run historical base t4s default
 ```
 
 [The supplemental table](tables/supplement.tsv) keeps time and cycle estimates for both methods. We used eight new four-file sets, except optimized ctest220 with four to limit the time under the lock. The initial result still decides. The script for [individual files](FAULTS.md) uses a separate, untimed protocol.

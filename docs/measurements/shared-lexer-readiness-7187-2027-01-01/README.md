@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**384 of 384 completed [corpus and placement comparisons](RESULTS.md) passed.** The highest deciding ratio so far is 1.005847 on Lua 33 at pad 2640 against paired in optimized mode. [All 176 startup checks](STARTUP.md) passed with fewer faults per launch at each placement. Some [individual inputs](FAULTS.md) and complete batches had more faults. The remaining reference sweeps are running.
+**448 of 448 completed [corpus and placement comparisons](RESULTS.md) passed.** The highest deciding ratio so far is 1.005981 on Lua 33 at pad 2640 against embed in direct mode. [All 176 startup checks](STARTUP.md) passed with fewer faults per launch at each placement. Some [individual inputs](FAULTS.md) and complete batches had more faults. The remaining reference sweeps are running.
 
 [Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Sweep results](RESULTS.md) · [Deciding cells](tables/cells.tsv)
 
@@ -23,7 +23,7 @@ The [standalone token check](token/README.md) caught a lost space in both prepro
 
 The [two-order measurements](tables/tiny-cells.tsv) use fresh outputs, normal ASLR and a new process for each source. Rows `tuned0` and `tuned2` compare the [selected executable](build/t4s.sha256) with [its matched private scanner](build/t4p.sha256). Five first-run between-files intervals extend across 1.01. The unrounded point estimates decide the gate. Fresh-copy checks are separate. See [the full decision table](tables/startup.tsv) for exact integer fault numerators and denominators.
 
-[Nine additional comparisons](tables/supplement.tsv) used fresh files at those five positions and each of the four worst positions. In every one both wall-time upper bounds were below 1.01 and there were fewer faults per file. The largest upper bound was 1.003239. The intervals refer to separate comparisons, without simultaneous coverage. These checks do not replace the first estimates.
+[Nine additional matched comparisons](tables/supplement.tsv) used fresh files at those five positions and each of the four worst positions. In every one both wall-time upper bounds were below 1.01 and there were fewer faults per file. The largest upper bound was 1.003239. [Another 13 fresh comparisons](STARTUP.md#uncertainty-across-fresh-copies) covered the remaining initial intervals that crossed the limit. The intervals refer to separate comparisons, without simultaneous coverage. These checks do not replace the first estimates.
 
 The [frozen paired and original driver results](tables/tiny.tsv) use separate measurements. Worst direct and optimized wall ratios over paired were 0.996151 and 0.976482. Against the original drivers they were 0.987117 and 0.916962. All four maxima came from unbatched ctest220. The optimized route used at least 13.75 fewer faults per launch on `int x;` and 14.11 fewer on ctest220 versus the standalone optimizer at every pad.
 
