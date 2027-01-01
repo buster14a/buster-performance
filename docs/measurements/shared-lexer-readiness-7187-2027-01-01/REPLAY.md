@@ -159,6 +159,125 @@ done
 
 [The supplemental table](tables/supplement.tsv) covers the slowest deciding placement per matched job and every other matched placement whose initial 95% wall interval crossed 1.01. Each check used eight new four-file sets, except optimized ctest220 with four to limit the time under the lock. The initial result still decides. The script for [individual files](FAULTS.md) uses a separate, untimed protocol.
 
+## Repeat the release comparisons after startup passes
+
+The [results and the two host qualifications](CORRECTNESS.md) distinguish the measured programs from build-time helpers. Run the following in a fresh private directory on the AVX-512 build host. `prior` is the absolute directory of the pinned earlier record and `rec` this record. `src` is a full unpatched archive of the pin, `inputs` the verified set, and `bins` the same program collection as in the specialization check, including the original drivers, both Embed versions, frozen paired and packed, and both new programs. Place the measured CRT executable at `$bins/t4s/p0/ordinary`. Set `speedtest1` to `test/speedtest1.c` from [SQLite 3.53.2](https://www.sqlite.org/2026/sqlite-src-3530200.zip). The runtime checker verifies its digest. Use a three-core allocation for these non-timed checks.
+
+```sh
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+work=$PWD
+pads=(0 528 1056 1584 2112 2640 3168 3696)
+for script in routes entry;do
+    sed -e 's/"$arm" = paired/"$arm" = paired || "$arm" = t4p/g' "$prior/tools/$script" >"$work/$script"
+    grep -q 't4p' "$work/$script"
+done
+for arm in t4s t4p;do
+    bash "$work/entry" "$bins" "$work/entry-$arm" "$arm" "${pads[@]}" >"$work/$arm-entry.tsv"
+    echo "entry $arm"; wc -l "$work/$arm-entry.tsv"
+    bash "$work/routes" "$bins" "$src" "$work/routes-$arm" "$arm" "${pads[@]}" >"$work/$arm-routes.tsv"
+    echo "routes $arm"; wc -l "$work/$arm-routes.tsv"; tail -1 "$work/$arm-routes.tsv"
+    bash "$prior/tools/batch" "$src" "$bins/opt/p0/buster-cc" "$bins/$arm/p0/buster-cc" "$work/batch-$arm" >"$work/$arm-batch.tsv"
+    echo "batch $arm"; tail -1 "$work/$arm-batch.tsv"
+    bash "$prior/tools/matrix" "$src" "$inputs" "$bins" "$bins/$arm/p0/buster-cc" "$work/matrix-$arm" >"$work/$arm-matrix.log"
+    echo "matrix $arm"; cat "$work/$arm-matrix.log"
+done
+bash "$prior/tools/runtime-objects" "$bins" "$inputs" "$speedtest1" "$work/runtime" t4s t4p >"$work/runtime.tsv"
+echo "runtime"; wc -l "$work/runtime.tsv"
+cmp "$work/t4s-batch.tsv" "$work/t4p-batch.tsv"
+sed -e 's/00001 00056 00216 00220/00001 00056 00125 00129 00131 00165 00167 00188 00194 00199 00216 00220/' -e 's/opt embed2 eager lazy lean packed pool/opt embed2 paired packed t4p t4s/' -e 's/embed2|eager|lazy)/embed2|paired|t4p)/' "$prior/tools/startup-order" >"$work/check-order"
+bash "$work/check-order" "$bins" "$inputs" "$work/order" >"$work/startup-order.tsv"
+echo "libc order";wc -l "$work/startup-order.tsv"
+```
+
+The two substitutions in `entry` and `routes` tell the earlier probes that `t4p` has a second scanner and no ordinary CRT variant. The startup-order probe also knows which private symbols to follow. These probes are outside the timing path.
+
+To locate the relocated vector loads, adapt the earlier disassembly probe to the two new program names and the measured addresses. Use the same `prior`, `bins` and `work` as above.
+
+```sh
+sed -e 's/paired packed seat/t4p t4s/' -e 's/paired/t4p/g' -e 's/packed/t4s/g' \
+    -e 's/23394/00880/g' -e 's/54ac92/543312/g' -e 's/5441c9/541fc9/g' -e 's/410880/402100/g' \
+    "$prior/tools/fault-origin" >"$work/current-origin"
+bash "$work/current-origin" "$bins" >"$work/fault-origin.txt"
+cmp "$work/fault-origin.txt" "$rec/checks/fault-origin.txt"
+```
+
+
+For the standard gates, start with a clean **full** disposable checkout of the pinned commit. Use the same LLVM, development headers, linker and test dependencies as [the previous gate run](../shared-lexer-7187-2027-01-01/REPLAY.md). Keep the header path variables unset. The gate driver builds its own support programs and then substitutes the exact measured release into the two slots, with the optimizer argument adapter.
+
+```sh
+patch -d "$checkout" -p1 --fuzz=0 <"$prior/build/controls7195/a6-layout.patch"
+patch -d "$checkout" -p1 --fuzz=0 <"$rec/build/lexer.patch"
+(cd "$checkout" && sha256sum --quiet -c "$prior/checks/gate-source.sha256")
+bash "$prior/tools/gates" "$checkout" "$inputs" "$bins/t4s/p0/buster-cc" "$work/gates"
+```
+
+The original Arch host ran GCC 16.2.1 and inherited a `CPATH` with an empty element. The [first result](checks/gates/gates-release.log) is retained. The successful `--only self` repeat used the same `--tmp` and `--keep-tmp` as `tools/gates` after unsetting the header variables. The [GCC 16 comparison](checks/gates/calls16) used `wf_calls run --config v3 --cases 1..600` and v4 in the same way, with each driver pair named via `--cc` and `--opt`, the pinned `--clang`, two jobs and the unchanged `--known src/samples/compiler/calls/known.tsv`. To reproduce the separate GCC 14.2.0 calls gate, use Debian 13 with Clang 23.1.4, another identically patched checkout and a fresh directory at `$temp`.
+
+```sh
+cd "$checkout"
+unset SOURCE_DATE_EPOCH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+export BUSTER_TOOLCHAIN=path
+mkdir -p build "$temp"
+cp "$bins/t4s/p0/buster-cc" "$temp/buster-cc"
+printf '#!/bin/sh\nexec "%s" --wf-opt "$@"\n' "$temp/buster-cc" >"$temp/buster-opt"
+chmod +x "$temp/buster-opt"
+clang -O2 -Wall -Wextra -Werror src/tests/compiler/gates.c -o build/wf_gates
+./build/wf_gates --only calls --arch vector --clang "$(command -v clang)" --tmp "$temp" --keep-tmp --require-qemu
+```
+
+The extra sanitizer experiment uses two disposable builds. The earlier `asan-replay` patch selects the CRT and the sanitizer's memory interceptors. Use the three prepared matrix header directories from the first command block. Compile `pngrutil.c` on each route with and without `-w`, with exactly the flags in that route's `results_*.tsv`. The two optimizer routes prepend `--wf-opt` only for combined programs. Use separate fresh working directories and the same output name `out.o` for each invocation. Compare status, object, stdout and stderr with the corresponding ordinary driver. The [receipt](checks/gates/paste/receipt.log) records the route, warning setting, program, status and original stderr digest. The printed stack traces omit dynamic addresses.
+
+```sh
+bash "$prior/build/asan-replay" "$BUSTER" "$work/original"
+bash "$prior/build/asan-replay" "$BUSTER" "$work/control" paste-control
+export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1
+export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+```
+
+## Corpus validation, profiles and sweeps on the 9700X
+
+Start in the same protected measurement stage as the startup tests. The following commands take the required locks. First verify the complete matrix of objects and diagnostic streams. Every candidate placement must compare equal to the original driver at placement zero for its mode.
+
+```sh
+bash tools/validate cc:0 opt:2 base:0 embed:0 embed2:2 packed:0 packed:2 paired:0 paired:2 t4p:0 t4p:2 t4s:0 t4s:2
+```
+
+Collect the additional page-fault samples and PMU groups. The trace adapter restricts the old probe to three arms, selects the requested source IDs and uses a separate output directory. Histories for these probes are kept apart from the deciding samples.
+
+```sh
+for arm in t4p t4s;do
+   for level in 0 2;do
+       bash tools/hold "map-$arm-$level" bash tools/map-faults "$arm" "$level"
+   done
+done
+sed -e 's/1|56|216|220/1|56|125|129|131|165|167|188|194|199|216|220/' -e 's/child-trace/release-trace/g' -e 's/opt embed2 lazy twin lean order packed/opt t4p t4s/' -e 's/= 7$/= 3/' -e 's/in 7 arms/in 3 arms/' tools/file-trace >tools/release-trace
+for n in 1 56 125 129 131 165 167 188 194 199 216 220;do
+   bash tools/hold "release-file-$n" bash tools/release-trace "$n"
+done
+bash tools/profile final0 0 cc paired t4p t4s
+bash tools/profile final2 2 opt paired t4p t4s
+```
+
+Run the standard controller from the pinned build. It checks the objects and placements, makes fresh files, acquires CPU 2 for bounded holds, and requeues between holds. A first ratio over 1.01 requires the four-copy retest. Retain the report even if the deciding ratio is over.
+
+```sh
+bash tools/run-sweep tuned0 t4p t4s 0
+bash tools/run-sweep tuned2 t4p t4s 2
+bash tools/run-sweep paired0 paired t4s 0
+bash tools/run-sweep paired2 paired t4s 2
+bash tools/run-sweep original0 cc t4s 0
+bash tools/run-sweep original2 opt t4s 2
+bash tools/run-sweep embed0 embed t4s 0
+bash tools/run-sweep embed2 embed2 t4s 2
+bash tools/run-sweep packed0 packed t4s 0
+bash tools/run-sweep packed2 packed t4s 2
+bash tools/run-sweep fresh0 base t4s 0
+```
+
+`tools/run-sweep` invokes `./wf_bench --sweep --clocks run .` with the fixed epoch, then `./wf_bench --sweep report .`. Preserve the exact raw files from each `sweeps/KEY/raw/` as `sweeps/KEY/results/raw/` in the evidence directory. Keep `manifest`, `owner`, `revisions`, `start`, `machine`, `clocks.tsv`, `status` and `verdict`. The first line of `report-final.txt` gives the key, the verbatim timestamp in `start` and the report exit status. The remaining lines are the report. The epoch receipt quotes the second line of `start`. The first 16 hex characters of the manifest SHA-256 and manifest lines 3–18 give the 16-binary receipt. The [offline reader](tools/reader.patch) checks the source hashes, cell sequence, slot schedules, stopping bounds, integer decisions, report precision and the measured time in each hold. Short runs retain the upper bound. Rechecking the same data requires no 9700X access.
+
 ## What was retained
 
 `<STAGE>`, `<WORK>` and `<HOME>` abbreviate paths. The original absolute file-list digest, used in every command, and the redacted list digest are separate. Process usernames and other sessions' lock waits are omitted. Fault addresses outside the static ranges are represented by `<dynamic>`. Program files, compiler objects, corpus contents and perf data are excluded. Scripts, receipts and hashes describe their construction. Existing Buster code, patches and data keep their notices. Original additions use [Apache-2.0 WITH LLVM-exception](../../../LICENSE). The external inputs keep [their respective terms](../../../THIRD_PARTY_NOTICES.md).

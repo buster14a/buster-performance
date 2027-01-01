@@ -1,0 +1,105 @@
+--- a/counters.py
++++ b/counters.py
+@@ -1,6 +1,6 @@
+ def pmu_stack(info,arms):
+-    # Reconstruct the controller's common argv/envp target. The measured absolute stage had 49 bytes.
+-    args=info["args"].replace("<STAGE>","/"+"x"*48).split()
++    # Reconstruct the controller's common argv/envp target. The measured absolute stage had 53 bytes.
++    args=info["args"].replace("<STAGE>","/"+"x"*52).split()
+     env=["PATH=/usr/bin:/bin","LC_ALL=C","SOURCE_DATE_EPOCH="+epoch]
+     unpadded=[]
+     for i,(_,prefix,_,_) in enumerate(arms):
+@@ -20,7 +20,8 @@
+     jobs=slots_n=l2=0
+     for d in sorted(Path("counters").iterdir()):
+         if not d.is_dir():continue
+-        groups=["G1"] if d.name.startswith(("layout","lean","seat")) else ["G1","G2","G3","G4"]
++        assert d.name in ("final0","final2")
++        groups=["G1","G2","G3","G4"]
+         assert len(list(d.glob("*.manifest")))==3
+         assert len(list(d.glob("raw-slots-*.tsv")))==2*len(groups)+1
+         for m in sorted(d.glob("*.manifest")):
+@@ -37,6 +38,7 @@
+                     assert prefix==("opt" if d.name.endswith("2") and name!="opt" else "no")
+                     arms.append((name,prefix,h,obj))
+             assert len(arms)==4 and len(set(a[0] for a in arms))==4
++            assert [a[0] for a in arms]==["cc" if d.name=="final0" else "opt","paired","t4p","t4s"]
+             for group in (["G1"] if m.stem=="tiny" else groups):
+                 suffix=f"{d.name}-{m.stem}-{group}-c0-8"
+                 t=d/f"raw-slots-{suffix}.tsv"
+@@ -46,7 +48,7 @@
+                 assert "out_state=existing" in m.read_text().splitlines()
+                 expected=f"schedule K=4 M=8 cycle_slice=[0,+8) expected_slots=128 out_state=existing stack={stack}"
+                 assert expected in mt.splitlines(),(suffix,expected)
+-                assert "cpu_sibling=cpu=2 siblings=2 exclusive_owner=codex-7187-lexer" in mt
++                assert "cpu_sibling=cpu=2 siblings=2 exclusive_owner=codex-7187-ready-6b37965b" in mt
+                 assert "public_manifest_sha256="+sha(m) in mt and "registry_sha256="+sha(d/"arms.tsv") in mt
+                 for name,prefix,h,obj in arms:
+                     assert f"name={name} prefix={prefix} bin_sha={h} obj_sha={obj}" in mt
+@@ -75,7 +77,7 @@
+                         q=statistics.quantiles(values,n=4,method="inclusive")
+                         results.append((d.name,m.stem,group,a,metric,len(values),q[0],statistics.median(values),q[2]))
+     table("counts","series workload group arm metric samples p25 median p75",results)
+-    assert (jobs,slots_n,l2)==(108,13824,2560)
++    assert (jobs,slots_n,l2)==(18,2304,512)
+     print("PMU",jobs,"jobs,",slots_n,"slots,",l2,"balanced L2 slots")
+ counters()
+
+@@ -84,7 +86,7 @@
+     assert known_work=={"sqlite3":689270,"shell":199255}
+     measured=collections.defaultdict(dict)
+     for r in rows(out/"counts.tsv"):
+-        if r["series"] in ("packed0","packed2","match0","match2") and r["workload"] in known_work:
++        if r["series"] in ("final0","final2") and r["workload"] in known_work:
+             key=(r["series"],r["workload"],r["arm"])
+             measured[key][r["group"],r["metric"]]=float(r["median"])
+     derived=[]
+@@ -102,7 +104,7 @@
+         ops=c["G4","ex_ret_ops:u"]
+         derived.append((series,name,arm,n,instr/n,miss/n,instr/user,user,kernel,total,total*.01/n,
+                         ops,ops/8,ops/(8*n),25.6*miss/n,35*miss/n,ic,op,l2,hit,c["G1","page-faults"]))
+-    assert len(derived)==32
++    assert len(derived)==16
+     table("cost","series workload arm prior_pp insn_per_pp bmiss_per_pp ipc user kernel whole one_pct_per_pp ops retire_floor retire_floor_per_pp bmiss_low_per_pp bmiss_high_per_pp l1i_miss op_cache_miss l2dc_req l2dc_hit faults",derived)
+ per_token()
+
+@@ -131,20 +133,31 @@
+     for f in sorted(Path("faults").glob("*.txt")):
+         arm,level=f.stem.split("-")
+         profile("int-O"+level,arm,f)
+-    for unit,probe in ((1,"child"),(56,"child"),(216,"child"),(220,"child"),(216,"pool"),(220,"pool"),(1,"match"),(220,"match")):
++        assert granted_args(hold(f"map-{arm}-{level}")[0])==["bash","tools/map-faults",arm,level]
++    order=collections.defaultdict(dict)
++    for line in (checks/"startup-order.tsv").read_text().splitlines():
++        unit,arm,sequence,caller,obj=line.split("\t")
++        assert arm not in order[unit] and len(obj)==64
++        assert sequence.startswith("entered-libc,entered-lexer" if arm=="embed2" else "entered-lexer")
++        order[unit][arm]=obj
++    assert len(order)==17
++    for programs in order.values():
++        assert set(programs)==set("opt embed2 paired packed t4p t4s".split()) and len(set(programs.values()))==1
++    for unit,probe in ([(i,"match") for i in (1,56,216,220)]+[(i,"release") for i in (1,56,125,129,131,165,167,188,194,199,216,220)]):
+         root=Path(f"{probe}-trace/{unit:05d}")
+         data=[row.split("\t") for row in (root/"index.tsv").read_text().splitlines()]
+-        arms=["opt","packed","pool"] if probe=="pool" else ["opt","embed2","lazy","twin","lean","order","packed"]
+-        if probe=="match":arms=["opt","paired","packed"]
++        arms=["opt","paired","packed"] if probe=="match" else ["opt","t4p","t4s"]
+         assert [r[0] for r in data]==arms
+         assert len({(r[2],r[3]) for r in data})==1
+-        assert f"verified {unit:05d} in {len(arms)} arms" in hold(f"{probe}-trace-{unit}")[0]
+-        label=probe+"-" if probe!="child" else ""
++        log=hold(f"file-{unit}" if probe=="match" else f"release-file-{unit}")[0]
++        assert granted_args(log)==["bash",f"tools/{probe}-trace",str(unit)]
++        assert f"verified {unit:05d} in {len(arms)} arms" in log
++        label=probe+"-"
+         for arm,h,obj,n,count in data:
+             assert h==binary(arm,0) and int(n)>0 and len(obj)==64
+-            assert obj==start_objects[f"{unit:05d}"]["opt"]
++            assert obj==order[f"{unit:05d}"]["opt"]
+             assert int(count)==profile(f"{label}{unit:05d}.c",arm,root/(arm+".txt"))
+     table("fault-attribution","unit arm events readonly executable writable other first_libc_start_sample",result)
+-    assert len(result)==52
+-    print("Fault samples",len(result),"profiles by PT_LOAD permissions, 8 source comparisons")
++    assert len(result)==56
++    print("Fault samples",len(result),"profiles by PT_LOAD permissions, 16 source comparisons")
+ read_faults()

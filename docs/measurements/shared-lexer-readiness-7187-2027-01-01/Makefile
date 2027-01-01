@@ -24,6 +24,14 @@ read:
 	sed -n '$(parts)' "$(old)/tools/recheck.py" > "$(OUT)/recheck.py"
 	echo "54a0f83e7efd4de8c11215283e122831015d6899585fca458329b3be66a3b399  $(OUT)/recheck.py" | sha256sum --quiet -c -
 	patch --fuzz=0 -s "$(OUT)/recheck.py" < tools/reader.patch
+	sed -n '84,95p;99,101p;115,124p;181,186p;199,212p;228,234p;240,255p;261,272p' "$(old)/tools/recheck.py" > "$(OUT)/receipts.py"
+	echo "44fb0f426ad1ca85b2743778d34dfd757941a746d8d0bd9583b5258841375e8b  $(OUT)/receipts.py" | sha256sum --quiet -c -
+	patch --fuzz=0 -s "$(OUT)/receipts.py" < tools/receipts.patch
+	cat "$(OUT)/receipts.py" >> "$(OUT)/recheck.py"
+	sed -n '296,312p;317,407p;785,826p' "$(old)/tools/recheck.py" > "$(OUT)/counters.py"
+	echo "3d84171f362b4dfe6cfbe96757b94650f56b2dde8942feead3d656da581d834f  $(OUT)/counters.py" | sha256sum --quiet -c -
+	patch --fuzz=0 -s "$(OUT)/counters.py" < tools/counters.patch
+	cat "$(OUT)/counters.py" >> "$(OUT)/recheck.py"
 	PYTHONPATH="$(old)/tools" python3 -B "$(OUT)/recheck.py" "$(OUT)/tables" | tee "$(OUT)/verified.txt"
 	$(CC) -std=c17 -O2 -Wall -Wextra -Werror tools/startup.c -o "$(OUT)/startup" -lm
 	"$(OUT)/startup" < "$(OUT)/tables/tiny-cells.tsv" > "$(OUT)/tables/startup.tsv"
