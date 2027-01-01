@@ -1,0 +1,62 @@
+#!/bin/bash
+set -euo pipefail
+export SOURCE_DATE_EPOCH=1700000000 LC_ALL=C
+ulimit -c 0
+root=$PWD
+mkdir -p final-routes
+cd final-routes
+d=$root/inputs/corpus/sqlite
+spmd=$root/frozen/src/samples/compiler/opt/spmd/lanes.c
+probe=$root/built/probe.c
+opt=$root/bins/A1
+check_route() {
+    local tag=$1 expected=$2
+    shift 2
+    local path rc
+    for side in ref trial; do
+        if [ "$side" = ref ]; then path=$opt; else path=$trial; fi
+        rc=0
+        test ! -e test.o
+        timeout 15 "$path" --wf-opt "$@" -c -o test.o >"$side.out" 2>"$side.err" || rc=$?
+        test "$rc" = "$expected"
+        if [ "$rc" = 0 ]; then
+            test -s test.o
+            mv test.o "$side.o"
+        else
+            test ! -e test.o && test -s "$side.err"
+        fi
+    done
+    cmp ref.out trial.out
+    cmp ref.err trial.err
+    if [ "$expected" = 0 ]; then
+        cmp ref.o trial.o
+        sha=$(sha256sum trial.o|cut -d' ' -f1)
+    else sha=none; fi
+    printf "p%s\t%s\t%s\t%s\t%s\t%s\n" "$p" "$tag" "$expected" "$sha" "$(sha256sum trial.out|cut -d' ' -f1)" "$(sha256sum trial.err|cut -d' ' -f1)"
+}
+for p in 0 528 1056 1584 2112 2640 3168 3696; do
+    trial=$root/embed/p$p/buster-cc
+    test ! -e "$root/embed/p$p/buster-opt"
+    check_route list 0 -O2 --opt-list "$probe"
+    grep -q '^wf_opt_fn: 0 optimized optimized' trial.err
+    nm trial.o | grep -q ' T optimized$'
+    strace -f -qq -e trace=execve,execveat -o "p$p.strace" "$trial" --wf-opt -O2 --opt-list "$probe" -c -o trace.o >trace.out 2>trace.err
+    test "$(grep -Ec 'execve(at)?\(' "p$p.strace")" = 1
+    cmp trace.o trial.o
+    cmp trace.out trial.out
+    cmp trace.err trial.err
+    "$trial" --host-tier=zen5 --wf-opt -O2 --opt-list "$probe" -c -o forced.o >forced.out 2>forced.err
+    cmp forced.o trial.o
+    cmp forced.out trial.out
+    cmp forced.err trial.err
+    check_route capture 0 -O0 --opt-capture-stats "$probe"
+    check_route spmd0 0 -O0 "$spmd"
+    check_route spmd2 0 -O2 --spmd-lanes=16 "$spmd"
+    check_route refusal 1 -O0 -fPIC "$probe"
+    check_route sql0 0 -O0 -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$d" "$d/sqlite3.c"
+    check_route sql2 0 -O2 -w -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -I"$d" "$d/sqlite3.c"
+    check_route shell2 0 -O2 -w -I"$d" "$d/shell.c"
+    mkdir "op$p"
+    (cd "op$p"; "$trial" -O2 -c "$probe" -o --wf-opt; nm -- --wf-opt |grep -q ' T plain$')
+    echo "p$p --wf-opt operand stayed plain"
+done

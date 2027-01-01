@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+root=$PWD
+export PATH="$(cat toolpath):$PATH"
+case "$1" in
+prepare)
+    clang --version
+    ld.lld --version
+    sha256sum a1.o
+    echo '6f8546c08b47ebd93d0171e927b2388e8748fde0bf9f733a38e5cfaaea10f27b  a1.o' | sha256sum -c -
+    nm --defined-only --format=posix a1.o | awk '$1 ~ /^[a-zA-Z_]/ {print $1,"dormant_"$1}' | sort -u >symbols
+    objcopy --redefine-syms=symbols a1.o private.o
+    objcopy --globalize-symbol=dormant_wf_cc_start_engine private.o optimizer.o
+    nm -g --defined-only optimizer.o
+    sha256sum optimizer.o symbols src/buster/app/{cc.c,cc.layout,cc.order,drivers.flags}
+    mkdir -p live; cp -a src live/
+    (cd live && patch -p1 < ../record/dispatch.patch)
+    ;;
+base|live)
+    kind=$1
+    shift
+    if [ "$kind" = live ]; then cd live; fi
+    read -ra host < "$root/host"
+    read -ra compile < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+    read -ra link < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+    for p in "$@"; do
+        out=$root/$kind/p$p
+        mkdir -p "$out" "$root/obj/$kind/p$p"
+        obj=$root/obj/$kind/p$p
+        clang "${host[@]}" "${compile[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$p" -Isrc -c src/buster/app/cc.c -o "$obj/cc.o"
+        clang -DWF_PAD_BYTES="$p" -c src/buster/tools/dev/pad.c -o "$obj/pad.o"
+        if [ "$kind" = base ]; then
+            sha256sum "$obj/pad.o" "$obj/cc.o" >"$obj/hashes"
+            clang "$obj/pad.o" "$obj/cc.o" -o "$out/buster-cc" "${link[@]}"
+            grep "  base/p$p/buster-cc$" record/A6.sha256 | sha256sum -c -
+            mkdir -p "$root/link/p$p"
+            out=$root/link/p$p
+        fi
+        clang "$obj/pad.o" "$obj/cc.o" "$root/optimizer.o" -o "$out/buster-cc" "${link[@]}"
+        if [ "$kind" = base ]; then sha256sum -c "$obj/hashes"; fi
+        sha256sum "$out/buster-cc"
+    done
+    ;;
+*) exit 2 ;;
+esac

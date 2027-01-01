@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Usage: bash rebuild BUSTER_CHECKOUT FRESH_OUTPUT [PAD ...]
+# Put the pinned upstream LLVM 23.1.4 bin directory first on PATH.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1700000000
+recipe=$(dirname "$(realpath "$0")")
+repo=$(realpath "$1")
+mkdir "$2"
+cd "$2"
+shift 2
+if [ "$#" = 0 ]; then set -- 0 528 1056 1584 2112 2640 3168 3696; fi
+clang --version | head -1
+ld.lld --version
+llvm-nm --version | head -3
+git -C "$repo" archive f52284f6477a5f5e152c898d10e7bf29f80410f1 src | tar -xf -
+patch -p1 --fuzz=0 <"$recipe/a6-layout.patch"
+read -ra host <"$recipe/host"
+read -ra cflags < <(sed -n 's/^buster-cc compile //p' src/buster/app/drivers.flags)
+read -ra oflags < <(sed -n 's/^buster-opt compile //p' src/buster/app/drivers.flags)
+read -ra ldflags < <(sed -n 's/^buster-cc link //p' src/buster/app/drivers.flags)
+for n in "$@"; do
+    mkdir -p base/p"$n" embed/p"$n"
+    clang -DWF_PAD_BYTES="$n" -c src/buster/tools/dev/pad.c -o base/p"$n"/pad.o
+    clang "${host[@]}" "${cflags[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o base/p"$n"/cc.o
+    clang base/p"$n"/{pad.o,cc.o} -o base/p"$n"/buster-cc "${ldflags[@]}"
+    grep "  base/p$n/buster-cc$" "$recipe/A6.sha256" |sha256sum -c -
+done
+patch -p1 --fuzz=0 <"$recipe/embedded.patch"
+clang "${host[@]}" "${oflags[@]}" -funique-internal-linkage-names -DBUSTER_WF_EMBED_OPT -Isrc -c src/buster/app/opt.c -o optimizer.o
+test "$(llvm-nm -g --defined-only optimizer.o | awk '{print $2,$3}')" = "T wf_opt_driver_main"
+for n in "$@"; do
+    clang "${host[@]}" "${cflags[@]}" -DBUSTER_WF_HOT_PAD_BYTES="$n" -Isrc -c src/buster/app/cc.c -o embed/p"$n"/cc.o
+    clang base/p"$n"/pad.o embed/p"$n"/cc.o optimizer.o -o embed/p"$n"/buster-cc "${ldflags[@]}" -Wl,-T,"$recipe/ro.ld"
+    readelf -WS embed/p"$n"/buster-cc |grep -F ' .dormant_ro '
+    grep "  embed/p$n/buster-cc$" "$recipe/embed.sha256" |sha256sum -c -
+done
