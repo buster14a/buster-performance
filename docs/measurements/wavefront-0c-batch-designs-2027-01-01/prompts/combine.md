@@ -1,7 +1,7 @@
 Design the whole compiler, and cut the design into parts that can be tested alone. The answers in ~/wf-batch/out are ideas and arguments for it, not a
 majority to follow: none of their authors could open the source or a record, and you can. Write all your files there.
 
-Read all whole-*.md and design-*.md in that folder, SEED.md beside this prompt's folder (one more answer, with no more weight than the others), ~/wf-batch/pack.md, and replay/RESULTS.md beside this prompt's folder. Then read the source in
+Read all whole-*.md and design-*.md in that folder, ~/wf-batch/pack.md, and replay/RESULTS.md beside this prompt's folder. Then read the source in
 src/buster/compiler/ of the buster clone wherever an answer assumes something about it, and count instead of assuming. If you see a better design than any of
 them, take yours.
 
