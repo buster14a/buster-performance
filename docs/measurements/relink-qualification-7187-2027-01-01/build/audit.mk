@@ -61,8 +61,8 @@ audit:
 	            function hex(x, i,v) {for(i=1;i<=length(x);i++)v=v*16+index("0123456789abcdef",substr(x,i,1))-1;return v}
 	            NR==FNR {want[$$1]=1;next}
 	            {
-	                if(NF!=6 || $$1!=$$4 || $$3!=$$6)exit 1
-	                if($$2!=$$5){
+	                if(NF!=6 || $$1!=$$4 || $$3""!=$$6"")exit 1
+	                if($$2""!=$$5""){
 	                    if(hex($$2)>=hex(base) && hex($$2)<hex(entry) && hex($$5)>=hex(base) && hex($$5)<hex(entry))moved++
 	                    else if(arm=="t6p" && hex($$2)>hex(entry) && hex($$2)<hex(entry)+hex(oldlen) &&
 	                            hex($$5)>hex(entry) && hex($$5)<hex(entry)+hex(newlen)){
@@ -83,12 +83,12 @@ audit:
 	                        if(fn~/^wf_(t1s_update_kind|t1s_lookup_ro|unregister_define)$$/){
 	                            if(substr($$2,1,2)!~/^7[78]$$/ || substr($$5,1,2)!="71")exit 1
 	                            packed++
-	                        }else if($$2!=$$5)exit 1
+	                        }else if($$2""!=$$5"")exit 1
 	                        priv++
 	                        print p,arm,"opt/" fn,$$2,$$5,$$3 >> "match/sites.tsv"
 	                    }
 	                    if(fn=="wf_opt_cli_take" || fn=="wf_opt_init_cold"){
-	                        if($$2!=$$5 || substr($$5,1,2)!=(fn=="wf_opt_cli_take"?"70":"71"))exit 1
+	                        if($$2""!=$$5"" || substr($$5,1,2)!=(fn=="wf_opt_cli_take"?"70":"71"))exit 1
 	                        startup++
 	                        print p,arm,"opt/" fn,$$2,$$5,$$3 >> "match/sites.tsv"
 	                    }

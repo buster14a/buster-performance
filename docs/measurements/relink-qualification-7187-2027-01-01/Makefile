@@ -55,7 +55,7 @@ checks:
 	         if($$3~/^wf_(t1s_update_kind|t1s_lookup_ro|unregister_define)$$/){
 	             if($$4!~/^7[78]/ || $$5!~/^71/)exit 1
 	             moved++
-	         }else if($$4!=$$5)exit 1
+	         }else if($$4""!=$$5"")exit 1
 	         opt++
 	     }}
 	    END{if(direct!=176 || opt!=88 || moved!=24)exit 1}
