@@ -1,0 +1,82 @@
+--- a/fault-child.c
++++ b/fault-child.c
+@@ -639,6 +639,28 @@
+                 posix_spawn_file_actions_init(&fa);
+                 posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+ 
++                // Disposable causal control for #7187. Same file under two names.
++                // addopen has already run. Read one byte of it or of execve.
++                bool prime = strcmp(argv[0], "tools/prime-child") == 0;
++                if (!prime && strcmp(argv[0], "tools/other-child"))
++                {
++                    _exit(97);
++                }
++                uintptr_t addr = prime ? (uintptr_t)execve : (uintptr_t)posix_spawn_file_actions_addopen;
++                struct rusage usage = { 0 };
++                if (getrusage(RUSAGE_SELF, &usage))
++                {
++                    _exit(98);
++                }
++                long before = usage.ru_minflt;
++                unsigned byte = *(volatile const unsigned char*)addr;
++                if (getrusage(RUSAGE_SELF, &usage))
++                {
++                    _exit(99);
++                }
++                fprintf(stderr, "PARENT %s offset=%lu byte=%u before=%ld after=%ld\n",
++                        prime ? "execve" : "addopen", (unsigned long)(addr & 4095), byte, before, usage.ru_minflt);
++
+                 char* child_argv[12];
+                 uint32_t spawned = 0u;
+                 bool ok = true;
+--- a/capture.c
++++ b/capture.c
+@@ -88,6 +88,7 @@
+ };
+ 
+ static Job jobs[BUSTER_GROUPS];
++static char* probe;
+ 
+ static void cleanup(void)
+ {
+@@ -157,7 +158,7 @@
+         int a = (rotation + offsets[pos] - '0') % job->arms;
+         fprintf(job->log, "# slot %d %d %d %s %d\n", cycle, row, pos, names[a], copy);
+         char* const command[] = {
+-            "tools/fault-child",
++            probe,
+             "--bin",
+             job->exe[a][copy],
+             "--list",
+--- a/position.c
++++ b/position.c
+@@ -46,7 +46,7 @@
+     check(argc == 2, "usage: position INDEX");
+     char* end = NULL;
+     long id = strtol(argv[1], &end, 10);
+-    check(end != argv[1] && !*end && id >= 0 && id < 30, "position index");
++    check(end != argv[1] && !*end && id >= 0 && id < 12, "position index");
+     const char* held = getenv("BUSTER_9700X_HELD");
+     check(held && !strcmp(held, "1"), "requires exclusive.sh");
+     cpu_set_t cpus;
+@@ -68,13 +68,18 @@
+         {
+             for (int j = 0; j < 3; j += 1)
+             {
+-                visit(&jobs[i], root, sample, pads[i], lengths[i], sequence[j]);
++                for (int k = 0; k < 2; k += 1)
++                {
++                    bool prime = (id + sample + i + j + k) % 2;
++                    probe = prime ? "tools/prime-child" : "tools/other-child";
++                    visit(&jobs[i], root, sample, pads[i], lengths[i], sequence[j]);
++                }
+             }
+         }
+     }
+     for (int i = 0; i < 3; i += 1)
+     {
+-        Group total = { .list = "F+B+L", .pad = pads[i], .count = 3 * lengths[i] };
++        Group total = { .list = "2xF+B+L", .pad = pads[i], .count = 6 * lengths[i] };
+         finish(&jobs[i], &total);
+     }
+     check(!fflush(stdout), "flush");
