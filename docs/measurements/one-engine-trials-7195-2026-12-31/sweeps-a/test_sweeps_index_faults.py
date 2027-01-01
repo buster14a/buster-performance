@@ -150,6 +150,34 @@ def main() -> int:
             assert "receipt mismatch" in str(e)
             out_lines.append(f"[PASS] F3c_wrong_manifest_id_receipt_REFUSED: {e}")
 
+        # Fault 3d: Corrupted 1-hex-digit digest in bins16-sha256.txt vs manifest (still 16 lines!) -> MUST REFUSE!
+        d3d = td_p / "f3d_bad_bins16"
+        (d3d / "results/raw").mkdir(parents=True, exist_ok=True)
+        man_lines = ["sweep-v2 sqlite3 buster-cc -O0 buster-cc -O0 aaaa1111 bbbb2222"]
+        b16_lines = []
+        for si, side in enumerate(("base", "head")):
+            for pi, p in enumerate(bsi.PADS):
+                h = f"{si:02x}{pi:02x}" + ("a" * 60)
+                man_lines.append(f"{h}  {side}/p{p}/buster-cc")
+                # Flip 1 hex digit on head/p3696 only
+                hb = ("f" + h[1:]) if (side == "head" and p == "3696") else h
+                b16_lines.append(f"{hb}  {side}/p{p}/buster-cc")
+        man_txt = "\n".join(man_lines) + "\n"
+        (d3d / "manifest").write_text(man_txt, encoding="utf-8")
+        mid3d = hashlib.sha256(man_txt.encode()).hexdigest()[:16]
+        (d3d / "revisions").write_text("aaaa1111 t1\nbbbb2222 t2\n", encoding="utf-8")
+        (d3d / "epoch-controller-receipt.txt").write_text("utc=2027-01-01T00:00:00Z pid=1 cwd_match=1 whitelist_epoch=SOURCE_DATE_EPOCH=1700000000 cmd=./wf_bench\n", encoding="utf-8")
+        (d3d / "clocks.tsv").write_text("sweep-clock-v2\ts\t0\t1\t2\t3\t4\t5\n", encoding="utf-8")
+        (d3d / "bins16-sha256.txt").write_text(f"# manifest_id={mid3d}\n" + "\n".join(b16_lines) + "\n", encoding="utf-8")
+        for p in bsi.PADS:
+            make_synthetic_raw(d3d / f"results/raw/p{p}-sqlite3.raw", mid3d, f"p{p}-sqlite3", 2, 25, 100000000, 100000000)
+        try:
+            bsi.verify_sweep_dir(d3d, "f3d_bad_bins16", ["sqlite3"], require_metadata=True)
+            raise AssertionError("Fault 3d ESCAPED: corrupted digest in bins16-sha256.txt was not rejected!")
+        except ValueError as e:
+            assert "bins16-sha256.txt digest mismatch vs manifest" in str(e)
+            out_lines.append(f"[PASS] F3d_corrupted_bins16_digest_vs_manifest_REFUSED: {e}")
+
     # Also verify Astra's two real exact check values on Sweep 3 (3-a4r-vs-a6_committed) if present!
     s3 = args.sweeps_dir / "3-a4r-vs-a6_committed"
     if s3.exists() and (s3 / "results/raw/p0-raddbg-again.raw").exists():

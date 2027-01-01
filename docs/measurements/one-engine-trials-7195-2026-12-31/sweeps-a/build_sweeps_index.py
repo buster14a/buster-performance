@@ -304,6 +304,14 @@ def verify_sweep_dir(sdir: Path, key: str, expected_corpora: list[str], require_
     if man_corpora != expected_corpora:
         raise ValueError(f"{key}: manifest corpora {man_corpora} != expected {expected_corpora}")
 
+    man_bins: dict[str, str] = {}
+    for mln in man_lines[1:]:
+        parts = mln.split()
+        if len(parts) == 2 and parts[1].startswith(("base/", "head/")):
+            if not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+                raise ValueError(f"{key}: malformed 64-hex hash in manifest: {mln}")
+            man_bins[parts[1]] = parts[0]
+
     rev_p = sdir / "revisions"
     if require_metadata:
         if not rev_p.exists():
@@ -312,14 +320,38 @@ def verify_sweep_dir(sdir: Path, key: str, expected_corpora: list[str], require_
         if len(rev_lines) != 2 or rev_lines[0].split()[0] != base_rev or rev_lines[1].split()[0] != head_rev:
             raise ValueError(f"{key}: revisions file mismatch vs manifest")
         ep_p = sdir / "epoch-controller-receipt.txt"
-        if not ep_p.exists() or "SOURCE_DATE_EPOCH=1700000000" not in ep_p.read_text(encoding="utf-8"):
+        ep_txt = ep_p.read_text(encoding="utf-8") if ep_p.exists() else ""
+        if "whitelist_epoch=SOURCE_DATE_EPOCH=1700000000" not in ep_txt:
             raise ValueError(f"{key}: missing or invalid SOURCE_DATE_EPOCH=1700000000 receipt")
+        if "cmd=python3 -c" in ep_txt:
+            raise ValueError(f"{key}: epoch-controller-receipt.txt contains uncleaned helper snippet")
+        clk_p = sdir / "clocks.tsv"
+        if not clk_p.exists():
+            raise ValueError(f"{key}: missing sanitized clocks.tsv")
+        clk_lines = [ln for ln in clk_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if not clk_lines or any(not ln.startswith("sweep-clock-v2\t") or len(ln.split("\t")) != 8 for ln in clk_lines):
+            raise ValueError(f"{key}: clocks.tsv must contain only 8-column sweep-clock-v2 rows")
         b16_p = sdir / "bins16-sha256.txt"
         if not b16_p.exists():
             raise ValueError(f"{key}: missing bins16-sha256.txt")
-        b16_lines = [ln for ln in b16_p.read_text(encoding="utf-8").splitlines() if ln and not ln.startswith("#")]
-        if len(b16_lines) != 16:
-            raise ValueError(f"{key}: expected 16 binary hashes in bins16-sha256.txt, got {len(b16_lines)}")
+        b16_raw = b16_p.read_text(encoding="utf-8").splitlines()
+        if not any(f"manifest_id={man_id}" in ln for ln in b16_raw if ln.startswith("#")):
+            raise ValueError(f"{key}: bins16-sha256.txt header missing manifest_id={man_id}")
+        b16_bins: dict[str, str] = {}
+        for ln in b16_raw:
+            if not ln.strip() or ln.startswith("#"):
+                continue
+            code = ln.split("#", 1)[0].strip()
+            parts = code.split()
+            if len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+                raise ValueError(f"{key}: malformed entry in bins16-sha256.txt: {ln}")
+            b16_bins[parts[1]] = parts[0]
+        exp_keys = {f"{side}/p{p}/buster-cc" for side in ("base", "head") for p in PADS}
+        if set(man_bins.keys()) != exp_keys:
+            raise ValueError(f"{key}: manifest binary set incomplete ({len(man_bins)}/16)")
+        if b16_bins != man_bins:
+            diff_keys = sorted(k for k in exp_keys if b16_bins.get(k) != man_bins.get(k))
+            raise ValueError(f"{key}: bins16-sha256.txt digest mismatch vs manifest on {diff_keys[:3]}")
 
     rep_p = sdir / "report-final.txt"
     rep = parse_report_final(rep_p) if rep_p.exists() else None
@@ -477,7 +509,7 @@ def write_outputs(root: Path, meta: list[tuple], title: str, scope_note: str):
         "",
         "## 1. Full-Precision Summary (`head / base`)",
         "",
-        f"Every cell below was verified from raw `results/raw/*.raw` against the full `#7192` alternating-sets stream (`first`/`warmup`/`sample` slot/label/predecessor chain, `complete` receipt, `wfs_clear` early-stop bound, and unrounded `q > 1.01` retest policy) and cross-checked against shipped `wf_bench --sweep report` (`0` mismatches across `{total_init}` initial + `{total_ret}` retest = **`{total_init + total_ret}`** cells, `{total_short}` valid short stops). Exact unrounded values live in `all-cells-full-precision.tsv`; all counts, means, and extrema (preserving ties) are computed from full IEEE-754 precision.",
+        f"Every cell below was verified from raw `results/raw/*.raw` against the full `#7192` alternating-sets stream (`first`/`warmup`/`sample` slot/label/predecessor chain, `complete` receipt, `wfs_clear` early-stop bound, and unrounded `q > 1.01` retest policy) and cross-checked against shipped `wf_bench --sweep report` (`0` mismatches across `{total_init}` initial + `{total_ret}` retest = **`{total_init + total_ret}`** cells, `{total_short}` valid short stops). Exact values in `all-cells-full-precision.tsv` (15 decimal places, **computed before rounding**; full raw wall-ns integers preserved in archived `.raw` files) drive all counts, means, and extrema (preserving ties). Offline verification binds all 16 64-hex digests in `bins16-sha256.txt` against `manifest` verbatim (distinct from pre-send on-disk binary hashing and `p0` `known-arms-registry.tsv` verification performed by the build helper).",
         "",
         "| # | Key (`head / base`) | Manifest ID | Corpora | Initial + Retest (Short) | Overall Mean | Best Cell (full precision) | Worst Cell Final (full precision) | `q > 1.01` (Final) | Computed / Shipped Gate | Qualification |",
         "|---|---|---|---|---:|---:|---:|---:|---:|---|---|",
@@ -576,8 +608,8 @@ def write_outputs(root: Path, meta: list[tuple], title: str, scope_note: str):
             "### 3.1 Object, Status, and Output Equivalence Proofs",
             "- **Known BEFORE timing (preflight):** Pad-0 (`p0`) binaries of all 7 Trial A arms (`A6`, `A6_committed`, `A4R`, `A4`, `A5`, `A2b`, `A1`) were verified during Trial A preparation and Pad-0 PMU preflight/postflight (`counts-live`), and all `16` binary SHA-256s per sweep were recorded in each sweep's `manifest` and cross-checked against `p0` of `known-arms-registry.tsv` before `--sweep send`.",
             "- **Checked AFTER timing (all-pad & target-host corroboration — NOT claimed as preflight):**",
-            "  - **All 56 deduplicated padded binaries covering all 128 sweep slots (`object-equivalence-all-pads.txt`):** Verified on `minipc` with `check_sweep_corpora.c` (compiled directly against frozen `src/buster/tools/dev/corpora.h`, matching `bench_corpora.c:wfb_corpora_side_command` argv order verbatim with trailing `-O0` and `SOURCE_DATE_EPOCH=1700000000`, checking `wf_corpora_check` input hashes, `rc=0`, regular non-empty ELF `\x7fELF` objects, exact unit counts, aggregate object manifest SHA-256, `stdout=0B`, `stderr=0B`, plus 3 negative fault controls + 1 positive control). Sweeps `1–7` are **`100%` byte-equal across all pads and timed corpora** (`64/64`, `64/64`, `64/64`, `16/16`, `16/16`, `16/16`, `16/16`). Sweep `8` (`A1/A6`) differs on `16/16` cells as expected for real unmodified forced-capture `A1` (`+32 B` on `sqlite3.o` and `shell.o`) and is explicitly marked **DIAGNOSTIC ONLY (non-byte-equal)**.",
-            "  - **Target-host `benchpress` `p0` corroboration (`object-equivalence-benchpress-p0.txt`):** Single short `exclusive.sh` hold (`2027-01-01T02:36:24Z`) running `check_sweep_corpora` on the actual uploaded `p0` sweep binaries against the exact uploaded `neon-7195-sweep-09209ea28420b0fd/wavefront-inputs` and target-host system headers (`mhdr=157..405`) at `SOURCE_DATE_EPOCH=1700000000` and `-O0`. All 4 eight-corpus arms (`A6`, `A4R`, `A4`, `A6_committed`) produced bit-for-bit identical object manifests across all 8 corpora (`sqlite3..lnk`), `A5` and `A2b` matched `A6` bit-for-bit on `sqlite3,shell`, and `A1` produced the exact expected distinct forced-capture objects (`+32 B` on `sqlite3.o`, `+16 B` on `shell.o`).",
+            "  - **All 56 deduplicated padded binaries covering all 128 sweep slots (`object-equivalence-all-pads.txt`):** Verified on `minipc` with `check_sweep_corpora.c` (compiled directly against frozen `src/buster/tools/dev/corpora.h`, matching `bench_corpora.c:wfb_corpora_side_command` argv order verbatim with trailing `-O0` and `SOURCE_DATE_EPOCH=1700000000`, checking `wf_corpora_check` input hashes, `rc=0`, regular non-empty ELF objects (`\\x7fELF` magic), exact unit counts, aggregate object manifest SHA-256, `stdout=0B`, `stderr=0B`, plus 3 negative fault controls + 1 positive control). Sweeps `1–7` are **`100%` byte-equal across all pads and timed corpora** (`64/64`, `64/64`, `64/64`, `16/16`, `16/16`, `16/16`, `16/16`). Sweep `8` (`A1/A6`) differs on `16/16` cells as expected for real unmodified forced-capture `A1` (`+32 B` on `sqlite3.o` and `shell.o`) and is explicitly marked **DIAGNOSTIC ONLY (non-byte-equal)**.",
+            "  - **Target-host `benchpress` `p0` corroboration (`object-equivalence-benchpress-p0.txt`):** Single short `exclusive.sh` hold (`2027-01-01T02:36:24Z`) running `check_sweep_corpora` on the actual uploaded `p0` sweep binaries against the exact uploaded `neon-7195-sweep-09209ea28420b0fd/wavefront-inputs` and target-host machine headers (`85` `ctest220`, `136` `lua33`, `157` `sqlite3`, `161` `shell`, `346` `radbin`/`lnk`, `405` `raddbg`, and `0` system headers on `musl1336` via `-nostdinc`) at `SOURCE_DATE_EPOCH=1700000000` and `-O0`. All 4 eight-corpus arms (`A6`, `A4R`, `A4`, `A6_committed`) produced bit-for-bit identical object manifests across all 8 corpora (`sqlite3..lnk`), `A5` and `A2b` matched `A6` bit-for-bit on `sqlite3,shell`, and `A1` produced the exact expected distinct forced-capture objects (`+32 B` on `sqlite3.o`, `+16 B` on `shell.o`).",
             "",
             "### 3.2 `SOURCE_DATE_EPOCH=1700000000` Transmission Proof",
             "- Every sweep used the reviewed Trial A `wf_bench_trial_a` glue (`SHA-256: d8091db71a00da93607c36658aa93ccf81f8f2a838e15e2ce776bfb3dd8dd828`), which prefixes the remote controller launch with `SOURCE_DATE_EPOCH=1700000000 setsid nohup ./wf_bench ... run .` without altering timing, thresholds, or `#7192` scheduling.",
