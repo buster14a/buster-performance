@@ -1,8 +1,8 @@
-# `buster#7195` — One-Engine Trials Preparation Record (Baseline + Trials A, B, C, D)
+# `buster#7195` — One-Engine Trials Record (Baseline, Trials A–D Prep & Live Pad-0 Counts)
 
-> **STATUS: INCOMPLETE — PREPARATION & FUNCTIONAL VERIFICATION ONLY (BASELINE + TRIALS A, B, C, D STATEMENT WALK).**
-> **NO TIMING, NO EXPERIMENTAL `perf` COUNTS, NO 9700X (`benchpress`) WORKLOAD RUNS, NO SPEED QUALIFICATION, NO EXPRESSION-WALK TRIAL.**
-> Nothing in this record qualifies compile speed, code placement, or any trial arm (A–D) of [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) / [#7187](https://github.com/buster14a/buster/issues/7187). Trial D (`D1v2`) exceeds the `24,576 B` B1 hot-code gate (`27,668 B`, `+3,092 B`, unwaived FAIL) and is archived strictly as a **disposable diagnostic**.
+> **STATUS: PREPARATION (BASELINE + TRIALS A–D) AND LIVE PAD-0 ZEN 5 HARDWARE COUNTS COMPLETE (`42/42` DATASETS, `8,964` SLOTS); EIGHT-PLACEMENT TIMING SWEEPS STILL PENDING.**
+> **NO TIMING SWEEPS, NO SPEED QUALIFICATION, NO EXPRESSION-WALK TRIAL.**
+> Nothing in this record qualifies compile speed, code placement, or any trial arm (A–D) of [buster14a/buster#7195](https://github.com/buster14a/buster/issues/7195) / [#7187](https://github.com/buster14a/buster/issues/7187). All hardware counts in `counts-live/` are at **one placement (`pad 0`) only** (conditional bootstrap CIs do not bound 8-placement layout/BPU variation). Trial D (`D1v2`) exceeds the `24,576 B` B1 hot-code gate (`24,145 B -> 27,668 B`: `+3,523 B` growth, `+3,092 B` over limit, unwaived FAIL) and is archived strictly as a **disposable diagnostic**.
 > **Owner rulings (2026-12-31 21:52 UTC, `#7195` only):** disposable trial builds allowed with over-limit diagnostics recorded for all four trials; keep the real `A1` baseline, add a separate disposable capture-off control (`A1b`/`A2b`) strictly on non-SPMD inputs, and **qualify only byte-equal comparisons**. No changes to shipping code, no code PRs, original `1.01`/early-stop/retest rules unchanged, and **no waiver** for unmodified `A1`'s 43 plain `-O0` object mismatches.
 
 ## Frozen Identity, Toolchain & Path Placeholders
@@ -15,12 +15,13 @@
   - `LLD 23.1.4` (`7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`), `llvm-nm`, `llvm-profdata` (same LLVM 23.1.4 bundle)
   - Zen 5 host flags (`BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags`), exact `src/buster/app/drivers.flags`
 - **Non-timing functional build & verification host:** Linux `7.4.0-6-cachyos x86_64` (AMD Ryzen 9 7940HS Zen 4 AVX-512), `GNU readelf/objdump 2.47`, `cmp (GNU diffutils) 3.12`, `Python 3.14.10`, `gdb`, `strace`.
-- **Single read-only 9700X config capture (`trial-a/benchpress-config-and-perf-list.txt`):** `lscpu`, kernel knobs, and `perf list --details` (`perf 7.2.9-1`, Linux `6.18.50-2-lts`, Ryzen 7 9700X) collected under one short `exclusive.sh` hold; **zero timed or counted compiler workloads run**.
+- **9700X (`benchpress`) live hardware counter host (`counts-live/`):** AMD Ryzen 7 9700X (Zen 5, `CPUID AuthenticAMD-26-44-0`, `perf 7.2.9-1`, Linux `6.18.50-2-lts`, `GNU libc 2.44`), CPU 2 pinned with SMT sibling CPU 10 offline (`cpu10/online=0`), `nmi_watchdog=1`, `SOURCE_DATE_EPOCH=1700000000`. All 57 individual `exclusive.sh` holds (`54` `rc=0`, `3` preserved failed `$GROUPS=1000` holds) recorded in `counts-live/live-20270101T004243Z/locks-ledger.tsv`; **zero timing sweeps run yet**.
 - **Path placeholders used across sanitized public logs, tables, and scripts** (reproducible; pass real paths on the CLI or set variables when replaying):
   - `<BUSTER_ROOT>`: clean checkout of `buster` at `f52284f6477a5f5e152c898d10e7bf29f80410f1`
   - `<TOOLCHAIN>`: staged pinned upstream LLVM 23.1.4 `bin` parent directory
   - `<INPUTS>`: verified wavefront inputs root (`fetch-pinned corpus --verify` + pinned Git checkouts + Lua 5.4.8)
   - `<WORK>`: local scratch/evidence root outside `buster` Git tracking
+  - `<STAGE>`: `benchpress` per-trial staging directory (`<STAGE>/bins`, `<STAGE>/tools`, `<STAGE>/manifests`, `<STAGE>/inputs`, `<STAGE>/runs/...`)
 
 ---
 
@@ -143,27 +144,37 @@ Verify archive integrity per directory:
 (cd <RECORD>/trial-b && sha256sum -c sha256sums.txt)
 (cd <RECORD>/trial-c && sha256sum -c sha256sums.txt)
 (cd <RECORD>/trial-d && sha256sum -c sha256sums.txt)
+(cd <RECORD>/counts-prep && sha256sum -c sha256sums.txt)
+(cd <RECORD>/counts-live && sed -n '/^## On-main files/,/^## Archived files/p' sha256sums.txt | grep -E '^[0-9a-f]{64}  ' | sha256sum -c -)
 (cd <RECORD> && sed -n '/^## Archived files/,/^$/p' baseline/sha256sums.txt | grep -E '^[0-9a-f]{64}  ' | sha256sum -c -)
 ```
 
 ---
 
-## Honest Limitations & What Is Not Yet Done
+## Live Pad-0 Zen 5 Hardware Counts (`counts-prep/`, `counts-live/`, Complete — Timing Sweeps Pending)
 
-- **No performance data yet:** Zero 9700X timings, zero `perf` counter measurements, zero speed qualification for any arm.
-- **Trial D hot-set gate failed (`27,668 B > 24,576 B`):** Unwaived diagnostic-only prototype; no expression-walk (`lower_walk_expr.c`) trial started.
-- **SPMD excluded from capture-off controls:** `A1b`/`A2b`/`A3`/`A4` capture-off controls apply strictly to ordinary non-SPMD inputs; unmodified `A1` remains the real baseline with `43` plain `-O0` mismatches.
-- **Trial B coverage limits:** `encode.c` `wf_emit_mop` has `0` static callers in `buster-cc` (unexercisable); extended `B2`/`B3` bulk sites insert 1 branch per batch store, not per individual vector lane.
-- **Fatal/usage prefix differences outside measured plain units:** `A1..A4` retain `buster-opt:` usage/fatal prefixes and `@manifest` refusal, and `C1`/`C2` require literal `argv[1]="cc"` (missing/unknown subcommand exits `1` with usage).
-- **No shipping changes:** All variants exist strictly as disposable signed scratch revisions and patches in this measurement record.
+- **Hardened counting protocol, C tooling & offline fault proofs (`counts-prep/`):** Synchronized `{...}` hardware brace groups `G1`–`G4` under `perf stat -j --no-scale` (zero `0x81`), exact `l2_diff == 0` check, `O_EXCL` outputs, independent signed binary registry (`manifests/known-arms-registry.tsv`), pre/post fault escapes & rejections (`F1a`–`F3f`), minimal timed C launcher (`tools/wf_c_launch_timed.c`), and parameterized `benchpress` preflight/orchestration scripts.
+- **Live 9700X CPU-2 pad-0 counts (`counts-live/INDEX.md`, run `live-20270101T004243Z`):** **`42/42` datasets (`8,964` slots)** verified at **`100.0%` running** (zero multiplexing) and **`2,056/2,056` exact G3 L2 hardware identities (`l2_diff = 0`)**, with independent pre/post verification (`series-c-preflight.tsv == series-c-postflight.tsv`, `81/81` post-run binary/registry SHA matches) and all 3 initial bash `$GROUPS=1000` failed holds preserved honestly in `locks-ledger.tsv`. All 42 untouched `raw-perf-*.jsonl` files (with `# slot=...` markers) and `aggregates/master-summary.json` (`1.52 MB`) are preserved permanently via `.github/scripts/archive.sh` in `ARCHIVED.tsv`; all 42 untouched `raw-slots-*.tsv` and 42 full unrounded `aggregates/agg-*.txt` reports live directly on `main`.
+- **Key measurement proofs (`counts-live/shell-path-length-and-env-proof.txt`):** (1) All `25` `minipc` vs `benchpress` `shell.o` differences (`+2,720 B = 85 x 32 B`) are proven bit-for-bit (`unshare -rm` exact SHA match on `A6 -O0`, `A1 -O0`, `D0 -O2`) to come from `85` embedded `__FILE__` strings in `.rodata` (absolute path length `68` vs `36`), not host headers; (2) `perf stat` adds `PREFIX=/usr`, `PERF_BUILDID_DIR=.debug`, and lengthens `PATH` (`+2` env pointers / `+59 B`, `144 B` vs `85 B`) relative to direct warmup, while all counted arms remain length-matched to each other.
+- **Honest limitations & what is not yet done:**
+  - **No timing sweeps yet:** Pad-0 counts do **not** qualify speed; duplicate `B0_dup` vs `B0` on `B__sqlite3` was `-0.476%` (`cycles_total`) within copy/position uncertainty, and Trial A–D eight-placement sweeps remain pending.
+  - **Trial D hot-set gate failed (`24,145 B -> 27,668 B`, `+3,523 B` growth, `+3,092 B` over `24,576 B`):** Unwaived diagnostic-only prototype; no expression-walk (`lower_walk_expr.c`) trial started.
+  - **SPMD excluded from capture-off controls:** `A1b`/`A2b`/`A3`/`A4` capture-off controls apply strictly to ordinary non-SPMD inputs; unmodified `A1` remains the real baseline with `43` plain `-O0` mismatches.
+  - **Trial B coverage limits:** `encode.c` `wf_emit_mop` has `0` static callers in `buster-cc` (unexercisable); extended `B2`/`B3` bulk sites insert 1 branch per batch store, not per individual vector lane.
+  - **Program-start & launcher scope (`C-ctest220`):** Includes `wf_c_launch_timed` launcher overhead raw (no subtraction); no `-g` extrapolation; no steps 2..6.
+  - **Fatal/usage prefix differences outside measured plain units:** `A1..A4` retain `buster-opt:` usage/fatal prefixes and `@manifest` refusal, and `C1`/`C2` require literal `argv[1]="cc"` (missing/unknown subcommand exits `1` with usage).
+  - **No shipping changes:** All variants exist strictly as disposable signed scratch revisions and patches in this measurement record.
 
 ## Directory Map
 
 | Path | Contents |
 | --- | --- |
-| `README.md` | This incomplete preparation summary, patch-restore procedure, and limitations |
+| `README.md` | Top-level status summary (prep + pad-0 counts complete; sweeps pending), patch-restore procedure, and limitations |
+| `ARCHIVED.tsv` | Exact Git commit/blob retrieval manifest (`.github/scripts/archive.sh`) for bulky raw evidence (`42` untouched `raw-perf-*.jsonl` + `master-summary.json`) |
 | `baseline/` | Stage 0 frozen baseline (`README` summary above, `build-and-inputs.md` `V1..V3`, 424×2 TSVs, 43-unit ELF64 analysis, hardened `17/17` comparator, `sha256sums.txt`) |
 | `trial-a/` | Trial A (`INDEX.md`, `branch-manifest.tsv`, source + `--text` layout + approved `--sweep` glue patches, `bins-sha256sums.txt`, `layouts-sha256sums.txt`, fault proofs, 424×2 & 8-corpora tables, `SOURCE_DATE_EPOCH` clock proof, Zen 5 counter plan, C/Python tools, `sha256sums.txt`) |
 | `trial-b/` | Trial B (`INDEX.md`, `branch-manifest.tsv`, `B1`/`B2p`/`B3p`/`B2`/`B3`/`B4` patches, fault patches & BEFORE/AFTER proofs, disassembly/loop/encounter proofs, preserved invalid `399/25` & corrected `v3` `401/23` `848/848` Stage 0 cross-check, `bins-sha256sums.txt`, tools, `sha256sums.txt`) |
 | `trial-c/` | Trial C (`INDEX.md`, `branch-manifest.tsv`, v2 zero-copy `C1`/`C2` patches, preserved `legacy-v1-stack-copy/`, BEFORE/AFTER fault proofs C-(i)..C-(iv), isolated `ld` / `--wf-opt` / zero-touch / stack-frame / ISA / 8-pad placement proofs, `3,310`-proc `ctest220` + `int x;` matrices, hardened launcher + fixed `measurement-plan-c.md`, `bins-sha256sums.txt`, `sha256sums.txt`) |
 | `trial-d/` | Trial D statement-walk disposable diagnostic (`INDEX.md`, `branch-manifest.tsv`, `D1`/`D1v2` & zero-commit `wf_bench` & `wf_gates` patches incl. preserved invalidated runner, `27,668 B > 24,576 B` red hot-set logs, host vs pinned GCC `[calls]` logs, GDB single-dispatch proof, Faults (i)–(iii) + comparator pre/post fault proof, `check_8_corpora` corroboration, 424×2 `-O0`/`-O2` matrices, parameterized scripts, `bins-sha256sums.txt`, `sha256sums.txt`) |
+| `counts-prep/` | Hardened v2 Zen 5 counting protocol (`INDEX.md`, C sources `wf_count_driver.c` & `wf_c_launch_timed.c`, Python verifier/aggregator/preflight scripts, `benchpress-counts-invocations.sh`, preserved v1 pre-fix fault sources & BEFORE/AFTER proofs `F1a`–`F3f`, verified denominators, 12 `minipc` preflight manifests & dry runs, `sha256sums.txt`) |
+| `counts-live/` | Live 9700X CPU-2 pad-0 counts (`INDEX.md`, `shell-path-length-and-env-proof.txt`, `analyze_live_counts.py`, `build_index.py`, `live-20270101T004243Z/` with 57-hold `locks-ledger.tsv` + lock logs, Phase 0a/0b/0c + Phase 3 postflight receipts, 42 untouched `raw-slots-*.tsv`, 42 `run-meta-*.txt`, 42 full unrounded `aggregates/agg-*.txt`, `sha256sums.txt`; 42 untouched `raw-perf-*.jsonl` + `master-summary.json` archived in `ARCHIVED.tsv`) |

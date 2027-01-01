@@ -113,26 +113,45 @@
 
 - **Path redactions applied to published logs, probes, matrices, and patch headers:** `<BUSTER_ROOT>` (clean frozen checkout at `f52284f6477a5f5e152c898d10e7bf29f80410f1`), `<TRIAL_D_REPO>` (disposable Trial D tree at `f52284f6477a` + `patches/d1v2-source.patch`), `<WORK>` (local scratch root), `<TOOLCHAIN>` (pinned upstream LLVM 23.1.4), `<GCC_20260810>` (pinned cached GCC `16.2.1 20260810`), `<INPUTS>` (verified pinned corpora root), `<PKG_CACHE>` (local package cache). No binaries, object files, executables, or full `gates.c` copies are published; `patches/wf_gates_trial_d_*.patch` and `faults/fault-ii/direct-dangling-else.patch` headers were normalized to `a/src/...` / `b/src/...` so `git apply --check` succeeds directly.
 - **Exact recorded 3-step compile & link recipe for `D0` and `D1v2` (verified bit-for-bit on `minipc` in `probes/replay-verification.txt`; matches `src/buster/tools/dev/bench_sweep.c` and frozen `src/buster/app/drivers.flags`):**
-  - Run from the root of a clean disposable export `<SRC_DIR>` (`f52284f6477a` untouched for `D0`, or `f52284f6477a` with `trial-d/patches/d1v2-source.patch` applied for `D1v2`).
+  - Run from the root of each clean disposable export (`<D0_SRC_DIR>` = `f52284f6477a` untouched for `D0`; `<D1V2_SRC_DIR>` = `f52284f6477a` with `trial-d/patches/d1v2-source.patch` applied for `D1v2`), writing `D0` and `D1v2` into **separate** output directories (`$D0_PADS_DIR` and `$D1V2_PADS_DIR`) using the exact `p$P` binary filenames expected by `scripts/run_trial_d_checks_v2.py` (or stage `buster-opt-p$P` -> `p$P` explicitly).
   - Note: `./build.sh print-host-flags` prints NUL-separated arguments (`tr '\0' ' '` converts them cleanly to space-separated tokens); padding source is **`src/buster/tools/dev/pad.c`** compiled as ordinary C (`-DWF_PAD_BYTES=$P -c`), NOT an assembly `.S` file.
   ```sh
-  # Run inside <SRC_DIR> (clean export of f52284f6477a for D0, or with patches/d1v2-source.patch for D1v2):
+  # Documented equivalent build & replay setup (set CLANG, INPUTS, D0_SRC_DIR, D1V2_SRC_DIR, and RECORD):
   CLANG="<TOOLCHAIN>/bin/clang"
-  OUT="<OUT_DIR>"
-  mkdir -p "$OUT"
-  HOST_FLAGS="$(BUSTER_HOST_ARCH=znver5 sh ./build.sh print-host-flags | tr '\0' ' ')"
-  OPT_COMPILE="$(awk '$1=="buster-opt" && $2=="compile"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
-  OPT_LINK="$(awk '$1=="buster-opt" && $2=="link"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
-  for P in 0 528 1056 1584 2112 2640 3168 3696; do
-    "$CLANG" $HOST_FLAGS $OPT_COMPILE -DBUSTER_WF_HOT_PAD_BYTES="$P" -Isrc -c src/buster/app/opt.c -o "$OUT/opt-p$P.o"
-    "$CLANG" -DWF_PAD_BYTES="$P" -c src/buster/tools/dev/pad.c -o "$OUT/pad-p$P.o"
-    "$CLANG" "$OUT/pad-p$P.o" "$OUT/opt-p$P.o" -o "$OUT/buster-opt-p$P" $OPT_LINK
-  done
+  INPUTS="<INPUTS>"
+  D0_SRC_DIR="<D0_SRC_DIR>"         # clean export of frozen f52284f6477a5f5e152c898d10e7bf29f80410f1
+  D1V2_SRC_DIR="<D1V2_SRC_DIR>"     # clean export of f52284f6477a + trial-d/patches/d1v2-source.patch
+  D0_PADS_DIR="$(mktemp -d /tmp/d0-pads.XXXXXX)"
+  D1V2_PADS_DIR="$(mktemp -d /tmp/d1v2-pads.XXXXXX)"
+  TMP_OUT="$(mktemp -d /tmp/trial-d-replay-out.XXXXXX)"
+  TMP_VSW="$TMP_OUT/verify-single-walk.txt"
+
+  build_pads() {
+    local src="$1" out="$2"; shift 2
+    mkdir -p "$out"
+    (
+      cd "$src"
+      HOST_FLAGS="$(BUSTER_HOST_ARCH=znver5 sh ./build.sh print-host-flags | tr '\0' ' ')"
+      OPT_COMPILE="$(awk '$1=="buster-opt" && $2=="compile"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
+      OPT_LINK="$(awk '$1=="buster-opt" && $2=="link"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
+      for P in "$@"; do
+        "$CLANG" $HOST_FLAGS $OPT_COMPILE -DBUSTER_WF_HOT_PAD_BYTES="$P" -Isrc -c src/buster/app/opt.c -o "$out/opt-p$P.o"
+        "$CLANG" -DWF_PAD_BYTES="$P" -c src/buster/tools/dev/pad.c -o "$out/pad-p$P.o"
+        "$CLANG" "$out/pad-p$P.o" "$out/opt-p$P.o" -o "$out/p$P" $OPT_LINK
+      done
+    )
+  }
+
+  # Build D0 p0 and all 8 pads of D1v2 (p0..p3696 directly named p$P as run_trial_d_checks_v2.py expects):
+  build_pads "$D0_SRC_DIR"   "$D0_PADS_DIR"   0
+  build_pads "$D1V2_SRC_DIR" "$D1V2_PADS_DIR" 0 528 1056 1584 2112 2640 3168 3696
+  D0_P0="$D0_PADS_DIR/p0"
+  D1V2_P0="$D1V2_PADS_DIR/p0"
   ```
-  - **Direct bit-for-bit verification (`probes/replay-verification.txt`, `minipc`, pinned Clang `23.1.4`):**
+  - **Direct bit-for-bit verification (`probes/replay-verification.txt`, `minipc`, pinned Clang `23.1.4`; actual recorded run rebuilt `D0 p0` and `D1v2 p0` into separate directories and verified `scripts/run_trial_d_checks_v2.py` against the verified `p0..p3696` pad set):**
     - Rebuilt `D0 p0`: `2a9cb4e7a4b1749bac04509a4be14cb7dc50d90fb48129d4471b118dbcf82c34` == recorded (`exact_match=True`).
     - Rebuilt `D1v2 p0`: `784300c14a3b83daeff32d54735ea7ccd3e99417a66aba1d6bed90739ea8d27a` == recorded (`exact_match=True`).
-- **Exact verified replay commands for published `scripts/` (run from `<RECORD>/trial-d`, all verified `rc=0` in `probes/replay-verification.txt`):**
+- **Exact verified replay commands for published `scripts/` (run from `<RECORD>/trial-d`; all three verified `rc=0` in `probes/replay-verification.txt` with consistent variables above; see also `../counts-prep/tools/wf_c_verify_ctest220.py` for the published `ctest220` verification script and `../counts-live/INDEX.md` for the verified Pad-0 Zen 5 counter pilot results — diagnostic only, NOT approval to land):**
   ```sh
   # 1. Single-loop structural + GDB runtime proof (positional binary + optional --probe-out):
   python3 scripts/verify_single_walk.py "$D1V2_P0" --probe-out "$TMP_VSW"
@@ -141,7 +160,7 @@
   python3 scripts/test_corpora_comparator_faults.py --d0 "$D0_P0" --out "$TMP_OUT/cmp-faults.txt"
 
   # 3. Hardened v2 8-corpora, cross-pad, --opt-capture-stats, SPMD & mixed-fallback proof:
-  #    (<D1V2_PADS_DIR> holds p0, p528, p1056, p1584, p2112, p2640, p3168, p3696 built above)
+  #    ($D1V2_PADS_DIR holds p0, p528, p1056, p1584, p2112, p2640, p3168, p3696 built above)
   python3 scripts/run_trial_d_checks_v2.py \
     --d0 "$D0_P0" \
     --d1v2 "$D1V2_P0" \
