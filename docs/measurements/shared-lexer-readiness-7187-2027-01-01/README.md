@@ -1,6 +1,6 @@
 # Trial 4 and its matched private scanner
 
-**Both modes passed the [matched experiment](MATCHED.md) and frozen paired control on the 9700X.** The 256 [corpus and placement comparisons](RESULTS.md) so far peaked at 1.005847 on optimized Lua at pad 2640. [All 176 startup decisions](STARTUP.md) passed, with fewer faults per launch at every position. Some [individual inputs](FAULTS.md) and optimized batches still incurred extra faults. The remaining reference sweeps are in progress.
+**Trial 4 has passed the first 320 [corpus and placement comparisons](RESULTS.md).** Both modes passed against the [matched pair](MATCHED.md) and frozen paired control. The direct sweep against the original driver peaked at 1.002398. [All 176 startup decisions](STARTUP.md) passed, with fewer faults per launch at every position. Some [individual inputs](FAULTS.md) and optimized batches still incurred extra faults. The remaining reference sweeps are in progress.
 
 [Identical release outputs, standard tests and sanitizer limits](CORRECTNESS.md) · [Hardware counters and faults](COUNTERS.md) · [Sweep results](RESULTS.md) · [Deciding cells](tables/cells.tsv)
 

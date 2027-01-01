@@ -30,7 +30,7 @@ The [symbol report](checks/static/t4s/symbols.log) finds one copy of each requir
 
 ### Failure controls for the receipt readers
 
-The [adversarial checks](tools/negative.patch) adapt the original record's corruption tests. The [run](checks/negative.log) accepts the original and restored evidence and rejects all 24 changes for the expected reason. It exercises the reader after archival and checksum verification, so the top-level digest is not the reason for rejection. The harness changes only a separate temporary copy.
+The [adversarial checks](tools/negative.patch) adapt the original record's corruption tests. The [run](checks/negative.log) accepts the original and restored evidence and rejects all 26 changes for the expected reason. It exercises the reader after archival and checksum verification, so the top-level digest is not the reason for rejection. The harness changes only a separate temporary copy.
 
 * The tests break scanner ownership, the runtime entry, fixed-storage specialization and separation from the shared call closure.
 * A changed object hash and a changed error-stream hash each fail the release comparison. Changing the byte count of the executable or deleting a passing gate also fails. Rewriting the initial failed Arch status as a success is detected.
@@ -38,6 +38,17 @@ The [adversarial checks](tools/negative.patch) adapt the original record's corru
 * A wrong compiler mode, predecessor or missing placement fails the speed replay. Removing a required startup retest fails even when its ledger row is also removed. Changing the order of the raw startup schedule with a matching new digest fails the schedule check. Both the pointer and byte dimensions of argument padding are checked independently. A falsified fault decision fails.
 
 Run `make replay NEGATIVE=1` from the record root. This is slower than the ordinary offline calculation because it repeatedly parses full raw data. The [qualification reader](tools/decide.c) also checks the exact 101/100 boundary on every invocation and rejects duplicate or partially covered comparisons.
+
+### Matched release and data review
+
+**REVIEW CLEAR for [55e261f02e6346c5e94e1c92f4a487c7690f1895](https://github.com/buster14a/buster-performance/commit/55e261f02e6346c5e94e1c92f4a487c7690f1895)** for the shared program and its matched private scanner. Neon checked the 2,647 retained and 531 archived files, rebuilt the tables independently with `make read`, and confirmed that `--require-pass` rejected that incomplete campaign. The review covered the 176 startup decisions, 128 matched sweep cells, counters, child measurements, profiles, release and diagnostic checks. The remaining comparisons were pending at that revision.
+
+Two evidence gaps were confirmed and corrected.
+
+1. The original sanitizer receipt recorded statuses and stderr digests. The [object table](checks/gates/paste/objects.tsv) now records all 12 sizes and SHA-256 values from the six retained reference and control pairs. We compared the files again, byte for byte. The offline reader also checks them against both columns of the original release matrix for the same route, warning flags and libpng unit.
+2. The Debian calls receipt recorded the compiler and test sources but omitted the optimizer adapter. [The two-line script](checks/gates/buster-opt14.in) now shows the only added argument and the unchanged argument list. The [digest file](checks/gates/buster-opt14.sha256) identifies both the original file used by the gate and this copy with its absolute temporary prefix abbreviated. The reader checks the normalized contents and digest. The new negative controls reject an adapter that loses `--wf-opt` and an altered sanitizer-control object digest.
+
+The reviewer attributed the isolated small direct increases to variation in address randomization. The [copy study](FAULTS.md#does-the-result-repeat-across-copies) finds substantial within-image variation, and no direct input was higher in all 28 comparisons. It cannot establish the cause of every increase. We keep all positives. Likewise, the extra [S8a and S8b measurements](successor/README.md) show that changing the grouping policy affects the control as well. They cannot retroactively qualify the earlier build against an untested alternative.
 
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)

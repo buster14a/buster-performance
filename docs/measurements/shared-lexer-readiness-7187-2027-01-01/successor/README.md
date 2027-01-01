@@ -30,6 +30,12 @@ The fourth screen used **nine observations per program and input** at each pad. 
 
 These are again means of file medians, with counts of positive pads for that statistic. Both S8 pairs had no increases in the optimized medians across the 1,760 file-placement combinations, and none on the 32 tiny launches per pad. The direct counts moved both ways for these independently placed private scanners. On the direct route S8a had 247 positive ctest220 file-placement medians. S8b had 222. The screens do not establish an all-input improvement. They use fewer observations than the main child study, so the numbers of positives should not be compared as if measured in the same experiment. These runs did not replace any primary observations.
 
+### Matched input order and linked bytes
+
+S8a uses a common 2,574-line direct order prefix. We independently compared [the actual ELF sections](sections-s8a.txt) after linking. At every pad the two programs have the same section sizes but 1,080 differing bytes in `.lexer_ro`, 1,383 in `.cc_ro` and 19,831 in `.text`. For example, at zero the shared tile entry is at `0x5433c0` and the private program’s direct entry is at `0x5533c0`. Link-time addresses can differ under the same ordering. Neither the common prefix nor the observations prove an exact tie in the fault distributions. We apply the unrounded rule even to a small positive difference.
+
+The section rows give pad, section, shared size, private size, count of differing bytes and both SHA-256 digests. To repeat the comparison, use GNU `objcopy --dump-section .lexer_ro=FILE INPUT TEMPORARY_OUTPUT`, likewise for `.cc_ro` and `.text`, and count the output lines of `cmp -l`. The accompanying symbol rows are from `nm -nS`.
+
 ## Replay
 
 After [the clean build](../REPLAY.md), run `make -f "$rec/successor/Makefile" relink` from the directory containing `t4s`, `t4p` and `src`. The Makefile consumes the recorded [orders and scripts](orders), checks the direct prefixes and number of scanners, compares program hashes to both sets of [placement checks](places) and does not change any original image. [The first 112 images reproduced](relink.log). The corrected release recipe always preserves `cc.ld`.

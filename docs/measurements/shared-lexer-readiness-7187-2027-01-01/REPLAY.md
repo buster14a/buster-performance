@@ -2,7 +2,7 @@
 
 ## Check the data without the 9700X
 
-The standard replay verifies the archived and current data. To also run the [24 corruption tests](REVIEW.md#failure-controls-for-the-receipt-readers), use `make replay NEGATIVE=1`. The two options combine with `STOCK=/absolute/path/to/stock` to check the exploratory intervals or `REQUIRE_PASS=1` to require complete coverage and a passing decision on all planned comparisons.
+The standard replay verifies the archived and current data. To also run the [26 corruption tests](REVIEW.md#failure-controls-for-the-receipt-readers), use `make replay NEGATIVE=1`. The two options combine with `STOCK=/absolute/path/to/stock` to check the exploratory intervals or `REQUIRE_PASS=1` to require complete coverage and a passing decision on all planned comparisons.
 
 Run from this directory in a Git checkout of buster-performance with the [earlier record](../shared-lexer-7187-2027-01-01/REPLAY.md) beside it. Use GNU Make, GNU patch, GNU coreutils, GNU sed, a C17 compiler and Python 3.12 or newer. No source modifications are needed.
 
@@ -284,4 +284,4 @@ bash tools/run-sweep fresh0 base t4s 0
 
 ## What was retained
 
-`<STAGE>`, `<WORK>` and `<HOME>` abbreviate paths. The original absolute file-list digest, used in every command, and the redacted list digest are separate. Process usernames and other sessions' lock waits are omitted. Fault addresses outside the static ranges are represented by `<dynamic>`. Program files, compiler objects, corpus contents and perf data are excluded. Scripts, receipts and hashes describe their construction. Existing Buster code, patches and data keep their notices. Original additions use [Apache-2.0 WITH LLVM-exception](../../../LICENSE). The external inputs keep [their respective terms](../../../THIRD_PARTY_NOTICES.md).
+`<STAGE>`, `<WORK>`, `<DEBIAN>` and `<HOME>` abbreviate paths. The two-line Debian optimizer adapter has its measured digest and a separate hash for the path-normalized file. The focused sanitizer records include a second table of object sizes and SHA-256 values from the retained successful runs. The original absolute file-list digest, used in every command, and the redacted list digest are separate. Process usernames and other sessions' lock waits are omitted. Fault addresses outside the static ranges are represented by `<dynamic>`. Program files, compiler objects, corpus contents and perf data are excluded. Scripts, receipts and hashes describe their construction. Existing Buster code, patches and data keep their notices. Original additions use [Apache-2.0 WITH LLVM-exception](../../../LICENSE). The external inputs keep [their respective terms](../../../THIRD_PARTY_NOTICES.md).
