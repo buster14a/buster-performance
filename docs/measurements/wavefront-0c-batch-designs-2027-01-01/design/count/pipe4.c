@@ -350,13 +350,15 @@ static void repair(uint32_t g, uint32_t f, uint32_t n, const uint64_t* oldl, con
 #include "ctl.h"
 #include "ctl3.h"
 #undef ctrb
+#include "marks.h"
+static Pc cz_; static uint64_t mkbad[5]; static uint32_t mkshown;
 int main(int argc, char** argv)
 {
     char name[256];
     snprintf(name, sizeof name, DATA "/%s.wfr", argv[1]);
     Wfr w = wfr_open(name);
     const uint32_t chunk = (uint32_t)atoi(argv[2]);
-    tables(); kbin_tables(); names_init(); vtables();
+    tables(); mtables(); kbin_tables(); names_init(); vtables();
     for (int i = 0; i < 64; i += 1) { tabN[i] = i == C_LBK || tabG[i] == G_STEP || tabG[i] == G_CAS ? 2 : i == C_SEP || i == C_INITC || i == C_ARGN || i == C_LP ? 0 : 1; tabW[i] = ((tabG[i] == G_BIN || tabG[i] == G_ASG || (i >= C_BIN && i < C_TERN)) && i != C_LAND && i != C_LOR ? 0xf0 : 0) | tabN[i]; }
     kt_step[C_INCP] = 1; kt_step[C_PINC] = 3; kt_step[C_PDEC] = 2; { const uint8_t ops[11] = { 0, WF_MOP_ADD_RR, WF_MOP_SUB_RR, 0, 0, 0, WF_MOP_AND_RR, WF_MOP_OR_RR, WF_MOP_XOR_RR, 0, 0 }; for (int i = 0; i < 11; i += 1) kt_cas[C_BIN + i] = ops[i]; }
     { char nm[256]; snprintf(nm, sizeof nm, DATA "/%s.arr", argv[1]); FILE* f = fopen(nm, "r"); uint32_t r[4]; while (fread(r, 16, 1, f) == 1) if (r[0] < (1u << 13)) { k3_arr_stride[r[0]] = r[1]; k3_arr_elem[r[0]] = r[3]; } fclose(f); }
@@ -402,9 +404,18 @@ int main(int argc, char** argv)
             if (n == 0) { fprintf(stderr, "stuck at function %u token %u\n", fi, fo); fo += 1; continue; }
             for (uint32_t i = 0; i + 2 < n; i += 1) if (K[i] == 16 && K[i + 1] == 65 && K[i + 2] == 17) D[i] = BUSTER_WF_TY_VOID;
             memset(K + n, 22, 64); memset(TD + n, 0, 64); memset(PD + n, 0, 64);
-            p0_marks(K, TD, n);
+            static uint64_t mk0[5][MAXN / 64 + 8]; static uint64_t* const mkp[5] = { dropb, sepb, openb, closeb, valb };
+            if (rep == 2) { p0_marks(K, TD, n); for (int q = 0; q < 5; q += 1) memcpy(mk0[q], mkp[q], 8 * (n / 64 + 2)); }
+            STEP_CHUNK; Pc z0 = pc_now(); if (getenv("PLAIN") != 0) p0_marks(K, TD, n); else pm_marks(K, TD, PD, n); Pc z1 = pc_now(); STEP_OFF; if (rep == cr) pc_add(&cz_, z0, z1);
+            if (rep == 2)
+                for (int q = 0; q < 5; q += 1)
+                    for (uint32_t i = 0; i < n; i += 1)
+                    {
+                        const bool was = GETB(mk0[q], i), is = GETB(mkp[q], i);
+                        if (was != is && !(q == 0 && (ty_of_kind[K[i]] || TD[i] || K[i] == 58))) { mkbad[q] += 1; if (mkshown < 24) { mkshown += 1; fprintf(stderr, "mark %d at %u: plain %d:", q, i, was); for (uint32_t j = i > 7 ? i - 7 : 0; j < i + 5; j += 1) fprintf(stderr, j == i ? " [%u]" : " %u", K[j]); fprintf(stderr, "\n"); } }
+                    }
             Pc t[PH + 1];
-            STEP_CHUNK; t[0] = pc_now(); const uint32_t s = p1_stream(K, TD, PD, n, bufC[0] + PAD, bufI[0] + PAD);
+            STEP_ON; t[0] = pc_now(); const uint32_t s = p1_stream(K, TD, PD, n, bufC[0] + PAD, bufI[0] + PAD);
             t[1] = pc_now(); STEP_OFF;
 #ifdef DECLS
             if (rep == cr) { sdn += dndS; sda += dnaS; }
@@ -471,7 +482,14 @@ int main(int argc, char** argv)
     printf("%s: %lu tokens, %lu chunks, %.1f rounds, %lu handles, %.3f values a token, %lu micro-ops, %.4f left a token\n", argv[1], toks, chunks, (double)nr / chunks, hs, values / N, mops, left / N);
     for (int i = 0; i < PH; i += 1) { printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", pn[i], acc[i].ins / N, 1000.0 * acc[i].mis / N, acc[i].cyc / N); sc += acc[i].cyc / N; si += acc[i].ins / N; sm += 1000.0 * acc[i].mis / N; }
     printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", "sum", si, sm, sc);
+#ifdef CAUSES
+    printf("names %lu, of types %lu; types in parentheses (casts, sizeof) %lu\n", n_ids, n_tn, n_cast);
+    for (int z = 0; z < 4; z += 1) printf("section %s: %.2f instr %.2f mis/K %.2f cycles\n", (const char*[]){ "masks", "lists", "sizeof", "plain walk" }[z], csec[z].ins / N, 1000.0 * csec[z].mis / N, csec[z].cyc / N);
+    for (int z = 0; z < 14; z += 1) { uint32_t best = 0; for (uint32_t q = 1; q < 65536; q += 1) if (cct[q] > cct[best]) best = q; if (cct[best]) printf("cause: %u behind %u: %u statements, %u tokens walked\n", best & 255, best >> 8, ccn[best], cct[best]); cct[best] = 0; }
+#endif
+    printf("  marks %.2f instr/token %.2f mis/Ktoken %.2f cycles/token here; %lu lists, %lu statements by the plain walk; other marks than the plain pass: drop %lu, separate %lu, open %lu, close %lu, value %lu\n", cz_.ins / N, 1000.0 * cz_.mis / N, cz_.cyc / N, n_list, n_rare, mkbad[0], mkbad[1], mkbad[2], mkbad[3], mkbad[4]);
     printf("  all of the chain, leaves and calls too: %.2f instr/token, %.2f mispredicts/Ktoken, %.2f cycles/token\n", si + (cl_.ins + cc_.ins) / N, sm + 1000.0 * (cl_.mis + cc_.mis) / N, sc + (cl_.cyc + cc_.cyc) / N);
+    printf("  WITH THE MARKS: %.2f instr/token, %.2f mispredicts/Ktoken, %.2f cycles/token\n", si + (cz_.ins + cl_.ins + cc_.ins) / N, sm + 1000.0 * (cz_.mis + cl_.mis + cc_.mis) / N, sc + (cz_.cyc + cl_.cyc + cc_.cyc) / N);
 #ifdef DECLS
     printf("  the stream pass found %lu declarations and %lu addresses\n", sdn, sda);
 #endif

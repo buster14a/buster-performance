@@ -4,7 +4,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$1"
 mapfile -d '' -t host < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
-for program in pipe4 decl; do
+for program in ${PROGRAMS:-pipe4 decl}; do
 clang "${host[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Isrc -I"$here" -w -fno-stack-protector -fcf-protection=none -U_FORTIFY_SOURCE \
     -DBUSTER_WF_ENABLE_TRACE=0 $EXTRA -o "$here/$program" "$here/$program.c"
 done

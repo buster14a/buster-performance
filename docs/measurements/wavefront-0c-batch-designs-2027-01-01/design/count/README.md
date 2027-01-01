@@ -6,6 +6,7 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | file | what it is |
 | --- | --- |
 | `stream4.h` | tables, the stream pass, the rounds |
+| `marks.h` | what declarations, labels and lists drop and where they separate; `EXTRA=-DCAUSES` prints its sections and what goes to the plain walk |
 | `vpass.h` | leaves, calls and contexts |
 | `pipe4.c` | places and registers, split by kind, the order of the kernels, press, the main program |
 | `k3.h`, `k2.h`, `kbin.h` | the kernels |
@@ -17,7 +18,7 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | `hooks.patch`, `record.sh` | make the recordings from a scratch copy of buster's `main` at `9d4cb47a9` |
 | `causes.py` | sorts the operators that leave the kernels by cause, from `pipe4`'s output in `NAME.out` |
 | `budget.py` | the arithmetic of [`whole.md`](../whole.md)'s budget |
-| `limits/` | what the chain needs at least on Zen 4 and Zen 5, instruction by instruction with the costs from uops.info, and the same for today's vector functions: `run.sh`, its output `result.txt` |
+| `limits/` | what the chain needs at least on Zen 4 and Zen 5, instruction by instruction with the costs from uops.info, and the same for today's vector functions: `run.sh`, its output `result.txt`, from before the marks had a pass |
 
 ```sh
 ./record.sh SCRATCH_TREE sqlite3 -O0 -c -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION sqlite3.c -o /dev/shm/x.o
@@ -47,6 +48,8 @@ Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, sec
 The first pass of a fresh process needs the same instructions, and 30 / 28 / 24 mispredictions.
 
 Jumps and labels by lists: 9.08 / 5.7, 7.04 / 6.3 and 5.42 / 5.8, the same as today's in 1,190 of 1,195, 736 of 747 and 908 of 1,050 functions. By a stack: 4.29 / 57.6, 3.44 / 29.0, 2.85 / 24.7.
+
+Marks: 6.77 / 10.8, 7.78 / 22.6 and 8.15 / 17.5, in 2.36, 2.89 and 2.98 cycles; `pipe4` prints them on a line of their own and sums them up in the line "WITH THE MARKS".
 
 Names: 2.26 / 10.0, 2.05 / 7.4 and 1.74 / 3.8; scopes and slots 0.77 / 0.6, 1.37 / 1.2 and 1.65 / 1.2. Of 53,273, 46,922 and 106,172 uses of locals none finds another declaration than today's compiler.
 

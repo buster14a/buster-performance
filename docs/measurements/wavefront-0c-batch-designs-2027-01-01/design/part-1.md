@@ -1,6 +1,6 @@
 # Part 1: function bodies by reduction rounds and column kernels
 
-Saves **6.8 M cycles on `sqlite3.c`** (14%) and **11.1 M on `raddbg_main.c`** (6%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
+Saves **5.6 M cycles on `sqlite3.c`** (12%) and **7.4 M on `raddbg_main.c`** (4%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
 ([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
 
 ## 1. The mechanism
@@ -20,6 +20,18 @@ Instructions hardly fall: 55.8 a body token in today's walk, 48.9 in what replac
 ## 2. Data and hot loops
 
 Sizes and lifetimes are in [`whole.md`](whole.md), section 2. The round, the places and a kernel are there in section 3. The rest:
+
+**Marks** (`count/marks.h`). What a declaration drops (its type, stars and array sizes) and where it separates, the same for lists in braces, labels and `case`. A region is one addition: with `at` the first tokens of declarations, the carry runs from each to its semicolon, over as many vectors as it takes.
+
+```c
+ar = _addcarry_u64(ar, ~semi, at, &s);      reg  = ~semi & ~s;             // a declaration, from its type to its semicolon
+sepd = comma & reg & base & ~in_list;       prun = reg & ~(assign | sepd);  // base: at the declaration's own depth of parentheses
+ap = _addcarry_u64(ap, prun, start, &s);    part = prun & ~s;              // a declarator, up to its `=`
+drop = part & ~(identifier & part & ~type & before_end);                   // all of it but the name
+```
+
+Lists have a loop of their own that matches braces and drops designators; one in `raddbg_main.c` has about 350 tokens, and lists like it hold 19% of its body tokens. A statement with a rare token goes through a plain walk: 126 on `sqlite3.c`, 423 on `raddbg_main.c`.
+Compared with a plain walk over everything, all marks are the same on `sqlite3.c` but 47, which change nothing, and in all five programs as many statements have today's micro-ops as with the plain walk's marks **(C)**.
 
 **Stream** (`count/stream4.h`, 2.2 KB). Three additions with carry find the tokens of a cast, of `sizeof (type)` and of a declaration's type: a run of type tokens and stars that starts behind `(` carries into its `)`.
 
@@ -83,6 +95,7 @@ Two programs that I hadn't seen while writing the kernels: `shell.c` has 41.8 in
 | --- | ---: | ---: | ---: | ---: |
 | today's walk over expressions and statements | 55.8 / 0.462 (C) | – | 58.1 / 0.266 (C) | – |
 | names: one value an operand; scopes and slots of locals | in the walk | 3.0 / 0.011 (C) | in the walk | 3.4 / 0.005 (C) |
+| marks of declarations, labels and lists | in the walk | 6.8 / 0.011 (C) | in the walk | 8.2 / 0.017 (C) |
 | stream and leaves | – | 7.1 / 0.001 (C) | – | 6.9 / 0.001 (C) |
 | rounds | – | 6.8 / 0.002 (C) | – | 8.1 / 0.002 (C) |
 | calls | – | 2.9 / 0.006 (C) | – | 2.6 / 0.005 (C) |
@@ -92,25 +105,26 @@ Two programs that I hadn't seen while writing the kernels: `shell.c` has 41.8 in
 | their micro-ops between the rows | – | 1.2 / 0.000 (A) | – | 0.8 / 0.000 (A) |
 | functions for single operators | 12.6 / 0.060 (C) | 6.7 / 0.038 (A) | 29.2 / 0.089 (C) | 26.3 / 0.097 (A) |
 | local declarations, starts and ends of functions, unchanged | 12.2 / 0.053 (C) | 10.9 / 0.045 (A) | 16.7 / 0.045 (C) | 15.4 / 0.040 (A) |
-| **sum** | **80.6 / 0.575** | **66.5 / 0.177** | **104.0 / 0.399** | **89.3 / 0.191** |
+| **sum** | **80.6 / 0.575** | **73.3 / 0.188** | **104.0 / 0.399** | **97.5 / 0.208** |
 
-Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 36.1 M and 96 K after.
+Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 39.8 M and 102 K after.
 
 ## 4. Predicted cycles
 
 On the 9700X a program needs 0.989 of the instructions and 0.94 of the mispredictions counted here. Prices: scalar code 0.19 cycles an instruction (fitted in the record), a misprediction in a body 37 **(M)** `replay/RESULTS.md`,
 and for the new passes 0.58 of their cycles here without mispredictions, 14 each here. Two estimates agree on that ratio: today's own AVX-512 functions, and the limits of each loop on both CPUs with the waits of those functions ([whole, section 4](whole.md#4-the-budget)). The chain needs 20.1 and
-20.6 cycles a body token here, medians of five runs, so 12.4 and 12.6 there. At the very least, if nothing ever waited, Zen 5 would need 6.4 **(C)** [`count/limits/`](count/limits).
+20.6 cycles a body token here, medians of five runs, so 12.4 and 12.6 there; the marks need 2.4 and 3.0 here, 1.7 and 2.2 there. At the very least, if nothing ever waited, Zen 5 would need 6.4 for the chain without the marks **(C)** [`count/limits/`](count/limits).
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
-| mispredictions: 293 to 90 K, 542 to 259 K, at 37 | −7.5 | −10.5 |
-| work: 43.3 M scalar instructions to 22.9 M in the chain, by its cycles, and 12.4 M scalar; 148.5 M to 60.6 M and 64.5 M | +0.8 | +2.6 |
+| mispredictions: 293 to 96 K, 542 to 283 K, at 37 | −7.3 | −9.6 |
+| work: 43.3 M scalar instructions to 26.5 M in the marks and the chain, by their cycles, and 12.4 M scalar; 148.5 M to 72.2 M and 64.5 M | +1.5 | +4.9 |
 | waits: what stays scalar keeps its share | −0.7 | −4.9 |
 | the passes' 54 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.7 |
-| **sum** | **−6.8** | **−11.1** |
+| which names are types, and the type of each cast: from the recording, not built **(A)** | +0.2 | +0.5 |
+| **sum** | **−5.6** | **−7.4** |
 
-With a ratio of 0.50 the savings are 7.6 and 13.6 M, with 0.64 they are 6.1 and 9.3 M. At Zen 4's own price 2.2 M is left on `sqlite3.c`, and `raddbg_main.c` loses 1.7 M. That one number decides, and it can be measured without touching the compiler.
+With a ratio of 0.50 the savings are 6.6 and 10.2 M, with 0.64 they are 4.9 and 5.3 M. At Zen 4's own price 0.5 M is left on `sqlite3.c`, and `raddbg_main.c` loses 7.1 M; there the part pays up to a ratio of 0.79. That one number decides, and it can be measured without touching the compiler.
 
 **What changed the chain's price (C).** Two passes used many more cycles than their instructions suggested, because a compress is one instruction and several operations. Splitting by kind compressed up to eight columns for each of 12 kinds: 4.1 cycles a body token here. Moving whole
 records takes 1.7. The rounds compressed four columns for ten handles a window; compressing the places once and looking the columns up saves another 0.7 to 1.0. Together that is 12% of the chain's cycles on all three programs, with every micro-op unchanged.
@@ -140,10 +154,10 @@ It needs no new code. Build [`count/`](count) on the 9700X, bring the recordings
 taskset -c 5 ./pipe4 sqlite3 6144 first
 ```
 
-The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 40.4 instructions, 0.03 mispredictions, 13.5 cycles with the code's way from L2. Here the first pass needs 20.4 to 21.0, a repeated one 20.1.
+The line "WITH THE MARKS" gives instructions, mispredictions and **cycles a body token** from the marks to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 47.2 instructions, 0.04 mispredictions, 15.2 cycles with the code's way from L2. Here the first pass needs 22.2 to 24.4 in five runs, a repeated one 22.4.
 
-**Kill: more than 19 cycles a body token on `sqlite3.c`.** That would take nearly half of the saving. Between 16 and 19, look first at the pass that misses its price (the program prints each) before building more.
+**Kill: more than 20 cycles a body token on `sqlite3.c`, marks included.** That would take nearly half of the saving. Between 17 and 20, look first at the pass that misses its price (the program prints each) before building more.
 
 The second experiment, before the compiler changes: let today's functions lower the operators that leave, from the same program, and compare whole functions. It tests the assumption of 200 instructions an operator.
 
-RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -6.8, "raddbg_mcycles": -11.1, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 19 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
+RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -5.6, "raddbg_mcycles": -7.4, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from the marks to the pressed micro-ops on sqlite3.c"}

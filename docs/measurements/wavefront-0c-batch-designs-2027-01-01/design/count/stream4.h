@@ -157,14 +157,13 @@ static uint32_t p0_declarators(const P0* p, uint32_t i)
         return i;
     }
 }
-static __attribute__((noinline)) void p0_marks(const uint8_t* k, const uint8_t* td, uint32_t n)
+// The plain walk over statements, from token i, where one starts, to the end of the statement that holds token `stop`.
+static __attribute__((noinline)) uint32_t p0_walk(const P0* p, uint32_t i, uint32_t stop)
 {
-    const P0 P = { k, td, n }, *p = &P;
+    const uint8_t *const k = p->k, *const td = p->td; const uint32_t n = p->n;
     uint8_t st[256]; uint32_t d = 0;
-    for (uint32_t b = 0; b <= (n >> 6) + 1; b += 1) sepb[b] = dropb[b] = openb[b] = closeb[b] = valb[b] = badb[b] = 0;
     bool start = true;
-    uint32_t i = 0;
-    while (i < n)
+    while (i < n && (i <= stop || !start))
     {
         const uint8_t c = k[i];
         if (start && c == 75) { uint32_t dd = 0, e = i; while (e < n && !(dd == 0 && k[e] == 22)) { dd += k[e] == 18; dd -= k[e] == 19; e += 1; } p0_drop(i, e); i = e; start = false; continue; }
@@ -198,6 +197,13 @@ static __attribute__((noinline)) void p0_marks(const uint8_t* k, const uint8_t* 
         if (c == 17) { d -= d != 0; start = st[d] != 0; i += 1; if (start && k[i] == 22) start = true; continue; }
         i = p0_expr(p, i);
     }
+    return i < n ? i : n;
+}
+static __attribute__((noinline)) void p0_marks(const uint8_t* k, const uint8_t* td, uint32_t n)
+{
+    const P0 P = { k, td, n };
+    for (uint32_t b = 0; b <= (n >> 6) + 1; b += 1) sepb[b] = dropb[b] = openb[b] = closeb[b] = valb[b] = badb[b] = 0;
+    p0_walk(&P, 0, n);
 }
 static uint64_t stayb[MAXN / 64 + 4];
 #ifdef DECLS
