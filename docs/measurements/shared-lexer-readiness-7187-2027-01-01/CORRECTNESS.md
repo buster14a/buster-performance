@@ -17,6 +17,12 @@ The two routes hit exactly the same `wf_lex_tile` and `wf_lex_tile_core` address
 
 [102 independent startup probes](checks/startup-order.tsv) cover 17 small cases and six programs. The original optimizer, frozen paired and packed, and both new programs all called the lexer first. On five inputs they needed no libc initialization. Embed entered libc first in all 17. Delayed initialization is common to the matched pair.
 
+### Order of checks
+
+The last of the 176 qualifying startup positions cleared [postflight](holds/fresh0-postflight.log) at 14:20:11 UTC on January 1. The native manifest checks [began](holds/check-cc-0.log) at 14:20:44 and [finished](holds/check-t4s-2.log) at 14:21:31. The [build-host receipts](checks/release-times.tsv) for breakpoints, diagnostics, multiple inputs and the generated-object fixtures finished writing by 14:21:43. [Staging the first sweep](holds/stage-tuned0.log) started at 14:25:53. The [reader](tools/receipts.patch) checks all 11 primary pairs, using lock timestamps for the launches, native manifests and sweep preparations. The build-host column uses file modification times for the non-timed comparison logs. The clocks belong to two hosts, so the recorded second-level sequence should not be used to infer runtimes between them.
+
+The independent standard test suite ran concurrently on the build host. The extra fresh-copy, default-flag and alternate-layout checks do not decide whether the frozen program advanced to corpus timing.
+
 ## Standard tests across two hosts
 
 All 16 standard gate names have a passing result with the exact measured release in the driver slots. **The initial Arch run exited 1.** The recorded [build](checks/gates/build.log), [12 other successes](checks/gates/others.log), [sanitizers](checks/gates/san.log), [clean self](checks/gates/self-clean.log) and [Debian calls](checks/gates/calls14.log) together give 16. The [original log](checks/gates/gates-release.log) and its [exit status](checks/gates/gates-release.status) remain in the record. Helper and sanitizer builds follow the pinned [gate source manifest](../shared-lexer-7187-2027-01-01/checks/gate-source.sha256). These builds use the old A6 ordering for support programs. No instrumented program was used for timing.

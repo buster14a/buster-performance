@@ -2,7 +2,7 @@
 
 ## Check the data without the 9700X
 
-The standard replay verifies the archived and current data. To also run the [26 corruption tests](REVIEW.md#failure-controls-for-the-receipt-readers), use `make replay NEGATIVE=1`. The two options combine with `STOCK=/absolute/path/to/stock` to check the exploratory intervals or `REQUIRE_PASS=1` to require complete coverage and a passing decision on all planned comparisons.
+The standard replay verifies the archived and current data. To also run the [27 corruption tests](REVIEW.md#failure-controls-for-the-receipt-readers), use `make replay NEGATIVE=1`. The two options combine with `STOCK=/absolute/path/to/stock` to check the exploratory intervals or `REQUIRE_PASS=1` to require complete coverage and a passing decision on all planned comparisons.
 
 Run from this directory in a Git checkout of buster-performance with the [earlier record](../shared-lexer-7187-2027-01-01/REPLAY.md) beside it. Use GNU Make, GNU patch, GNU coreutils, GNU sed, a C17 compiler and Python 3.12 or newer. No source modifications are needed.
 

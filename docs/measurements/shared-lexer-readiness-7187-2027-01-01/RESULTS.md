@@ -1,6 +1,6 @@
 # Shared lexer results on the 9700X
 
-**In progress.** 448 of 448 completed corpus comparisons met the unrounded 1% limit. The plan contains 704 positions across 11 pairings. The slowest deciding comparison so far was 1.005981 (0.5981% slowdown) on Lua 33 at pad 2640 in `embed0`.
+**In progress.** 512 of 512 completed corpus comparisons met the unrounded 1% limit. The plan contains 704 positions across 11 pairings. The slowest deciding comparison so far was 1.005981 (0.5981% slowdown) on Lua 33 at pad 2640 in `embed0`.
 
 [Full-precision cells](tables/cells.tsv) · [Per-corpus maxima](tables/sweeps.tsv) · [Startup](STARTUP.md) · [Active scanner and output checks](CORRECTNESS.md) · [Matched pair](MATCHED.md) · [Replay](REPLAY.md) · [Raw samples](DATA.md)
 
@@ -17,7 +17,7 @@ Each row covers SQLite, shell, Lua 33, musl 1336, ctest220, Raddbg, Radbin and l
 | Original drivers | Direct | 1.002398 | Raddbg at 2112 | 0 | 0 | [report](sweeps/original0/report-final.txt) |
 | Original drivers | Optimized | 0.999601 | SQLite at 2112 | 0 | 0 | [report](sweeps/original2/report-final.txt) |
 | Embed | Direct | 1.005981 | Lua 33 at 2640 | 0 | 0 | [report](sweeps/embed0/report-final.txt) |
-| Embed | Optimized | Pending | — | — | — | — |
+| Embed | Optimized | 1.004712 | SQLite at 2640 | 0 | 0 | [report](sweeps/embed2/report-final.txt) |
 | Frozen packed | Direct | Pending | — | — | — | — |
 | Frozen packed | Optimized | Pending | — | — | — | — |
 | A6 | Direct | Pending | — | — | — | — |
@@ -37,6 +37,7 @@ Each cell is the maximum of eight deciding ratios. The suffix of the pair key gi
 | original0 | 0.999961 | 1.000657 | 0.999840 | 0.997814 | 1.001753 | 1.002398 | 1.000568 | 1.001428 |
 | original2 | 0.999601 | 0.991070 | 0.978000 | 0.972308 | 0.972174 | 0.991445 | 0.992936 | 0.992793 |
 | embed0 | 0.999982 | 1.002806 | 1.005981 | 1.001714 | 1.005696 | 1.002676 | 1.002431 | 1.003306 |
+| embed2 | 1.004712 | 0.994790 | 0.983882 | 0.976507 | 0.967107 | 0.995652 | 0.996452 | 0.999752 |
 
 ## Decision rule
 
@@ -57,6 +58,7 @@ For a short run, the controller bounds the ratio of the final medians even if th
 | original0 | 64 | 1.005440 | 1.565% · ctest220 at 528 | 2.045% · ctest220 at 528 |
 | original2 | 64 | 1.002199 | 0.891% · musl 1336 at 528 | 1.534% · musl 1336 at 528 |
 | embed0 | 64 | 1.007491 | 0.885% · SQLite at 528 | 2.042% · SQLite at 528 |
+| embed2 | 64 | 1.007247 | 1.035% · SQLite at 1584 | 2.130% · SQLite at 1584 |
 
 ## Faults over the whole compilation
 
@@ -73,5 +75,6 @@ The numbers below are **whole-process** differences in faults per corpus run. Th
 | original0 | 2 | -3 | 0.25 | -0.25 | 0.25 |
 | original2 | 32 | -10 | 8.5 | -10 | -4 |
 | embed0 | 1 | -1.25 | 0.25 | 0 | 0.25 |
+| embed2 | 0 | -20 | -3.5 | -19.75 | -15.5 |
 
 The [hardware counters and traces](COUNTERS.md) identify the original two table loads and the release changes. The [individual-file study](outliers/README.md) examines directive helpers on inputs with persistent increases. A claim of fault-free improvement on every individual translation unit or whole compiler invocation is unsupported.

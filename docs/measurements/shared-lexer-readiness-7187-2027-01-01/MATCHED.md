@@ -8,6 +8,19 @@ Both sides are built by [one recipe](build/release.mk). They use the same direct
 
 The [independent layout generator](tools/layout.c) derives the section selections from the direct edges and data references in the relocatable objects. Names from each compiled scanner contribute to the lexer region. The [private control](build/release/pair.ld) therefore contributes tables from both objects. The [shared link](build/release/cand.ld) contributes them from just the owner. The optimizer order follows its own ranking. There is no separate recipe for any of the eight offsets. The primary pair isolates sharing under this common policy. Changing the policy can change the relative costs. In the [isolated private-data experiment](FAULTS.md) the apparent direct-mode fault advantage largely disappeared.
 
+### Executable sizes
+
+At pad zero the shared executable occupies 7,116,024 bytes. The two original files together occupy 8,161,288 bytes. [The size records](build/sizes.tsv) preserve the variation with placement.
+
+| Reference | Bytes at pad zero | Shared minus reference at zero | Difference across all pads |
+|---|---:|---:|---:|
+| Matched private | 7,398,360 | −282,336 | −282,400 to −282,336 |
+| Frozen paired | 7,332,600 | −216,576 | −216,648 to −216,576 |
+| Frozen packed | 7,050,272 | +65,752 | +65,752 at all eight |
+| Sum of original drivers | 8,161,288 | −1,045,264 | −1,061,944 to −1,045,264 |
+
+In particular the new links use more file space than the previous shared image. The size of an executable on disk does not tell how many of its pages a job will touch. The [event traces](COUNTERS.md) locate the actual accesses. The two original drivers remain distinct executables.
+
 ## Deciding comparisons
 
 Linux on a Ryzen 7 9700X, CPU 2, its sibling offline. Each row gives the worst wall ratio over the eight placements for that corpus, after applying the published retest rule. The main and head are the two-lexer and shared programs, respectively.

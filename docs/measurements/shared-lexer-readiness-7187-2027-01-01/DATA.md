@@ -10,7 +10,8 @@ Open `results/raw/` inside a linked directory. The first file for a cell is `pPA
 
 | Record | Files | Source |
 |---|---:|---|
-| embed0 | 64 | [Current tree](sweeps/embed0) |
+| embed0 | 64 | [ea73f7cc96](https://github.com/buster14a/buster-performance/tree/ea73f7cc96/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/embed0) |
+| embed2 | 64 | [Current tree](sweeps/embed2) |
 | original0 | 64 | [95fa6df79d](https://github.com/buster14a/buster-performance/tree/95fa6df79d/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original0) |
 | original2 | 64 | [971edf97dd](https://github.com/buster14a/buster-performance/tree/971edf97dd/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/original2) |
 | paired0 | 64 | [119e1adf30](https://github.com/buster14a/buster-performance/tree/119e1adf30/docs/measurements/shared-lexer-readiness-7187-2027-01-01/sweeps/paired0) |
@@ -27,7 +28,7 @@ Under the workload and placement, each attempt has a `raw.txt`. The first run us
 | embed0 | 16 | [832c217f56](https://github.com/buster14a/buster-performance/tree/832c217f56/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/embed0) |
 | embed2 | 16 | [832c217f56](https://github.com/buster14a/buster-performance/tree/832c217f56/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/embed2) |
 | fresh0 | 16 | [60c6e4db99](https://github.com/buster14a/buster-performance/tree/60c6e4db99/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/fresh0) |
-| historical | 16 | [Current tree](small/runs/historical) |
+| historical | 16 | [ea73f7cc96](https://github.com/buster14a/buster-performance/tree/ea73f7cc96/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/historical) |
 | kmatch0 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/kmatch0) |
 | kmatch2 | 16 | [a13a301028](https://github.com/buster14a/buster-performance/tree/a13a301028/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/kmatch2) |
 | match0 | 16 | [1876eff39a](https://github.com/buster14a/buster-performance/tree/1876eff39a/docs/measurements/shared-lexer-readiness-7187-2027-01-01/small/runs/match0) |

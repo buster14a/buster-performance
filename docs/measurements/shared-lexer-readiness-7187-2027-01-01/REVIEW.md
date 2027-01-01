@@ -30,12 +30,12 @@ The [symbol report](checks/static/t4s/symbols.log) finds one copy of each requir
 
 ### Failure controls for the receipt readers
 
-The [adversarial checks](tools/negative.patch) adapt the original record's corruption tests. The [run](checks/negative.log) accepts the original and restored evidence and rejects all 26 changes for the expected reason. It exercises the reader after archival and checksum verification, so the top-level digest is not the reason for rejection. The harness changes only a separate temporary copy.
+The [adversarial checks](tools/negative.patch) adapt the original record's corruption tests. The [run](checks/negative.log) accepts the original and restored evidence and rejects all 27 changes for the expected reason. It exercises the reader after archival and checksum verification, so the top-level digest is not the reason for rejection. The harness changes only a separate temporary copy.
 
 * The tests break scanner ownership, the runtime entry, fixed-storage specialization and separation from the shared call closure.
 * A changed object hash and a changed error-stream hash each fail the release comparison. Changing the byte count of the executable or deleting a passing gate also fails. Rewriting the initial failed Arch status as a success is detected.
 * The tests alter the PMU events, stack length, output state and copy index, a source trace length and a child major-fault count.
-* A wrong compiler mode, predecessor or missing placement fails the speed replay. Removing a required startup retest fails even when its ledger row is also removed. Changing the order of the raw startup schedule with a matching new digest fails the schedule check. Both the pointer and byte dimensions of argument padding are checked independently. A falsified fault decision fails.
+* A wrong compiler mode, predecessor or missing placement fails the speed replay. Removing a required startup retest fails even when its ledger row is also removed. Changing the order of the raw startup schedule with a matching new digest fails the schedule check. Both the pointer and byte dimensions of argument padding are checked independently. The final control backdates the first release comparison to precede startup postflight and verifies that the reader rejects it. A falsified fault decision fails.
 
 Run `make replay NEGATIVE=1` from the record root. This is slower than the ordinary offline calculation because it repeatedly parses full raw data. The [qualification reader](tools/decide.c) also checks the exact 101/100 boundary on every invocation and rejects duplicate or partially covered comparisons.
 
