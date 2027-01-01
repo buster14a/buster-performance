@@ -102,37 +102,40 @@ Unifies the two inclusions of `lower_walk_body.c` (`wf_lower_function_body_base`
 
 ---
 
-## Reproducing & Verifying Patches in a Disposable Git Archive
+## Reproducing & Verifying Patches in Independent Disposable Archives
 
-Every Trial A, B, and C source patch (plus Trial A's `--text` layout/order patches) can be restored and verified from frozen `buster@f52284f6477a5f5e152c898d10e7bf29f80410f1` in an isolated throwaway tree without touching any live checkout:
+Every Trial A, B, C, and D source patch (plus Trial A's `--text` layout/order patches) can be restored and verified from frozen `buster@f52284f6477a5f5e152c898d10e7bf29f80410f1` in an **independent clean `mktemp -d` directory per variant** without creating fake commits (`git init -q && git add -A` on the pristine extracted tree is sufficient for `git apply --check`, `git apply`, and `git diff --check`; verified directly in `trial-d/probes/replay-verification.txt`):
 
 ```sh
-# 1. Export frozen base into a disposable git archive + init throwaway git repo
-mkdir -p /tmp/buster-7195-replay && \
-git -C <BUSTER_ROOT> archive f52284f6477a5f5e152c898d10e7bf29f80410f1 | tar -x -C /tmp/buster-7195-replay && \
-git -C /tmp/buster-7195-replay init -q && \
-git -C /tmp/buster-7195-replay add -A && \
-git -C /tmp/buster-7195-replay commit -q -m "Frozen base f52284f6477a"
+# Documented equivalent replay helper (set BUSTER_ROOT and RECORD to your local paths):
+BUSTER_ROOT="<BUSTER_ROOT>"
+RECORD="<RECORD>"
+FROZEN="f52284f6477a5f5e152c898d10e7bf29f80410f1"
 
-# 2. Verify and apply any arm's patches (examples):
-#   Trial A (e.g. A4R source + fresh layout):
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-source.patch && \
-git -C /tmp/buster-7195-replay apply <RECORD>/trial-a/patches/a4r-source.patch && \
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-layout.patch && \
-git -C /tmp/buster-7195-replay apply <RECORD>/trial-a/patches/a4r-layout.patch && \
-git -C /tmp/buster-7195-replay diff --check
+restore_clean() {
+  local label="$1"; shift
+  local dst
+  dst="$(mktemp -d "/tmp/buster-7195-${label}.XXXXXX")"
+  git -C "$BUSTER_ROOT" archive "$FROZEN" | tar -x -C "$dst"
+  git -C "$dst" init -q
+  git -C "$dst" add -A
+  for p in "$@"; do
+    git -C "$dst" apply --check "$p"
+    git -C "$dst" apply "$p"
+  done
+  git -C "$dst" diff --check
+  printf '%s\n' "$dst"
+}
 
-#   Trial B (e.g. faithful B3p on clean frozen base):
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-b/patches/b3p-source.patch
-
-#   Trial C (e.g. v2 zero-copy C2 on clean frozen base + A4R layout):
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-c/patches/c2-source-from-frozen.patch && \
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-a/patches/a4r-layout.patch
-
-#   Trial D (statement walk D1v2 on clean frozen base; diagnostic-only, over 24 KiB hot limit):
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-d/patches/d1v2-source.patch && \
-git -C /tmp/buster-7195-replay apply --check <RECORD>/trial-d/patches/wf_bench_trial_d_v2_glue.patch
+# Each example uses its own independent clean archive (NEVER stacked onto another arm):
+A4R_DIR="$(restore_clean a4r "$RECORD/trial-a/patches/a4r-source.patch" "$RECORD/trial-a/patches/a4r-layout.patch")"
+B3P_DIR="$(restore_clean b3p "$RECORD/trial-b/patches/b3p-source.patch")"
+C2_DIR="$(restore_clean  c2  "$RECORD/trial-c/patches/c2-source-from-frozen.patch" "$RECORD/trial-a/patches/a4r-layout.patch")"
+D1V2_DIR="$(restore_clean d1v2 "$RECORD/trial-d/patches/d1v2-source.patch")"
+DGLUE_DIR="$(restore_clean dglue "$RECORD/trial-d/patches/wf_bench_trial_d_v2_glue.patch")"
 ```
+
+- **Command provenance:** Exact recorded commands and bit-for-bit rebuild proofs for `D0` and `D1v2` (`src/buster/tools/dev/pad.c`, `drivers.flags`, and `scripts/` invocations) live in `trial-d/INDEX.md` Section 8 and `trial-d/probes/replay-verification.txt`; reconstructed historical recipes from Stage 0 are labeled explicitly in `baseline/build-and-inputs.md`.
 
 Verify archive integrity per directory:
 ```sh

@@ -72,7 +72,7 @@
 
 ## 4. Native `wf_gates`, `mkdtemp()` Ownership Fix, Host vs Pinned GCC `[calls]`, & Invalidated Runner
 
-- **EXPLICIT INVALIDATION OF PRIOR D1 RUNNER:** `patches/wf_gates_trial_d_hotset_only.patch` and `logs/wf-gates-trial-d-full16.log` are **INVALIDATED for acceptance** because `strncmp(bytes, "it has ", 7u) == 0` (`scripts/gates_trial_d_runner.c:2106`) falsely matches `"it has a vzeroupper\n"` and returns `true` (fake `ALL PASS`). **This pre-fix bug is proved analytically from its C source** (not by adding a standalone hook to the invalidated binary). Both files are preserved strictly as historical diagnostic artifacts.
+- **EXPLICIT INVALIDATION OF PRIOR D1 RUNNER:** `patches/wf_gates_trial_d_hotset_only.patch` and `logs/wf-gates-trial-d-full16.log` are **INVALIDATED for acceptance** because `strncmp(bytes, "it has ", 7u) == 0` (see `patches/wf_gates_trial_d_hotset_only.patch`, patched into local `src/tests/compiler/gates.c` around line 2106; full `gates.c` copies are omitted from publication) falsely matches `"it has a vzeroupper\n"` and returns `true` (fake `ALL PASS`). **This pre-fix bug is proved analytically from its C diff/source** (not by adding a standalone hook to the invalidated binary). Both files are preserved strictly as historical diagnostic artifacts.
 - **Updated `mkdtemp()` ownership & `vzeroupper`-before-size ordering (`patches/wf_gates_trial_d_strict.patch`, `patches/wf_gates_trial_d_diag_companion.patch`, `probes/d1v2-fault-iii-mkdtemp-recheck.txt`):**
   - Replaced unchecked fixed-dir `mkdir`/`rm -rf` in `--check-b1-hot-obj` with `mkdtemp("/tmp/wf_hot_probe.XXXXXX")`, removing the directory ONLY if `mkdtemp()` succeeded (`single_return: 0`).
   - **Explicit ordering note:** Both `wf_gates_trial_d_strict.patch` and `wf_gates_trial_d_diag_companion.patch` check `vzeroupper` **BEFORE** the `> 24,576` byte-size check so over-limit objects containing `vzeroupper` report `it has a vzeroupper` instead of masking it behind `it has N bytes`.
@@ -91,7 +91,7 @@
 - **No temporary git commits (`scripts/build_trial_d_v2_wf_bench.py`):** Replaced temporary `Trial <trial@local>` commits with `git write-tree` + `git diff-tree -p` snapshots (ZERO commits created in temp repo). Verified bit-for-bit identical reproduction:
   - `patches/wf_bench_trial_d_v2_glue.patch`: `5b10f8bff5f32ab8a03cf78720ba75320d227068d68208079b5bee3450e0a56f`
   - `patches/wf_bench_trial_d_v2_from_a.patch`: `fb93a8eb27394bcebb739845416b19534e3bbe7cf863bb2f89f1cb65de8a2df1`
-  - `scripts/wf_bench_trial_d_v2`: `ee43867e19c84019b7469c9988caf97c38f62ede4ebb1f9e58b77738af25bdb3` (`single_return: 0`).
+  - Local rebuilt `wf_bench_trial_d_v2` binary (not shipped; built from `patches/wf_bench_trial_d_v2_glue.patch`): `ee43867e19c84019b7469c9988caf97c38f62ede4ebb1f9e58b77738af25bdb3` (`single_return: 0`).
 - **Placement proof (`probes/d1v2-wf-bench-glue-and-placements.txt`):** `--self-test` PASS; `--optimizer-10` on `D0` (`p0..p3696`) PASS `10/10`; `--optimizer-shared-body-9` on `D1v2` (`p0..p3696`) PASS `9/9`; `5/5` negative controls rejected.
 
 ## 6. Astra's Three Independent Throwaway Fault Probes (`probes/d1v2-independent-faults.txt`, `probes/d1v2-fault-iii-mkdtemp-recheck.txt`)
@@ -100,32 +100,57 @@
 2. **Fault (ii) — Direct-only dangling `else` break (`faults/fault-ii/direct-dangling-else.patch`):** direct `-O0` diverges and prints WRONG `'2 2 0 1'` (vs `'0 0 2 1'` on Clang/`D0`/`D1v2`); untouched IR `-O2` still optimizes `nested_if_else`, matches `D0 -O2`, and prints `'0 0 2 1'`.
 3. **Fault (iii) — Standalone tiny `as --64` fixtures for outside `wf_lower_function_body_fast`:** re-verified 4/4 PASS after `mkdtemp()` fix (`probes/d1v2-fault-iii-mkdtemp-recheck.txt`).
 
-## 7. File Map (Relative Paths Inside `trial-d/`)
+## 7. File Map (Relative Paths Shipped Inside `trial-d/`)
 
-- **Manifests & Hashes:** `branch-manifest.tsv`, `bins/sha256sums.txt`, `sha256sums.txt`
-- **Patches:** `patches/d1v2-source.patch`, `patches/d1-to-d1v2.patch`, `patches/d1-source.patch`, `patches/wf_bench_trial_d_v2_glue.patch`, `patches/wf_bench_trial_d_v2_from_a.patch`, `patches/wf_gates_trial_d_strict.patch`, `patches/wf_gates_trial_d_diag_companion.patch`, `patches/wf_gates_trial_d_hotset_only.patch` (INVALIDATED)
-- **Probes:** `probes/d1v2-preprocessed-and-disasm-proof.txt`, `probes/d1v2-runtime-single-dispatch-proof.txt`, `probes/d1v2-corpora-comparator-faults.txt`, `probes/d1v2-opt-list-verify-fallback-spmd-run-v2.txt` (v1 preserved), `probes/d1v2-style-ownership-dco.txt`, `probes/d1v2-wf-bench-glue-and-placements.txt`, `probes/d1v2-independent-faults.txt`, `probes/d1v2-fault-iii-mkdtemp-recheck.txt`
-- **Matrices & Logs:** `matrices/corpora8-v2-d0-vs-d1v2-summary.txt`, `matrices/corpora8-v2-{d0,d1v2}-{o0,o2}.tsv`, `matrices/corpora8-d0-{o0,o2}.check8.regenerated.tsv`, `matrices/corpora8-d1v2-{o0,o2}.check8.tsv`, `matrices/corpora8-d1-{o0,o2}.tsv`, `matrices/d1v2-stage0-opt-crosscheck.txt`, `matrices/cmp-d0-vs-d1v2-{o0,o2}/`, `logs/compare-d0-vs-d1v2-{o0,o2}-fresh-19of19.log`, `logs/d1v2-wf-gates-{unmodified,strict,diag,diag-calls-gcc20260810}.log`, `logs/wf-gates-trial-d-full16.log` (INVALIDATED)
-- **Tools:** `scripts/verify_single_walk.py`, `scripts/run_trial_d_checks_v2.py` (`run_trial_d_checks.py` pre-fix preserved), `scripts/test_corpora_comparator_faults.py`, `scripts/run_trial_d_faults.py`, `scripts/build_trial_d_v2_wf_bench.py`, `scripts/compare_opt_v4.py`, `scripts/gates_trial_d_{strict,diag}.c`, `scripts/wf_bench_trial_d_v2`, `scripts/wf_gates_trial_d_{strict,diag}`
+- **Manifests & Hashes:** `branch-manifest.tsv`, `bins-sha256sums.txt`, `sha256sums.txt`
+- **Patches (all `git apply --check` clean on `f52284f6477a` or documented base):** `patches/d1v2-source.patch`, `patches/d1-to-d1v2.patch`, `patches/d1-source.patch`, `patches/wf_bench_trial_d_v2_glue.patch`, `patches/wf_bench_trial_d_v2_from_a.patch`, `patches/wf_bench_trial_d_glue.patch` (superseded v1), `patches/wf_bench_trial_d_from_a.patch` (superseded v1), `patches/wf_gates_trial_d_strict.patch`, `patches/wf_gates_trial_d_diag_companion.patch`, `patches/wf_gates_trial_d_hotset_only.patch` (**INVALIDATED**)
+- **Fault Fixtures (text only; binaries omitted):** `faults/fault-i/sanity.c`, `faults/fault-ii/direct-dangling-else.patch`, `faults/fault-ii/nested_if_else.c`, `faults/fault-iii/{exact_limit_24576_ok,over_limit_24577_outside_walk,vzeroupper_within_limit_outside_walk,vzeroupper_AND_over_limit_outside_walk}.s`
+- **Probes:** `probes/d1v2-preprocessed-and-disasm-proof.txt`, `probes/d1v2-runtime-single-dispatch-proof.txt`, `probes/d1v2-corpora-comparator-faults.txt`, `probes/d1v2-opt-list-verify-fallback-spmd-run-v2.txt` (v1 preserved), `probes/d1v2-style-ownership-dco.txt`, `probes/d1v2-wf-bench-glue-and-placements.txt`, `probes/d1v2-independent-faults.txt`, `probes/d1v2-fault-iii-mkdtemp-recheck.txt`, `probes/replay-verification.txt` (direct `minipc` rebuild & published-script replay receipt; superseded D1 proofs also preserved under `probes/`)
+- **Matrices & Logs:** `matrices/corpora8-v2-d0-vs-d1v2-summary.txt`, `matrices/corpora8-v2-{d0,d1v2}-{o0,o2}.tsv`, `matrices/corpora8-d0-{o0,o2}.check8.regenerated.tsv`, `matrices/corpora8-d1v2-{o0,o2}.check8.tsv`, `matrices/corpora8-d1-{o0,o2}.tsv`, `matrices/d1v2-stage0-opt-crosscheck.txt`, `matrices/cmp-d0-vs-d1v2-{o0,o2}/`, `logs/compare-d0-vs-d1v2-{o0,o2}-fresh-19of19.log`, `logs/compare-d0-vs-d1-{o0,o2}-initial-{18,16}of19.log`, `logs/d1v2-wf-gates-{unmodified,strict,diag,diag-calls-gcc20260810}.log`, `logs/modules-{d0,d1,d1v2}.log`, `logs/wf-gates-trial-d-full16.log` (**INVALIDATED**)
+- **Parameterized Scripts (clean text only; no binaries or full `gates.c` copies shipped):** `scripts/verify_single_walk.py`, `scripts/run_trial_d_checks_v2.py`, `scripts/run_trial_d_checks.py` (pre-fix preserved), `scripts/test_corpora_comparator_faults.py`, `scripts/run_trial_d_faults.py`, `scripts/build_trial_d_v2_wf_bench.py`, `scripts/compare_opt_v4.py`, `scripts/compare_opt_v3.py`
 
-## 8. Reproducible Build, Replay & Future 9700X Diagnostic Timing Recipes (No Timing Run Yet)
+## 8. Verified Reproducible Build, Replay & Future 9700X Diagnostic Timing Recipes (No Timing Run Yet)
 
-- **Path redactions applied to published logs, probes, matrices, and patch headers:** `<BUSTER_ROOT>` (clean frozen checkout at `f52284f6477a5f5e152c898d10e7bf29f80410f1`), `<TRIAL_D_REPO>` (disposable Trial D Git worktree at `093640471bf5`), `<WORK>` (local scratch root), `<TOOLCHAIN>` (pinned upstream LLVM 23.1.4), `<GCC_20260810>` (pinned cached GCC `16.2.1 20260810`), `<INPUTS>` (verified pinned corpora root), `<PKG_CACHE>` (local package cache). No binaries, object files, executables, or full `gates.c` copies are published; `patches/wf_gates_trial_d_*.patch` and `faults/fault-ii/direct-dangling-else.patch` headers were normalized to `a/src/...` / `b/src/...` so `git apply --check` succeeds directly.
-- **Exact `D0` / `D1v2` build command (frozen `drivers.flags`, Zen 5 Release, pad `P in {0, 528, 1056, 1584, 2112, 2640, 3168, 3696}`):**
+- **Path redactions applied to published logs, probes, matrices, and patch headers:** `<BUSTER_ROOT>` (clean frozen checkout at `f52284f6477a5f5e152c898d10e7bf29f80410f1`), `<TRIAL_D_REPO>` (disposable Trial D tree at `f52284f6477a` + `patches/d1v2-source.patch`), `<WORK>` (local scratch root), `<TOOLCHAIN>` (pinned upstream LLVM 23.1.4), `<GCC_20260810>` (pinned cached GCC `16.2.1 20260810`), `<INPUTS>` (verified pinned corpora root), `<PKG_CACHE>` (local package cache). No binaries, object files, executables, or full `gates.c` copies are published; `patches/wf_gates_trial_d_*.patch` and `faults/fault-ii/direct-dangling-else.patch` headers were normalized to `a/src/...` / `b/src/...` so `git apply --check` succeeds directly.
+- **Exact recorded 3-step compile & link recipe for `D0` and `D1v2` (verified bit-for-bit on `minipc` in `probes/replay-verification.txt`; matches `src/buster/tools/dev/bench_sweep.c` and frozen `src/buster/app/drivers.flags`):**
+  - Run from the root of a clean disposable export `<SRC_DIR>` (`f52284f6477a` untouched for `D0`, or `f52284f6477a` with `trial-d/patches/d1v2-source.patch` applied for `D1v2`).
+  - Note: `./build.sh print-host-flags` prints NUL-separated arguments (`tr '\0' ' '` converts them cleanly to space-separated tokens); padding source is **`src/buster/tools/dev/pad.c`** compiled as ordinary C (`-DWF_PAD_BYTES=$P -c`), NOT an assembly `.S` file.
   ```sh
+  # Run inside <SRC_DIR> (clean export of f52284f6477a for D0, or with patches/d1v2-source.patch for D1v2):
+  CLANG="<TOOLCHAIN>/bin/clang"
+  OUT="<OUT_DIR>"
+  mkdir -p "$OUT"
   HOST_FLAGS="$(BUSTER_HOST_ARCH=znver5 sh ./build.sh print-host-flags | tr '\0' ' ')"
-  <TOOLCHAIN>/bin/clang -c -O2 -x assembler-with-cpp -DWF_PAD_BYTES=$P src/buster/tools/dev/pad.S -o pad$P.o
-  <TOOLCHAIN>/bin/clang -O3 $HOST_FLAGS -Isrc -fno-strict-aliasing -fsigned-char -ffp-contract=off \
-    -Wall -Wextra -Werror -fno-pie -DBUSTER_WF_HOT_PAD_BYTES=$P \
-    pad$P.o src/buster/app/opt.c \
-    -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start \
-    -o buster-opt-p$P
+  OPT_COMPILE="$(awk '$1=="buster-opt" && $2=="compile"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
+  OPT_LINK="$(awk '$1=="buster-opt" && $2=="link"{ $1=$2=""; sub(/^  /,""); print }' src/buster/app/drivers.flags)"
+  for P in 0 528 1056 1584 2112 2640 3168 3696; do
+    "$CLANG" $HOST_FLAGS $OPT_COMPILE -DBUSTER_WF_HOT_PAD_BYTES="$P" -Isrc -c src/buster/app/opt.c -o "$OUT/opt-p$P.o"
+    "$CLANG" -DWF_PAD_BYTES="$P" -c src/buster/tools/dev/pad.c -o "$OUT/pad-p$P.o"
+    "$CLANG" "$OUT/pad-p$P.o" "$OUT/opt-p$P.o" -o "$OUT/buster-opt-p$P" $OPT_LINK
+  done
   ```
-- **Replaying checks & fault proofs locally (parameterized scripts under `scripts/`):**
+  - **Direct bit-for-bit verification (`probes/replay-verification.txt`, `minipc`, pinned Clang `23.1.4`):**
+    - Rebuilt `D0 p0`: `2a9cb4e7a4b1749bac04509a4be14cb7dc50d90fb48129d4471b118dbcf82c34` == recorded (`exact_match=True`).
+    - Rebuilt `D1v2 p0`: `784300c14a3b83daeff32d54735ea7ccd3e99417a66aba1d6bed90739ea8d27a` == recorded (`exact_match=True`).
+- **Exact verified replay commands for published `scripts/` (run from `<RECORD>/trial-d`, all verified `rc=0` in `probes/replay-verification.txt`):**
   ```sh
-  python3 scripts/verify_single_walk.py --bin <D1V2_BIN> --out <OUT.txt>
-  python3 scripts/test_corpora_comparator_faults.py --d0 <D0_BIN> --out <OUT.txt>
-  python3 scripts/run_trial_d_checks_v2.py --d0 <D0_BIN> --d1 <D1V2_BIN> --inputs <INPUTS> --repo <TRIAL_D_REPO> --out-dir <OUT_DIR>
+  # 1. Single-loop structural + GDB runtime proof (positional binary + optional --probe-out):
+  python3 scripts/verify_single_walk.py "$D1V2_P0" --probe-out "$TMP_VSW"
+
+  # 2. Pre-fix vs post-fix corpus comparator fault proof:
+  python3 scripts/test_corpora_comparator_faults.py --d0 "$D0_P0" --out "$TMP_OUT/cmp-faults.txt"
+
+  # 3. Hardened v2 8-corpora, cross-pad, --opt-capture-stats, SPMD & mixed-fallback proof:
+  #    (<D1V2_PADS_DIR> holds p0, p528, p1056, p1584, p2112, p2640, p3168, p3696 built above)
+  python3 scripts/run_trial_d_checks_v2.py \
+    --d0 "$D0_P0" \
+    --d1v2 "$D1V2_P0" \
+    --d1v2-pads "$D1V2_PADS_DIR" \
+    --clang "$CLANG" \
+    --repo "$D1V2_SRC_DIR" \
+    --inputs "$INPUTS" \
+    --out-dir "$TMP_OUT" \
+    --jobs 2
   ```
-- **Future 9700X diagnostic-only sweeps (ONLY after counts review & Astra clearance; NEVER shippable due to `27,668 B > 24,576 B` hot-set failure):**
-  - Requires `wf_bench` patched with `patches/wf_bench_trial_d_v2_glue.patch` (`BUSTER_SWEEP_BASE_HOT_SET=optimizer-10`, `BUSTER_SWEEP_HEAD_HOT_SET=optimizer-shared-body-9`, `SOURCE_DATE_EPOCH=1700000000`), `EXCLUSIVE_OWNER=neon-7195 ~/buster-fast-bench/exclusive.sh` per short run, CPU 2, unmodified `D0` vs `D1v2` at `-O0` (`sqlite3`, `shell`, real forced capture preserved) and `-O2` (`sqlite3`, `shell`). **No timings or speed claims exist in this record.**
+- **Future 9700X diagnostic-only sweeps (documented equivalent; ONLY after counts review & Astra clearance; NEVER shippable due to unwaived `27,668 B > 24,576 B` hot-set failure):**
+  - Requires `wf_bench` patched with `patches/wf_bench_trial_d_v2_glue.patch` (`BUSTER_SWEEP_BASE_HOT_SET=optimizer-10`, `BUSTER_SWEEP_HEAD_HOT_SET=optimizer-shared-body-9`, `SOURCE_DATE_EPOCH=1700000000`), `EXCLUSIVE_OWNER=neon-7195 ~/buster-fast-bench/exclusive.sh` per short run, CPU 2, unmodified `D0` vs `D1v2` at `-O0` (`sqlite3`, `shell`, real forced capture preserved) and `-O2` (`sqlite3`, `shell`; `raddbg`/`radbin`/`lnk` append `-O0` in `corpora.h` and are NOT optimized equivalence). **No timings or speed claims exist in this record.**
