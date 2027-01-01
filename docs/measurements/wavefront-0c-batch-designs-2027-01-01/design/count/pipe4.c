@@ -84,6 +84,8 @@ static uint32_t nrows;
 #include "vpass.h"
 static uint16_t ctx[MAXN + 2 * PAD] T64, cxl[MAXN + PAD];
 static uint16_t* const cs = S0 + 1; // what token T adds stands at cs[T]
+static uint16_t ziplo[32] T64, ziphi[32] T64, evw[32] T64, odw[32] T64; static uint32_t pka[MAXN + 2 * PAD], pkb[MAXN + 2 * PAD], qa[MAXN + PAD], qb[MAXN + PAD];
+static __attribute__((constructor)) void ztab(void) { for (int i = 0; i < 32; i += 1) { ziplo[i] = (uint16_t)((i >> 1) + (i & 1) * 32); ziphi[i] = (uint16_t)((i >> 1) + 16 + (i & 1) * 32); evw[i] = (uint16_t)(2 * i); odw[i] = (uint16_t)(2 * i + 1); } }
 static __attribute__((noinline)) void p3_ranks(uint32_t n)
 {
     const uint32_t m = LS.n;
@@ -125,22 +127,37 @@ static __attribute__((noinline)) void p3_ranks(uint32_t n)
     for (uint32_t j = nctx; j-- > 0;)
     {
         const uint32_t i = CX[j], l = LS.L[i], o = LS.O[i], idx = LS.R[i] == C_LBK, w = upto[o] >> 12;
-        const uint32_t g = idx & (uint32_t)(vtok[l] == o - 1) & (uint32_t)GETB(symbb, l), s = g != 0 ? (ctx[o] >> 8) - 1u : w;
-        uint32_t len = (idx ? LS.F[i] - 1u : LS.X[i]) - o;
+        const uint32_t g = idx & (uint32_t)(vtok[l] == o - 1) & (uint32_t)GETB(symbb, l), s = w ^ ((w ^ ((ctx[o] >> 8) - 1u)) & (0u - g)), q = LS.X[i];
+        uint32_t len = (q ^ ((q ^ (LS.F[i] - 1u)) & (0u - idx))) - o; // arithmetic: which of the two it is can't be predicted
         uint16_t* at = ctx + o + 1;
         const __m512i v = _mm512_set1_epi16((short)(w | s << 8));
-        for (; len > 32; len -= 32, at += 32) _mm512_storeu_si512(at, v);
-        _mm512_mask_storeu_epi16(at, _bzhi_u32(~0u, len), v);
+        for (; len > 64; len -= 32, at += 32) _mm512_storeu_si512(at, v);
+        const uint64_t cover = _bzhi_u64(~0ull, len);
+        _mm512_mask_storeu_epi16(at, (__mmask32)cover, v);
+        _mm512_mask_storeu_epi16(at + 32, (__mmask32)(cover >> 32), v);
+    }
+#define PKA(x, y, t) _mm512_storeu_si512(t, _mm512_permutex2var_epi16(x, zl, y)); _mm512_storeu_si512(t + 16, _mm512_permutex2var_epi16(x, zh, y))
+    {
+        const __m512i zl = _mm512_load_si512(ziplo), zh = _mm512_load_si512(ziphi);
+        for (uint32_t t = 0; t <= n; t += 32)
+        {
+            const __m512i be = _mm512_loadu_si512(before + t), la = _mm512_cvtepu8_epi16(_mm256_loadu_si256((const __m256i*)(lastr + t))), up = _mm512_loadu_si512(upto + t), cx = _mm512_loadu_si512(ctx + t);
+            PKA(be, la, pka + t); PKA(up, cx, pkb + t);
+        }
     }
 #pragma clang loop vectorize(disable) unroll_count(4)
-    for (uint32_t i = 0; i < m; i += 1) { const uint32_t f = LS.F[i], o = LS.O[i]; rb[i] = before[f]; dp[i] = upto[o]; lsl[i] = lastr[f]; cxl[i] = ctx[o]; }
+    for (uint32_t i = 0; i < m; i += 1) { qa[i] = pka[LS.F[i]]; qb[i] = pkb[LS.O[i]]; }
     const __m512i ev = _mm512_load_si512(evenb), od = _mm512_add_epi8(ev, _mm512_set1_epi8(1));
     const __m512i regs = _mm512_broadcast_i32x4(_mm_setr_epi8(WF_REG_R8, WF_REG_R9, WF_REG_R10, WF_REG_RSI, WF_REG_RDI, WF_REG_RDX, WF_REG_RCX, WF_REG_RAX, -1, -1, -1, -1, -1, -1, -1, -1)), low = _mm512_set1_epi16(0xfff);
     for (uint32_t i = 0; i < m; i += 64)
     {
-        for (uint32_t j = 0; j < 64; j += 32) _mm512_storeu_si512(rowi + i + j, _mm512_add_epi16(one, _mm512_add_epi16(_mm512_and_si512(_mm512_loadu_si512(rb + i + j), low), _mm512_and_si512(_mm512_loadu_si512(rk + i + j), low))));
-        const __m512i d0 = _mm512_inserti64x4(_mm512_castsi256_si512(_mm512_cvtepi16_epi8(_mm512_srli_epi16(_mm512_loadu_si512(dp + i), 12))), _mm512_cvtepi16_epi8(_mm512_srli_epi16(_mm512_loadu_si512(dp + i + 32), 12)), 1);
-        const __m512i c0 = _mm512_loadu_si512(cxl + i), c1 = _mm512_loadu_si512(cxl + i + 32), d = _mm512_sub_epi8(d0, _mm512_permutex2var_epi8(c0, od, c1)), own = _mm512_shuffle_epi8(regs, d), last = _mm512_loadu_si512(lsl + i);
+        const __m512i ew = _mm512_load_si512(evw), ow = _mm512_load_si512(odw);
+        const __m512i a0 = _mm512_loadu_si512(qa + i), a1 = _mm512_loadu_si512(qa + i + 16), a2 = _mm512_loadu_si512(qa + i + 32), a3 = _mm512_loadu_si512(qa + i + 48), b0 = _mm512_loadu_si512(qb + i), b1 = _mm512_loadu_si512(qb + i + 16), b2 = _mm512_loadu_si512(qb + i + 32), b3 = _mm512_loadu_si512(qb + i + 48);
+        const __m512i rb0 = _mm512_permutex2var_epi16(a0, ew, a1), rb1 = _mm512_permutex2var_epi16(a2, ew, a3), last_ = _mm512_permutex2var_epi8(_mm512_permutex2var_epi16(a0, ow, a1), ev, _mm512_permutex2var_epi16(a2, ow, a3));
+        const __m512i dp0 = _mm512_permutex2var_epi16(b0, ew, b1), dp1 = _mm512_permutex2var_epi16(b2, ew, b3), cx0 = _mm512_permutex2var_epi16(b0, ow, b1), cx1 = _mm512_permutex2var_epi16(b2, ow, b3);
+        for (uint32_t j = 0; j < 64; j += 32) _mm512_storeu_si512(rowi + i + j, _mm512_add_epi16(one, _mm512_add_epi16(_mm512_and_si512(j == 0 ? rb0 : rb1, low), _mm512_and_si512(_mm512_loadu_si512(rk + i + j), low))));
+        const __m512i d0 = _mm512_permutex2var_epi8(_mm512_srli_epi16(dp0, 12), ev, _mm512_srli_epi16(dp1, 12));
+        const __m512i c0 = cx0, c1 = cx1, d = _mm512_sub_epi8(d0, _mm512_permutex2var_epi8(c0, od, c1)), own = _mm512_shuffle_epi8(regs, d), last = last_;
         const __m512i dr = _mm512_sub_epi8(d0, _mm512_permutex2var_epi8(c0, ev, c1));
         const __mmask64 zero = _mm512_testn_epi8_mask(dr, dr), root = zero & (__mmask64)~_mm512_movepi8_mask(last) & _mm512_testn_epi8_mask(_mm512_loadu_si512(LS.E + i), _mm512_set1_epi8(1));
         // `p->m` alone as an argument: p goes through the argument's register too.
@@ -204,6 +221,7 @@ static __attribute__((noinline)) void p5_kernels(void)
     for (uint32_t r = 0; r < rounds_n; r += 1)
         for (uint32_t g = 0; g < G_OTHER; g += 1)
         {
+            if (g == G_ARG && r + 1 != rounds_n) continue; // nothing reads what an argument leaves: all at the end, side by side
             const uint32_t f = a[g], n = ke[r][g] - f;
             a[g] = ke[r][g];
             if (n == 0) continue;
@@ -312,6 +330,7 @@ static void repair(uint32_t g, uint32_t f, uint32_t n, const uint64_t* oldl, con
 #include "cmp3.h"
 #define ctrb ctrb_x
 #include "ctl.h"
+#include "ctl3.h"
 #undef ctrb
 int main(int argc, char** argv)
 {
@@ -336,7 +355,7 @@ int main(int argc, char** argv)
     { const uint32_t bits = 19; mem_tab = aligned_alloc(64, sizeof(Mem) << bits); memset(mem_tab, 0xff, sizeof(Mem) << bits); mem_shift = 32 - bits; FILE* f = fopen(name, "r"); uint64_t r[2]; while (fread(r, 16, 1, f) == 1) { mem_tab[((uint32_t)r[0] * 0x9e3779b1u) >> mem_shift] = (Mem){ (uint32_t)r[0], 0, r[1] }; hput((uint32_t)r[0], r[1]); } fclose(f); }
     cmp_open(argv[1], &w); const bool first = argc > 3 && strcmp(argv[3], "first") == 0; const int cr = first ? 0 : 1; cm_show = argc > 3 && !first ? (uint32_t)atoi(argv[3]) : 0;
     pc_open(); pc_calibrate();
-    ctl_tables(); ctl2_tables(); Pc cb = { 0 }; uint64_t scb = 0, sheads = 0, ckeys = 0, cdiff = 0; for (int i = 0; i < 256; i += 1) base_of[i] = bind;
+    ctl_tables(); ctl2_tables(); ctl3_tables(); Pc cb = { 0 }; uint64_t scb = 0, sheads = 0; for (int i = 0; i < 256; i += 1) base_of[i] = bind;
     Pc ce = { 0 }, cw = { 0 }, cn = { 0 }, cc_ = { 0 }; uint64_t sev = 0, scm = 0, srun = 0, sdecl = 0, sdup = 0;
     Pc cl_ = { 0 }; uint64_t bad15 = 0, badl = 0, bad25 = 0, badl2 = 0;
     enum { PH = 6 }; Pc acc[PH] = { { 0 } }; static const char* pn[PH] = { "stream", "rounds", "ranks", "split", "kernels", "press" };
@@ -372,16 +391,8 @@ int main(int argc, char** argv)
             memcpy(ctrb_x, ctrb_, sizeof ctrb_x);
             // Runs between declarations and ends of scopes that had some: where the names pass has to stop.
             { nrun = 0; uint32_t vi = 1; static uint32_t seen[1u << 20]; static uint32_t fnno = 1; uint32_t dd = 0; for (uint32_t i = 0; i < n; i += 1) { while (vi < nval && vtok[vi] < i) vi += 1; if (K[i] == 18 && !GETB(dropb, i) && !GETB(openb, i)) { if (dd == 0) { fnno += 1; if (nrun == 0 || runs[nrun - 1] != vi) runs[nrun++] = vi; } dd += 1; } else if (K[i] == 19 && !GETB(dropb, i) && !GETB(closeb, i)) { dd -= dd != 0; } else if (K[i] == 1 && !GETB(dropb, i) && i != 0 && GETB(dropb, i - 1) && (K[i - 1] == 58 || ty_of_kind[K[i - 1]] || TD[i - 1])) { const uint32_t id = D[i] & 0xfffff; if (rep == cr) sdecl += 1; if (seen[id] == fnno) { if (rep == cr) sdup += 1; if (nrun == 0 || runs[nrun - 1] != vi) runs[nrun++] = vi; } seen[id] = fnno; } } runs[nrun++] = nval; }
-            Pc y0 = pc_now(); pc_events(K, PD, n); pc_bulk(K); Pc y1 = pc_now(); if (rep == cr) { pc_add(&cb, y0, y1); scb += ncm2; sheads += nh_; }
+            pc_events3(K, PD, n); chf3 = chf; ctl3_last = false; ctl3_semis(K, n); Pc y0 = pc_now(); pc_events3(K, PD, n); pc_bulk3(K); Pc y1 = pc_now(); if (rep == 2) ctl3_compare(n); if (rep == cr) { pc_add(&cb, y0, y1); scb += ncm3; sheads += nh_; }
             Pc x0 = pc_now(); pc_events(K, PD, n); Pc x1 = pc_now(); pc_walk(); Pc x2 = pc_now(); pn_names(K, D, vdummy); __asm__ volatile("" ::: "memory"); Pc x3 = pc_now();
-            if (rep == cr)
-            {
-                // The same micro-ops at the same tokens?
-                static uint8_t h1[MAXN][4], h2[MAXN][4]; memset(h1, 0, n * 4); memset(h2, 0, n * 4);
-                for (uint32_t i = 0; i < ncm; i += 1) h1[ck[i]][(uint8_t)cm[i] == WF_MOP_LABEL] += 1;
-                for (uint32_t i = 0; i < ncm2; i += 1) h2[ck2[i]][(uint8_t)cm2[i] == WF_MOP_LABEL] += 1;
-                for (uint32_t i = 0; i < n; i += 1) { ckeys += *(uint32_t*)h1[i] != 0; cdiff += *(uint32_t*)h1[i] != *(uint32_t*)h2[i]; }
-            }
             if (rep == cr) { pc_add(&ce, x0, x1); pc_add(&cw, x1, x2); pc_add(&cn, x2, x3); sev += nev; scm += ncm; srun += nrun; }
             const bool check = rep == 0 && !first;
             static Lists P; static uint8_t plast[MAXN + 2 * PAD]; static uint64_t sbin[MAXN / 64 + 4]; static uint32_t pn15;
@@ -412,7 +423,7 @@ int main(int argc, char** argv)
     for (int i = 0; i < PH; i += 1) { printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", pn[i], acc[i].ins / N, 1000.0 * acc[i].mis / N, acc[i].cyc / N); sc += acc[i].cyc / N; si += acc[i].ins / N; sm += 1000.0 * acc[i].mis / N; }
     printf("  %-10s %6.2f instr/token %6.2f mispredicts/Ktoken %6.2f cycles/token here\n", "sum", si, sm, sc);
     printf("  all of the chain, leaves and calls too: %.2f instr/token, %.2f mispredicts/Ktoken, %.2f cycles/token\n", si + (cl_.ins + cc_.ins) / N, sm + 1000.0 * (cl_.mis + cc_.mis) / N, sc + (cl_.cyc + cc_.cyc) / N);
-    printf("  control in bulk (with events) %.2f instr/token %.2f mis/Ktoken, %lu heads, %lu micro-ops; %lu of %lu places differ from the walk\n", cb.ins / N, 1000.0 * cb.mis / N, sheads, scb, cdiff, ckeys);
+    printf("  control in bulk (with events) %.2f instr/token %.2f mis/Ktoken, %.2f cycles/token here, %lu heads, %lu labels and jumps\n", cb.ins / N, 1000.0 * cb.mis / N, cb.cyc / N, sheads, scb);
     printf("  events %.2f instr/token %.2f mis/Ktoken (%lu events); control walk %.2f, %.2f (%lu micro-ops); names %.2f, %.2f (%lu runs; %lu locals, %lu of them declared before in their function)\n", ce.ins / N, 1000.0 * ce.mis / N, sev, cw.ins / N, 1000.0 * cw.mis / N, scm, cn.ins / N, 1000.0 * cn.mis / N, srun, sdecl, sdup);
     static const char* gn[G_N] = { "binary", "assign", "member", "prefix", "index", "arg", "call", "cond", "leaf", "step", "op=", "other" };
     uint64_t eall = 0, hall = 0;
@@ -420,6 +431,7 @@ int main(int argc, char** argv)
     printf("  escapes %.1f%% of handles, %.3f a token\n", 100.0 * eall / hall, eall / N);
     printf("  calls %.2f instr/token %.2f mis/Ktoken; without a computed argument %lu (%lu arguments), one %lu (%lu), more %lu (%lu)\n", cc_.ins / N, 1000.0 * cc_.mis / N, n_call[0] / 3, n_args[0] / 3, n_call[1] / 3, n_args[1] / 3, n_call[2] / 3, n_args[2] / 3);
     printf("  leaves %.2f instr/token %.2f mis/Ktoken %.2f cycles; differences from the plain passes: %lu %lu %lu %lu\n", cl_.ins / N, 1000.0 * cl_.mis / N, cl_.cyc / N, bad15, badl, bad25, badl2);
+    printf("  jumps and labels of %lu functions compared with today's: the same in %lu (%.1f%%), %lu labels and jumps; %u do without braces\n", c3_fn, c3_ok, 100.0 * c3_ok / c3_fn, c3_ops, nodo / 3);
     cmp_report(toks); printf("other:"); for (int i = 0; i < 64; i += 1) if (oth[i]) printf(" %s %lu", cname[i], oth[i]); printf("\n");
     qsort(whys, nwhy, sizeof(Why), wcmp); { uint64_t s = 0; for (uint32_t i = 0; i < nwhy; i++) s += whys[i].n; printf("causes: %lu\n", s); for (uint32_t i = 0; i < nwhy && i < 4000; i++) printf("%s%u %s", i % 4 ? " | " : "\n", whys[i].n, whys[i].s); printf("\n"); uint64_t rk[64] = { 0 }; (void)rk; }
     return 0;

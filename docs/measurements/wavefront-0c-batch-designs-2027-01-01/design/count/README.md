@@ -9,7 +9,8 @@ its micro-ops with today's. It is a test program: nothing in the compiler uses i
 | `vpass.h` | leaves, calls and contexts |
 | `pipe4.c` | places and registers, split by kind, the order of the kernels, press, the main program |
 | `k3.h`, `k2.h`, `kbin.h` | the kernels |
-| `ctl.h` | jumps and labels: by a stack (`pc_walk`) and by lists (`pc_bulk`); the names pass |
+| `ctl.h` | the tokens that matter for jumps; jumps and labels by a stack (`pc_walk`); the names pass |
+| `ctl3.h` | jumps and labels by lists ([part 2](../part-2.md)), and the comparison with today's, function by function |
 | `cmp3.h` | compares the micro-ops statement by statement with today's |
 | `ref.h` | a plain recursive parser, which the operators, operands and their order were checked against |
 | `hooks.patch`, `record.sh` | make the recordings from a scratch copy of buster's `main` at `9d4cb47a9` |
@@ -27,15 +28,17 @@ Counted on a Ryzen 9 7940HS (Zen 4) on 1 January 2027, 6,144 tokens a chunk, sec
 
 | pass | `sqlite3.c` | `lnk.c` | `raddbg_main.c` |
 | --- | ---: | ---: | ---: |
-| stream | 5.43 / 0.2 | 5.44 / 0.3 | 5.44 / 0.2 |
-| leaves | 1.70 / 0.8 | 1.52 / 0.9 | 1.48 / 0.9 |
-| rounds | 7.35 / 1.8 | 8.42 / 2.3 | 8.80 / 2.2 |
-| calls | 2.89 / 5.8 | 2.75 / 7.1 | 2.57 / 5.0 |
-| places, contexts, registers | 9.92 / 11.4 | 9.59 / 10.3 | 9.55 / 7.7 |
-| split by kind | 4.09 / 0.5 | 3.99 / 0.4 | 4.03 / 0.4 |
-| kernels | 10.63 / 16.6 | 10.35 / 16.8 | 10.40 / 14.0 |
-| press | 1.43 / 0.5 | 1.43 / 0.4 | 1.44 / 0.4 |
-| **sum** | **43.4 / 37.5** | **43.5 / 38.5** | **43.7 / 30.7** |
-| statements without an operator that leaves, and the same micro-ops in | 36,603, 99.2% | 11,671, 95.9% | 23,364, 91.6% |
+| stream | 5.43 / 0.2 | 5.44 / 0.2 | 5.44 / 0.2 |
+| leaves | 1.70 / 0.8 | 1.52 / 1.0 | 1.48 / 0.9 |
+| rounds | 7.35 / 1.7 | 8.42 / 2.3 | 8.80 / 2.1 |
+| calls | 2.89 / 5.6 | 2.75 / 6.9 | 2.57 / 5.2 |
+| places, contexts, registers | 9.21 / 3.4 | 8.93 / 3.1 | 8.81 / 3.3 |
+| split by kind | 4.09 / 0.5 | 3.99 / 0.4 | 4.03 / 0.5 |
+| kernels | 10.40 / 13.5 | 10.07 / 12.6 | 10.13 / 11.7 |
+| press | 1.43 / 0.4 | 1.43 / 0.4 | 1.44 / 0.4 |
+| **sum** | **42.5 / 26.0** | **42.5 / 26.9** | **42.7 / 24.3** |
+| statements without an operator that leaves, and the same micro-ops in | 36,603, 99.3% | 11,671, 95.9% | 23,364, 91.6% |
 
-The first pass of a fresh process needs the same: 43.4 / 37.4 on `sqlite3.c`.
+The first pass of a fresh process needs the same instructions, and 30 / 28 / 24 mispredictions.
+
+Jumps and labels by lists: 9.08 / 5.7, 7.04 / 6.3 and 5.42 / 5.8, the same as today's in 1,190 of 1,195, 736 of 747 and 908 of 1,050 functions. By a stack: 4.29 / 57.6, 3.44 / 29.0, 2.85 / 24.7.

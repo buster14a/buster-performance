@@ -101,87 +101,14 @@ static __attribute__((noinline)) void pn_names(const uint8_t* restrict k, const 
         bind[r & 0xfffff] = e;
     }
 }
-// The same without a stack of frames: braces are paired in one loop, and the heads are read backwards, so that the end of every inner statement is known when its outer one asks for it. No branch depends on what a token is.
+// Tables and arrays of the pass without a stack of frames (ctl3.h).
 static uint16_t eix[MAXN + 2 * PAD], pairx[MAXN + PAD], nsem[MAXN + PAD], endof[MAXN + PAD], hl[MAXN + PAD], bl[MAXN + PAD], jl[MAXN + PAD], cl2[MAXN + PAD]; static uint32_t nh_, nb_, nj_, nc_;
-static uint8_t tabHead[128] T64; static uint64_t cm2[MAXN + PAD]; static uint16_t ck2[MAXN + PAD]; static uint32_t ncm2;
+static uint8_t tabHead[128] T64;
 enum { HB = 1, HH = 2, HJ = 4, HC = 8, HS = 16, HP = 32 }; // brace, head, jump, case, `;`, head with parentheses
-static uint64_t tmpl[8][3] T64; static uint8_t tabKind[128] T64;
+static uint8_t tabKind[128] T64;
 static void ctl2_tables(void)
 {
     tabHead[18] = tabHead[19] = HB; tabHead[83] = tabHead[85] = tabHead[86] = tabHead[90] = HH | HP; tabHead[84] = tabHead[87] = HH; tabHead[82] = tabHead[88] = tabHead[89] = HJ; tabHead[91] = tabHead[92] = HC; tabHead[22] = HS;
     tabKind[83] = 1; tabKind[84] = 2; tabKind[85] = 3; tabKind[86] = 4; tabKind[87] = 5; tabKind[90] = 6;
-    const uint64_t L = LABEL_OP(0), J = JMP_OP(0);
-    // what stands at the head, at the end of its body (two)
-    const uint64_t t[8][3] = { { 0 }, { 0, 0, L }, { 0, 0, L }, { L, J, L }, { L, J, L }, { L, 0, L }, { 0, 0, L } };
-    memcpy(tmpl, t, sizeof t);
 }
 AI uint32_t pick_events(uint64_t m, __m512i ix0, uint16_t* d, uint32_t n) { const uint32_t h = (uint32_t)_mm_popcnt_u32((uint32_t)m); _mm512_storeu_si512(d + n, _mm512_maskz_compress_epi16((__mmask32)m, ix0)); _mm512_storeu_si512(d + n + h, _mm512_maskz_compress_epi16((__mmask32)(m >> 32), _mm512_add_epi16(ix0, _mm512_set1_epi16(32)))); return n + (uint32_t)_mm_popcnt_u64(m); }
-static __attribute__((noinline)) void pc_bulk(const uint8_t* restrict k)
-{
-    const uint32_t m = nev;
-    const __m512i ta = _mm512_load_si512(tabHead), tb = _mm512_load_si512(tabHead + 64);
-    uint32_t nh = 0, nb = 0, nj = 0, nc = 0;
-    for (uint32_t i = 0; i < m; i += 64)
-    {
-        const __m512i e = _mm512_permutex2var_epi8(ta, _mm512_loadu_si512(evk + i), tb), ix0 = _mm512_add_epi16(_mm512_load_si512(iota16), _mm512_set1_epi16((short)i));
-        const uint64_t in = _bzhi_u64(~0ull, m - i < 64 ? m - i : 64);
-        nh = pick_events(_mm512_mask_test_epi8_mask(in, e, _mm512_set1_epi8(HH)), ix0, hl, nh);
-        nb = pick_events(_mm512_mask_test_epi8_mask(in, e, _mm512_set1_epi8(HB)), ix0, bl, nb);
-        nj = pick_events(_mm512_mask_test_epi8_mask(in, e, _mm512_set1_epi8(HJ)), ix0, jl, nj);
-        nc = pick_events(_mm512_mask_test_epi8_mask(in, e, _mm512_set1_epi8(HC)), ix0, cl2, nc);
-    }
-    // Where a token's event is, and for each event the next `;` that ends something.
-    uint32_t semi = m;
-#pragma clang loop vectorize(disable) unroll_count(4)
-    for (uint32_t i = m; i-- > 0;) { semi = evk[i] == 22 ? i : semi; nsem[i] = (uint16_t)semi; eix[evt[i]] = (uint16_t)i; }
-    nsem[m] = (uint16_t)m; evt[m] = evt[m + 1] = (uint16_t)(evt[m - 1] + 1);
-    // Braces.
-    static uint16_t st[MAXN + 2]; uint32_t d = 1;
-#pragma clang loop vectorize(disable) unroll_count(4)
-    for (uint32_t j = 0; j < nb; j += 1)
-    {
-        const uint32_t i = bl[j], open = evk[i] == 18;
-        d += open;
-        const uint32_t s = st[d];
-        st[d] = (uint16_t)(open ? i : s);
-        pairx[open ? MAXN : s] = (uint16_t)i;
-        d -= 1 - open;
-        d |= d == 0;
-    }
-    // Heads, last to first. Each leaves three places for micro-ops, in the order in which inner ends come before outer ones.
-    uint32_t c = 0;
-#pragma clang loop vectorize(disable)
-    for (uint32_t j = nh; j-- > 0;)
-    {
-        const uint32_t i = hl[j], kd = evk[i], be = i + (tabHead[kd] >> 5), bt = evt[be] + 1u, x = eix[bt], f = tabHead[k[bt]], g = tabKind[kd];
-        uint32_t e = nsem[be];
-        e = (f & HB) != 0 ? pairx[x] : e;
-        e = (f & HH) != 0 ? endof[x] : e;
-        const uint32_t key = evt[e], els = (kd == 83) & (k[key + 1u] == 84), e2 = els != 0 ? endof[eix[key + 1u]] : e;
-        endof[i] = (uint16_t)e2;
-        ck2[c] = (uint16_t)key; cm2[c] = tmpl[g][1] | (els != 0 ? JMP_OP(0) : 0) | (uint64_t)(j * 2u + (els ^ 1u)) << 32;
-        ck2[c + 1] = (uint16_t)key; cm2[c + 1] = tmpl[g][2] | (uint64_t)(j * 2u) << 32;
-        ck2[c + 2] = evt[i]; cm2[c + 2] = tmpl[g][0] | (uint64_t)(j * 2u + 1u) << 32;
-        lbl[j] = j * 2u;
-        c += 3;
-    }
-    // Jumps and cases.
-#pragma clang loop vectorize(disable) unroll_count(4)
-    for (uint32_t j = 0; j < nj; j += 1) { ck2[c + j] = evt[jl[j]]; cm2[c + j] = JMP_OP(0); }
-    c += nj;
-#pragma clang loop vectorize(disable) unroll_count(4)
-    for (uint32_t j = 0; j < nc; j += 1) { ck2[c + j] = evt[cl2[j]]; cm2[c + j] = LABEL_OP(j); }
-    c += nc;
-    // Only the places that are used.
-    uint32_t o = 0;
-    for (uint32_t i = 0; i < c; i += 8)
-    {
-        const __m512i v = _mm512_loadu_si512(cm2 + i);
-        const __mmask8 w = _mm512_mask_test_epi64_mask((__mmask8)_bzhi_u32(0xff, c - i < 8 ? c - i : 8), v, _mm512_set1_epi64(0xff));
-        const __m128i kk = _mm_loadu_si128((const __m128i*)(ck2 + i));
-        _mm512_storeu_si512(cm2 + o, _mm512_maskz_compress_epi64(w, v));
-        _mm_storeu_si128((__m128i*)(ck2 + o), _mm_maskz_compress_epi16(w, kk));
-        o += (uint32_t)_mm_popcnt_u32(w);
-    }
-    nh_ = nh; nb_ = nb; nj_ = nj; nc_ = nc; ncm2 = o;
-}

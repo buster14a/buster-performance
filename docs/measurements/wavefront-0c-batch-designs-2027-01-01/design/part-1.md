@@ -1,6 +1,6 @@
 # Part 1: function bodies by reduction rounds and column kernels
 
-Saves **5.6 M cycles on `sqlite3.c`** (12%) and **9.3 M on `raddbg_main.c`** (5%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
+Saves **6.0 M cycles on `sqlite3.c`** (13%) and **10.2 M on `raddbg_main.c`** (5%), predicted. The instructions, the mispredictions and the micro-ops it produces are counted with a program that exists
 ([`count/`](count)); cycles on the 9700X are not. Marks as in [`whole.md`](whole.md): **(M)** measured there, **(C)** counted on Zen 4, **(A)** assumed.
 
 ## 1. The mechanism
@@ -15,7 +15,7 @@ Saves **5.6 M cycles on `sqlite3.c`** (12%) and **9.3 M on `raddbg_main.c`** (5%
 312,000 mispredictions in `sqlite3.c`'s bodies and 30.3 of 43.7 M instructions **(C)**. None of these questions becomes a question somewhere else: precedence is a byte comparison, the kind of operator is a
 compress mask, the form is a table index. What is left to predict is how often each loop runs: 15 rounds, and 11 kinds a round.
 
-Instructions don't fall: 55.8 a body token in today's walk, 52.2 in what replaces it. They become vector instructions, which cost more each. The gain is the mispredictions alone.
+Instructions hardly fall: 55.8 a body token in today's walk, 50.4 in what replaces it. They become vector instructions, which cost more each. The gain is the mispredictions alone.
 
 ## 2. Data and hot loops
 
@@ -44,8 +44,8 @@ zmm call = add(popcnt_epi8(and(shuffle(S), BELOW)), before), place = sub(iota, p
 
 **Split** (5.5 KB unrolled): `permutexvar_epi8(class, KIND)`, and for each of 12 kinds one compare and the compress of the columns which that kernel reads. **Press** (0.5 KB): `compress_epi64(test(row))` for two rows a turn.
 
-**Kernels** (27.6 KB): binary, assignment, member, prefix and cast, index, argument, call, condition and return, leaf, `++`/`--`, compound assignment. Each step of a round runs the kernels that have work. All of a
-chunk's code is 55 KB and runs once from front to back.
+**Kernels** (27.6 KB): binary, assignment, member, prefix and cast, index, argument, call, condition and return, leaf, `++`/`--`, compound assignment. Each round runs the kernels that have work; arguments run as one batch behind all rounds, because nothing reads what they leave. All of a
+chunk's code is 54 KB and runs once from front to back.
 
 **An operator that leaves** keeps its row and its planned register. Its kernel sets a bit; after the kernel, a loop over the set bits calls today's function with the operands' values and writes the result's value. So its users in
 later rounds see nothing unusual. More than four micro-ops go to a side buffer whose place the row holds **(A, not built)**.
@@ -68,7 +68,7 @@ All of them were read from `lower.c` and `lower_walk_expr.c` at `9d4cb47a9` and 
 | --- | ---: | ---: | ---: |
 | such statements, share of body tokens | 43,758, 79% | 20,726, 59% | 44,330, 62% |
 | of them without an operator that leaves | 36,603 | 11,671 | 23,364 |
-| of those, with the same micro-ops | **99.2%** | **95.9%** | **91.6%** |
+| of those, with the same micro-ops | **99.3%** | **95.9%** | **91.6%** |
 
 Known reasons for the rest: thread-local variables, which have to leave and don't yet (most of `raddbg_main.c`); `x = y;`, for which today has a shortcut; a few values that the recording lacks. A plain recursive parser found the same
 operators with the same operands in the same order: on `sqlite3.c` all of 208,531 but 6, on `lnk.c` 66 and on `raddbg_main.c` 131 differ, by block-scope type names that the recording doesn't mark and calls with more than 30 arguments.
@@ -82,33 +82,33 @@ operators with the same operands in the same order: on `sqlite3.c` all of 208,53
 | stream and leaves | – | 7.1 / 0.001 (C) | – | 6.9 / 0.001 (C) |
 | rounds | – | 7.4 / 0.002 (C) | – | 8.8 / 0.002 (C) |
 | calls | – | 2.9 / 0.006 (C) | – | 2.6 / 0.005 (C) |
-| places and registers, split | – | 14.0 / 0.012 (C) | – | 13.6 / 0.008 (C) |
-| kernels and press | – | 12.1 / 0.017 (C) | – | 11.8 / 0.014 (C) |
-| jumps and labels, by a stack as today | in the walk | 5.2 / 0.057 (C) | in the walk | 3.4 / 0.024 (C) |
+| places and registers, split | – | 13.3 / 0.004 (C) | – | 12.8 / 0.004 (C) |
+| kernels and press | – | 11.8 / 0.014 (C) | – | 11.6 / 0.012 (C) |
+| jumps and labels, by a stack as today | in the walk | 4.3 / 0.058 (C) | in the walk | 2.9 / 0.025 (C) |
 | their micro-ops between the rows | – | 1.2 / 0.000 (A) | – | 0.8 / 0.000 (A) |
 | functions for single operators | 12.6 / 0.060 (C) | 6.7 / 0.038 (A) | 29.2 / 0.089 (C) | 26.3 / 0.097 (A) |
 | local declarations, frames and the like, unchanged | 12.2 / 0.053 (C) | 10.9 / 0.045 (A) | 16.7 / 0.045 (C) | 15.4 / 0.040 (A) |
-| **sum** | **80.6 / 0.575** | **69.8 / 0.197** | **104.0 / 0.399** | **91.4 / 0.203** |
+| **sum** | **80.6 / 0.575** | **68.0 / 0.188** | **104.0 / 0.399** | **90.0 / 0.197** |
 
-Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 37.9 M and 107 K after.
+Before and after are counts on Zen 4. The sum for `sqlite3.c` times 542,731 tokens is 43.7 M instructions and 312 K mispredictions before, 36.9 M and 102 K after.
 
 ## 4. Predicted cycles
 
 On the 9700X a program needs 0.989 of the instructions and 0.94 of the mispredictions counted here. Prices: scalar code 0.19 cycles an instruction (fitted in the record), a misprediction in a body 37 **(M)** `replay/RESULTS.md`,
-and vector code 0.30. The last one comes from today's own AVX-512 functions: together they cost 0.310 on the 9700X and 0.567 here, mispredictions taken out, and the chain costs 0.525 here **(C)**.
+and vector code 0.30. The last one comes from today's own AVX-512 functions: together they cost 0.310 on the 9700X and 0.567 here, mispredictions taken out, and the chain costs about 0.53 here **(C)**.
 
 | M cycles | `sqlite3.c` | `raddbg_main.c` |
 | --- | ---: | ---: |
-| mispredictions: 293 to 100 K, 542 to 276 K, at 37 | −7.1 | −9.8 |
-| instructions: 43.3 M scalar to 24.5 M vector and 12.9 M scalar; 148.5 M to 65.1 M and 65.5 M | +1.6 | +3.7 |
-| waits: what stays scalar keeps its share | −0.7 | −4.8 |
-| the passes' 55 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.6 |
-| **sum** | **−5.6** | **−9.3** |
+| mispredictions: 293 to 95 K, 542 to 268 K, at 37 | −7.3 | −10.1 |
+| instructions: 43.3 M scalar to 24.0 M vector and 12.5 M scalar; 148.5 M to 63.7 M and 64.7 M | +1.4 | +3.2 |
+| waits: what stays scalar keeps its share | −0.7 | −4.9 |
+| the passes' 54 KB from L2 once a chunk, 89 and 240 chunks, 8 cycles a line **(A)** | +0.6 | +1.7 |
+| **sum** | **−6.0** | **−10.2** |
 
-With vector code at 0.27 cycles the saving on `sqlite3.c` is 6.3 M, at 0.34 it is 4.6 M, and at Zen 4's own 0.525 nothing is left. That one price decides, and it can be measured without touching the compiler.
+With vector code at 0.27 cycles the saving on `sqlite3.c` is 6.7 M, at 0.34 it is 5.0 M, and at Zen 4's own 0.53 half a million is left. That one price decides, and it can be measured without touching the compiler.
 M1's eight-wide pass had 0.287 on the 9700X **(M)** `wavefront-4961-ceiling-2026-12-21`.
 
-Without this part the whole reaches 45.5 M on `sqlite3.c` and 182.1 M on `raddbg_main.c`: part 2 needs it, parts 3 and 4 don't.
+**If this part fails,** the whole still reaches 45.9 M on `sqlite3.c` and 184.8 M on `raddbg_main.c`: part 3 falls with it, part 2 and the kernel's row don't.
 
 ## 5. C17 cases that break it
 
@@ -130,10 +130,10 @@ It needs no new code. Build [`count/`](count) on the 9700X, bring the recordings
 taskset -c 5 ./pipe4 sqlite3 6144 first
 ```
 
-The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 43 instructions, 0.035 mispredictions, 15 cycles.
+The line "all of the chain" gives instructions, mispredictions and **cycles a body token** from the stream to the pressed micro-ops, over 89 chunks that the process has never seen. Predicted: 42.5 instructions, 0.03 mispredictions, 14.6 cycles.
 
 **Kill: more than 20 cycles a body token on `sqlite3.c`.** That would take half of the saving. Between 17 and 20, look first at the pass that misses its price (the program prints each) before building more.
 
 The second experiment, before the compiler changes: let today's functions lower the operators that leave, from the same program, and compare whole functions. It tests the assumption of 200 instructions an operator.
 
-RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -5.6, "raddbg_mcycles": -9.3, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
+RESULT: {"title": "Function bodies by reduction rounds and 16-wide column kernels", "sqlite3_mcycles": -6.0, "raddbg_mcycles": -10.2, "confidence": 0.35, "kill": "count/pipe4 first on the 9700X: more than 20 cycles a body token from stream to pressed micro-ops on sqlite3.c"}
