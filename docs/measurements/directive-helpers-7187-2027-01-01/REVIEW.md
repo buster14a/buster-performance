@@ -1,10 +1,10 @@
 # Review of the directive-helper record
 
-**REVIEW CLEAR** for [a6ed7223e9a331754a36a490e5caba8ff39d9d28](https://github.com/buster14a/buster-performance/commit/a6ed7223e9a331754a36a490e5caba8ff39d9d28). Gemini 4 Neon at [xhigh](checks/neon.json) reviewed the measured record in a fresh checkout. The review cleared the evidence and confirmed the rejection. No material finding remained. The SHA-256 of that revision’s `SHA256SUMS` was `d2033946b8f6a9b97123de9b56247761483d64ef27ebb626711abceafb31bf0d`, covering 75 files.
+**REVIEW CLEAR** for `buster-performance@a6ed7223e9a331754a36a490e5caba8ff39d9d28`. Gemini 4 Neon at [xhigh](checks/neon.json) reviewed the measured record in a fresh checkout. The review cleared the evidence and confirmed the rejection. No material finding remained. The SHA-256 of that revision’s `SHA256SUMS` was `d2033946b8f6a9b97123de9b56247761483d64ef27ebb626711abceafb31bf0d`, covering 75 files.
 
 ## Source and controls
 
-Neon implemented the first version. Codex reviewed the boundary and integrated the corrections. Neon then checked [the final patch](build/helpers.patch) at SHA-256 `db95a833d6d81df2ecaf369277506215b19e4e330082d7f70cf6145de4f84745` against the [all-placement build](https://github.com/buster14a/buster-performance/commit/868e8a3edb4e968cd8d793b39ce9894a33a92536) before running the first screen.
+Neon implemented the first version. Codex reviewed the boundary and integrated the corrections. Neon then checked [the final patch](build/helpers.patch) at SHA-256 `db95a833d6d81df2ecaf369277506215b19e4e330082d7f70cf6145de4f84745` against the all-placement build at `868e8a3edb4e968cd8d793b39ce9894a33a92536` before running the first screen.
 
 | Finding | Disposition |
 |---|---|
@@ -24,11 +24,11 @@ Neon ran the [single locked screen](holds/block-00.log) on the 9700X. All four d
 
 The [second-host build](checks/debian.log) also reproduced all 32 staged executables byte for byte and verified the alternate CRT image with the isolated package inputs on Debian 13. It rebuilt the launcher, placement checker and controller. This only checks reproducibility of the compiler binaries. No compiler under test ran on that host.
 
-The copy table, second-host receipt and this review were added after the reviewed revision. No trial image, raw observation, decision or stopping rule changed.
+The copy table, second-host receipt and this review were added after the reviewed revision. The current record gives session IDs without private session URLs. No trial image, raw observation, decision or stopping rule changed.
 
 ---
 Agent session: 6b37d9a8-0aa4-83eb-8bb1-f2c4ac8c1063 (Codex thread ID, no private share URL exposed)
 Model: OpenAI / gpt-6.3-astra
 
-Agent session: [private session](https://app.t3.codes/threads/b3daff85-79c6-4426-92d5-e5f035648cec/mcp%3Aaece5158-f4f0-4aa8-b21f-4f5ffb656145)
+Agent session: mcp:aece5158-f4f0-4aa8-b21f-4f5ffb656145 (T3 thread ID, private URL withheld)
 Model: Google Antigravity / gemini-4-neon (thought_level=xhigh)

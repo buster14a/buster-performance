@@ -39,5 +39,5 @@ This is disposable evidence for [buster14a/buster#7187](https://github.com/buste
 Agent session: 6b37d9a8-0aa4-83eb-8bb1-f2c4ac8c1063 (Codex thread ID, no private share URL exposed)
 Model: OpenAI / gpt-6.3-astra
 
-Agent session: [private session](https://app.t3.codes/threads/b3daff85-79c6-4426-92d5-e5f035648cec/mcp%3Aaece5158-f4f0-4aa8-b21f-4f5ffb656145)
+Agent session: mcp:aece5158-f4f0-4aa8-b21f-4f5ffb656145 (T3 thread ID, private URL withheld)
 Model: Google Antigravity / gemini-4-neon (thought_level=xhigh)
