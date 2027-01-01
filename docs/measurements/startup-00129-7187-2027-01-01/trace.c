@@ -123,7 +123,32 @@ static void compare_layout(const Map* old, const Map* candidate)
     require(next == candidate->used && removed == 7 && candidate->used + 3 == old->used);
 }
 
-static void receipt(FILE* f, const char* digest, int arm, int round, int* total)
+static void verify_image(const char* arm, int pad, const char* list)
+{
+    const char* manifest = arm[1] == '4' ? "build/frozen.sha256" : arm[1] == '5' ? "build/trial.sha256" : "build/layout.sha256";
+    FILE* hashes = fopen(manifest, "r");
+    require(hashes != NULL);
+    char path[128];
+    snprintf(path, sizeof(path), "%s/p%d/buster-cc", arm, pad);
+    char row[256];
+    int matches = 0;
+    while (fgets(row, sizeof(row), hashes))
+    {
+        char sha[65];
+        char key[128];
+        require(sscanf(row, "%64[0-9a-f] %127s", sha, key) == 2 && strlen(sha) == 64);
+        if (!strcmp(path, key))
+        {
+            char expected[256];
+            snprintf(expected, sizeof(expected), "# image %s %d %s %s\n", arm, pad, sha, list);
+            require(!strcmp(buf, expected));
+            matches += 1;
+        }
+    }
+    require(!ferror(hashes) && !fclose(hashes) && matches == 1);
+}
+
+static void receipt(FILE* f, const char* digest, int arm, int round, unsigned long long* copies, int* total)
 {
     line(f);
     char expected[128];
@@ -137,6 +162,20 @@ static void receipt(FILE* f, const char* digest, int arm, int round, int* total)
     line(f);
     snprintf(expected, sizeof(expected), "/a%02dc%02d ino=", arm, round % 4);
     require(strstr(buf, expected) && strstr(buf, "prefix=E2 argc=8 stack_ptrs=12 stack_bytes=341 expected_procs=1 list_sha256=") && strstr(buf, digest));
+    unsigned long long ino;
+    require(sscanf(buf, "VERIFY_START bin=%*255s ino=%llu", &ino) == 1 && ino > 0);
+    if (round < 4)
+    {
+        for (int i = 0; i < round; i += 1)
+        {
+            require(ino != copies[i]);
+        }
+        copies[round] = ino;
+    }
+    else
+    {
+        require(ino == copies[round % 4]);
+    }
     line(f);
     require(strstr(buf, "VERIFY_DONE spawned_processes=1 list_sha256=") && strstr(buf, digest));
     line(f);
@@ -158,13 +197,12 @@ static void analyze(const Map* m, const char* arm, int id, int pad, const char* 
     FILE* f = fopen(path, "r");
     require(f != NULL);
     line(f);
-    char expected[128];
-    snprintf(expected, sizeof(expected), "# image %s %d ", arm, pad);
-    require(!strncmp(buf, expected, strlen(expected)) && strstr(buf, digest));
+    verify_image(arm, pad, digest);
+    unsigned long long copies[4] = { 0 };
     for (int r = 0; r < 8; r += 1)
     {
         int wait;
-        receipt(f, digest, id, r, &wait);
+        receipt(f, digest, id, r, copies, &wait);
         int pre = 0;
         int fixed = 0;
         int dynamic = 0;

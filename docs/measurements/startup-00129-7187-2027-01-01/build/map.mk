@@ -36,11 +36,11 @@ sites:
 	            $$1=="E" && $$2!="D" {
 	                a=hex($$2); ip=$$3=="K"?0:hex($$3); b=section(a)
 	                pos=sec[b]==".bss" ? "-" : sprintf("%x",a-s[b]+off[b])
-	                func=ip?symbol(ip):0; obj=ip==a ? 0 : symbol(a)
-	                if (ip && !func)exit 2
+	                fn=ip?symbol(ip):0; obj=ip==a ? 0 : symbol(a)
+	                if (ip && !fn)exit 2
 	                printf "%s\t%s\t%d\t%s\t%x\t%x\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 	                    arm,pad,++idx,$$2,int(a/4096)*4096,int(a/65536)*65536,sec[b],pos,name[obj],$$3,
-	                    ip?sec[section(ip)]:"kernel",name[func],ip?sprintf("%x",ip-start[func]):"-"
+	                    ip?sec[section(ip)]:"kernel",name[fn],ip?sprintf("%x",ip-start[fn]):"-"
 	            }
 	            /^# events/{exit}
 	            END{if(idx<50)exit 1}

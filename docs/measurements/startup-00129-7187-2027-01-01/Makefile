@@ -89,18 +89,19 @@ diagnostics:
 	    if($$6!=1 || $$7!=2 || $$13!=31 || $$14<76 || $$14>78 || $$4!=$$6+$$7+$$11+$$12+$$13+$$14)exit 1
 	    if($$11!=($$1=="t4s" || $$1=="t5s" ? 23:20) || $$12!=($$1~/p$$/ ? 8:7))exit 1
 	} END{if(NR!=81)exit 1}' trace.tsv
-	mkdir "$$tmp/trace"
+	mkdir "$$tmp/trace" "$$tmp/build"
+	cp build/{frozen,trial,layout}.sha256 "$$tmp/build/"
 	cp sites.tsv "$$tmp/"
 	cp trace/*.log "$$tmp/trace/"
 	(
 	    cd "$$tmp"
-	    for change in 's/^E 6ce630 /E 6ce631 /' 's/^E 6bdf60 6bdf60/E 6bdf60 6bd000/' '/^E 6a1290 /d' 's/stack_bytes=341/stack_bytes=340/' 's/^# events .*/# events 0/'; do
+	    for change in '1s/70a6150c/c0ffee00/' 's/a03c01 ino=150922394/a03c01 ino=150922393/' '/^# round 4 /,$$s/ino=150922393/ino=42/' 's/^E 6ce630 /E 6ce631 /' 's/^E 6bdf60 6bdf60/E 6bdf60 6bd000/' '/^E 6a1290 /d' 's/stack_bytes=341/stack_bytes=340/' 's/^# events .*/# events 0/'; do
 	        sed "$$change" "$(root)/trace/t5s-1584.log" > trace/t5s-1584.log
 	        rc=0; ./read "$$digest" >/dev/null 2>error.log || rc=$$?
 	        test "$$rc" = 2
 	    done
 	)
-	echo 'Matched all 80 traced launches to their ELF sites. Only the three named fixed faults disappear. Rejected five trace corruptions.'
+	echo 'Matched all 80 traced launches to their ELF sites. Only the three named fixed faults disappear. Rejected eight trace corruptions.'
 
 screen:
 	@tmp=$$(mktemp -d)
