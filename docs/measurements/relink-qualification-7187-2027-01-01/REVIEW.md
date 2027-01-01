@@ -1,6 +1,8 @@
 # Evidence review
 
-**REVIEW CLEAR** for the [measured evidence at 09d45b498623f80c911bcf7a8e057c88e17625b7](https://github.com/buster14a/buster-performance/commit/09d45b498623f80c911bcf7a8e057c88e17625b7). Gemini 4 Neon at xhigh reviewed the published data and replay. The build remains **rejected**.
+**REVIEW CLEAR** for the [report and evidence at bf9c681b190b9474a52987c74368db47998f26d4](https://github.com/buster14a/buster-performance/commit/bf9c681b190b9474a52987c74368db47998f26d4). Gemini 4 Neon at xhigh found no remaining corrections. The relink remains **rejected**.
+
+Neon independently reconstructed all 10 [control rows](summary/controls.tsv), 25 [group totals](summary/totals.tsv) and 99 [positive comparisons](summary/increases.tsv) from the original download. The counts, sole vetoes, copy ranges and paired signs matched. The default replay passed on GNU Awk 5.4.2 and on a fresh Debian checkout with mawk. Requiring qualification failed as intended on both. The Debian checkout also reproduced the [controller digest](checks/hardware.sha256) and passed the offline replay with Clang 23.1.4 AddressSanitizer and UndefinedBehaviorSanitizer. Only this review and the checksum list changed to record clearance.
 
 ## Before measurement
 
@@ -19,7 +21,7 @@
 
 Neon checked the [frozen controller](https://github.com/buster14a/buster-performance/commit/167ae13739726135df751da9fbbb2b623468cacd), ran the focus target once and independently parsed all 16 raw streams. The [hold](holds/block-00.log) started at 19:28:11 UTC on 1 January 2027 and exited at 19:28:23 UTC. The outer queue stream was empty. No busy-process or settling warning was printed. The 384 simultaneous executable copies had distinct inodes. All 2,688 launcher slots and 58,800 child receipts checked out. Both the independently reconstructed table and the [numeric sort](copies.mk) agree with all 350 decisions.
 
-Neon compared a fresh checkout of `09d45b4986` with the original download, verified all 77 files in that manifest, ran the default replay and checked that requiring a pass failed. A separate fresh checkout on Debian reproduced the verdict. The [negative checks](checks/negative.log) rejected all 36 corruptions. The four control comparisons on 00162.c at pads 3168 and 3696 agree. At pad 0 only t6s was lower. We checked that distinction against the raw data and make no attribution to a specific instruction.
+Neon compared a fresh checkout of [09d45b4986](https://github.com/buster14a/buster-performance/commit/09d45b498623f80c911bcf7a8e057c88e17625b7) with the original download, verified all 77 files in that manifest, ran the default replay and checked that requiring a pass failed. A separate fresh checkout on Debian reproduced the verdict. The [negative checks](checks/negative.log) rejected all 36 corruptions. The four control comparisons on 00162.c at pads 3168 and 3696 agree. At pad 0 only t6s was lower. We checked that distinction against the raw data and make no attribution to a specific instruction.
 
 ---
 Agent session: 6b37f6f0-26c0-83ed-b924-d607c5a5307f (Codex thread ID, no share URL exposed)
