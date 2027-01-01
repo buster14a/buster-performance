@@ -2,7 +2,7 @@
 
 A way to spend a fixed budget of API credits on ideas for [buster#4961](https://github.com/buster14a/buster/issues/4961): many
 independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
-yet, so there are no results here.** The scripts were run against a local imitation of the API, not the real one.
+yet, so there are no results here**, but for the first look on a cloud Xeon in `replay/design.md`. The scripts were run against a local imitation of the API, not the real one.
 
 | File | What it is |
 | --- | --- |
@@ -11,6 +11,7 @@ yet, so there are no results here.** The scripts were run against a local imitat
 | `prompts/angles.tsv` | 40 starting points, one a design |
 | `prompts/design.md`, `refute.md`, `lenses.tsv` | the two batch rounds |
 | `prompts/pick.md`, `experiment.md`, `build.md` | for the agent sessions after them |
+| `replay/` | the design of one of the three experiments, which needs no batch: what whole functions cost once they are predicted, with the script that repeats functions in the source |
 
 ## Running it
 
