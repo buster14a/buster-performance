@@ -1,7 +1,13 @@
 # Shared lexer readiness for buster#7187
 
-[Standalone token check and replay](token/README.md) · [Earlier experiment](../shared-lexer-7187-2027-01-01/RESULTS.md) · [Placement-matched control](../shared-lexer-7187-2027-01-01/MATCHED.md)
+[Token check](token/README.md) · [Baseline reproduction](REPRODUCTION.md) · [Replay](REPLAY.md) · [Worst startup results](tables/tiny.tsv) · [Every startup decision](tables/startup.tsv)
 
-The independent token check detects a lost separator even when the two Buster modes agree. G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) are pending. The prototype is separate from Buster.
+**The earlier shared lexer fails the matched startup test on a fresh 9700X run.** In optimized mode, the slowest unbatched ctest220 placement was 1.011345 times the matched two-lexer control and `int x;` reached 1.016044. Both workloads incurred more faults per file at all eight positions. In direct mode all times passed, but three ctest220 positions had small positive fault differences.
 
-The [performance follow-up](https://github.com/buster14a/buster/issues/7187#issuecomment-8280627090) is in progress. The two clean builds matched all 16 published packed and paired executable hashes. The startup comparison on the 9700X comes first. This checkpoint grants no performance clearance. All compiler changes stay disposable.
+The [independent token check](token/README.md) catches the same missing separator in both modes. G1 and G2 on [#5715](https://github.com/buster14a/buster/issues/5715) are pending. It stays a standalone prototype.
+
+This checkpoint covers the baseline and its raw evidence. The [disposable follow-up](https://github.com/buster14a/buster/issues/7187#issuecomment-8280627090) continues with Neon at xhigh leading performance work. Each candidate must pass both startup workloads first. No broad corpus qualification has been run for this checkpoint. There are no production changes, shared walks, merges or changes to #6915.
+
+---
+Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
+Model: OpenAI / GPT-6

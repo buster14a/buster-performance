@@ -1,0 +1,187 @@
+--- a/recheck.py
++++ b/recheck.py
+@@ -48,14 +48,51 @@
+     assert 0 < interval.total_seconds() < 111, label
+     return text, dates, interval.total_seconds()
+
++# Only the registered startup pairs are eligible for a full sweep.
+ known = digests(build / "control-binaries.sha256")
++small_pairs = {}
++sweep_pairs = {}
++for r in rows(Path("pairs.tsv")):
++    key = r["pair"]
++    assert key not in small_pairs and re.fullmatch(r"[a-z0-9-]+",key)
++    assert r["stage"] in ("replay","trial","startup","full") and r["level"] in ("0","2")
++    pair = (r["base"],r["candidate"],r["level"])
++    assert pair[0] != pair[1]
++    small_pairs[key] = pair
++    if r["stage"]=="full": sweep_pairs[key] = pair
++    for name in pair[:2]:
++        if name not in ("cc","opt","embed","embed2","base"):
++            data = digests(build/(name+".sha256"))
++            assert set(data)=={f"{name}/p{p}/buster-cc" for p in PADS}
++            assert all(re.fullmatch(r"[a-f0-9]{64}",h) for h in data.values())
++            known.update(data)
++assert set(small_pairs)=={d.name for d in (small/"runs").iterdir() if d.is_dir()}
++assert {k:small_pairs[k] for k in ("replay0","replay2")}=={"replay0":("paired","packed","0"),"replay2":("paired","packed","2")}
++sizes = {(r["arm"],r["pad"]):r["bytes"] for r in rows(build/"sizes.tsv")}
+ def binary(name, p):
+     return known[f"{name.removesuffix('_dup')}/p{p}/buster-cc"]
+ assert binary("embed",0) == binary("embed2",0)
+ assert binary("cc",0) != binary("base",0)
+ timers = digests(build/"tools.sha256")
+-tiny_tools = digests(build/"tiny-tools-v1.sha256")
++tiny_tools = digests(build/"tiny-tools.sha256")
+ assert tiny_tools["tools/stock"] == timers["tools/stock"]
++def placement(arm,level):
++    lines=(checks/f"{arm}-O{level}.places").read_text().splitlines()
++    assert lines[:8]==[f"{binary(arm,p)}  {arm}/p{p}/buster-cc" for p in PADS]
++    count=10 if level=="2" else 7
++    assert lines[-1].startswith(f"check-placements: PASS (8 binaries, {count}/{count} symbols")
++    assert "8 distinct addr & 0xfff" in lines[-1] and "distinct addr & 0x3f = 4" in lines[-1]
++    by_name=collections.defaultdict(list)
++    for i,p in enumerate(PADS):
++        pos=8+i*(count+1)
++        assert lines[pos]==f"placement[{i}] {arm}/p{p}/buster-cc:"
++        for line in lines[pos+1:pos+1+count]:
++            name,address,*_=line.split()
++            by_name[name].append(int(address,16))
++    assert len(by_name)==count
++    for a in by_name.values():
++        assert len(a)==len({x%4096 for x in a})==8 and len({x%64 for x in a})>=4
++
+ def native_check(arm,level):
+     ref = "opt" if level == "2" else "cc"
+     root = checks/"native"
+@@ -148,7 +185,7 @@
+         assert lines[1]==timers["tools/wf_bench"]+"  wf_bench"
+         assert lines[-1]=="9a0df3ff7959a3314ffd50fc787e64c09e7ec53aa7c7d8e929f804d28ff7140f  wavefront-inputs"
+         assert (d/"status").read_text().strip()=="0"
+-        assert (d/"owner").read_text().splitlines()==["codex-7187-lexer",f"Buster #7187 {b} over {a} -O{level}","https://github.com/buster14a/buster/issues/7187"]
++        assert (d/"owner").read_text().splitlines()==["codex-7187-ready-6b37965b",f"Buster #7187 {b} over {a} -O{level}","https://github.com/buster14a/buster/issues/7187"]
+         assert (d/"machine").read_text().strip()==cpu
+         assert "SOURCE_DATE_EPOCH=1700000000 ./wf_bench --sweep --clocks run ." in (d/"start").read_text()
+         z=verify_sweep_dir(d,key,ALL8)
+@@ -166,7 +203,7 @@
+             worst=max(subset,key=lambda t:t["deciding"]["ratio"])
+             summary.append((key,a,b,level,c,len(subset),sum(t["retested"] for t in subset),sum(t["over"] for t in subset),
+                             statistics.mean(t["deciding"]["ratio"] for t in subset),worst["deciding"]["ratio"],worst["corpus"],worst["pad"]))
+-    assert len(cells)==704 and len(usage)==708
++    assert len(cells)==64*len(sweep_pairs) and len(usage)==len(cells)+sum(t[9] for t in cells)
+     assert {d.name for d in Path("sweeps").iterdir() if d.is_dir()}==set(sweep_pairs)
+     table("resources","pair corpus pad pass rounds base_ns base_faults base_rss_kb new_ns new_faults new_rss_kb delta_faults",usage)
+     table("cells","pair base candidate level corpus pad first first_rounds upper_if_short retested deciding control spread rounds over",cells)
+@@ -175,14 +212,15 @@
+ def startup():
+     data=[]
+     summary=[]
+-    hold("verify-footer")
+-    corrected=(small/"preflight-footer-check").read_text()
+-    assert "16/16 binaries verified (3,536/3,536 exact ELF objects" in corrected
++    assert (small/"list").read_text().splitlines()==[f"<STAGE>/wavefront-inputs/c-testsuite/tests/single-exec/{i:05d}.c" for i in range(1,221)]
+     assert (small/"list.sha256").read_text().splitlines()[1].split()[0]==sha(small/"list")
+     assert len((small/"list").read_text().splitlines())==220
+     for key,pair in sorted(small_pairs.items()):
+         a,b,level=pair
+-        for arm in (a,b):native_check(arm,"0" if level=="default" else level)
++        for arm in (a,b):placement(arm,level)
++        assert {d.name for d in (small/"runs"/key).iterdir()}=={"tiny","ctest220"}
++        for w in ("tiny","ctest220"):
++            assert {d.name for d in (small/"runs"/key/w).iterdir()}=={"p"+p for p in PADS}
+         prefixes=("00","00") if level=="0" else ("02" if a=="opt" else "E2","E2")
+         if level=="default":prefixes=("no","no")
+         pre=None
+@@ -191,10 +229,10 @@
+         for arm,pad,pfx,size,h,relative in staged:
+             assert arm in (a,b) and pad in PADS
+             assert pfx==prefixes[int(arm==b)] and h==binary(arm,pad) and relative==f"{arm}/p{pad}/buster-cc"
+-            if pad=="0":assert size==sizes[arm]["file"]
++            assert size==sizes[arm,pad]
+         for phase in ("preflight","postflight"):
+             log=(small/f"{key}.{phase}").read_text()
+-            assert phase.upper()+"_PASS" in log
++            assert phase.upper()+"_PASS: 16/16 binaries verified (3,536/3,536 exact ELF objects" in log
+             assert "sha256="+tiny_tools["tools/tiny"] in log
+             assert "sha256="+(small/"list.sha256").read_text()[:64] in log
+             assert log.count("VERIFY_DONE spawned_processes=220 ")==2 and log.count("VERIFY_START ")==2
+@@ -207,8 +245,9 @@
+             for l in checked:
+                 assert l[2]==prefixes[int(l[0]==b)] and l[3]==binary(l[0],l[1][1:])
+                 assert l[4:7]==["1024","1321aaf3caad1bd13acde410f0a8aeea3b3dbe4b13aa1d5a0891d909544fef38","220"]
+-            if key=="packed0":
+-                assert checked==[l.split("\t") for l in corrected.splitlines() if l.startswith(("cc\t","packed\t"))]
++            reference=(small/f"replay{level}.preflight").read_text()
++            expected=next(l.split("\t")[4:] for l in reference.splitlines() if l.startswith("paired\tp0\t"))
++            assert all(row[4:]==expected for row in checked)
+             if pre is not None:assert pre==checked
+             pre=checked
+             hold(f"{key}-{phase}")
+@@ -229,6 +268,7 @@
+                     assert (meta["prefix_a"],meta["prefix_b"])==prefixes
+                     assert (meta["sha_a"],meta["sha_b"])==(binary(a,p),binary(b,p))
+                     assert meta["source_date_epoch"]==epoch and meta["status"]=="OK"
++                    assert (meta["pair"],meta["workload"],meta["attempt"])==(key,w,i)
+                     assert meta["launcher_sha256"]==tiny_tools["tools/tiny"] and meta["wf_bench_sha256"]==timers["tools/stock"]
+                     args=meta["cmd"]
+                     assert args[1:15]==["--pair","--both-orders","--equalize-stack","--core-cycles","--out-state","new","--repeat","2","--reps","25","--copies",str(sets),"--cpu","2"]
+@@ -255,6 +295,8 @@
+                         for j,copy in enumerate(copies):
+                             side="a" if j%4 in (0,3) else "b"
+                             assert copy["unit"]==f"u{j:02d}" and copy["sha256"]==meta["sha_"+side]
++                            assert copy["arm"]==("A1","B1","B2","A2")[j%4] and copy["set"]==j//4
++                            assert int(sizes[meta["arm_"+side],p])==copy["size"]
+                     raw=attempt/"raw.txt"
+                     assert meta["raw_sha256"]==sha(raw)
+                     measured=parse_and_validate_both_orders_raw(raw,want_sets=sets,want_rounds=25,require_cycles=True)
+@@ -263,7 +305,7 @@
+                     holdtext,dates,duration=hold(f"small-{key}-{w}-{p}-{sets}")
+                     assert dates[0]==meta["utc_start"] and abs(round(duration,3)-meta["dur_s"])<0.00001
+                     assert granted_args(holdtext)==args
+-                    if not key.startswith("embed"):assert dates[1]==meta["utc_end"]
++                    assert dates[1]==meta["utc_end"]
+                     verify_printed_ci_text((attempt/"wf_bench.stdout.txt").read_text(),measured["wall_ci"],measured["cycles_ci"],str(path))
+                     if i==1:
+                         assert measured["exact_over_1pct"]==decision["first_over_1pct"]==decision["retested"]
+@@ -272,6 +314,8 @@
+                         for kind in ("files","rounds"):
+                             for field in ("ratio","low","high"):
+                                 assert math.isclose(measured[metric][kind][field],meta[metric][kind][field],rel_tol=1e-12)
++                assert decision["deciding_sets"]==sets
++                assert decision["retest_ratio"]==(measured["geom_wall_ratio"] if i==2 else None)
+                 assert measured["geom_wall_ratio"]==decision["deciding_ratio"]
+                 assert measured["exact_over_1pct"]==decision["deciding_over_1pct"]
+                 assert measured["faults_delta"]==decision["deciding_faults_delta"]
+@@ -310,14 +354,14 @@
+         if extra:
+             compare=["paired","packed"] if extra=="match" else ["packed","pool"]
+             arms=(["cc","embed"] if level=="0" else ["opt","embed2"])+compare
+-            assert (checks/f"native/{compare[0] if extra=='match' else compare[1]}-O{level}-p0.tsv").read_bytes()==(checks/f"native/{arms[0]}-O{level}-p0.tsv").read_bytes()
++            assert extra=="match" and compare==["paired","packed"]
+         k=len(arms)
+-        log=hold(f"{prefix}units-{level}-{pad}")[0]
++        log=hold(f"units-{level}-{pad}")[0]
+         assert f"verified {4*k*k} sets of 220 individual children, {k} programs" in log
+         copies=[l.split("\t") for l in (path/"copies.tsv").read_text().splitlines()]
+         assert len(copies)==len({r[-1] for r in copies})==k*4
+         assert [x[:4] for x in copies]==[[str(i),str(j),a,binary(a,pad)] for i,a in enumerate(arms) for j in range(4)]
+-        objects=next(r.split("\t") for r in (small/f"embed{level}.preflight").read_text().splitlines() if r.startswith(arms[0]+"\tp0\t"))
++        objects=next(r.split("\t") for r in (small/f"replay{level}.preflight").read_text().splitlines() if r.startswith("paired\tp0\t"))
+         total_bytes,final_sha=int(objects[7]),objects[-1]
+         data=collections.defaultdict(list)
+         sizes={}
+@@ -377,7 +421,7 @@
+         v="OVER" if d["exact_over_1pct"] else "WITHIN"
+         expected[name].append("\t".join((d["utc_start"],d["utc_end"],f'{d["dur_s"]:.3f}',key,d["workload"],"p"+d["pad"],
+                               path.parent.name,"rc=0",v,f'{d["geom_wall_ratio"]:.12f}',f'{d["faults_delta"]:+.4f}')))
+-    assert set(expected)=={"copies","wide","locks","contrast"}
++    assert set(expected)=={"locks"}
+     for kind,e in sorted(expected.items()):
+         ledger=(small/(kind+"-ledger.tsv")).read_text().splitlines()
+         if kind=="locks":
+@@ -386,3 +430,6 @@
+         assert sorted(ledger)==sorted(e)
+         print("Startup ledger",kind,len(e),"attempts")
+ audit_ledgers()
++startup()
++separate_children("match")
++if sweep_pairs:sweeps()
