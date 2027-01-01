@@ -4,7 +4,7 @@
 
 **There are still individual regressions.** The test in the [preceding report](../shared-lexer-7187-2027-01-01/RESULTS.md) divides each placement’s launcher fault difference by the number of files. [Individual source medians](FAULTS.md) rose in 72 of 1,760 direct file-placement combinations and 123 of 1,760 optimized ones against the matched private scanner. Four optimized combinations were higher in all 28 paired launches. A literal requirement of zero increases on **every source** fails. Optimized whole-batch counts also rose in 50 of the 64 matched corpus cells.
 
-[Replay from a Git checkout](REPLAY.md) · [Controller exits](checks/sweep-status.log) · [Raw samples by commit](DATA.md) · [Decision table](tables/qualification.tsv) · [Review and corrections](REVIEW.md)
+[Replay from a Git checkout](REPLAY.md) · [Controller exits](checks/sweep-status.log) · [Raw samples by commit](DATA.md) · [Decision table](tables/qualification.tsv) · [Review and corrections](REVIEW.md) · [Clean replay](checks/clean-replay.log)
 
 ## What changed
 

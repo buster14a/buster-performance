@@ -58,6 +58,14 @@ Neon's later layout work exposed a limitation in the offline reconstruction. A s
 
 The [eight boundary tests](build/ranks.mk) move one member of each of those two groups to rank 75 and then 76 in **temporary** profile lists for each arm. At 75 the groups add 32 and 6 section selectors, respectively. At 76 the [resulting hashes](build/rank-probes.sha256) match the unchanged release scripts. These altered profiles were never linked or timed.
 
+### Final release review
+
+**REVIEW CLEAR for [5d07eb512bf2eec6281b27a6996c1d5dcfd7b221](https://github.com/buster14a/buster-performance/commit/5d07eb512bf2eec6281b27a6996c1d5dcfd7b221).** Gemini 4 Neon at xhigh checked the restored record on the independent build host. The manifest digest was `b0bdcb8de1d796088ae2947aec2a27a3bbc2407eb41724a80dfa7b76d942bf5a`. The reader reproduced the tables and passed `REQUIRE_PASS=1` for all 11 release comparisons. The review confirmed the previous two receipt corrections, the grouped-section rank tests, the order of the release checks, 704 corpus decisions, 176 startup decisions, the per-source limits and the four reasons for rejecting S8a. No open material or replay finding remained.
+
+Two closeout notes concerned archiving and verification coverage. At the reviewed hash only S8a’s direct raw files had moved to Git history. [The archive update](https://github.com/buster14a/buster-performance/commit/5dd3aa071a707d67d72c094fc5227e5375bbdc6a) moved the other 16 streams into the same index. The reviewer inspected the corruption suite statically. Codex separately executed all 27 corruption controls in the fresh checkout described below.
+
+**Clean GitHub replay.** A new depth-one, blob-filtered checkout of the archive update with only this record and its predecessor selected ran `make replay REQUIRE_PASS=1 NEGATIVE=1 STOCK=/absolute/path/to/stock`. [The receipt](checks/clean-replay.log) shows restoration of 1,260 archived files from 18 commits, 137,939,920 bytes, all program comparisons, the negative controls and agreement of all tables. The auxiliary stock reader checked 45 pilot streams. No files appeared in the checkout’s working diff. The two token experiments have [their own clean rebuild instructions](token/README.md).
+
 ---
 Agent session: 6b37965b-b60c-83eb-a08a-69fae63b607b (Codex thread ID, no share URL is exposed)
 Model: OpenAI / GPT-6

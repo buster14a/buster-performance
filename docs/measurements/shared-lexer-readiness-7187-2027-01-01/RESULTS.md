@@ -1,6 +1,6 @@
 # Shared lexer results on the 9700X
 
-**Pass.** 704 of 704 completed corpus comparisons met the unrounded 1% limit. The slowest deciding comparison was 1.006248 (0.6248% slowdown) on shell at pad 1584 in `packed0`.
+**Pass.** All 704 corpus comparisons met the unrounded 1% limit. The slowest deciding comparison was 1.006248 (0.6248% slowdown) on shell at pad 1584 in `packed0`.
 
 [Controller exits](checks/sweep-status.log) · [Full-precision cells](tables/cells.tsv) · [Per-corpus maxima](tables/sweeps.tsv) · [Startup](STARTUP.md) · [Active scanner and output checks](CORRECTNESS.md) · [Matched pair](MATCHED.md) · [Replay](REPLAY.md) · [Raw samples](DATA.md)
 
