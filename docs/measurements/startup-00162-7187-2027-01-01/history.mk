@@ -28,3 +28,62 @@ history:
 	        }
 	    }
 	' focus.tsv raw/00-f0-{0,3168,3696}.log
+
+# Position is a clue about absolute levels, never a correction to a count.
+.PHONY: positions distribution
+positions:
+	@sha256sum --quiet -c checks/prior-tables.sha256
+	cat ../shared-lexer-readiness-7187-2027-01-01/build/t4{p,s}.sha256 | cmp - build/frozen.sha256
+	awk '
+	    BEGIN {OFS="\t"}
+	    FNR==1 {next}
+	    NR==FNR {
+	        key=$$1 SUBSEP $$2 SUBSEP $$3
+	        v[key,0]=$$4; v[key,1]=$$5
+	        next
+	    }
+	    {
+	        key=$$2 SUBSEP $$3 SUBSEP $$4
+	        first=(++idx[$$2,$$3]==1)
+	        for(i=0;i<2;i++){
+	            if(!((key SUBSEP i) in v))exit 1
+	            d=2*($$(5+i)-v[key,i])
+	            if(d < -2 || d>4 || d!=int(d))exit 1
+	            n[$$2,first,d]++; count++
+	        }
+	    }
+	    END {
+	        if(count!=700)exit 1
+	        print "level","list_position","minus_1","minus_0.5","tie","plus_0.5","plus_1","plus_1.5","plus_2"
+	        for(m=0;m<=2;m+=2)for(f=1;f>=0;f--){
+	            printf "%s\t%s",m,(f?"first":"later")
+	            for(d=-2;d<=4;d++)printf "\t%d",n[m,f,d]
+	            printf "\n"
+	        }
+	    }
+	' ../shared-lexer-readiness-7187-2027-01-01/tables/stability.tsv "$(prior)/checks/block-00.tsv"
+
+distribution:
+	@awk '
+	    BEGIN {OFS="\t"; print "level","pad","arm","min","n_min","n_min_plus_1","n_min_plus_2","lower_vs_parent","equal_vs_parent","higher_vs_parent"}
+	    /^# block/{level=substr($$4,2); pad=$$6; delete x; delete seen; delete min}
+	    /^# slot/{arm=$$6; sample=4*$$3+$$4}
+	    /^1\t/ {
+	        if(seen[arm,sample]++)exit 1
+	        x[arm,sample]=$$2
+	        if(!(arm in min) || $$2<min[arm])min[arm]=$$2
+	    }
+	    /^# end/ {
+	        split("t4p t4s t5p t5s t6p t6s t7s",arms," ")
+	        for(i=1;i<=7;i++){
+	            a=arms[i]; low=high=0; delete c
+	            for(s=0;s<28;s++){
+	                if(!seen[a,s] || !seen["t6s",s])exit 1
+	                c[x[a,s]-min[a]]++
+	                low+=x[a,s]<x["t6s",s]; high+=x[a,s]>x["t6s",s]
+	            }
+	            if(c[0]+c[1]+c[2]!=28)exit 1
+	            print level,pad,a,min[a],c[0]+0,c[1]+0,c[2]+0,low,28-low-high,high
+	        }
+	    }
+	' raw/00-*.log

@@ -26,5 +26,5 @@ freeze:
 	"$$tmp/test" >"$$tmp/cases"
 	{ tail -n +2 slice.tsv | sed 's/^/0\t/'; tail -n +2 focus.tsv | cut -f1-3 | sed 's/^/1\t/'; } | cmp - "$$tmp/cases"
 	echo 'Verified the pins, both selections, 21 launch lists, five independent vetoes and the 00129 guard.'
--include verify.mk
+include verify.mk diagnostics.mk
 include history.mk

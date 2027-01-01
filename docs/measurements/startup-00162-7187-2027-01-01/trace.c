@@ -108,14 +108,14 @@ static void read_map(Map* m, FILE* f, int input, const char* arm, int pad)
 // Compare the ordered window stream for file-backed mappings, retaining
 // the exact byte address (including repeated faults) for anonymous BSS.
 // Excluding the skip entry must reconcile every other touch between t5 and t6.
-static void compare_layout(const Map* old, const Map* relink, int pad, unsigned extra)
+static void compare_layout(const Map* old, const Map* relink, unsigned extra)
 {
     int next = 0;
     int removed = 0;
     for (int i = 0; i < relink->used; i += 1)
     {
         const Site* a = &relink->sites[i];
-        if (pad && a->window == extra)
+        if (extra && a->window == extra)
         {
             require(!strcmp(a->function, "wf_warp_inactive_if") && !strcmp(a->address, a->ip));
             removed += 1;
@@ -131,7 +131,7 @@ static void compare_layout(const Map* old, const Map* relink, int pad, unsigned 
             }
         }
     }
-    require(next == old->used && removed == (pad != 0));
+    require(next == old->used && removed == (extra != 0));
 }
 
 static void verify_image(const char* arm, int pad, const char* list)
@@ -294,7 +294,14 @@ int main(int argc, char** argv)
                 }
                 if (!level && (i == 4 || i == 5))
                 {
-                    compare_layout(&baseline[i - 4][j], &m, pads[j], i == 4 ? 0x6e0000 : 0x6c0000);
+                    unsigned extra = i == 4 ? 0x6e0000 : 0x6c0000;
+                    compare_layout(&baseline[i - 4][j], &m, pads[j] ? extra : 0);
+                }
+                if (!level && i == 6)
+                {
+                    // The entire t7s file-backed window stream and every
+                    // BSS address must now match t5s at all three pads.
+                    compare_layout(&baseline[1][j], &m, 0);
                 }
             }
         }
