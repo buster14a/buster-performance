@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sends the design round and the refutation round through the Message Batches API and keeps the books.
 #   ./batch.sh count               tokens of one request (free)
-#   ./batch.sh designs 1-4 [send]  writes the requests and prints their worst cost; "send" also submits them
+#   ./batch.sh whole 1-3 [send]    designs of the whole compiler: writes the requests and prints their worst cost; "send" also submits them
+#   ./batch.sh designs 1-4 [send]  the same for designs of one change
 #   ./batch.sh refute 3,17 [send]  the same for three reviews of each of these designs
 #   ./batch.sh brief 3 arithmetic  writes one of these reviews as a prompt for another model instead
 #   ./batch.sh status | fetch | table | spent
@@ -102,17 +103,18 @@ count)
     tokens=$(call POST /v1/messages/count_tokens "$RUN/count.json" | jq -er .input_tokens)
     echo "$tokens" > "$RUN/tokens"; echo "$tokens tokens of input a request"
     ;;
-designs)
+whole | designs)
+    if [ "$command" = whole ]; then kind=whole; angles=whole.tsv; else kind=design; angles=angles.tsv; fi
     which=$(numbers "${1:-}"); start; n=0
     for i in $which; do
-        awk -F '\t' -v i="$i" '$1 == i { print $2 }' "$here/prompts/angles.tsv" > "$RUN/angle"
+        awk -F '\t' -v i="$i" '$1 == i { print $2 }' "$here/prompts/$angles" > "$RUN/angle"
         [ -s "$RUN/angle" ] || die "no starting point $i"
-        ! [ -e "$RUN/out/design-$i.md" ] || die "design-$i is there already. Move it away to ask again"
-        fill "$here/prompts/design.md" ANGLE "$RUN/angle" > "$RUN/prompt"; cat "$RUN/prompt" >> "$RUN/prompts.txt"
-        request "design-$i" "${EFFORT:-max}" "$RUN/prompt" > "$RUN/requests/new/design-$i.json"; n=$((n + 1))
+        ! [ -e "$RUN/out/$kind-$i.md" ] || die "$kind-$i is there already. Move it away to ask again"
+        fill "$here/prompts/$kind.md" ANGLE "$RUN/angle" > "$RUN/prompt"; cat "$RUN/prompt" >> "$RUN/prompts.txt"
+        request "$kind-$i" "${EFFORT:-max}" "$RUN/prompt" > "$RUN/requests/new/$kind-$i.json"; n=$((n + 1))
     done
     wc -c < "$RUN/prompts.txt" > "$RUN/prompt.bytes"
-    collect "$RUN/requests/designs-$1.json"; submit "designs-$1" "$n" "$RUN/requests/designs-$1.json" "${2:-}"
+    collect "$RUN/requests/$command-$1.json"; submit "$command-$1" "$n" "$RUN/requests/$command-$1.json" "${2:-}"
     ;;
 refute)
     which=$(numbers "${1:-}"); start; n=0
@@ -177,5 +179,5 @@ table)
     done | sort -t $'\t' -k1,1
     ;;
 spent) spent ;;
-*) sed -n '2,10p' "$0"; exit 2 ;;
+*) sed -n '2,11p' "$0"; exit 2 ;;
 esac

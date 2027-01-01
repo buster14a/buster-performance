@@ -19,6 +19,9 @@ that the next branch waits for, or added more than about 150 instructions for ea
 Your starting point, which you may leave if it leads somewhere better:
 {{ANGLE}}
 
+The 47 to 49 M cycles of sqlite3.c are about 20 of instructions (104 M at 0.19), 17 of mispredictions, 9 of waits for loads, dependent chains and instruction supply, and
+3.6 in the kernel (the first three estimated from fitted prices). Any of them is a fair target. Say which ones your change lowers, and which it raises.
+
 Write, in this order:
 1. The mechanism in at most five sentences, and which decisions or which work it removes rather than moves.
 2. The data layout and the hot loop, as C with AVX-512 intrinsics. The size of the hot code in bytes.

@@ -6,11 +6,11 @@ The order: measure whether function bodies are worth a design, collect and refut
 | Step | What | Paid by | Effort | At most |
 | --- | --- | --- | --- | ---: |
 | 1 | Replay of whole functions: done | | | |
-| 2 | 40 designs | API credits, batch | max | $35 with step 3 |
-| 3 | Pick eight and refute them | your plan, then batch | high, xhigh | |
+| 2 | 12 designs of the whole compiler, then 10 of single stages | API credits, batch | max | $35 with step 3 |
+| 3 | Make one design of them, and refute it and its parts | your plan, then batch | max, xhigh | |
 | 4 | Two or three experiments | API credits | xhigh | $15 each |
 | 5 | Decide, with #7187 | your plan | high | |
-| 6 | Build one design | API credits | xhigh | $80 |
+| 6 | Build, the part that pays first | API credits | xhigh | $80 |
 | 7 | Review, sweep, queue | your plan | xhigh | |
 
 That leaves about $40 of $200 for answers that were cut off and sessions that go on. The credits don't roll over. They pay for the API and for `claude -p`
@@ -43,56 +43,67 @@ predict better are bounded at 23%, 15% and 12% of a cold `sqlite3.c`, `lnk.c` an
 | work | leave out designs that only improve prediction in bodies (angles 01, 02, 07, 08, 32 and their like) |
 | not decided | pick by the bounds above |
 
-## 2. The designs
+## 2. The designs: the whole compiler first
+
+Savings of separate ideas don't add up, and the data that suits one stage can spoil the next. So the first round asks for whole compilers, each built around
+another idea, with one budget of instructions, mispredictions, waits and kernel whose rows have to add up.
 
 ```sh
-./batch.sh designs 1-4 send
+./batch.sh whole 1-3 send
 ./batch.sh fetch                    # again until it has ended, mostly within an hour
 ```
 
 Look at the cost and at how many answers were cut off. If any were, `export EFFORT=xhigh` for the rest. Check once that the credits paid for the batch.
 
 ```sh
-./batch.sh designs 5-16 send        # fetch, then 17-28, fetch, then 29-40, fetch
+./batch.sh whole 4-12 send          # then fetch
+./batch.sh designs 13,15,16,20,23,25,26,28,29,39 send    # then fetch: single stages that whole designs tend to pass over, and a sceptic's bound
 ./batch.sh table
 ```
 
-**Stop** if no design claims 2.4 M cycles (5%) on `sqlite3.c` with arithmetic that holds.
+The other starting points of `prompts/angles.tsv` stay for gaps that the next step finds.
 
-## 3. Pick and refute
+## 3. Combine and refute
 
-In a session on your plan:
+In a session on your plan, at max effort, since this is the design:
 
 ```sh
-cd ~/wf-batch/out && claude --model claude-opus-5-6 --effort high "$(cat ~/PATH/TO/RECORD/prompts/pick.md)"
+cd ~/wf-batch/out && claude --model claude-opus-5-6 --effort max "$(cat ~/PATH/TO/RECORD/prompts/combine.md)"
 ```
 
+It writes `design-90.md`, the one design for everything, and `design-91.md` and on, at most five parts that can be tested alone. **Stop** if its honest total for
+`sqlite3.c` stays above 40 M cycles and no single part claims 2.4 M (5%): then `prompts/pick.md` picks from the separate designs, if they are worth it.
+
 Then the reviews. Another model can do some of them, which saves batch money: `brief` writes the prompt, and a review that is already in
-`~/wf-batch/out` isn't sent again. Astra is the best one for `arithmetic`.
+`~/wf-batch/out` isn't sent again. Astra is the best one for `arithmetic`, above all for 90, whose sum everything rests on.
 
 ```sh
-./batch.sh brief 07 arithmetic      # optional: hand the file to Astra, save its answer under the name that it prints
-./batch.sh refute 3,7,12,18,21,26,30,38 send
+./batch.sh brief 90 arithmetic      # optional: hand the file to Astra, save its answer under the name that it prints
+./batch.sh refute 90-94 send        # as many as there are
 ./batch.sh fetch && ./batch.sh table
 ```
 
-Take the two or three that no review says `fails` with a reason that you believe. **Stop** if none is left.
+If a review breaks the sum of 90, give it to the same session and let it mend the design before anything is tested. **Stop** if no part is left that no review
+calls `fails` with a reason that you believe.
 
 ## 4. The experiments
 
-One after the other, since they share the 9700X:
+The largest part first, since the others matter less if it falls. One after the other, since they share the 9700X:
 
 ```sh
-HELPERS="deepseek" ./agent.sh experiment 07
+HELPERS="deepseek" ./agent.sh experiment 91
 ```
+
+After each one, take its measured number into the budget of `design-90.md`. What is designed together is still tested and built in parts: a whole that is
+slower tells nobody which part was wrong. The first lowering in separate passes (#4961, M1) was refuted cheaply because its passes were measured outside the engine.
 
 `HELPERS` may name `deepseek`, `neon` and `astra`. They save usage where a session would read much. They don't design, time or judge. By naming Neon you
 allow its thread for that session. Leave `HELPERS` out if the minipc is off.
 
-If a session ends at its budget, its `notes.md` in `~/wf-exp/experiment-07` says how far it came:
+If a session ends at its budget, its `notes.md` in `~/wf-exp/experiment-91` says how far it came:
 
 ```sh
-./agent.sh resume experiment-07 "Go on from notes.md. Finish step 5 and write the record."
+./agent.sh resume experiment-91 "Go on from notes.md. Finish step 5 and write the record."
 ```
 
 ## 5. Decide, together with the single executable
@@ -113,7 +124,7 @@ claude --model claude-opus-5-6 --effort high "$(cat prompts/decide.md)"
 ## 6. Build
 
 ```sh
-./agent.sh build 07
+./agent.sh build 91
 ```
 
 It works in slices with identical objects, stops after two that miss their prediction, and opens the pull request without timings.
@@ -127,5 +138,5 @@ pull request N", then the queue. Time it against the `main` of that day, not aga
 
 ```sh
 ./agent.sh spent; ./batch.sh spent
-git -C ../../../../buster worktree remove ~/wf-exp/experiment-07/buster    # when a session's folder isn't needed any more
+git -C ../../../../buster worktree remove ~/wf-exp/experiment-91/buster    # when a session's folder isn't needed any more
 ```

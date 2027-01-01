@@ -10,7 +10,8 @@ yet, so there are no results here**, but for the replay in [`replay/RESULTS.md`]
 | `agent.sh` | starts the agent sessions: the replay, the experiments and the build |
 | `pack.sh` | builds the pack that every request starts with: records, notes and hot source from fixed commits, 380 KB. The pack itself isn't committed, since it holds notes of a private repository. SHA-256: `5b332713b644dae3e014100e29b77559aa222294d758aca2955778ddea619a67` |
 | `batch.sh` | builds the requests, sends them, fetches answers and adds up their cost |
-| `prompts/angles.tsv` | 40 starting points, one a design |
+| `prompts/whole.md`, `whole.tsv`, `combine.md` | designs of the whole compiler with one budget, 12 ideas to build them around, and the step that makes one design of them |
+| `prompts/angles.tsv` | 40 starting points for designs of one change |
 | `prompts/design.md`, `refute.md`, `lenses.tsv` | the two batch rounds |
 | `prompts/pick.md`, `replay.md`, `experiment.md`, `decide.md`, `build.md` | for the agent sessions |
 | `prompts/helper*.md` | what a session may hand to DeepSeek, Neon or Astra, when `HELPERS` names them |
@@ -23,11 +24,11 @@ credits (`ANTHROPIC_API_KEY`), or `ant auth login`.
 
 ```sh
 ./batch.sh count              # free: checks the key and counts the pack's tokens
-./batch.sh designs 1-4 send   # a first look at length and cost
+./batch.sh whole 1-3 send     # a first look at length and cost
 ./batch.sh fetch              # when it has ended; mostly within an hour
-./batch.sh designs 5-16 send  # then 17-28 and 29-40, each after a fetch
-./batch.sh table              # one line a design; prompts/pick.md chooses eight
-./batch.sh refute 3,17 send   # three reviews of each
+./batch.sh whole 4-12 send    # after a fetch
+./batch.sh table              # one line a design; prompts/combine.md makes one of them
+./batch.sh refute 90,91 send  # three reviews of each
 ```
 
 Answers are in `~/wf-batch/out`. Without `send` a round is only written and priced. `send` is refused when the worst case, every
