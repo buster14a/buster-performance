@@ -20,7 +20,8 @@ inventory:
 	sha256sum --quiet -c SHA256SUMS
 
 replay: inventory analyze
-	@cat tables/{effects,rates,measured-risk}.tsv
+	@$(MAKE) --no-print-directory -s -C trace replay
+	cat tables/{effects,rates,measured-risk}.tsv
 
 analyze:
 	@tmp=$$(mktemp -d)
