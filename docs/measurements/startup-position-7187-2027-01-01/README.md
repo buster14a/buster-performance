@@ -19,7 +19,7 @@
 | Fixed t7s image at either high pad | 76 | 76 |
 | Additional stack faults after exec | 0–2 | 0–2 |
 
-Use one image row for the relevant pad. The high pads touch 13 direct text regions instead of 14. All three placements have four read-only and 59 BSS faults. The [argument-page test](tables/gap.tsv) explains the separate one-count difference between perf and `wait4`. No count was subtracted in any decision.
+Use one image row for the relevant pad. The high pads touch 13 direct text regions instead of 14. All three placements have four read-only and 59 BSS faults. A separate [post-trace argument-page test](tables/gap.tsv) explains the one-count difference between perf and `wait4`. No count was subtracted in any decision.
 
 ## Two checks without tracing
 
@@ -33,13 +33,15 @@ Use one image row for the relevant pad. The high pads touch 13 direct text regio
 
 [Sign counts](tables/effects.tsv) · [All target counts](tables/histogram.tsv) · [Order strata](tables/orders.tsv) · [Raw blocks](records/P000)
 
-**Parent-only read.** A [disposable launcher](touch/probe.patch) read one byte from the `execve` entry or from a function it had just called. Both arms used the same launcher binary. The read cost the parent exactly one minor fault **3,024/3,024** times for `execve` and **0/3,024** for the control. Across 12 [separate untraced blocks](touch/PLAN.md), the first target's mean fell by about one fault. All six intervals for the change at second and later positions include zero.
+**Parent-only read.** A [disposable launcher](touch/probe.patch) read one byte from the `execve` entry or from a function it had just called. Both arms used the same launcher binary. The control read of `posix_spawn_file_actions_addopen` uses an already resident page. It matches the probe, counter reads and logging. The trace identifies which code page to test. The read cost the parent exactly one minor fault **3,024/3,024** times for `execve` and **0/3,024** for the control. Across 12 [separate untraced blocks](touch/PLAN.md), the first target's mean fell by about one fault. All six intervals for the change at second and later positions include zero.
 
 | Pad | Reduction for first target | F−B after parent read |
 |---:|---:|---:|
 | 0 | 0.991 [0.856, 1.126] | −0.018 [−0.090, 0.054] |
 | 3168 | 1.018 [0.872, 1.164] | 0.060 [−0.107, 0.226] |
 | 3696 | 0.967 [0.854, 1.080] | 0.024 [−0.097, 0.144] |
+
+Positive reductions are control minus primed child counts. Across all lists, [launcher totals at exit](tables/transfer.tsv) averaged 88.5618 in the control and 89.5625 with the read. The first child's mean fell by 1.000, while the mean for remaining children changed by less than 0.004 at each pad. These extra summaries include fillers.
 
 [Parent observations](tables/parent.tsv) · [Paired effects](tables/touch-effects.tsv) · [Block sums](tables/touch-sums.tsv) · [Raw blocks](touch/records)
 

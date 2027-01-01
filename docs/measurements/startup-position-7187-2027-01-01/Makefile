@@ -74,6 +74,8 @@ analyze:
 	}
 	compare_tables . $(tables) $(extra)
 	$(MAKE) --no-print-directory -sf "$(root)/touch/replay.mk" replay root="$(root)"
+	awk -f "$(root)/diagnostics.awk" records/A*/*.log touch/records/T*/*.log
+	compare_tables . noise transfer
 	$(MAKE) --no-print-directory -sf "$(root)/gap/gap.mk" replay root="$(root)"
 	compare_tables archive $(tables)
 	$(MAKE) --no-print-directory -sf "$(root)/audit.mk" damage parent="$(parent)"

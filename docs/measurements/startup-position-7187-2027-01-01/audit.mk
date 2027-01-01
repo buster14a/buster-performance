@@ -101,6 +101,10 @@ damage:
 	reject "$$a" '32s/332/331/'
 	reject "$$a" '32s/ptrs=12/ptrs=11/'
 	reject "$$a" '33s/processes=1/processes=2/'
+	# Coherent self and total counts. A third affected holdout block
+	# must fail, as must any launcher major fault in the position study.
+	reject "$$a" '34{s/self_majflt=0/self_majflt=1/;s/total_majflt=0/total_majflt=1/;}'
+	reject "$$p" '33{s/self_majflt=0/self_majflt=1/;s/total_majflt=0/total_majflt=1/;}'
 	reject "$$a" '34s/child_minflt=/child_minflt=9/'
 	reject "$$a" '$$d'
 	reject "$$a" '$$a unexpected'

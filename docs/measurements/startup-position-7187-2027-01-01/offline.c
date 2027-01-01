@@ -111,6 +111,7 @@ static void read_case(int id, int index, const Group* g, Screen* s)
             {
                 check(exceptions != NULL, "archive launcher major");
                 fprintf(exceptions, "A%03d\t%d\t%d\t%d\t%d\t%d\n", id, g->level, g->pad, sample, pos, r.self_major);
+                check(r.self_major == 1 && !s->invalid, "unexpected repeated launcher fault");
                 s->invalid = 1;
             }
         }
@@ -245,7 +246,7 @@ static void evaluate_screens(const Group* batch, int count)
     }
     rates = output("rates.tsv", "sample\tevent\tmethod\tx\tn\trate\tlow\thigh\n");
     cells = output("contrasts.tsv", "block\tlevel\tpad\tcontrol\td_median\td_sum\td_mean\told\tproposed\n");
-    blocks = output("blocks.tsv", "block\tmedian\tmean\tstrict_loss\tabove_138\told_stop\tcombined_stop\n");
+    blocks = output("blocks.tsv", "block\tmedian\tmean\tstrict_loss\tabove_138\told_stop\tcombined_stop\tinvalid\n");
     sequence = output("paired.tsv", "sample\tfrom\tto\tneither\tmedian_only\tmean_only\tboth\n");
     for (int id = 0; id < count; id += 1)
     {
@@ -256,8 +257,8 @@ static void evaluate_screens(const Group* batch, int count)
         }
         excluded += s->invalid;
         bool guard = s->strict || s->ceiling;
-        fprintf(blocks, "A%03d\t%d\t%d\t%d\t%d\t%d\t%d\n", id, s->veto[0], s->veto[1],
-                s->strict, s->ceiling, s->veto[0] || guard, s->veto[1] || guard);
+        fprintf(blocks, "A%03d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", id, s->veto[0], s->veto[1],
+                s->strict, s->ceiling, s->veto[0] || guard, s->veto[1] || guard, s->invalid);
     }
     const char* label = count == BUSTER_TEST ? "holdout" : "archive";
     for (int i = 0; i < count; i += 10)
