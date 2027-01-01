@@ -113,6 +113,10 @@ screen:
 	$(MAKE) --no-print-directory -sC "$$tmp" -f "$(root)/negative.mk" RECORD="$(root)" EXPECTED="$$first" >"$$tmp/negative.log"
 	cmp checks/negative.log "$$tmp/negative.log"
 	echo 'Rejected 36 corruptions. Reproduced the original table after restoring the inputs.'
+	mkdir "$$tmp/tables"
+	$(MAKE) --no-print-directory -sf tables.mk OUT="$$tmp/tables"
+	diff -r summary "$$tmp/tables"
+	echo 'Reproduced all per-control, per-placement and increase tables.'
 	if [[ $$rc == 1 ]]; then
 	    echo "Reproduced STOP at block-$$id. No later block present."
 	else
