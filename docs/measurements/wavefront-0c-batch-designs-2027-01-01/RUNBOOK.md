@@ -53,7 +53,8 @@ another idea, with one budget of instructions, mispredictions, waits and kernel 
 ./batch.sh fetch                    # again until it has ended, mostly within an hour
 ```
 
-Look at the cost and at how many answers were cut off. If any were, `export EFFORT=xhigh` for the rest. Check once that the credits paid for the batch.
+Look at the cost and at how many answers were cut off. If one of three was, keep max and ask for it again. If all
+were, 128,000 tokens are too few at max: send the rest with `EFFORT=xhigh`, and leave the design itself to step 3, which runs at max without that limit. Check once that the credits paid for the batch.
 
 ```sh
 ./batch.sh whole 4-12 send          # then fetch
@@ -65,10 +66,10 @@ The other starting points of `prompts/angles.tsv` stay for gaps that the next st
 
 ## 3. Combine and refute
 
-In a session on your plan, at max effort, since this is the design:
+In a session on your plan, from this folder. This is where the design is made, so it runs at max and can read the whole compiler and every record:
 
 ```sh
-cd ~/wf-batch/out && claude --model claude-opus-5-6 --effort max "$(cat ~/PATH/TO/RECORD/prompts/combine.md)"
+claude --model claude-opus-5-6 --effort max --add-dir ~/wf-batch ../../../../buster ../../../../llm-memory -- "$(cat prompts/combine.md)"
 ```
 
 It writes `design-90.md`, the one design for everything, and `design-91.md` and on, at most five parts that can be tested alone. **Stop** if its honest total for
