@@ -1,6 +1,6 @@
 # Negative controls
 
-These tests used disposable compiler copies made with `git archive e57f2a5e7d97 src`. Each copy had one planted change.
+These tests used disposable compiler copies of the tested tree `fc5a61f02ab2d021e0a71fb58785a4d24afbd9f9`. Each copy had one planted change.
 Build the host driver at `-O0` with the vector host flags, then use it to compile test units at `-O2 --opt-verify`.
 
 | Change | v3 | v4 |

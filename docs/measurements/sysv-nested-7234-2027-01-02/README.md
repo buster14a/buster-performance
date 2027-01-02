@@ -48,9 +48,9 @@ The separate `stress.c` checks the same ABI across member orders, two array laye
 
 ## Repaired head
 
-The first commit, `605662909eef8eeeeb50a0fb3188ef2c452ed8ac`, supports aligned hidden result buffers.
-The second, `e57f2a5e7d977bb9e292ec7a2af3f1d9c7df6462`, adds the per-aggregate cleanup and makes the diagnosis cases require PASS.
-Both descend directly from the #7242 merge.
+The first commit, `b4947748b9b731817989ad9b7b80841c690447be`, supports aligned hidden result buffers.
+The second, `ee169e2be203729eae7a989ca58ec4841bc5cf0f`, adds the per-aggregate cleanup and makes the diagnosis cases require PASS.
+The first commit starts at the #7242 merge. Attribution metadata changed after the runs. All test inputs and sources match the published tree `fc5a61f02ab2d021e0a71fb58785a4d24afbd9f9` byte for byte. `checks/revisions.txt` identifies both commits and their trees.
 
 | Directed observations on the repaired compiler | v3 | v4 |
 | --- | ---: | ---: |
