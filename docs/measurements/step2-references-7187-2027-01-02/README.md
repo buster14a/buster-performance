@@ -51,6 +51,8 @@ In the matrix `@N` expands in place to N separate arguments, `-DBUSTER_D1=1001` 
 - The second unit records presence and value separately. It checks all [65 varying target macros](targets.txt), the four relocation macros, absence of `__OPTIMIZE__` and `__NO_INLINE__=1`. The five fixed `-march` levels agree with Clang 23.1.4 after the documented `__tune_k8__` exception. Clang starts with `-fno-pic` to cancel its distribution default. [Six feature implications on five extra switch combinations](clang.txt) differ. The exact two answers are checked for each. The frozen optimizer supplies the `-m` reference. Those differences are outside the five-level agreement.
 - [23 wrong recipes](wrong.tsv) produce 14 different object hashes, six named refusals, one wrongly accepted PIC object, one target-only difference and one indistinguishable plain object. v4 and znver5 have the same object here but different macros. Plain `-O0` can match in both drivers even on both probes. [The driver identity and sensitivity tests](rejections.tsv) catch the substitution. Neither frozen driver passes as a Step 2 candidate.
 
+The [candidate interface controls](CONTROLS.md) passed with a test double and rejected nine injected faults. The check for a missing definition reads the interior of a 253-definition command. The mode check catches a driver that silently drops PIE only at `-O2`.
+
 ## #7232 is a separate mode check
 
 [The search finding](https://github.com/buster14a/buster/issues/7232) used token `7298245:values/read_again_main:0` at `886c9a1408`. [vector](vector.raw) and [v3](v3.raw) both reproduce it. Use the actual host selector and the **original** flags. Do not select the O0 driver by looking at the O2 diagnostic.

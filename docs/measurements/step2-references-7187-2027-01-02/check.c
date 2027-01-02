@@ -277,7 +277,7 @@ struct Values
     char mask[BUSTER_TARGETS + 1];
 };
 
-static Values observe(const char* driver, const char* flags, int fillers)
+static Values observe_level(const char* driver, const char* flags, int fillers, bool optimized)
 {
     compile(driver, flags, facts, NULL);
     absent(data);
@@ -309,9 +309,9 @@ static Values observe(const char* driver, const char* flags, int fillers)
             }
             else if (i < 6)
             {
-                if (ch != ".1"[i - 4])
+                if (ch != (optimized ? "1." : ".1")[i - 4])
                 {
-                    fail("not the -O0 macro state");
+                    fail("wrong optimization macros for %s", flags);
                 }
             }
             else
@@ -329,6 +329,11 @@ static Values observe(const char* driver, const char* flags, int fillers)
         }
     }
     return v;
+}
+
+static Values observe(const char* driver, const char* flags, int fillers)
+{
+    return observe_level(driver, flags, fillers, false);
 }
 
 // Keep flags in original order. Never interpret an option's operand as a
@@ -977,6 +982,7 @@ static void modes(const char* build)
 // within each level only. These sources don't read the relocation macros.
 static void future_modes(void)
 {
+    context = "future modes";
     for (int i = 0; i < 2; i += 1)
     {
         const char* source = i ? "valid.c" : "replay.c";
@@ -995,6 +1001,19 @@ static void future_modes(void)
         mode("candidate", cc, source, "", "-O2 -fpie", optimized);
         compile(cc, "-O0 -fPIC", source, "PIC");
         compile(cc, "-O2 -fPIC", source, "PIC");
+    }
+    // Neither search unit uses PIE macros. A driver that discards -fPIE
+    // only at -O2 would otherwise pass both the split and the O0 matrix.
+    const char* const flags[] = { "-O0", "-O0 -fpie", "-O0 -fPIE", "-O2", "-O2 -fpie", "-O2 -fPIE" };
+    const char* const quads[] = { "....", "1111", "2222" };
+    for (size_t i = 0; i < BUSTER_COUNT(flags); i += 1)
+    {
+        context = flags[i];
+        const Values v = observe_level(cc, flags[i], 0, i >= 3);
+        if (!same(v.quad, quads[i % 3]))
+        {
+            fail("mode macro values %s, expected %s", v.quad, quads[i % 3]);
+        }
     }
 }
 

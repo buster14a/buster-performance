@@ -105,6 +105,10 @@ The source [modes table](https://github.com/buster14a/buster/blob/886c9a1408d7c3
 
 `valid.c` is the unchanged [Buster sample](https://github.com/buster14a/buster/blob/886c9a1408d7c34f16e556ddbc3d32ce63b24ddb/src/samples/compiler/values/read_again_main.c). `replay.c` is the exact `wf_tokfuzz` edit repeating token 14, `long`. Both retain their upstream notices under Apache-2.0 WITH LLVM-exception. The macro name list comes from the Clang commands above ([LLVM terms](../../../LICENSES/LLVM.txt)). Other data are outputs of the described fixture invocations. No compiler or system headers are bundled.
 
+## Exercise both outcomes without a candidate
+
+The [stand-in and its nine fault checks](CONTROLS.md#replay-the-candidate-interface) use the same paths and variables. The positive run checks the interface. Each negative run verifies the first rejecting row and the error text.
+
 ## Test a future implementation
 
 ```sh
