@@ -168,3 +168,38 @@ The built-in calls gate used Clang 23.1.4 and GCC 14.2.0. I also ran the same 2,
 GCC 13.3.0 and the v3 build of `buster-opt` (`checks/calls-gcc13.log`). Each run executed 43,200 pairings
 and reported zero unexpected outcomes. The raw `wrong` counter in this summary includes the listed ABI
 differences between the references.
+
+## Ryzen 7 9700X qualification after review
+
+[PR #7258](https://github.com/buster14a/buster/pull/7258) received
+[source clearance](https://github.com/buster14a/buster/pull/7258#issuecomment-8305834222) for
+`ee169e2be203729eae7a989ca58ec4841bc5cf0f`. Both required checks in
+[hosted CI](https://github.com/buster14a/buster/actions/runs/53291058896) passed.
+
+**The 1% gate passed.** The table shows ratios of head to the merge of #7242 (`aaa67368e87d`) for
+`buster-opt -O2`. This is the default `sqlite3,shell` profile for a compiler change outside the lexer and
+preprocessor. The manifest is `eba1ad0f8ead7daf`.
+
+| Input | Mean | Slowest placement | Base repeat | Spread of base copies |
+| --- | ---: | ---: | ---: | ---: |
+| sqlite3 | 0.9996 | 1.0038 | 0.9995 | 0.94% |
+| shell | 1.0010 | 1.0026 | 1.0001 | 0.66% |
+
+The normal `wf_bench` queue took two holds of the shared lock, 92.15 s for 14 cells and 13.28 s for two.
+All 16 receipts use alternating sets. Fifteen cells ran 15 rounds and one ran 17. The reporter verified the
+early-stop bounds. No retest was needed. The 3,872 timed samples include 1,936 second runs, with 128 first runs
+and 256 warm-ups counted separately. In `opt/counts.txt` each line is the placement and input, the number of
+timed samples and the number of second runs.
+
+The three B1 functions `wf_sink_walk_expr`, `wf_sink_walk_body` and `wf_opt_ssa_finalize` moved within
+their pages at each placement. Two preprocessor functions also moved at p0. See `opt/placements.txt`.
+The conclusion uses all placements and the slowest ratio. Neither mean is evidence of a speedup.
+
+[Full report](opt/report.md) · [Manifest](opt/manifest) · [Revisions](opt/revisions) · [Run log](opt/run.log) · [Raw receipts](opt/raw)
+
+```sh
+clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/bench.c -o build/wf_bench -lm
+BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_CORPORA=sqlite3,shell build/wf_bench --sweep build "$D" "$INPUTS"
+build/wf_bench --sweep send "$D" codex-7258 "SysV nested aggregates and hidden results, PR 7258" https://github.com/buster14a/buster/pull/7258
+build/wf_bench --sweep report "$D"
+```
