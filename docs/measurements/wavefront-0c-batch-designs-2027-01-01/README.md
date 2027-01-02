@@ -4,7 +4,7 @@ A way to spend a fixed budget of API credits on ideas for [buster#4961](https://
 independent designs, reviews that try to refute the best of them, and only then experiments on the 9700X. **Nothing has been sent
 yet, so there are no results here**, but for the replay in [`replay/RESULTS.md`](replay/RESULTS.md). The scripts were run against a local imitation of the API, not the real one.
 
-**The design of the max session has been tested and ended with NO-GO:** [`design/whole.md`](design/whole.md), [`design/RESULT-1.md`](design/RESULT-1.md) (passed) and [`design/RESULT-2.md`](design/RESULT-2.md) (failed). A follow-up offline analysis ([`design/RESULT-3-revised-batch-nogo.md`](design/RESULT-3-revised-batch-nogo.md), [`design/verify_revised_batch.py`](design/verify_revised_batch.py)) also refutes revising it to batch calls and braced initializers (NO-GO — STOP).
+**The design of the max session has been tested and ended with NO-GO:** [`design/whole.md`](design/whole.md), [`design/RESULT-1.md`](design/RESULT-1.md) (passed) and [`design/RESULT-2.md`](design/RESULT-2.md) (failed). A follow-up offline analysis ([`design/RESULT-3-revised-batch-nogo.md`](design/RESULT-3-revised-batch-nogo.md), [`design/verify_revised_batch.py`](design/verify_revised_batch.py)) also refutes revising it to batch calls and braced initializers (NO-GO — STOP). A second offline analysis pinned to `704a076f6e` ([`design/RESULT-4-frontend-pass-elimination-nogo.md`](design/RESULT-4-frontend-pass-elimination-nogo.md), [`design/verify_frontend_budget.py`](design/verify_frontend_budget.py)) refutes eliminating front-end passes and materializations against the `-10%` dual-corpus target (NO-GO — STOP).
 
 | File | What it is |
 | --- | --- |
