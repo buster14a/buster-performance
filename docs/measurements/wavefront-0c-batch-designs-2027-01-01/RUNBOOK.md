@@ -20,7 +20,7 @@ with a key of the linked Console organization, not for Claude Code's own session
 
 **No build.** The max session designed the whole compiler with a new lowering of function bodies. It passed its [first kill experiment](design/RESULT-1.md) and failed its
 [second](design/RESULT-2.md): operators that its kernels hand back cost 303 cycles each on `sqlite3.c` and 246 on `raddbg_main.c`, where 220 and 115 would end it. With that in the budget
-`sqlite3.c` would gain 4% and `raddbg_main.c` lose 3%. By step 5's first row: build nothing, and go on with #7187. The batch of step 2 was never sent.
+`sqlite3.c` would gain 4% and `raddbg_main.c` lose 3%. A follow-up [offline go/no-go analysis](design/RESULT-3-revised-batch-nogo.md) pinned to `276cd042cc` shows that batching calls and braced initializers also fails to halve RAD handoffs or stay below 15.15 M / 4.00 M cycles (NO-GO — STOP). By step 5's first row: build nothing, and go on with #7187. The batch of step 2 was never sent.
 
 ## The short way
 
