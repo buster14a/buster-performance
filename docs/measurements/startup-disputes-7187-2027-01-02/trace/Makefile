@@ -34,7 +34,7 @@ baseline: verify-pins
 
 replay: verify-pins
 	@if [[ ! -d streams || ! -d holds || ! -d records || ! -d tables ]]; then
-	    echo "TRACE_NOT_COLLECTED: live trace outputs missing; see README.md" >&2
+	    echo "TRACE_NOT_COLLECTED: live trace outputs missing; see ../README.md" >&2
 	    exit 2
 	fi
 	(cd lists && sha256sum --quiet -c ../lists.sha256)
@@ -58,7 +58,7 @@ replay: verify-pins
 	test "$$(wc -l < lists/f0-0)" = 23
 	test "$$(wc -l < lists/f0-1056)" = 29
 	# Decompress streams into temp dir and reproduce records/ and tables/ byte-for-byte
-	@tmp=$$(mktemp -d)
+	tmp=$$(mktemp -d)
 	trap 'rm -rf -- "$$tmp"' EXIT
 	cp -R streams "$$tmp/"
 	find "$$tmp/streams" -name '*.xz' -exec xz -T1 -d {} +

@@ -9,7 +9,7 @@ Neither comparison shows an extra compiler page fault. On the [original 9700X bl
 
 These judgments concern a **repeatable extra fault** in two preselected comparisons against the equally tuned private build. Both rules calculated their statistics correctly. The old rule flags any higher median. The proposed rule flags a sum above 14 in 28 matched launches. The latter remains offline. These examples cannot choose a gate or estimate its screen-wide error rate.
 
-[Plan](PLAN.md) · [Original ranks and sums](tables/ranks.tsv) · [Trace reconciliation](trace/tables/reconciliation.tsv) · [Fixed sites](trace/tables/fixed-sites.tsv) · [Stack sites](trace/tables/variable-sites.tsv) · [Untraced blocks](tables/blocks.tsv) · [Replay](REPLAY.md)
+[Plan](PLAN.md) · [Original ranks and sums](tables/ranks.tsv) · [Trace reconciliation](trace/tables/reconciliation.tsv) · [Fixed sites](trace/tables/fixed-sites.tsv) · [Stack sites](trace/tables/variable-sites.tsv) · [Untraced blocks](tables/blocks.tsv) · [Replay](REPLAY.md) · [Review](REVIEW.md)
 
 ## Why the rules disagreed
 

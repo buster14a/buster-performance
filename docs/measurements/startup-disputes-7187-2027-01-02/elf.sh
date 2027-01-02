@@ -13,10 +13,11 @@ for pad in 0 1056; do
         ro=$(awk '$1==".cc_ro"{print substr($2,11)}' "$sec")
         bss=$(awk '$1==".bss"{print substr($2,11)}' "$sec")
         driver=$(awk '$4=="wf_opt_driver_main"{print substr($1,11)}' "$sym")
-        awk -v base="$text" -v limit="$driver" '
+        awk 'NF==4 && $3~/^[Tt]$/{print $4,substr($1,11),substr($2,9)}' "$sym" |
+        sort | awk -v base="$text" -v limit="$driver" '
             function hex(x, i,v){for(i=1;i<=length(x);i++)v=v*16+index("0123456789abcdef",substr(x,i,1))-1;return v}
-            $3~/^[Tt]$/ && hex($1)>=hex(base) && hex($1)<hex(limit){print $4,hex($1)-hex(base),substr($2,9)}
-        ' "$sym" | sort >"$1/$arm.direct"
+            hex($2)>=hex(base) && hex($2)<hex(limit){print $1,hex($2)-hex(base),$3}
+        ' >"$1/$arm.direct"
         n=$(wc -l <"$1/$arm.direct")
         hash=$(sha256sum "$1/$arm.direct" | cut -c1-64)
         awk -v p="$pad" -v a="$arm" '$1==p && $2==a {print $3,$4,$5,$14}' "$q/build/audit.tsv" | \
