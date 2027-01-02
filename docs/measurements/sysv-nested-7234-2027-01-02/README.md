@@ -153,3 +153,18 @@ with both Clang levels on both targets.
   The inputs were `fetch-pinned wavefront` and SQLite 3.53.2's `test/speedtest1.c`.
   Run `bash samerun.sh BASE_DRIVER HEAD_DRIVER INPUTS SPEEDTEST1.C`.
   `runtime/inputs.sha256` records the two driver hashes and the input files.
+
+## Full Wavefront gate
+
+All 16 default gates passed. The build used the repository toolchain, the vector host flags, the default
+linker, `fetch-pinned wavefront` inputs and `--require-qemu`. The first run passed the build and
+stopped in the driver fixture because the isolated environment had a read-only `/var/tmp`.
+I supplied a writable temporary filesystem there, copied the verified executables to a fresh directory
+and ran `wf_gates --except build` on those binaries. The driver fixture passed and all 15 remaining
+gates completed successfully. See `checks/gate-build.log`, `checks/gate-rest.log`, `checks/self-driver.log`
+and `checks/gate-binaries.txt`. Local prefixes in the gate logs are shortened.
+
+The built-in calls gate used Clang 23.1.4 and GCC 14.2.0. I also ran the same 2,700 known signatures with
+GCC 13.3.0 and the v3 build of `buster-opt` (`checks/calls-gcc13.log`). Each run executed 43,200 pairings
+and reported zero unexpected outcomes. The raw `wrong` counter in this summary includes the listed ABI
+differences between the references.
